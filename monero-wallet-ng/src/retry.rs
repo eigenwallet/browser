@@ -35,7 +35,7 @@ impl Backoff {
             "{msg}"
         );
 
-        tokio::time::sleep(retry_after).await;
+        crate::util::sleep(retry_after).await;
     }
 }
 
@@ -61,23 +61,45 @@ where
     F: FnMut() -> Fut,
     Fut: Future<Output = Result<T, E>>,
 {
-    let Some(backoff) = inner_retry else {
-        return operation().await;
-    };
-
-    backoff::future::retry_notify(
-        backoff,
-        || {
-            let attempt = operation();
-            async move { attempt.await.map_err(backoff::Error::transient) }
-        },
-        |err, retry_after: Duration| {
-            tracing::warn!(
-                error = ?err,
-                retry_after_secs = retry_after.as_secs(),
-                "{description} failed; retrying"
-            );
-        },
-    )
+    retry(inner_retry, description, || {
+        let attempt = operation();
+        async move { attempt.await.map_err(backoff::Error::transient) }
+    })
     .await
+}
+
+pub async fn retry<T, E, F, Fut>(
+    inner_retry: Option<backoff::ExponentialBackoff>,
+    description: &'static str,
+    mut operation: F,
+) -> Result<T, E>
+where
+    E: Debug,
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<T, backoff::Error<E>>>,
+{
+    let mut inner_retry = inner_retry;
+
+    loop {
+        let (err, retry_after) = match operation().await {
+            Ok(value) => return Ok(value),
+            Err(backoff::Error::Permanent(err)) => return Err(err),
+            Err(backoff::Error::Transient { err, retry_after }) => (err, retry_after),
+        };
+
+        let Some(backoff) = inner_retry.as_mut() else {
+            return Err(err);
+        };
+        let Some(retry_after) = retry_after.or_else(|| backoff.next_backoff()) else {
+            return Err(err);
+        };
+
+        tracing::warn!(
+            error = ?err,
+            retry_after_secs = retry_after.as_secs(),
+            "{description} failed; retrying"
+        );
+
+        crate::util::sleep(retry_after).await;
+    }
 }

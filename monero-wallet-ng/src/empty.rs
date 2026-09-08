@@ -249,12 +249,7 @@ async fn scan_mempool<P>(
 where
     P: ProvidesBlockchainMeta + ProvidesScannableBlocks + ProvidesMempoolTransactions,
 {
-    let retry_backoff: Box<dyn backoff::backoff::Backoff + Send> = match inner_retry {
-        Some(backoff) => Box::new(backoff),
-        None => Box::new(backoff::backoff::Stop {}),
-    };
-
-    backoff::future::retry(retry_backoff, || {
+    crate::retry::retry(inner_retry, "Scanning the Monero mempool", || {
         let mut scanner = scanner.clone();
         async move {
             let tip_height = latest_block_number(provider, None).await?;

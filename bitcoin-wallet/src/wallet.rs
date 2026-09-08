@@ -4,43 +4,77 @@ use crate::{
     BitcoinWallet, BlockHeight, PsbtPrevoutVerificationError, RpcErrorCode, VerifyPsbtPrevouts,
     bitcoin_address, parse_rpc_error_code,
 };
-use anyhow::{Context, Result, anyhow, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail};
+#[cfg(feature = "native")]
+use anyhow::ensure;
+use bdk_chain::CheckPoint;
+#[cfg(feature = "native")]
+use bdk_chain::ChainPosition;
+#[cfg(feature = "native")]
 use bdk_chain::spk_client::{SyncRequest, SyncRequestBuilder};
-use bdk_chain::{ChainPosition, CheckPoint};
+#[cfg(feature = "native")]
 use bdk_electrum::electrum_client::{ElectrumApi, GetHistoryRes};
 
+#[cfg(feature = "native")]
 use bdk_wallet::KeychainKind;
+#[cfg(feature = "native")]
 use bdk_wallet::WalletPersister;
 use bdk_wallet::bitcoin::FeeRate;
+#[cfg(feature = "native")]
 use bdk_wallet::bitcoin::Network;
+#[cfg(feature = "native")]
 use bdk_wallet::export::FullyNodedExport;
+#[cfg(feature = "native")]
 use bdk_wallet::rusqlite::Connection;
+#[cfg(feature = "native")]
 use bdk_wallet::template::{Bip84, DescriptorTemplate};
+#[cfg(feature = "native")]
 use bdk_wallet::{Balance, PersistedWallet};
+#[cfg(feature = "native")]
+use bitcoin::ScriptBuf;
+use bitcoin::Weight;
 use bitcoin::bip32::Xpriv;
-use bitcoin::transaction::{InputWeightPrediction, predict_weight};
-use bitcoin::{Address, Amount, Transaction, Txid, psbt::Psbt as PartiallySignedTransaction};
-use bitcoin::{Psbt, ScriptBuf, Weight};
+#[cfg(feature = "native")]
+use bitcoin::{Address, Psbt, Transaction, psbt::Psbt as PartiallySignedTransaction};
+use bitcoin::{Amount, Txid};
+#[cfg(feature = "native")]
 use derive_builder::Builder;
+#[cfg(feature = "native")]
 use electrum_pool::ElectrumBalancer;
+#[cfg(feature = "native")]
 use moka;
 use rust_decimal::Decimal;
 use rust_decimal::prelude::*;
+#[cfg(feature = "native")]
 use std::collections::BTreeMap;
+#[cfg(feature = "native")]
 use std::collections::HashMap;
+#[cfg(feature = "native")]
 use std::collections::HashSet;
+#[cfg(feature = "native")]
 use std::fmt::Debug;
+#[cfg(feature = "native")]
 use std::path::Path;
+#[cfg(feature = "native")]
 use std::path::PathBuf;
 use std::sync::Arc;
+#[cfg(feature = "native")]
 use std::sync::Mutex as SyncMutex;
+#[cfg(feature = "native")]
 use std::sync::PoisonError;
+#[cfg(feature = "native")]
 use std::time::Duration;
+#[cfg(feature = "native")]
 use std::time::Instant;
+#[cfg(feature = "native")]
 use sync_ext::{CumulativeProgressHandle, InnerSyncCallback, SyncCallbackExt};
+#[cfg(feature = "native")]
 use tokio::sync::Mutex as TokioMutex;
+#[cfg(feature = "native")]
 use tokio::sync::RwLock as TokioRwLock;
+#[cfg(feature = "native")]
 use tokio::sync::watch;
+#[cfg(feature = "native")]
 use tracing::{Instrument, debug_span};
 
 pub type TauriHandle = Option<Arc<dyn BitcoinTauriHandle>>;
@@ -79,6 +113,7 @@ pub trait BitcoinWalletSeed {
     /// Same as `derive_extended_private_key`, but using the legacy BDK API.
     ///
     /// This is only used for the migration path from the old wallet format to the new one.
+    #[cfg(feature = "native")]
     fn derive_extended_private_key_legacy(
         &self,
         network: bdk::bitcoin::Network,
@@ -166,6 +201,7 @@ pub struct ApolloOutputShape {
 ///
 /// This wallet is generic over the persister, which may be a
 /// rusqlite connection, or an in-memory database, or something else.
+#[cfg(feature = "native")]
 #[derive(Clone)]
 pub struct Wallet<Persister = Connection, C = Client> {
     /// The wallet, which is persisted to the disk.
@@ -199,6 +235,7 @@ pub struct Wallet<Persister = Connection, C = Client> {
 }
 
 /// This is our wrapper around a bdk electrum client.
+#[cfg(feature = "native")]
 #[derive(Clone)]
 pub struct Client {
     /// The underlying electrum balancer for load balancing across multiple servers.
@@ -217,10 +254,12 @@ pub struct Client {
     latest_block_height: Arc<SyncMutex<BlockHeight>>,
 }
 
+#[cfg(feature = "native")]
 const DEFAULT_SUBSCRIPTION_IDLE_TIMEOUT: Duration = Duration::from_secs(4 * 60);
 
 /// Holds the configuration parameters for creating a Bitcoin wallet.
 /// The actual Wallet<Connection> will be constructed from this configuration.
+#[cfg(feature = "native")]
 #[derive(Builder, Clone)]
 #[builder(
     name = "WalletBuilder",
@@ -249,6 +288,7 @@ pub struct WalletConfig<Seed: BitcoinWalletSeed> {
     use_mempool_space_fee_estimation: bool,
 }
 
+#[cfg(feature = "native")]
 impl<Seed: BitcoinWalletSeed> WalletBuilder<Seed> {
     /// Asynchronously builds the `Wallet<Connection>` using the configured parameters.
     /// This method contains the core logic for wallet initialization, including
@@ -353,6 +393,7 @@ impl<Seed: BitcoinWalletSeed> WalletBuilder<Seed> {
 }
 
 /// Configuration for how the wallet should be persisted.
+#[cfg(feature = "native")]
 #[derive(Debug, Clone)]
 pub enum PersisterConfig {
     SqliteFile { data_dir: PathBuf },
@@ -363,6 +404,7 @@ pub enum PersisterConfig {
 ///
 /// Uses Moka cache with TTL (Time To Live) expiration for both fee rate estimates
 /// and minimum relay fees to reduce the frequency of network calls to Electrum and mempool.space APIs.
+#[cfg(feature = "native")]
 #[derive(Clone)]
 pub struct CachedFeeEstimator<T> {
     inner: T,
@@ -370,6 +412,7 @@ pub struct CachedFeeEstimator<T> {
     min_relay_cache: Arc<moka::future::Cache<(), FeeRate>>,
 }
 
+#[cfg(feature = "native")]
 impl<T> CachedFeeEstimator<T> {
     /// Cache duration for fee estimates (2 minutes)
     const CACHE_DURATION: Duration = Duration::from_secs(120);
@@ -396,6 +439,7 @@ impl<T> CachedFeeEstimator<T> {
     }
 }
 
+#[cfg(feature = "native")]
 impl<T: EstimateFeeRate + Send + Sync> EstimateFeeRate for CachedFeeEstimator<T> {
     async fn estimate_feerate(&self, target_block: u32) -> Result<FeeRate> {
         // Check cache first
@@ -428,6 +472,7 @@ impl<T: EstimateFeeRate + Send + Sync> EstimateFeeRate for CachedFeeEstimator<T>
     }
 }
 
+#[cfg(feature = "native")]
 impl<T> std::ops::Deref for CachedFeeEstimator<T> {
     type Target = T;
 
@@ -436,6 +481,7 @@ impl<T> std::ops::Deref for CachedFeeEstimator<T> {
     }
 }
 
+#[cfg(feature = "native")]
 impl Wallet {
     /// If this many consequent addresses are unused, we stop the full scan.
     /// On old wallets we used to generate a ton of unused addresses
@@ -1064,59 +1110,25 @@ impl Wallet {
 
         let mut subscriptions = self.electrum_client.subscriptions.lock().await;
 
-        let sender = subscriptions
-            .entry((txid, script.clone()))
-            .or_insert_with(|| {
-                let (sender, _) = watch::channel(ScriptStatus::Unseen);
-                if let Some(status) = initial_status {
-                    sender.send_replace(status);
-                }
-                let client = self.electrum_client.clone();
-                let task_sender = sender.clone();
+        let sender = subscriptions.entry((txid, script)).or_insert_with(|| {
+            let (sender, _) = watch::channel(ScriptStatus::Unseen);
+            if let Some(status) = initial_status {
+                sender.send_replace(status);
+            }
 
-                tokio::spawn(async move {
-                    let mut last_status = initial_status;
-                    let mut idle_since: Option<Instant> = None;
+            tokio::spawn(
+                poll_subscription(
+                    self.electrum_client.clone(),
+                    tx,
+                    sender.clone(),
+                    initial_status,
+                    idle_timeout,
+                )
+                .instrument(debug_span!("BitcoinWalletSubscription")),
+            );
 
-                    loop {
-                        let new_status = client
-                            .status_of_script(&tx, false)
-                            .await
-                            .unwrap_or_else(|error| {
-                                tracing::warn!(%txid, error = ?error, "Failed to get status of script");
-                                ScriptStatus::Retrying
-                            });
-
-                        if new_status != ScriptStatus::Retrying {
-                            last_status = Some(trace_status_change(txid, last_status, new_status));
-                            let _ = task_sender.send(new_status);
-                        }
-
-                        if task_sender.receiver_count() > 0 {
-                            idle_since = None;
-                        } else if idle_since.get_or_insert_with(Instant::now).elapsed()
-                            >= idle_timeout
-                        {
-                            let mut subscriptions = client.subscriptions.lock().await;
-
-                            if subscriptions
-                                .get(&(txid, script.clone()))
-                                .is_some_and(|sender| sender.receiver_count() == 0)
-                            {
-                                tracing::debug!(%txid, ?idle_timeout, "No subscribers for transaction status, dropping subscription");
-                                subscriptions.remove(&(txid, script));
-                                return;
-                            }
-
-                            idle_since = None;
-                        }
-
-                        tokio::time::sleep(Duration::from_secs(5)).await;
-                    }
-                }.instrument(debug_span!("BitcoinWalletSubscription")));
-
-                sender
-            });
+            sender
+        });
 
         Subscription {
             receiver: sender.subscribe(),
@@ -1394,6 +1406,7 @@ impl Wallet {
 }
 
 // These are the methods that are always available, regardless of the persister.
+#[cfg(feature = "native")]
 impl<T, C> Wallet<T, C> {
     /// Get the network of this wallet.
     pub fn network(&self) -> Network {
@@ -1414,7 +1427,7 @@ impl<T, C> Wallet<T, C> {
     }
 
     /// Insert a wallet-owned UTXO without publishing it to the backing chain.
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(all(test, feature = "native"), feature = "test-utils"))]
     pub async fn insert_fake_utxo(&self, amount: Amount) -> bitcoin::OutPoint {
         let mut wallet = self.wallet.lock().await;
         bdk_wallet::test_utils::receive_output_in_latest_block(&mut wallet, amount)
@@ -1457,6 +1470,7 @@ impl<T, C> Wallet<T, C> {
     }
 }
 
+#[cfg(feature = "native")]
 impl<Persister, C> Wallet<Persister, C>
 where
     Persister: WalletPersister + Sized,
@@ -1632,21 +1646,10 @@ where
         }
     }
 
-    pub async fn sign_and_finalize(&self, mut psbt: Psbt) -> Result<Transaction> {
-        // Acquire the wallet lock once here for efficiency within the non-finalized block
-        let wallet_guard = self.wallet.lock().await;
+    pub async fn sign_and_finalize(&self, psbt: Psbt) -> Result<Transaction> {
+        let wallet = self.wallet.lock().await;
 
-        let finalized = wallet_guard.sign(&mut psbt, Default::default())?;
-
-        if !finalized {
-            bail!("PSBT is not finalized")
-        }
-
-        // Release the lock if finalization succeeded
-        drop(wallet_guard);
-
-        let tx = psbt.extract_tx();
-        Ok(tx?)
+        sign_and_finalize(&wallet, psbt)
     }
 
     /// Returns the total Bitcoin balance, which includes pending funds
@@ -1715,7 +1718,6 @@ where
         change_override: Option<Address>,
         max_inputs: Option<usize>,
     ) -> Result<PartiallySignedTransaction> {
-        // Check address and change address for network equality.
         let address = bitcoin_address::revalidate_network(address, self.network)?;
 
         change_override
@@ -1724,9 +1726,7 @@ where
             .transpose()
             .context("Change address is not on the correct network")?;
 
-        let script = address.script_pubkey();
-
-        let psbt = {
+        let weight = {
             let mut wallet = self.wallet.lock().await;
 
             // Build the transaction with a dummy fee rate
@@ -1781,56 +1781,23 @@ where
         change_override: Option<Address>,
         max_inputs: Option<usize>,
     ) -> Result<PartiallySignedTransaction> {
-        // Check address and change address for network equality.
-        let address = bitcoin_address::revalidate_network(address, self.network)?;
-
-        change_override
-            .as_ref()
-            .map(|a| bitcoin_address::revalidate_network(a.clone(), self.network))
-            .transpose()
-            .context("Change address is not on the correct network")?;
-
         let mut wallet = self.wallet.lock().await;
-        let script = address.script_pubkey();
 
-        // Build the transaction with a manual fee
-        let mut tx_builder = coin_selection::build_tx(&mut wallet, max_inputs, false)?;
-        self.exclude_reserved_outpoints(&mut tx_builder);
-        tx_builder.add_recipient(script.clone(), amount);
-        tx_builder.fee_absolute(spending_fee);
+        let unspendable = self
+            .unspendable
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
 
-        let mut psbt = tx_builder
-            .finish()
-            .context("Failed to select transaction inputs")?;
-
-        match psbt.unsigned_tx.output.as_mut_slice() {
-            // our primary output is the 2nd one? reverse the vectors
-            [_, second_txout] if second_txout.script_pubkey == script => {
-                psbt.outputs.reverse();
-                psbt.unsigned_tx.output.reverse();
-            }
-            [first_txout, _] if first_txout.script_pubkey == script => {
-                // no need to do anything
-            }
-            [_] => {
-                // single output, no need do anything
-            }
-            _ => bail!("Unexpected transaction layout"),
-        }
-
-        if let ([_, change], [_, psbt_output], Some(change_override)) = (
-            &mut psbt.unsigned_tx.output.as_mut_slice(),
-            &mut psbt.outputs.as_mut_slice(),
+        build_psbt(
+            &mut wallet,
+            self.network,
+            address,
+            amount,
+            spending_fee,
             change_override,
-        ) {
-            tracing::info!(change_override = ?change_override, "Overwriting change address");
-            change.script_pubkey = change_override.script_pubkey();
-            // Might be populated based on the previously set change address, but for the
-            // overwrite we don't know unless we ask the user for more information.
-            psbt_output.bip32_derivation.clear();
-        }
-
-        Ok(psbt)
+            &unspendable,
+        )
     }
 
     /// Saves a broadcast transaction as unconfirmed, so the wallet knows it before the next sync.
@@ -2131,30 +2098,7 @@ where
         // Estimate the fee rate using our real fee rate estimation
         let fee = self.estimate_fee(dummy_weight, dummy_max_giveable).await?;
 
-        Ok(match dummy_max_giveable {
-            // If the max giveable is less than the dust amount, we return 0
-            Some(max_giveable) if max_giveable < DUST_AMOUNT => (Amount::ZERO, fee),
-            Some(max_giveable) => {
-                // If we have enough funds, we subtract the fee from the max giveable
-                // and return the result
-                match max_giveable.checked_sub(fee) {
-                    Some(max_giveable) => (max_giveable, fee),
-                    // Let's say we have 2000 sats in the wallet
-                    // The dummy script chooses 0 sats as a fee
-                    // and drains the 2000 sats
-                    //
-                    // Our smart fee estimation says we need 2500 sats to get the transaction confirmed
-                    // fee = 2500
-                    // dummy_max_giveable = 2000
-                    // max_giveable is < 0, so we return 0 since we don't have enough funds to cover the fee
-                    None => (Amount::ZERO, fee),
-                }
-            }
-            // If we don't know the max giveable, we return 0
-            // This happens if we don't have enough funds to create a transaction
-            // (below dust limit)
-            None => (Amount::ZERO, fee),
-        })
+        Ok(max_giveable_from(dummy_max_giveable, fee))
     }
 
     /// Return an uncapped rate for swap setup, including the current relay minimum.
@@ -2203,6 +2147,44 @@ where
     }
 }
 
+#[cfg(feature = "native")]
+impl SubscriptionBackend for Arc<Client> {
+    type Instant = Instant;
+
+    async fn status_of(&self, tx: &dyn Watchable) -> Result<ScriptStatus> {
+        Client::status_of_script(self, tx, false).await
+    }
+
+    async fn sleep(&self, duration: Duration) {
+        tokio::time::sleep(duration).await
+    }
+
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+
+    fn elapsed(&self, since: Instant) -> Duration {
+        since.elapsed()
+    }
+
+    async fn drop_if_unwanted(&self, txid: Txid, script: &ScriptBuf) -> bool {
+        let mut subscriptions = self.subscriptions.lock().await;
+
+        let key = (txid, script.clone());
+
+        if subscriptions
+            .get(&key)
+            .is_some_and(|sender| sender.receiver_count() > 0)
+        {
+            return false;
+        }
+
+        subscriptions.remove(&key);
+        true
+    }
+}
+
+#[cfg(feature = "native")]
 impl Client {
     /// Create a new client with multiple electrum servers for load balancing.
     pub async fn new(electrum_rpc_urls: &[String], sync_interval: Duration) -> Result<Self> {
@@ -2723,6 +2705,7 @@ fn is_cancelled(cancel: &watch::Receiver<bool>) -> bool {
 /// Returns true if the error is a server response indicating that the
 /// requested transaction does not exist (as opposed to the server failing
 /// to answer the query).
+#[cfg(feature = "native")]
 fn indicates_tx_not_found(error: &bdk_electrum::electrum_client::Error) -> bool {
     let error_str = error.to_string();
 
@@ -2740,12 +2723,14 @@ fn indicates_tx_not_found(error: &bdk_electrum::electrum_client::Error) -> bool 
     )
 }
 
+#[cfg(feature = "native")]
 #[derive(Clone)]
 pub struct SyncRequestBuilderFactory {
     chain_tip: bdk_wallet::chain::CheckPoint,
     spks: Vec<((KeychainKind, u32), ScriptBuf)>,
 }
 
+#[cfg(feature = "native")]
 impl SyncRequestBuilderFactory {
     fn build(self) -> SyncRequestBuilder<(KeychainKind, u32)> {
         SyncRequest::builder()
@@ -2754,6 +2739,7 @@ impl SyncRequestBuilderFactory {
     }
 }
 
+#[cfg(feature = "native")]
 #[async_trait::async_trait]
 impl VerifyPsbtPrevouts for Wallet {
     async fn verify_psbt_prevouts(
@@ -2947,6 +2933,7 @@ impl BitcoinWallet for Wallet {
     }
 }
 
+#[cfg(feature = "native")]
 impl EstimateFeeRate for Client {
     async fn estimate_feerate(&self, target_block: u32) -> Result<FeeRate> {
         // Now that the Electrum client methods are async, we can parallelize the calls
@@ -3001,6 +2988,7 @@ impl EstimateFeeRate for Client {
 }
 
 /// Extension trait for our custom concurrent sync implementation.
+#[cfg(feature = "native")]
 mod sync_ext {
     use std::collections::HashMap;
     use std::sync::Arc;
@@ -3281,14 +3269,20 @@ pub fn estimate_fee(
         .checked_mul_by_weight(weight)
         .context("Failed to compute recommended fee rate")?;
 
-    tracing::debug!(
-        ?transfer_amount,
-        %weight,
-        %fee_rate_estimation,
-        recommended_fee_rate = %recommended_fee_rate.to_sat_per_vb_ceil(),
-        %recommended_fee_absolute_sats,
-        "Estimated fee for transaction",
-    );
+    let report = |chosen: Amount, bound: &'static str| {
+        tracing::info!(
+            ?transfer_amount,
+            %weight,
+            estimated_rate = %fee_rate_estimation,
+            applied_rate = %recommended_fee_rate.to_sat_per_vb_ceil(),
+            computed_sats = %recommended_fee_absolute_sats.to_sat(),
+            chosen_sats = %chosen.to_sat(),
+            %bound,
+            "Estimated the fee for a transaction",
+        );
+
+        chosen
+    };
 
     // If the recommended fee is above the absolute max allowed fee, we fall back to the absolute max allowed fee
     //
@@ -3317,7 +3311,10 @@ pub fn estimate_fee(
                 absolute_max_allowed_fee.to_sat()
             );
 
-            return Ok(absolute_max_allowed_fee);
+            return Ok(report(
+                absolute_max_allowed_fee,
+                "share of the transfer amount",
+            ));
         }
     }
 
@@ -3330,7 +3327,7 @@ pub fn estimate_fee(
             MIN_ABSOLUTE_TX_FEE.to_sat()
         );
 
-        return Ok(MIN_ABSOLUTE_TX_FEE);
+        return Ok(report(MIN_ABSOLUTE_TX_FEE, "absolute minimum"));
     }
 
     // We have a hard limit of 100M sats on the absolute fee
@@ -3340,13 +3337,14 @@ pub fn estimate_fee(
             MAX_ABSOLUTE_TX_FEE.to_sat()
         );
 
-        return Ok(MAX_ABSOLUTE_TX_FEE);
+        return Ok(report(MAX_ABSOLUTE_TX_FEE, "absolute maximum"));
     }
 
     // Return the recommended fee without any safety margin
-    Ok(recommended_fee_absolute_sats)
+    Ok(report(recommended_fee_absolute_sats, "none"))
 }
 
+#[cfg(feature = "native")]
 mod mempool_client {
     static HTTP_TIMEOUT: Duration = Duration::from_secs(15);
     static BASE_URL: &str = "https://mempool.space";
@@ -3433,6 +3431,7 @@ mod mempool_client {
     }
 }
 
+#[cfg(feature = "native")]
 pub mod pre_1_0_0_bdk {
     //! This module contains some code for creating a bdk wallet from before the update.
     //! We need to keep this around to be able to migrate the wallet.
@@ -3528,11 +3527,13 @@ pub mod pre_1_0_0_bdk {
 
 /// Trait for converting a type into an Arc<Mutex<T>>.
 // We use this a ton in this file so this is a convenience trait.
+#[cfg(feature = "native")]
 trait IntoArcMutex<T> {
     fn into_arc_mutex_async(self) -> Arc<TokioMutex<T>>;
     fn into_arc_mutex_sync(self) -> Arc<SyncMutex<T>>;
 }
 
+#[cfg(feature = "native")]
 impl<T> IntoArcMutex<T> for T {
     fn into_arc_mutex_async(self) -> Arc<TokioMutex<T>> {
         Arc::new(TokioMutex::new(self))
@@ -3544,12 +3545,14 @@ impl<T> IntoArcMutex<T> for T {
 }
 
 /// For tests
+#[cfg(feature = "test-utils")]
 #[derive(Clone)]
 pub struct StaticFeeRate {
     fee_rate: FeeRate,
     min_relay_fee: bitcoin::Amount,
 }
 
+#[cfg(feature = "test-utils")]
 impl StaticFeeRate {
     pub fn new(fee_rate: FeeRate, min_relay_fee: bitcoin::Amount) -> Self {
         Self {
@@ -3559,6 +3562,7 @@ impl StaticFeeRate {
     }
 }
 
+#[cfg(feature = "test-utils")]
 impl EstimateFeeRate for StaticFeeRate {
     async fn estimate_feerate(&self, _target_block: u32) -> Result<FeeRate> {
         Ok(self.fee_rate)
@@ -3569,6 +3573,7 @@ impl EstimateFeeRate for StaticFeeRate {
     }
 }
 
+#[cfg(feature = "test-utils")]
 #[derive(Debug)]
 pub struct TestWalletBuilder {
     utxo_amount: u64,
@@ -3578,6 +3583,7 @@ pub struct TestWalletBuilder {
     num_utxos: u8,
 }
 
+#[cfg(feature = "test-utils")]
 impl TestWalletBuilder {
     /// Creates a new, funded wallet with sane default fees.
     ///
@@ -3694,6 +3700,7 @@ impl TestWalletBuilder {
 }
 
 /// Implement BitcoinWallet trait for a stub wallet and panic when the function is not implemented
+#[cfg(feature = "test-utils")]
 #[async_trait::async_trait]
 #[allow(unused)]
 impl BitcoinWallet for Wallet<Connection, StaticFeeRate> {
@@ -3871,7 +3878,7 @@ impl BitcoinWallet for Wallet<Connection, StaticFeeRate> {
     }
 
     fn finality_confirmations(&self) -> u32 {
-        unimplemented!("stub method called erroneously")
+        self.finality_confirmations
     }
 
     async fn wallet_export(&self, role: &str) -> Result<FullyNodedExport> {

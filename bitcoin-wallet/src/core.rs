@@ -1,5 +1,8 @@
+#[cfg(feature = "native")]
 use anyhow::Context;
+#[cfg(feature = "native")]
 use anyhow::bail;
+#[cfg(feature = "native")]
 use bdk_electrum::electrum_client::HeaderNotification;
 use serde::{Deserialize, Serialize};
 use std::ops::Add;
@@ -25,6 +28,7 @@ impl From<u32> for BlockHeight {
     }
 }
 
+#[cfg(feature = "native")]
 impl TryFrom<HeaderNotification> for BlockHeight {
     type Error = anyhow::Error;
 
@@ -171,6 +175,7 @@ impl From<RpcErrorCode> for i64 {
     }
 }
 
+#[cfg(feature = "native")]
 pub fn parse_rpc_error_code(error: &anyhow::Error) -> anyhow::Result<i64> {
     // First try to extract an Electrum error from a MultiError if present
     for error in error.chain() {

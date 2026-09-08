@@ -81,6 +81,29 @@ let
     sha256 = "1zv3bshk0l4hfh1s7s3jzwjxl0nqqcvc4a3kydd3d4lgh7651d3x";
   }) { inherit pkgs nvidiaVersion; }).nixGLNvidia;
 
+  rustOverlay = import (builtins.fetchTarball {
+    url = "https://github.com/oxalica/rust-overlay/archive/b6916ba032e02122d6ed3064f40cabe937363d43.tar.gz";
+    sha256 = "0s8mk6my228zswqy0p31l83ijq0xp22qd9bb72f2scnldkrg55di";
+  });
+  rustToolchain = (pkgs.extend rustOverlay).rust-bin.stable."1.97.1".default.override {
+    extensions = [ "clippy" "rust-analyzer" ];
+    targets = [
+      "armv7-unknown-linux-gnueabihf"
+      "aarch64-linux-android"
+      "x86_64-linux-android"
+      "wasm32-unknown-unknown"
+    ];
+  };
+
+  wasmBindgenCli = pkgs.runCommand "wasm-bindgen-cli-0.2.126" {} ''
+    mkdir -p $out/bin
+    cp ${builtins.fetchTarball {
+      url = "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.126/wasm-bindgen-0.2.126-x86_64-unknown-linux-musl.tar.gz";
+      sha256 = "0p4i0xysc5mf8v721fhb58kzllip5ipxy3mbzbbzafb101lnk6cv";
+    }}/{wasm-bindgen,wasm-bindgen-test-runner} $out/bin/
+    chmod +x $out/bin/wasm-bindgen $out/bin/wasm-bindgen-test-runner
+  '';
+
   gpuShellHook =
     if nvidiaVersion != null then ''
       # strip the trailing exec so sourcing the nixGL wrapper doesn't exec an empty argv
@@ -130,6 +153,7 @@ pkgs.mkShell {
     ccache
     gperf
     lbzip2
+    perl
     curl
     git
     python3
@@ -139,12 +163,17 @@ pkgs.mkShell {
     dprint
     sqlx-cli
     cargo-tauri
-  ]) ++ [ moneroDependsToolchain ] ++ androidPackages;
+  ]) ++ [ moneroDependsToolchain rustToolchain wasmBindgenCli ] ++ androidPackages;
 
   buildInputs = tauriLinkLibs;
 
   CC = "${pkgs.gcc}/bin/gcc";
   CXX = "${pkgs.gcc}/bin/g++";
+
+  CC_wasm32_unknown_unknown = "${pkgs.llvmPackages.clang-unwrapped}/bin/clang";
+  AR_wasm32_unknown_unknown = "${pkgs.llvmPackages.llvm}/bin/llvm-ar";
+  CFLAGS_wasm32_unknown_unknown =
+    "-I${pkgs.llvmPackages.clang-unwrapped.lib}/lib/clang/${pkgs.lib.versions.major pkgs.llvmPackages.clang-unwrapped.version}/include";
 
   LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath tauriRuntimeLibs;
 
@@ -168,7 +197,7 @@ pkgs.mkShell {
       unset _docker_shim
     fi
 
-    export PATH="$HOME/.cargo/bin:$PATH"
+    export PATH="$PATH:$HOME/.cargo/bin"
 
     export COREPACK_HOME="$HOME/.cache/corepack"
     export COREPACK_ENABLE_DOWNLOAD_PROMPT=0

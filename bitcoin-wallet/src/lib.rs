@@ -1,8 +1,12 @@
 mod coin_selection;
 mod core;
+mod psbt;
+mod subscription;
 mod wallet;
 
 pub use core::*;
+pub use psbt::*;
+pub use subscription::*;
 pub use wallet::*;
 
 pub mod primitives;

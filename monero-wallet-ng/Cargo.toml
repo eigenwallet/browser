@@ -6,7 +6,7 @@ edition = "2024"
 [dependencies]
 # Error handling
 anyhow = { workspace = true }
-backoff = { workspace = true }
+backoff = "0.4"
 thiserror = { workspace = true }
 
 # Cryptography
@@ -19,9 +19,9 @@ zeroize = { workspace = true }
 hex = { workspace = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+typeshare = { workspace = true }
 
 # Async runtime
-tokio = { workspace = true, features = ["time"] }
 tracing = { workspace = true }
 
 # monero-oxide crates
@@ -29,7 +29,15 @@ monero-daemon-rpc = { workspace = true }
 monero-interface = { workspace = true }
 monero-oxide = { workspace = true }
 monero-oxide-wallet = { workspace = true }
-monero-simple-request-rpc = { workspace = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tokio = { version = "1", default-features = false, features = ["sync", "rt", "time"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+tokio = { version = "1", default-features = false, features = ["sync"] }
+wasm-bindgen-futures = "0.4"
+futures-timer = { version = "3", features = ["wasm-bindgen"] }
+getrandom = { version = "0.2", features = ["js"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }

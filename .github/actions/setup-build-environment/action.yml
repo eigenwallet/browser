@@ -27,13 +27,12 @@ runs:
         node-version: lts/*
 
     - name: Setup yarn via corepack
-      working-directory: src-gui
       shell: bash
       run: |
         corepack enable
 
     - name: Install Rust stable
-      uses: dtolnay/rust-toolchain@1.92
+      uses: dtolnay/rust-toolchain@1.97
       with:
         targets: ${{ inputs.target }}
 
@@ -73,7 +72,6 @@ runs:
         echo "CARGO_HTTP_MULTIPLEXING=false" >> $GITHUB_ENV
 
     - name: Install frontend dependencies
-      working-directory: src-gui
       shell: bash
       run: YARN_HTTP_TIMEOUT=10m yarn install --immutable
 

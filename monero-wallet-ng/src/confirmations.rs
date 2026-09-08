@@ -157,7 +157,7 @@ where
 
     let (sender, receiver) = tokio::sync::watch::channel(ConfirmationStatus::Unseen);
 
-    let _ = tokio::spawn(
+    crate::util::spawn(
         async move {
             let mut backoff = Backoff::new();
 
@@ -178,7 +178,7 @@ where
                         if sender.is_closed() {
                             return;
                         }
-                        tokio::time::sleep(poll_interval).await;
+                        crate::util::sleep(poll_interval).await;
                     }
                     Err(err) => {
                         backoff

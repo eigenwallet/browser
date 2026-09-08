@@ -1,3 +1,5 @@
+use std::{future::Future, time::Duration};
+
 use monero_oxide::ed25519::{Point, Scalar};
 use monero_oxide_wallet::block::{Block, BlockHeader};
 use monero_oxide_wallet::interface::ScannableBlock;
@@ -6,6 +8,32 @@ use monero_oxide_wallet::transaction::{
 };
 
 use crate::HARDFORK_VERSION;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) async fn sleep(duration: Duration) {
+    tokio::time::sleep(duration).await;
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) async fn sleep(duration: Duration) {
+    futures_timer::Delay::new(duration).await;
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn spawn<F>(future: F)
+where
+    F: Future<Output = ()> + Send + 'static,
+{
+    let _ = tokio::spawn(future);
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn spawn<F>(future: F)
+where
+    F: Future<Output = ()> + 'static,
+{
+    wasm_bindgen_futures::spawn_local(future);
+}
 
 /// Derive the Ed25519 public key for a private scalar.
 pub fn public_key(private_key: &Scalar) -> Point {

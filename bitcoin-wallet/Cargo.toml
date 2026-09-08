@@ -3,35 +3,49 @@ name = "bitcoin-wallet"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+default = ["native"]
+native = [
+    "dep:backoff",
+    "dep:bdk",
+    "dep:bdk_electrum",
+    "dep:electrum-pool",
+    "dep:moka",
+    "dep:reqwest",
+    "dep:swap-env",
+    "bdk_wallet/rusqlite",
+    "tokio/rt-multi-thread",
+    "tokio/time",
+    "tokio/macros",
+    "tokio/fs",
+]
+test-utils = ["native", "bdk_wallet/test-utils"]
+
 [dependencies]
 anyhow = { workspace = true }
 async-trait = { workspace = true }
-backoff = { workspace = true }
-bdk = { workspace = true }
+backoff = { workspace = true, optional = true }
+bdk = { workspace = true, optional = true }
 bdk_chain = { workspace = true }
 bdk_core = { workspace = true }
-bdk_electrum = { workspace = true, features = ["use-rustls-ring"] }
-bdk_wallet = { workspace = true, features = ["rusqlite", "test-utils"] }
+bdk_electrum = { workspace = true, features = ["use-rustls-ring"], optional = true }
+bdk_wallet = { workspace = true }
 bitcoin = { workspace = true }
 derive_builder = "0.20.2"
-electrum-pool = { path = "../electrum-pool" }
+electrum-pool = { path = "../electrum-pool", optional = true }
 futures = { workspace = true }
-moka = { version = "0.12", features = ["sync", "future"] }
-proptest = "1"
-reqwest = { workspace = true, features = ["http2", "rustls-tls-native-roots", "stream", "socks"] }
+moka = { version = "0.12", features = ["sync", "future"], optional = true }
+reqwest = { workspace = true, features = ["http2", "rustls-tls-native-roots", "stream", "socks"], optional = true }
 rust_decimal = { version = "1", features = ["serde-float"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
-swap-env = { path = "../swap-env" }
-swap-proptest = { path = "../swap-proptest" }
+swap-env = { path = "../swap-env", optional = true }
 swap-serde = { path = "../swap-serde" }
 thiserror = { workspace = true }
-tokio = { workspace = true }
+tokio = { version = "1", default-features = false, features = ["sync"] }
 tracing = { workspace = true }
 utxo-ownership-proof = { path = "../utxo-ownership-proof" }
 
-[features]
-test-support = []
 
 [dev-dependencies]
 bitcoin-harness = { git = "https://github.com/eigenwallet/bitcoin-harness-rs", branch = "master" }

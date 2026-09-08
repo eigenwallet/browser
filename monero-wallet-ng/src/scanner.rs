@@ -4,12 +4,17 @@
 //! background tasks which (1) fetch scannable blocks from an RPC provider and
 //! (2) scan them using a `ViewPair`, emitting `WalletOutput`s as they are found.
 
+use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use monero_interface::{ProvidesBlockchainMeta, ProvidesScannableBlocks, ScannableBlock};
 use monero_oxide::ed25519::{Point, Scalar};
 use monero_oxide_wallet::{ViewPair, ViewPairError, WalletOutput};
+use serde::Serialize;
 use tracing::{Instrument, Span};
+use typeshare::typeshare;
 use zeroize::Zeroizing;
 
 /// A subscription to the scanner.
@@ -55,6 +60,175 @@ struct BlockAtHeight {
     block: ScannableBlock,
 }
 
+#[derive(Debug, Clone)]
+pub struct ScanJobLabel {
+    name: String,
+    description: String,
+}
+
+impl ScanJobLabel {
+    pub fn new(name: impl Into<String>, description: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            description: description.into(),
+        }
+    }
+}
+
+#[typeshare]
+#[derive(Debug, Clone, Serialize)]
+pub struct MoneroScannerWorkloadStatus {
+    pub jobs: HashMap<String, MoneroScanJob>,
+}
+
+#[typeshare]
+#[derive(Debug, Clone, Serialize)]
+pub struct MoneroScanJob {
+    pub name: String,
+    pub description: String,
+    #[typeshare(serialized_as = "number")]
+    pub start_height: u64,
+    pub workload: MoneroScanWorkload,
+    pub progress: MoneroScanProgress,
+}
+
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "type", content = "content")]
+pub enum MoneroScanWorkload {
+    Range {
+        #[typeshare(serialized_as = "number")]
+        end_height: u64,
+    },
+    Continuous,
+}
+
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "type", content = "content")]
+pub enum MoneroScanProgress {
+    Starting,
+    CatchingUp {
+        #[typeshare(serialized_as = "number")]
+        scanned_height: u64,
+        #[typeshare(serialized_as = "number")]
+        target_height: u64,
+    },
+    FollowingTip {
+        #[typeshare(serialized_as = "number")]
+        height: u64,
+    },
+}
+
+#[derive(Debug)]
+struct Job {
+    label: ScanJobLabel,
+    start_height: u64,
+    workload: MoneroScanWorkload,
+    scanned_height: Option<u64>,
+    chain_tip: Option<u64>,
+}
+
+impl Job {
+    fn progress(&self) -> MoneroScanProgress {
+        let Some(scanned_height) = self.scanned_height else {
+            return MoneroScanProgress::Starting;
+        };
+
+        match self.workload {
+            MoneroScanWorkload::Range { end_height } => MoneroScanProgress::CatchingUp {
+                scanned_height,
+                target_height: end_height,
+            },
+            MoneroScanWorkload::Continuous => {
+                let Some(chain_tip) = self.chain_tip else {
+                    return MoneroScanProgress::Starting;
+                };
+
+                if chain_tip.saturating_sub(scanned_height) > 1 {
+                    MoneroScanProgress::CatchingUp {
+                        scanned_height,
+                        target_height: chain_tip,
+                    }
+                } else {
+                    MoneroScanProgress::FollowingTip {
+                        height: scanned_height,
+                    }
+                }
+            }
+        }
+    }
+}
+
+static JOBS: Mutex<BTreeMap<u64, Job>> = Mutex::new(BTreeMap::new());
+
+static NEXT_JOB_ID: AtomicU64 = AtomicU64::new(0);
+
+fn jobs() -> MutexGuard<'static, BTreeMap<u64, Job>> {
+    JOBS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+pub fn workload_status() -> MoneroScannerWorkloadStatus {
+    let jobs = jobs()
+        .iter()
+        .map(|(id, job)| {
+            let status = MoneroScanJob {
+                name: job.label.name.clone(),
+                description: job.label.description.clone(),
+                start_height: job.start_height,
+                workload: job.workload.clone(),
+                progress: job.progress(),
+            };
+
+            (id.to_string(), status)
+        })
+        .collect();
+
+    MoneroScannerWorkloadStatus { jobs }
+}
+
+#[derive(Debug)]
+struct Registration {
+    id: u64,
+}
+
+impl Registration {
+    fn new(label: ScanJobLabel, start_height: u64, workload: MoneroScanWorkload) -> Arc<Self> {
+        let id = NEXT_JOB_ID.fetch_add(1, Ordering::Relaxed);
+
+        jobs().insert(
+            id,
+            Job {
+                label,
+                start_height,
+                workload,
+                scanned_height: None,
+                chain_tip: None,
+            },
+        );
+
+        Arc::new(Self { id })
+    }
+
+    fn record_chain_tip(&self, tip: usize) {
+        if let Some(job) = jobs().get_mut(&self.id) {
+            job.chain_tip = Some(tip as u64);
+        }
+    }
+
+    fn record_scanned(&self, height: usize) {
+        if let Some(job) = jobs().get_mut(&self.id) {
+            job.scanned_height = Some(height as u64);
+        }
+    }
+}
+
+impl Drop for Registration {
+    fn drop(&mut self) {
+        jobs().remove(&self.id);
+    }
+}
+
 // How many blocks to fetch per batch
 const BLOCKS_PER_BATCH: usize = 10;
 
@@ -74,6 +248,7 @@ pub fn naive_scanner<P>(
     private_view_key: Zeroizing<Scalar>,
     restore_height: usize,
     poll_interval: Duration,
+    label: ScanJobLabel,
 ) -> Result<Subscription, ViewPairError>
 where
     P: ProvidesScannableBlocks + ProvidesBlockchainMeta + Send + 'static,
@@ -84,18 +259,31 @@ where
     let (blocks_sender, blocks_receiver) =
         tokio::sync::mpsc::channel::<BlockAtHeight>(BLOCK_QUEUE_SIZE);
 
+    let registration = Registration::new(
+        label,
+        restore_height as u64,
+        MoneroScanWorkload::Continuous,
+    );
+
     // We do not need to keep the handles around
     // as they will kill themselves once all subscribers are dropped.
 
     // Task that fetches blocks
-    let _ = tokio::spawn(
-        fetcher::run(provider, restore_height, poll_interval, blocks_sender)
-            .instrument(Span::current()),
+    crate::util::spawn(
+        fetcher::run(
+            provider,
+            restore_height,
+            poll_interval,
+            blocks_sender,
+            Arc::clone(&registration),
+        )
+        .instrument(Span::current()),
     );
 
     // Task that scans blocks
-    let _ = tokio::spawn(
-        scanner::run(view_pair, blocks_receiver, outputs_sender).instrument(Span::current()),
+    crate::util::spawn(
+        scanner::run(view_pair, blocks_receiver, outputs_sender, registration)
+            .instrument(Span::current()),
     );
 
     tracing::trace!(restore_height, "Started scanner");
@@ -109,9 +297,11 @@ where
 mod fetcher {
     use std::time::Duration;
 
+    use std::sync::Arc;
+
     use monero_interface::{ProvidesBlockchainMeta, ProvidesScannableBlocks, ScannableBlock};
 
-    use super::{BLOCKS_PER_BATCH, BlockAtHeight};
+    use super::{BLOCKS_PER_BATCH, BlockAtHeight, Registration};
     use crate::retry::Backoff;
 
     pub(super) async fn run<P>(
@@ -119,6 +309,7 @@ mod fetcher {
         restore_height: usize,
         poll_interval: Duration,
         blocks_sender: tokio::sync::mpsc::Sender<BlockAtHeight>,
+        registration: Arc<Registration>,
     ) where
         P: ProvidesScannableBlocks + ProvidesBlockchainMeta + Send + 'static,
     {
@@ -129,6 +320,7 @@ mod fetcher {
             let tip = match provider.latest_block_number().await {
                 Ok(tip) => {
                     backoff.reset();
+                    registration.record_chain_tip(tip);
                     tip
                 }
                 Err(err) => {
@@ -140,7 +332,7 @@ mod fetcher {
             };
 
             if next_height > tip {
-                tokio::time::sleep(poll_interval).await;
+                crate::util::sleep(poll_interval).await;
                 continue;
             }
 
@@ -224,14 +416,17 @@ mod fetcher {
 }
 
 mod scanner {
+    use std::sync::Arc;
+
     use monero_oxide_wallet::{Scanner, ViewPair, WalletOutput};
 
-    use super::{BLOCKS_PER_BATCH, BlockAtHeight};
+    use super::{BLOCKS_PER_BATCH, BlockAtHeight, Registration};
 
     pub(super) async fn run(
         view_pair: ViewPair,
         mut blocks_receiver: tokio::sync::mpsc::Receiver<BlockAtHeight>,
         outputs_sender: tokio::sync::mpsc::UnboundedSender<WalletOutput>,
+        registration: Arc<Registration>,
     ) {
         let mut scanner = Scanner::new(view_pair);
 
@@ -249,8 +444,11 @@ mod scanner {
 
             // Scan all blocks in the batch
             let mut all_outputs = Vec::new();
+            let mut highest = None;
 
             for BlockAtHeight { height, block } in batch {
+                highest = Some(height);
+
                 match scanner.scan(block) {
                     Ok(scanned) => {
                         // Swallow any timelocked outputs to protect against unspendable outputs
@@ -262,6 +460,10 @@ mod scanner {
                         tracing::warn!(error = ?err, height, "Failed to scan block");
                     }
                 }
+            }
+
+            if let Some(height) = highest {
+                registration.record_scanned(height);
             }
 
             tracing::trace!(
@@ -288,5 +490,138 @@ mod scanner {
         }
 
         Some(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn job(workload: MoneroScanWorkload, scanned: Option<u64>, tip: Option<u64>) -> Job {
+        Job {
+            label: ScanJobLabel::new("test", "test"),
+            start_height: 100,
+            workload,
+            scanned_height: scanned,
+            chain_tip: tip,
+        }
+    }
+
+    #[test]
+    fn a_scan_that_has_read_nothing_yet_has_no_bar_to_draw() {
+        let job = job(MoneroScanWorkload::Continuous, None, Some(500));
+
+        assert_eq!(job.progress(), MoneroScanProgress::Starting);
+    }
+
+    #[test]
+    fn a_continuous_scan_without_a_known_tip_has_nothing_to_measure_against() {
+        let job = job(MoneroScanWorkload::Continuous, Some(120), None);
+
+        assert_eq!(job.progress(), MoneroScanProgress::Starting);
+    }
+
+    #[test]
+    fn a_continuous_scan_behind_the_tip_is_catching_up() {
+        let job = job(MoneroScanWorkload::Continuous, Some(120), Some(500));
+
+        assert_eq!(
+            job.progress(),
+            MoneroScanProgress::CatchingUp {
+                scanned_height: 120,
+                target_height: 500,
+            }
+        );
+    }
+
+    #[test]
+    fn one_block_of_lag_is_keeping_up_rather_than_a_backlog() {
+        let job = job(MoneroScanWorkload::Continuous, Some(499), Some(500));
+
+        assert_eq!(
+            job.progress(),
+            MoneroScanProgress::FollowingTip { height: 499 }
+        );
+    }
+
+    #[test]
+    fn a_scan_level_with_the_tip_is_following_it() {
+        let job = job(MoneroScanWorkload::Continuous, Some(500), Some(500));
+
+        assert_eq!(
+            job.progress(),
+            MoneroScanProgress::FollowingTip { height: 500 }
+        );
+    }
+
+    #[test]
+    fn a_scan_past_a_stale_tip_is_following_it_rather_than_underflowing() {
+        let job = job(MoneroScanWorkload::Continuous, Some(502), Some(500));
+
+        assert_eq!(
+            job.progress(),
+            MoneroScanProgress::FollowingTip { height: 502 }
+        );
+    }
+
+    #[test]
+    fn a_bounded_scan_is_measured_even_on_its_last_block() {
+        let job = job(
+            MoneroScanWorkload::Range { end_height: 500 },
+            Some(499),
+            None,
+        );
+
+        assert_eq!(
+            job.progress(),
+            MoneroScanProgress::CatchingUp {
+                scanned_height: 499,
+                target_height: 500,
+            }
+        );
+    }
+
+    #[test]
+    fn a_job_leaves_the_registry_when_the_last_task_drops_it() {
+        let registration = Registration::new(
+            ScanJobLabel::new("Monero lock", "watching for a payment"),
+            100,
+            MoneroScanWorkload::Continuous,
+        );
+        let id = registration.id.to_string();
+
+        let second = Arc::clone(&registration);
+        drop(registration);
+        assert!(workload_status().jobs.contains_key(&id));
+
+        drop(second);
+        assert!(!workload_status().jobs.contains_key(&id));
+    }
+
+    #[test]
+    fn a_registered_job_reports_the_label_its_caller_supplied() {
+        let registration = Registration::new(
+            ScanJobLabel::new("Monero lock", "watching for a payment"),
+            100,
+            MoneroScanWorkload::Continuous,
+        );
+        let id = registration.id.to_string();
+
+        registration.record_chain_tip(500);
+        registration.record_scanned(120);
+
+        let status = workload_status();
+        let job = status.jobs.get(&id).expect("the job is registered");
+
+        assert_eq!(job.name, "Monero lock");
+        assert_eq!(job.description, "watching for a payment");
+        assert_eq!(job.start_height, 100);
+        assert_eq!(
+            job.progress,
+            MoneroScanProgress::CatchingUp {
+                scanned_height: 120,
+                target_height: 500,
+            }
+        );
     }
 }

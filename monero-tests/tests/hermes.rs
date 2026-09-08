@@ -95,6 +95,10 @@ async fn hermes_happy_path() -> anyhow::Result<()> {
         shared_view.clone(),
         scan_start_height,
         Duration::from_millis(250),
+        monero_wallet_ng::scanner::ScanJobLabel::new(
+            "Hermes message",
+            "Watching for the Hermes output this test just published",
+        ),
     )?;
 
     let output = tokio::time::timeout(
