@@ -1,17 +1,29 @@
 use crate::defaults::{
-    BITFINEX_PRICE_TICKER_WS_URL, EXOLIX_PRICE_TICKER_REST_URL, GetDefaults,
-    KRAKEN_PRICE_TICKER_WS_URL, KUCOIN_PRICE_TICKER_REST_URL,
+    BITFINEX_PRICE_TICKER_WS_URL, EXOLIX_PRICE_TICKER_REST_URL, KRAKEN_PRICE_TICKER_WS_URL,
+    KUCOIN_PRICE_TICKER_REST_URL,
 };
+#[cfg(feature = "cli")]
+use crate::defaults::GetDefaults;
+#[cfg(feature = "cli")]
 use crate::env::{Mainnet, Testnet};
+#[cfg(feature = "cli")]
 use crate::prompt;
-use anyhow::{Context, Result, bail};
+#[cfg(feature = "cli")]
+use anyhow::Context;
+use anyhow::{Result, bail};
+#[cfg(feature = "cli")]
 use config::ConfigError;
 use libp2p::core::Multiaddr;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "cli")]
 use std::ffi::OsStr;
+#[cfg(feature = "cli")]
 use std::fs;
-use std::path::{Path, PathBuf};
+#[cfg(feature = "cli")]
+use std::path::Path;
+use std::path::PathBuf;
+#[cfg(feature = "cli")]
 use swap_fs::ensure_directory_exists;
 use url::Url;
 
@@ -342,6 +354,7 @@ fn default_anti_spam_deposit_ratio() -> Decimal {
     Decimal::ZERO
 }
 
+#[cfg(feature = "cli")]
 impl Config {
     pub fn read<D>(config_file: D) -> Result<Self, ConfigError>
     where
@@ -362,6 +375,7 @@ impl Config {
     }
 }
 
+#[cfg(feature = "cli")]
 impl TryFrom<config::Config> for Config {
     type Error = config::ConfigError;
 
@@ -374,6 +388,7 @@ impl TryFrom<config::Config> for Config {
 #[error("config not initialized")]
 pub struct ConfigNotInitialized;
 
+#[cfg(feature = "cli")]
 pub fn read_config(config_path: PathBuf) -> Result<Result<Config, ConfigNotInitialized>> {
     if config_path.exists() {
         tracing::info!(
@@ -467,6 +482,7 @@ pub fn validate_config(config: &Config, env_config: crate::env::Config) -> Resul
     Ok(())
 }
 
+#[cfg(feature = "cli")]
 pub fn initial_setup(config_path: PathBuf, config: Config) -> Result<()> {
     let toml = toml::to_string(&config)?;
 
@@ -480,6 +496,7 @@ pub fn initial_setup(config_path: PathBuf, config: Config) -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "cli")]
 pub fn query_user_for_initial_config_with_network(
     bitcoin_network: bitcoin::Network,
     monero_network: monero_address::Network,
@@ -559,6 +576,7 @@ pub fn query_user_for_initial_config_with_network(
     })
 }
 
+#[cfg(feature = "cli")]
 pub fn query_user_for_initial_config(testnet: bool) -> Result<Config> {
     let (bitcoin_network, monero_network) = if testnet {
         let bitcoin_network = bitcoin::Network::Testnet;

@@ -2,7 +2,6 @@
 
 use crate::common::{CROSS_CURVE_PROOF_SYSTEM, Message0, Message1, Message3, Message4};
 use anyhow::{Context, Result, bail};
-use monero_wallet::Wallets;
 use rand::{CryptoRng, RngCore};
 use serde::{Deserialize, Serialize};
 use sigma_fun::ext::dl_secp256k1_ed25519_eq::CrossCurveDLEQProof;
@@ -1062,26 +1061,6 @@ impl State3 {
                 .clone()
                 .context("missing Bob's signature for TxReclaim")?,
         )
-    }
-
-    /// Scans from `restore_height` to the current tip, then the mempool, for received outputs; this can take a long time.
-    pub async fn shared_wallet_has_received_outputs(
-        &self,
-        monero_wallet: &Wallets,
-        restore_height: BlockHeight,
-        inner_retry: Option<backoff::ExponentialBackoff>,
-    ) -> Result<bool> {
-        let transfer_request = self.lock_xmr_transfer_request();
-
-        monero_wallet
-            .has_received_outputs(
-                transfer_request.public_spend_key,
-                self.v,
-                restore_height,
-                None,
-                inner_retry,
-            )
-            .await
     }
 
     /// Check if we have Bob's signature for TxWithhold.

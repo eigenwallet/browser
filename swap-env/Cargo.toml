@@ -3,12 +3,23 @@ name = "swap-env"
 version = "4.0.0"
 edition = "2024"
 
+[features]
+default = ["cli"]
+cli = [
+    "dep:config",
+    "dep:console",
+    "dep:dialoguer",
+    "dep:swap-fs",
+    "dep:toml",
+    "dep:tracing",
+]
+
 [dependencies]
 anyhow = { workspace = true }
 bitcoin = { workspace = true }
-config = { version = "0.14", default-features = false, features = ["toml"] }
-console = { workspace = true }
-dialoguer = { workspace = true }
+config = { version = "0.14", default-features = false, features = ["toml"], optional = true }
+console = { workspace = true, optional = true }
+dialoguer = { workspace = true, optional = true }
 hex = "0.4"
 hmac = "0.12"
 libp2p = { workspace = true, features = ["serde"] }
@@ -17,12 +28,12 @@ rand = { workspace = true }
 rust_decimal = { workspace = true }
 serde = { workspace = true }
 sha2 = { workspace = true }
-swap-fs = { path = "../swap-fs" }
+swap-fs = { path = "../swap-fs", optional = true }
 swap-serde = { path = "../swap-serde" }
 thiserror = { workspace = true }
 time = "0.3"
-toml = { workspace = true }
-tracing = { workspace = true }
+toml = { workspace = true, optional = true }
+tracing = { workspace = true, optional = true }
 url = { workspace = true }
 
 [lints]

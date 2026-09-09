@@ -1,10 +1,17 @@
 use crate::config::RefundPolicy;
+#[cfg(feature = "cli")]
 use crate::env::{Mainnet, Testnet};
-use anyhow::{Context, Result};
+#[cfg(feature = "cli")]
+use anyhow::Context;
+use anyhow::Result;
 use libp2p::Multiaddr;
 use rust_decimal::Decimal;
-use std::path::{Path, PathBuf};
+#[cfg(feature = "cli")]
+use std::path::Path;
+use std::path::PathBuf;
+#[cfg(feature = "cli")]
 use std::str::FromStr;
+#[cfg(feature = "cli")]
 use swap_fs::{system_config_dir, system_data_dir};
 use url::Url;
 
@@ -113,6 +120,7 @@ pub struct Defaults {
     pub refund_policy: RefundPolicy,
 }
 
+#[cfg(feature = "cli")]
 impl GetDefaults for Mainnet {
     fn get_config_file_defaults() -> Result<Defaults> {
         let defaults = Defaults {
@@ -136,6 +144,7 @@ impl GetDefaults for Mainnet {
     }
 }
 
+#[cfg(feature = "cli")]
 impl GetDefaults for Testnet {
     fn get_config_file_defaults() -> Result<Defaults> {
         let defaults = Defaults {
@@ -159,12 +168,14 @@ impl GetDefaults for Testnet {
     }
 }
 
+#[cfg(feature = "cli")]
 fn default_asb_config_dir() -> Result<PathBuf> {
     system_config_dir()
         .map(|dir| Path::join(&dir, "asb"))
         .context("Could not generate default config file path")
 }
 
+#[cfg(feature = "cli")]
 fn default_asb_data_dir() -> Result<PathBuf> {
     system_data_dir()
         .map(|dir| Path::join(&dir, "asb"))

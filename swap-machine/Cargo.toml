@@ -6,9 +6,8 @@ edition = "2024"
 [dependencies]
 anyhow = { workspace = true }
 async-trait = { workspace = true }
-backoff = { workspace = true }
 bitcoin = { workspace = true }
-bitcoin-wallet = { path = "../bitcoin-wallet" }
+bitcoin-wallet = { path = "../bitcoin-wallet", default-features = false }
 curve25519-dalek = { workspace = true }
 curve25519-dalek-ng = { workspace = true }
 ecdsa_fun = { workspace = true }
@@ -17,8 +16,6 @@ libp2p = { workspace = true }
 monero-address = { workspace = true }
 monero-oxide-ext = { path = "../monero-oxide-ext" }
 monero-oxide-wallet = { workspace = true }
-monero-oxide = { workspace = true }
-monero-wallet = { path = "../monero-wallet"}
 rand = { workspace = true }
 rand_chacha = { workspace = true }
 rust_decimal = { workspace = true }
@@ -26,7 +23,7 @@ serde = { workspace = true }
 sha2 = { workspace = true }
 sigma_fun = { workspace = true, default-features = false, features = ["ed25519", "serde", "secp256k1", "alloc"] }
 swap-core = { path = "../swap-core" }
-swap-env = { path = "../swap-env" }
+swap-env = { path = "../swap-env", default-features = false }
 swap-serde = { path = "../swap-serde" }
 utxo-ownership-proof = { path = "../utxo-ownership-proof" }
 thiserror = { workspace = true }
@@ -36,6 +33,10 @@ uuid = { workspace = true, features = ["serde"] }
 [features]
 # Deterministic fixtures for tests in other crates.
 test-support = []
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { version = "0.2", features = ["js"] }
+uuid = { workspace = true, features = ["serde", "js"] }
 
 [dev-dependencies]
 serde_json = { workspace = true }

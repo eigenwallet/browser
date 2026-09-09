@@ -2,6 +2,9 @@ pub mod alice;
 pub mod bob;
 pub mod common;
 
+#[cfg(target_arch = "wasm32")]
+use getrandom as _;
+
 #[cfg(test)]
 mod tests {
     use super::*;

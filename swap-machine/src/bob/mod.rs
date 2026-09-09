@@ -438,6 +438,17 @@ pub fn is_swap_complete(state: &BobState) -> bool {
     )
 }
 
+pub fn is_pre_lock_setup(state: &BobState) -> bool {
+    matches!(
+        state,
+        BobState::Started { .. } | BobState::SwapSetupCompleted(..)
+    )
+}
+
+pub fn is_resumable(state: &BobState) -> bool {
+    !is_complete(state) && !is_pre_lock_setup(state)
+}
+
 #[allow(non_snake_case)]
 #[derive(Clone, Debug, PartialEq)]
 pub struct State0 {
@@ -919,7 +930,7 @@ pub struct State3 {
     xmr: monero::Amount,
     btc_amnesty_amount: Option<bitcoin::Amount>,
     pub cancel_timelock: CancelTimelock,
-    punish_timelock: PunishTimelock,
+    pub punish_timelock: PunishTimelock,
     remaining_refund_timelock: Option<RemainingRefundTimelock>,
     #[serde(with = "address_serde")]
     refund_address: bitcoin::Address,
