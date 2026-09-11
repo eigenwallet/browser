@@ -115,7 +115,7 @@ impl Behaviour {
     fn schedule_quote_request_after(&mut self, peer: PeerId, duration: Duration) -> Duration {
         // TODO: Handle if there already was a future for this peer
         self.to_request
-            .insert(peer, Box::pin(tokio::time::sleep(duration)));
+            .insert(peer, Box::pin(crate::timer::sleep(duration)));
         duration
     }
 

@@ -143,7 +143,7 @@ impl Behaviour {
         self.to_dial.replace(
             peer.clone(),
             Box::pin(async move {
-                tokio::time::sleep(next_dial_in).await;
+                crate::timer::sleep(next_dial_in).await;
             }),
         );
 

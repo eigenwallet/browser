@@ -447,7 +447,7 @@ impl ConnectionHandler for Handler {
 
                 // This runs runs the actual negotiation protocol
                 // It is wrapped in a timeout to protect against the case where the peer does not respond
-                let protocol = tokio::time::timeout(self.timeout, async move {
+                let protocol = crate::timer::timeout(self.timeout, async move {
                     let result = run_swap_setup(substream, info, env_config, bitcoin_wallet).await;
 
                     result.map_err(|err| match err {
@@ -813,7 +813,7 @@ async fn finish_swap_setup(
     mut substream: SetupStream,
     mut decision: bmrng::RequestReceiver<Decision, Result<()>>,
 ) {
-    let (decision, responder) = match tokio::time::timeout(
+    let (decision, responder) = match crate::timer::timeout(
         crate::defaults::SWAP_SETUP_DECISION_TIMEOUT,
         decision.recv(),
     )
@@ -860,7 +860,7 @@ async fn commit_swap_setup(
         .await
         .context("Failed to commit to the swap")?;
 
-    tokio::time::timeout(
+    crate::timer::timeout(
         crate::defaults::SWAP_SETUP_PERSISTED_TIMEOUT,
         read_cbor_message::<SwapPersisted>(substream),
     )

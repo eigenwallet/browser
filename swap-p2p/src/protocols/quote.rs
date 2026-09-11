@@ -4,8 +4,6 @@ use libp2p::request_response::{self, ProtocolSupport};
 use libp2p::{PeerId, StreamProtocol};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
-use swap_core::bitcoin;
-use swap_env::config::RefundPolicy;
 use typeshare::typeshare;
 
 pub(crate) const PROTOCOL: &str = "/comit/xmr/btc/bid-quote/2.0.0";
@@ -32,8 +30,9 @@ pub enum RefundPolicyWire {
     },
 }
 
-impl From<RefundPolicy> for RefundPolicyWire {
-    fn from(policy: RefundPolicy) -> Self {
+#[cfg(feature = "swap-setup")]
+impl From<swap_env::config::RefundPolicy> for RefundPolicyWire {
+    fn from(policy: swap_env::config::RefundPolicy) -> Self {
         if policy.anti_spam_deposit_ratio == Decimal::ONE {
             RefundPolicyWire::FullRefund
         } else {

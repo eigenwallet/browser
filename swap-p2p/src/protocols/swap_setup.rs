@@ -6,6 +6,7 @@ use libp2p::swarm::Stream;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+#[cfg(feature = "swap-setup-alice")]
 pub mod alice;
 pub mod bob;
 mod vendor_from_fn;

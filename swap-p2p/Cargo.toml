@@ -5,63 +5,83 @@ edition = "2024"
 
 [dependencies]
 # Our crates
-bitcoin-wallet = { path = "../bitcoin-wallet" }
-swap-core = { path = "../swap-core" }
-swap-env = { path = "../swap-env" }
-swap-feed = { path = "../swap-feed" }
-swap-machine = { path = "../swap-machine" }
+bitcoin-wallet = { path = "../bitcoin-wallet", default-features = false, optional = true }
+swap-core = { path = "../swap-core", optional = true }
+swap-env = { path = "../swap-env", default-features = false, optional = true }
+swap-feed = { path = "../swap-feed", optional = true }
+swap-machine = { path = "../swap-machine", optional = true }
 swap-serde = { path = "../swap-serde" }
 
 utxo-ownership-proof = { path = "../utxo-ownership-proof" }
 
 # Networking
 async-trait = { workspace = true, optional = true }
-libp2p = { workspace = true, features = ["serde", "request-response", "rendezvous", "cbor", "json", "ping", "identify", "relay"] }
+libp2p = { workspace = true, features = ["serde", "request-response", "rendezvous", "cbor", "json", "ping", "identify", "noise", "relay", "yamux"] }
 
 # Metrics
 prometheus-client = "0.22"
 
 # Serialization
-asynchronous-codec = "0.7.0"
+asynchronous-codec = { version = "0.7.0", optional = true }
 serde = { workspace = true }
-serde_cbor = { workspace = true }
+serde_cbor = { workspace = true, optional = true }
 typeshare = { workspace = true }
-unsigned-varint = { version = "0.8.0", features = ["codec", "asynchronous_codec"] }
+unsigned-varint = { version = "0.8.0", features = ["codec", "asynchronous_codec"], optional = true }
 
 # Crypto
 bitcoin = { workspace = true }
+ecdsa_fun = { workspace = true }
 monero-address = { workspace = true }
 rand = { workspace = true }
 rust_decimal = { workspace = true }
 
 # Utils
 anyhow = { workspace = true }
-backoff = { workspace = true }
 semver = { workspace = true }
 thiserror = { workspace = true }
 uuid = { workspace = true, features = ["serde"] }
 void = "1"
 
 # Async
-bmrng = { workspace = true }
+bmrng = { workspace = true, optional = true }
 futures = { workspace = true }
-tokio = { workspace = true }
+futures-timer = "3"
+tokio = { version = "1", default-features = false, features = ["macros"], optional = true }
 
 # Logging
 tracing = { workspace = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { version = "0.2", features = ["js"] }
+uuid = { workspace = true, features = ["serde", "js"] }
+futures-timer = { version = "3", features = ["wasm-bindgen"] }
 
 [[example]]
 name = "fetch_quotes"
 required-features = ["fetch-quotes-example"]
 
 [features]
+default = ["swap-setup", "swap-setup-alice"]
+swap-core = ["dep:swap-core"]
+swap-setup = [
+    "swap-core",
+    "dep:asynchronous-codec",
+    "dep:bitcoin-wallet",
+    "dep:bmrng",
+    "dep:serde_cbor",
+    "dep:swap-env",
+    "dep:swap-machine",
+    "dep:unsigned-varint",
+]
+swap-setup-alice = ["swap-setup", "dep:swap-feed"]
 fetch-quotes-example = []
-test-support = ["libp2p/noise", "libp2p/tcp", "libp2p/yamux", "libp2p/tokio", "libp2p/dns", "dep:async-trait"]
+test-support = ["libp2p/noise", "libp2p/tcp", "libp2p/yamux", "libp2p/tokio", "libp2p/dns", "dep:async-trait", "dep:tokio"]
+relay = ["libp2p/relay"]
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["test-util"] }
 async-trait = { workspace = true }
 libp2p = { workspace = true, features = ["serde", "request-response", "rendezvous", "cbor", "json", "ping", "identify", "noise", "tcp", "yamux", "tokio", "dns"] }
+tokio = { workspace = true, features = ["test-util"] }
 
 # Networking (for the example)
 arti-client = { workspace = true }

@@ -154,7 +154,7 @@ impl Behaviour {
 
         // We replace any existing timeout
         self.pending_to_dispatch
-            .replace(peer_id, Box::pin(tokio::time::sleep(backoff).boxed()));
+            .replace(peer_id, Box::pin(crate::timer::sleep(backoff).boxed()));
 
         backoff
     }
@@ -246,7 +246,7 @@ impl NetworkBehaviour for Behaviour {
                     let half_of_ttl = Duration::from_secs(ttl) / 2;
                     self.pending_to_dispatch.insert(
                         rendezvous_node.clone(),
-                        tokio::time::sleep(half_of_ttl).boxed(),
+                        crate::timer::sleep(half_of_ttl).boxed(),
                     );
 
                     // Inform swarm
@@ -285,7 +285,7 @@ impl NetworkBehaviour for Behaviour {
 
                     // Schedule a retry after the backoff
                     self.pending_to_dispatch
-                        .insert(rendezvous_node.clone(), tokio::time::sleep(backoff).boxed());
+                        .insert(rendezvous_node.clone(), crate::timer::sleep(backoff).boxed());
                 }
                 ToSwarm::GenerateEvent(_) => {
                     // swallow all other generated events by the inner swarm

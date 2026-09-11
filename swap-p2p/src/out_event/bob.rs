@@ -1,16 +1,17 @@
+#[cfg(feature = "swap-core")]
+use libp2p::request_response::ResponseChannel;
 use libp2p::{
     Multiaddr, PeerId,
-    request_response::{
-        InboundFailure, InboundRequestId, OutboundFailure, OutboundRequestId, ResponseChannel,
-    },
+    request_response::{InboundFailure, InboundRequestId, OutboundFailure, OutboundRequestId},
 };
 use libp2p::{identify, ping, relay};
 
 use crate::observe;
+#[cfg(feature = "swap-core")]
 use crate::protocols::{
-    cooperative_xmr_redeem_after_punish::CooperativeXmrRedeemRejectReason, quote::BidQuote,
-    quotes_cached::QuoteStatus, transfer_proof,
+    cooperative_xmr_redeem_after_punish::CooperativeXmrRedeemRejectReason, transfer_proof,
 };
+use crate::protocols::{quote::BidQuote, quotes_cached::QuoteStatus};
 use crate::protocols::{redial, rendezvous};
 
 #[derive(Debug)]
@@ -26,6 +27,7 @@ pub enum OutEvent {
         peers: Vec<(PeerId, QuoteStatus)>,
     },
     Observe(observe::Event),
+    #[cfg(feature = "swap-setup")]
     SwapSetupCompleted {
         peer: PeerId,
         swap_id: uuid::Uuid,
@@ -36,6 +38,7 @@ pub enum OutEvent {
             )>,
         >,
     },
+    #[cfg(feature = "swap-core")]
     TransferProofReceived {
         msg: Box<transfer_proof::Request>,
         channel: ResponseChannel<()>,
@@ -44,12 +47,14 @@ pub enum OutEvent {
     EncryptedSignatureAcknowledged {
         id: OutboundRequestId,
     },
+    #[cfg(feature = "swap-core")]
     CooperativeXmrRedeemFulfilled {
         id: OutboundRequestId,
         swap_id: uuid::Uuid,
         s_a: swap_core::monero::Scalar,
         lock_transfer_proof: swap_core::monero::TransferProof,
     },
+    #[cfg(feature = "swap-core")]
     CooperativeXmrRedeemRejected {
         id: OutboundRequestId,
         reason: CooperativeXmrRedeemRejectReason,

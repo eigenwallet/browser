@@ -5,16 +5,20 @@ use libp2p::{
     },
 };
 use libp2p::{identify, ping};
+#[cfg(feature = "swap-core")]
 use uuid::Uuid;
 
 use crate::protocols::rendezvous;
-use crate::protocols::{
-    cooperative_xmr_redeem_after_punish, encrypted_signature, quote::BidQuote, swap_setup,
-};
+#[cfg(feature = "swap-core")]
+use crate::protocols::cooperative_xmr_redeem_after_punish;
+#[cfg(feature = "swap-setup-alice")]
+use crate::protocols::swap_setup;
+use crate::protocols::{encrypted_signature, quote::BidQuote};
 
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug)]
 pub enum OutEvent {
+    #[cfg(feature = "swap-setup-alice")]
     SwapSetupInitiated {
         // Span of this swap setup. Work it requests from us is logged under it.
         span: tracing::Span,
@@ -36,6 +40,7 @@ pub enum OutEvent {
         // We persist and start the swap, then respond so Bob may lock his Bitcoin.
         register_swap: bmrng::RequestReceiver<swap_setup::alice::RegisterSwap, anyhow::Result<()>>,
     },
+    #[cfg(feature = "swap-setup-alice")]
     SwapDeclined {
         peer: PeerId,
         error: swap_setup::alice::Error,
@@ -53,6 +58,7 @@ pub enum OutEvent {
         channel: ResponseChannel<()>,
         peer: PeerId,
     },
+    #[cfg(feature = "swap-core")]
     CooperativeXmrRedeemRequested {
         channel: ResponseChannel<cooperative_xmr_redeem_after_punish::Response>,
         swap_id: Uuid,

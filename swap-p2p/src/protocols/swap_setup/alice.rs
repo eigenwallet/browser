@@ -417,7 +417,7 @@ where
                 let env_config = self.env_config;
 
                 // We wrap the handshake in a timeout future
-                let negotiation = tokio::time::timeout(
+                let negotiation = crate::timer::timeout(
                     self.negotiation_timeout,
                     run_swap_setup(
                         substream,

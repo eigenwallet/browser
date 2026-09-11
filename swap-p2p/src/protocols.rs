@@ -1,3 +1,4 @@
+#[cfg(feature = "swap-core")]
 pub mod cooperative_xmr_redeem_after_punish;
 pub mod encrypted_signature;
 pub mod metered;
@@ -7,6 +8,8 @@ pub mod quotes;
 pub mod quotes_cached;
 pub mod redial;
 pub mod rendezvous;
+#[cfg(feature = "swap-setup")]
 pub mod swap_setup;
+#[cfg(feature = "swap-core")]
 pub mod transfer_proof;
 pub mod wormhole;

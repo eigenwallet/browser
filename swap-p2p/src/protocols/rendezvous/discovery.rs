@@ -206,7 +206,7 @@ impl NetworkBehaviour for Behaviour {
                     // node returned no registrations
                     self.pending_to_discover.insert(
                         rendezvous_node,
-                        tokio::time::sleep(crate::defaults::DISCOVERY_INTERVAL).boxed(),
+                        crate::timer::sleep(crate::defaults::DISCOVERY_INTERVAL).boxed(),
                     );
                     continue;
                 }
@@ -220,7 +220,7 @@ impl NetworkBehaviour for Behaviour {
                     let backoff = self.backoff.increment(&rendezvous_node);
 
                     self.pending_to_discover
-                        .insert(rendezvous_node, tokio::time::sleep(backoff).boxed());
+                        .insert(rendezvous_node, crate::timer::sleep(backoff).boxed());
 
                     tracing::error!(
                         ?rendezvous_node,

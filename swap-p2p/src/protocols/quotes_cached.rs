@@ -151,7 +151,7 @@ impl NetworkBehaviour for Behaviour {
                             self.quote_status.insert(peer, QuoteStatus::Received);
                             self.expiry.replace(
                                 peer,
-                                Box::pin(tokio::time::sleep(crate::defaults::CACHED_QUOTE_EXPIRY)),
+                                Box::pin(crate::timer::sleep(crate::defaults::CACHED_QUOTE_EXPIRY)),
                             );
 
                             self.emit_cached_quotes();

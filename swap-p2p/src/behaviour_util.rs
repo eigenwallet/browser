@@ -3,9 +3,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use backoff::ExponentialBackoff;
-use backoff::backoff::Backoff;
 use futures::task::AtomicWaker;
+use rand::Rng;
 use libp2p::Multiaddr;
 use libp2p::core::ConnectedPoint;
 use libp2p::{
@@ -114,6 +113,34 @@ impl ConnectionTracker {
     }
 }
 
+pub struct ExponentialBackoff {
+    pub current_interval: Duration,
+    initial_interval: Duration,
+    max_interval: Duration,
+    multiplier: f64,
+}
+
+impl ExponentialBackoff {
+    const RANDOMIZATION_FACTOR: f64 = 0.5;
+
+    fn next_backoff(&mut self) -> Duration {
+        let jitter = rand::thread_rng()
+            .gen_range((1.0 - Self::RANDOMIZATION_FACTOR)..(1.0 + Self::RANDOMIZATION_FACTOR));
+        let randomized = self.current_interval.mul_f64(jitter);
+
+        self.current_interval = self
+            .current_interval
+            .mul_f64(self.multiplier)
+            .min(self.max_interval);
+
+        randomized
+    }
+
+    fn reset(&mut self) {
+        self.current_interval = self.initial_interval;
+    }
+}
+
 /// Used inside of a Behaviour to track exponential backoff states for each peer.
 pub struct BackoffTracker {
     backoffs: HashMap<PeerId, ExponentialBackoff>,
@@ -141,9 +168,6 @@ impl BackoffTracker {
                 current_interval: self.initial_interval,
                 max_interval: self.max_interval,
                 multiplier: self.multiplier,
-                // Never give up
-                max_elapsed_time: None,
-                ..ExponentialBackoff::default()
             })
     }
 
@@ -163,9 +187,7 @@ impl BackoffTracker {
 
     /// Increments the backoff for the given peer and returns the new backoff
     pub fn increment(&mut self, peer: &PeerId) -> Duration {
-        self.get(peer)
-            .next_backoff()
-            .expect("backoff should never run out")
+        self.get(peer).next_backoff()
     }
 }
 
