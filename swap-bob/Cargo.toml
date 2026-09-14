@@ -1,0 +1,69 @@
+[package]
+name = "swap-bob"
+version = "4.0.0"
+edition = "2024"
+description = "The taker (Bob): network behaviour, swarm, event loop and swap driver. Builds for native and wasm32."
+
+[dependencies]
+bitcoin-wallet = { path = "../bitcoin-wallet", default-features = false }
+monero-wallet-ng = { path = "../monero-wallet-ng" }
+swap-core = { path = "../swap-core" }
+swap-env = { path = "../swap-env", default-features = false }
+swap-machine = { path = "../swap-machine" }
+swap-p2p = { path = "../swap-p2p", default-features = false, features = ["swap-setup"] }
+
+monero-address = { workspace = true }
+monero-oxide-ext = { path = "../monero-oxide-ext" }
+monero-oxide-wallet = { workspace = true }
+
+libp2p = { workspace = true, features = ["identify", "macros", "ping", "relay", "request-response", "rendezvous", "serde"] }
+libp2p-tor = { workspace = true, optional = true }
+
+anyhow = { workspace = true }
+backoff = { version = "0.4", default-features = false, features = ["futures"] }
+
+async-trait = { workspace = true }
+bmrng = { workspace = true }
+futures = { workspace = true }
+futures-timer = "3"
+tokio = { version = "1", default-features = false, features = ["sync", "macros"] }
+
+bincode = "1"
+semver = { workspace = true }
+serde = { workspace = true }
+serde_with = { version = "1", features = ["macros"] }
+strum = { workspace = true, features = ["derive"] }
+typeshare = { workspace = true }
+
+rand = { workspace = true }
+zeroize = { workspace = true }
+
+hex = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
+uuid = { workspace = true, features = ["serde"] }
+void = { version = "1", optional = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+libp2p = { workspace = true, features = ["tokio"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+libp2p = { workspace = true, features = ["wasm-bindgen"] }
+backoff = { version = "0.4", default-features = false, features = ["futures", "wasm-bindgen"] }
+futures-timer = { version = "3", features = ["wasm-bindgen"] }
+getrandom = { version = "0.2", features = ["js"] }
+uuid = { workspace = true, features = ["serde", "js"] }
+
+[dev-dependencies]
+bitcoin = { workspace = true }
+curve25519-dalek = { workspace = true }
+
+[features]
+default = ["native"]
+native = ["tor", "wormhole"]
+tor = ["dep:libp2p-tor"]
+wormhole = ["dep:void", "tokio/time"]
+relay = ["libp2p/relay", "swap-p2p/relay"]
+
+[lints]
+workspace = true

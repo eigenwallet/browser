@@ -30,6 +30,7 @@ mod tests {
     use swap_core::compat::IntoMoneroOxide;
     use zeroize::Zeroizing;
 
+    #[allow(non_snake_case)]
     #[test]
     fn encrypted_signature_roundtrips_through_hermes() {
         let mut rng = rand::thread_rng();

@@ -1,11 +1,10 @@
-use crate::network::quote::BidQuote;
 use libp2p::{Multiaddr, PeerId};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use serde_with::{DisplayFromStr, serde_as};
+use swap_p2p::protocols::quote::BidQuote;
 use typeshare::typeshare;
 
-// TODO: Move these types into swap-p2p?
 #[serde_as]
 #[typeshare]
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone)]

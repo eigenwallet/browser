@@ -1,26 +1,24 @@
-use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use uuid::Uuid;
 
-use bitcoin_wallet::{self, BitcoinWallet};
-use swap_machine::bob::{State3, State4, State5};
-
-use crate::cli::SwapEventLoopHandle;
-use crate::common::retry;
-use crate::monero;
-use crate::monero::MoneroAddressPool;
-use monero_interface::PublishTransaction;
+use crate::SwapEventLoopHandle;
+use crate::monero_wallet::{ConfirmationListener, MoneroWallet};
+use crate::retry::retry;
 use monero_oxide_wallet::transaction::{NotPruned, Transaction};
+use swap_core::monero;
+use swap_core::monero::MoneroAddressPool;
+use swap_machine::bob::{State3, State4, State5};
+use swap_p2p::timer;
 
 /// Wait until `tx` reaches `confirmation_target` confirmations, re-publishing it
 /// every `republish_interval` while we wait. The daemon may forget about the
 /// transaction before it is mined, so we rebroadcast it
 /// whenever it is no longer present on chain.
 async fn wait_for_monero_tx_confirmation(
-    monero_wallet: &monero::Wallets,
+    monero_wallet: &dyn MoneroWallet,
     swap_id: Uuid,
     kind: &str,
     tx: &Transaction<NotPruned>,
@@ -31,7 +29,7 @@ async fn wait_for_monero_tx_confirmation(
 
     let republish = async {
         loop {
-            tokio::time::sleep(republish_interval).await;
+            timer::sleep(republish_interval).await;
 
             let _ = retry(
                 "Re-publishing Monero transaction",
@@ -51,9 +49,6 @@ async fn wait_for_monero_tx_confirmation(
                     tracing::warn!(%swap_id, %tx_hash, kind, "Monero transaction is no longer present on chain, re-publishing");
 
                     monero_wallet
-                        .rpc_client()
-                        .await
-                        .map_err(backoff::Error::transient)?
                         .publish_transaction(tx)
                         .await
                         .context("Failed to re-publish Monero transaction")
@@ -67,11 +62,7 @@ async fn wait_for_monero_tx_confirmation(
     };
 
     tokio::select! {
-        result = monero_wallet.wait_until_confirmed(
-            &tx_hash,
-            confirmation_target,
-            None::<fn((monero::TxHash, u64, u64))>,
-        ) => {
+        result = monero_wallet.wait_until_confirmed(&tx_hash, confirmation_target, None) => {
             result.context(format!("Failed to wait for Monero {kind} transaction confirmation"))?;
         }
         _ = republish => {}
@@ -104,7 +95,7 @@ pub(super) async fn keep_bitcoin_tx_published(
 /// indefinitely so a closed confirmation subscription just re-subscribes instead
 /// of erroring.
 pub(super) async fn infallible_wait_for_monero_tx_confirmation(
-    monero_wallet: &monero::Wallets,
+    monero_wallet: &dyn MoneroWallet,
     swap_id: Uuid,
     kind: &str,
     tx: &Transaction<NotPruned>,
@@ -135,7 +126,7 @@ pub(super) async fn infallible_wait_for_monero_tx_confirmation(
 pub(super) trait XmrRedeemable {
     async fn construct_xmr_redeem_transaction(
         self,
-        monero_wallet: &monero::Wallets,
+        monero_wallet: &dyn MoneroWallet,
         swap_id: Uuid,
         monero_receive_pool: MoneroAddressPool,
     ) -> Result<Transaction<NotPruned>>;
@@ -144,7 +135,7 @@ pub(super) trait XmrRedeemable {
 pub(super) trait InfallibleXmrRedeemable {
     async fn infallible_construct_xmr_redeem_transaction(
         &self,
-        monero_wallet: &monero::Wallets,
+        monero_wallet: &dyn MoneroWallet,
         swap_id: Uuid,
         monero_receive_pool: MoneroAddressPool,
     ) -> Transaction<NotPruned>;
@@ -153,7 +144,7 @@ pub(super) trait InfallibleXmrRedeemable {
 impl XmrRedeemable for State5 {
     async fn construct_xmr_redeem_transaction(
         self: State5,
-        monero_wallet: &monero::Wallets,
+        monero_wallet: &dyn MoneroWallet,
         swap_id: Uuid,
         monero_receive_pool: MoneroAddressPool,
     ) -> Result<Transaction<NotPruned>> {
@@ -161,7 +152,7 @@ impl XmrRedeemable for State5 {
 
         tracing::info!(%swap_id, "Constructing Monero redeem transaction");
 
-        let main_address = monero_wallet.main_wallet().await.main_address().await?;
+        let main_address = monero_wallet.main_address().await?;
         let addresses = monero_receive_pool.fill_empty_addresses(main_address);
         let ratios = monero_receive_pool.percentages();
         let destinations: Vec<_> = addresses.into_iter().zip(ratios).collect();
@@ -196,7 +187,7 @@ impl XmrRedeemable for State5 {
 impl InfallibleXmrRedeemable for State5 {
     async fn infallible_construct_xmr_redeem_transaction(
         &self,
-        monero_wallet: &monero::Wallets,
+        monero_wallet: &dyn MoneroWallet,
         swap_id: Uuid,
         monero_receive_pool: MoneroAddressPool,
     ) -> Transaction<NotPruned> {
@@ -231,7 +222,7 @@ impl InfallibleXmrRedeemable for State5 {
 pub(super) trait WaitForIncomingXmrLockTransaction {
     async fn wait_for_incoming_xmr_lock_transaction(
         &self,
-        monero_wallet: &monero::Wallets,
+        monero_wallet: &dyn MoneroWallet,
         swap_id: Uuid,
         monero_wallet_restore_blockheight: monero::BlockHeight,
     ) -> monero::TxHash;
@@ -240,7 +231,7 @@ pub(super) trait WaitForIncomingXmrLockTransaction {
 impl WaitForIncomingXmrLockTransaction for State3 {
     async fn wait_for_incoming_xmr_lock_transaction(
         &self,
-        monero_wallet: &monero::Wallets,
+        monero_wallet: &dyn MoneroWallet,
         _swap_id: Uuid,
         monero_wallet_restore_blockheight: monero::BlockHeight,
     ) -> monero::TxHash {
@@ -280,7 +271,7 @@ pub(super) enum XmrLockTransactionValidity {
 pub(super) trait VerifyXmrLockTransaction {
     async fn verify_xmr_lock_transaction(
         &self,
-        monero_wallet: &monero::Wallets,
+        monero_wallet: &dyn MoneroWallet,
         tx_hash: monero::TxHash,
     ) -> Result<XmrLockTransactionValidity>;
 }
@@ -288,7 +279,7 @@ pub(super) trait VerifyXmrLockTransaction {
 impl VerifyXmrLockTransaction for State3 {
     async fn verify_xmr_lock_transaction(
         &self,
-        monero_wallet: &monero::Wallets,
+        monero_wallet: &dyn MoneroWallet,
         tx_hash: monero::TxHash,
     ) -> Result<XmrLockTransactionValidity> {
         let (public_spend_key, private_view_key) = self.xmr_view_keys();
@@ -319,7 +310,7 @@ impl VerifyXmrLockTransaction for State3 {
 pub(super) trait InfallibleVerifyXmrLockTransaction {
     async fn infallible_verify_xmr_lock_transaction(
         self,
-        monero_wallet: Arc<monero::Wallets>,
+        monero_wallet: Arc<dyn MoneroWallet>,
         tx_hash: monero::TxHash,
     ) -> XmrLockTransactionValidity;
 }
@@ -330,7 +321,7 @@ where
 {
     async fn infallible_verify_xmr_lock_transaction(
         self,
-        monero_wallet: Arc<monero::Wallets>,
+        monero_wallet: Arc<dyn MoneroWallet>,
         tx_hash: monero::TxHash,
     ) -> XmrLockTransactionValidity {
         let state_for_retry = self;
@@ -357,78 +348,30 @@ where
     }
 }
 
-pub(super) trait WaitForXmrLockTransactionConfirmation {
-    async fn infallible_wait_for_xmr_lock_confirmation(
-        &self,
-        monero_wallet: &monero::Wallets,
-        tx_hash: monero::TxHash,
-        confirmation_target: u64,
-        on_confirmation_update: Option<
-            impl Fn((monero::TxHash, u64, u64)) + Send + Clone + 'static,
-        >,
-    ) -> Result<bool>;
-}
+pub(super) async fn infallible_wait_for_xmr_lock_confirmation(
+    monero_wallet: &dyn MoneroWallet,
+    tx_hash: monero::TxHash,
+    confirmation_target: u64,
+    on_confirmation_update: Option<ConfirmationListener>,
+) -> Result<bool> {
+    retry(
+        "Waiting for XMR lock transaction confirmation",
+        || {
+            let tx_hash = tx_hash.clone();
+            let on_confirmation_update = on_confirmation_update.clone();
 
-impl WaitForXmrLockTransactionConfirmation for State3 {
-    async fn infallible_wait_for_xmr_lock_confirmation(
-        &self,
-        monero_wallet: &monero::Wallets,
-        tx_hash: monero::TxHash,
-        confirmation_target: u64,
-        on_confirmation_update: Option<
-            impl Fn((monero::TxHash, u64, u64)) + Send + Clone + 'static,
-        >,
-    ) -> Result<bool> {
-        retry(
-            "Waiting for XMR lock transaction confirmation",
-            || {
-                let tx_hash = tx_hash.clone();
-                let on_confirmation_update = on_confirmation_update.clone();
-
-                async move {
-                    monero_wallet
-                        .wait_until_confirmed(&tx_hash, confirmation_target, on_confirmation_update)
-                        .await
-                        .map(|_| true)
-                        .map_err(backoff::Error::transient)
-                }
-            },
-            None,
-            None,
-        )
-        .await
-    }
-}
-
-impl WaitForXmrLockTransactionConfirmation for State5 {
-    async fn infallible_wait_for_xmr_lock_confirmation(
-        &self,
-        monero_wallet: &monero::Wallets,
-        tx_hash: monero::TxHash,
-        confirmation_target: u64,
-        on_confirmation_update: Option<
-            impl Fn((monero::TxHash, u64, u64)) + Send + Clone + 'static,
-        >,
-    ) -> Result<bool> {
-        retry(
-            "Waiting for XMR lock transaction confirmation",
-            || {
-                let tx_hash = tx_hash.clone();
-                let on_confirmation_update = on_confirmation_update.clone();
-
-                async move {
-                    monero_wallet
-                        .wait_until_confirmed(&tx_hash, confirmation_target, on_confirmation_update)
-                        .await
-                        .map(|_| true)
-                        .map_err(backoff::Error::transient)
-                }
-            },
-            None,
-            None,
-        )
-        .await
-    }
+            async move {
+                monero_wallet
+                    .wait_until_confirmed(&tx_hash, confirmation_target, on_confirmation_update)
+                    .await
+                    .map(|_| true)
+                    .map_err(backoff::Error::transient)
+            }
+        },
+        None,
+        None,
+    )
+    .await
 }
 
 pub(super) trait WaitForBtcRedeem {
@@ -487,7 +430,7 @@ impl WaitForBtcRedeem for State4 {
                     return Ok::<_, anyhow::Error>(state5);
                 }
 
-                tokio::time::sleep(force_lookup_interval).await;
+                timer::sleep(force_lookup_interval).await;
             }
         };
 
@@ -518,7 +461,7 @@ impl RecvTransferProof for State3 {
                 Ok(proof) => return proof,
                 Err(e) => {
                     tracing::warn!("Failed to receive transfer proof: {:#}, retrying in 1s", e);
-                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                    timer::sleep(std::time::Duration::from_secs(1)).await;
                 }
             }
         }

@@ -1,28 +1,33 @@
-use crate::cli::api::tauri_bindings::{TauriEmitter, TauriHandle};
-use crate::cli::behaviour::{Behaviour, OutEvent};
-use crate::cli::list_sellers::QuoteWithAddress;
-use crate::monero;
-use crate::network::cooperative_xmr_redeem_after_punish::{self, Request, Response};
-use crate::network::encrypted_signature;
-use crate::network::quote::BidQuote;
-use crate::network::swap_setup::bob::NewSwap;
-use crate::protocol::Database;
-use crate::protocol::bob::swap::has_already_processed_transfer_proof;
-use crate::protocol::bob::{BobState, State2};
+use crate::behaviour::{Behaviour, OutEvent};
+use crate::emitter::EventLoopEmitter;
+use crate::quote::QuoteWithAddress;
+use crate::retry;
+use crate::state::has_already_processed_transfer_proof;
 use anyhow::{Context, Result, anyhow, bail};
+use futures::channel::oneshot;
 use futures::future::BoxFuture;
-use futures::stream::FuturesUnordered;
+use futures::stream::{Fuse, FuturesUnordered};
 use futures::{FutureExt, StreamExt};
 use libp2p::request_response::{OutboundFailure, OutboundRequestId, ResponseChannel};
 use libp2p::swarm::SwarmEvent;
 use libp2p::{PeerId, Swarm};
+#[cfg(feature = "tor")]
 use libp2p_tor::{TorDialPriority, TorDialPriorityTracker};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 use swap_core::bitcoin::EncryptedSignature;
+use swap_core::monero;
+use swap_machine::bob::{BobState, State2};
+use swap_machine::common::Database;
+use swap_p2p::protocols::cooperative_xmr_redeem_after_punish::{self, Request, Response};
+use swap_p2p::protocols::encrypted_signature;
+use swap_p2p::protocols::quote::BidQuote;
 use swap_p2p::protocols::redial;
-use swap_p2p::protocols::swap_setup::bob::PendingCommit;
+#[cfg(feature = "tor")]
+use swap_p2p::protocols::rendezvous;
+use swap_p2p::protocols::swap_setup::bob::NewSwap;
+use swap_p2p::timer;
 use uuid::Uuid;
 
 // Timeout for the execution setup protocol within the event loop.
@@ -40,6 +45,12 @@ static REQUEST_RESPONSE_PROTOCOL_RETRY_MAX_ELASPED_TIME: Duration = Duration::fr
 // Used for deciding how long to wait at most between retries.
 static RETRY_MAX_INTERVAL: Duration = Duration::from_secs(5);
 
+fn fused<Req, Res>(
+    receiver: bmrng::unbounded::UnboundedRequestReceiver<Req, Res>,
+) -> Fuse<bmrng::unbounded::UnboundedRequestReceiverStream<Req, Res>> {
+    bmrng::unbounded::UnboundedRequestReceiverStream::from(receiver).fuse()
+}
+
 #[allow(missing_debug_implementations)]
 pub struct EventLoop {
     swarm: libp2p::Swarm<Behaviour>,
@@ -52,14 +63,16 @@ pub struct EventLoop {
     // The sender of the channel is sent into this queue. The receiver is stored in the `SwapEventLoopHandle`.
     //
     // This is polled and then moved into `registered_swap_handlers`
-    queued_swap_handlers: bmrng::unbounded::UnboundedRequestReceiverStream<
-        (
-            Uuid,
-            PeerId,
-            bmrng::unbounded::UnboundedRequestSender<monero::TransferProof, ()>,
-            tracing::Span,
-        ),
-        (),
+    queued_swap_handlers: Fuse<
+        bmrng::unbounded::UnboundedRequestReceiverStream<
+            (
+                Uuid,
+                PeerId,
+                bmrng::unbounded::UnboundedRequestSender<monero::TransferProof, ()>,
+                tracing::Span,
+            ),
+            (),
+        >,
     >,
     registered_swap_handlers: HashMap<
         Uuid,
@@ -73,26 +86,34 @@ pub struct EventLoop {
     // These streams represents outgoing requests that we have to make (queues)
     //
     // Requests are keyed by the PeerId because they do not correspond to an existing swap yet
-    quote_requests: bmrng::unbounded::UnboundedRequestReceiverStream<
-        (PeerId, tracing::Span),
-        Result<BidQuote, OutboundFailure>,
+    quote_requests: Fuse<
+        bmrng::unbounded::UnboundedRequestReceiverStream<
+            (PeerId, tracing::Span),
+            Result<BidQuote, OutboundFailure>,
+        >,
     >,
     // TODO: technically NewSwap.swap_id already contains the id of the swap
-    execution_setup_requests: bmrng::unbounded::UnboundedRequestReceiverStream<
-        (PeerId, NewSwap, tracing::Span),
-        Result<(State2, PendingCommit)>,
+    execution_setup_requests: Fuse<
+        bmrng::unbounded::UnboundedRequestReceiverStream<
+            (PeerId, NewSwap, tracing::Span),
+            Result<State2>,
+        >,
     >,
 
     // These streams represents outgoing requests that we have to make (queues)
     //
     // Requests are keyed by the swap_id because they correspond to a specific swap
-    cooperative_xmr_redeem_requests: bmrng::unbounded::UnboundedRequestReceiverStream<
-        (PeerId, Uuid, tracing::Span),
-        Result<cooperative_xmr_redeem_after_punish::Response, OutboundFailure>,
+    cooperative_xmr_redeem_requests: Fuse<
+        bmrng::unbounded::UnboundedRequestReceiverStream<
+            (PeerId, Uuid, tracing::Span),
+            Result<cooperative_xmr_redeem_after_punish::Response, OutboundFailure>,
+        >,
     >,
-    encrypted_signatures_requests: bmrng::unbounded::UnboundedRequestReceiverStream<
-        (PeerId, Uuid, EncryptedSignature, tracing::Span),
-        Result<(), OutboundFailure>,
+    encrypted_signatures_requests: Fuse<
+        bmrng::unbounded::UnboundedRequestReceiverStream<
+            (PeerId, Uuid, EncryptedSignature, tracing::Span),
+            Result<(), OutboundFailure>,
+        >,
     >,
 
     // These represents requests that are currently in-flight.
@@ -141,15 +162,22 @@ pub struct EventLoop {
 
     /// Queue for adding peer addresses to the swarm
     add_peer_address_requests:
-        bmrng::unbounded::UnboundedRequestReceiverStream<(PeerId, libp2p::Multiaddr), ()>,
+        Fuse<bmrng::unbounded::UnboundedRequestReceiverStream<(PeerId, libp2p::Multiaddr), ()>>,
 
     cached_quotes_sender: tokio::sync::watch::Sender<Vec<QuoteWithAddress>>,
-    tauri_handle: Option<TauriHandle>,
+    emitter: Arc<dyn EventLoopEmitter>,
 
     /// Channel for triggering a refresh of most backoffs. It will do things like redial disconnected peers,
     /// re-fetching quotes, rediscovering peers at rendezvous nodes, etc.
-    refresh_requests: bmrng::unbounded::UnboundedRequestReceiverStream<(), ()>,
+    refresh_requests: Fuse<bmrng::unbounded::UnboundedRequestReceiverStream<(), ()>>,
 
+    release_swap_handlers: Fuse<bmrng::unbounded::UnboundedRequestReceiverStream<Uuid, ()>>,
+
+    shutdown: futures::future::Fuse<oneshot::Receiver<()>>,
+
+    own_shutdown: Option<oneshot::Sender<()>>,
+
+    #[cfg(feature = "tor")]
     tor_priority_tracker: Option<TorDialPriorityTracker>,
 }
 
@@ -157,12 +185,11 @@ impl EventLoop {
     pub fn new(
         swarm: Swarm<Behaviour>,
         db: Arc<dyn Database + Send + Sync>,
-        tauri_handle: Option<TauriHandle>,
-        tor_priority_tracker: Option<TorDialPriorityTracker>,
+        emitter: Arc<dyn EventLoopEmitter>,
+        disabled: DisabledProtocols,
+        #[cfg(feature = "tor")] tor_priority_tracker: Option<TorDialPriorityTracker>,
     ) -> Result<(Self, EventLoopHandle)> {
-        // We still use a timeout here because we trust our own implementation of the swap setup protocol less than the libp2p library
-        let (execution_setup_sender, execution_setup_receiver) =
-            bmrng::unbounded::channel_with_timeout(EXECUTION_SETUP_MAX_ELAPSED_TIME);
+        let (execution_setup_sender, execution_setup_receiver) = bmrng::unbounded::channel();
 
         // It is okay to not have a timeout here, as timeouts are enforced by the request-response protocol
         let (encrypted_signature_sender, encrypted_signature_receiver) =
@@ -174,6 +201,10 @@ impl EventLoop {
             bmrng::unbounded::channel();
         let (add_peer_address_sender, add_peer_address_receiver) = bmrng::unbounded::channel();
         let (refresh_sender, refresh_receiver) = bmrng::unbounded::channel();
+        let (release_swap_handler_sender, release_swap_handler_receiver) =
+            bmrng::unbounded::channel();
+
+        let (shutdown_sender, shutdown_receiver) = oneshot::channel();
 
         // TODO: We should probably differentiate between empty and none
         let (cached_quotes_sender, cached_quotes_receiver) =
@@ -182,25 +213,30 @@ impl EventLoop {
         let event_loop = EventLoop {
             swarm,
             db,
-            queued_swap_handlers: queued_transfer_proof_receiver.into(),
+            queued_swap_handlers: fused(queued_transfer_proof_receiver),
             registered_swap_handlers: HashMap::default(),
-            execution_setup_requests: execution_setup_receiver.into(),
-            encrypted_signatures_requests: encrypted_signature_receiver.into(),
-            cooperative_xmr_redeem_requests: cooperative_xmr_redeem_receiver.into(),
-            quote_requests: quote_receiver.into(),
+            execution_setup_requests: fused(execution_setup_receiver),
+            encrypted_signatures_requests: fused(encrypted_signature_receiver),
+            cooperative_xmr_redeem_requests: fused(cooperative_xmr_redeem_receiver),
+            quote_requests: fused(quote_receiver),
             inflight_quote_requests: HashMap::default(),
             inflight_swap_setup: HashMap::default(),
             inflight_encrypted_signature_requests: HashMap::default(),
             inflight_cooperative_xmr_redeem_requests: HashMap::default(),
             pending_transfer_proof_acks: FuturesUnordered::new(),
-            add_peer_address_requests: add_peer_address_receiver.into(),
+            add_peer_address_requests: fused(add_peer_address_receiver),
             cached_quotes_sender,
-            tauri_handle,
-            refresh_requests: refresh_receiver.into(),
+            emitter,
+            refresh_requests: fused(refresh_receiver),
+            release_swap_handlers: fused(release_swap_handler_receiver),
+            shutdown: shutdown_receiver.fuse(),
+            own_shutdown: Some(shutdown_sender),
+            #[cfg(feature = "tor")]
             tor_priority_tracker,
         };
 
         let handle = EventLoopHandle {
+            disabled,
             execution_setup_sender,
             encrypted_signature_sender,
             cooperative_xmr_redeem_sender,
@@ -208,16 +244,23 @@ impl EventLoop {
             queued_transfer_proof_sender,
             add_peer_address_sender,
             refresh_sender,
+            release_swap_handler_sender,
             cached_quotes_receiver,
         };
 
         Ok((event_loop, handle))
     }
 
+    pub fn shutdown_signal(&mut self) -> Result<oneshot::Sender<()>> {
+        self.own_shutdown
+            .take()
+            .context("The shutdown signal of this event loop has already been taken")
+    }
+
     pub async fn run(mut self) {
         loop {
             // Note: We are making very elaborate use of `select!` macro's feature here. Make sure to read the documentation thoroughly: https://docs.rs/tokio/1.4.0/tokio/macro.select.html
-            tokio::select! {
+            futures::select! {
                 swarm_event = self.swarm.select_next_some() => {
                     match swarm_event {
                         SwarmEvent::Behaviour(OutEvent::QuoteReceived { id, response }) => {
@@ -440,6 +483,7 @@ impl EventLoop {
                                 seconds_until_next_redial = %next_dial_in.as_secs(),
                                 "Scheduled redial for peer"
                             );
+                            self.emitter.emit_redial_scheduled(peer, next_dial_in);
                         }
                         SwarmEvent::Behaviour(OutEvent::CachedQuotes { quotes }) => {
                             tracing::trace!(
@@ -460,12 +504,13 @@ impl EventLoop {
                             let _ = self.cached_quotes_sender.send(quotes_with_addresses);
                         }
                         SwarmEvent::Behaviour(OutEvent::CachedQuotesProgress { peers }) => {
-                            self.tauri_handle.emit_quotes_progress(peers.clone());
+                            self.emitter.emit_quotes_progress(peers);
                         }
                         SwarmEvent::Behaviour(OutEvent::Observe(event)) => {
-                            self.tauri_handle.emit_peer_connection_change(event.peer_id, event.update);
+                            self.emitter.emit_peer_connection_change(event.peer_id, event.update);
                         }
-                        SwarmEvent::Behaviour(OutEvent::Discovery(crate::network::rendezvous::discovery::Event::DiscoveredPeer { peer_id })) => {
+                        #[cfg(feature = "tor")]
+                        SwarmEvent::Behaviour(OutEvent::Discovery(rendezvous::discovery::Event::DiscoveredPeer { peer_id })) => {
                             if let Some(tor_priority_tracker) = &self.tor_priority_tracker {
                                 tor_priority_tracker.set_peer_priority(peer_id, TorDialPriority::Normal);
                             }
@@ -475,7 +520,7 @@ impl EventLoop {
                 },
 
                 // Handle to-be-sent outgoing requests for all our network protocols.
-                Some(((peer_id, span), responder)) = self.quote_requests.next().fuse() => {
+                ((peer_id, span), responder) = self.quote_requests.select_next_some() => {
                     let _span_guard = span.enter();
 
                     let outbound_request_id = self.swarm.behaviour_mut().direct_quote.send_request(&peer_id, ());
@@ -487,7 +532,7 @@ impl EventLoop {
                         "Dispatching outgoing quote request"
                     );
                 },
-                Some(((peer_id, swap_id, tx_redeem_encsig, span), responder)) = self.encrypted_signatures_requests.next().fuse() => {
+                ((peer_id, swap_id, tx_redeem_encsig, span), responder) = self.encrypted_signatures_requests.select_next_some() => {
                     let _span_guard = span.enter();
 
                     let request = encrypted_signature::Request {
@@ -505,7 +550,7 @@ impl EventLoop {
                         "Dispatching outgoing encrypted signature"
                     );
                 },
-                Some(((peer_id, swap_id, span), responder)) = self.cooperative_xmr_redeem_requests.next().fuse() => {
+                ((peer_id, swap_id, span), responder) = self.cooperative_xmr_redeem_requests.select_next_some() => {
                     let _span_guard = span.enter();
 
                     let outbound_request_id = self.swarm.behaviour_mut().cooperative_xmr_redeem.send_request(&peer_id, Request {
@@ -523,7 +568,7 @@ impl EventLoop {
 
                 // Instruct the swap setup behaviour to do a swap setup request
                 // The behaviour will instruct the swarm to dial Alice, so we don't need to check if we are connected
-                Some(((alice_peer_id, swap, span), responder)) = self.execution_setup_requests.next().fuse() => {
+                ((alice_peer_id, swap, span), responder) = self.execution_setup_requests.select_next_some() => {
                     let _span_guard = span.enter();
                     let swap_id = swap.swap_id.clone();
 
@@ -551,7 +596,11 @@ impl EventLoop {
                 },
                 // Send an acknowledgement to Alice once the EventLoopHandle has processed a received transfer proof
                 // A `None` means the transfer proof was not processed, we drop the channel without acknowledging it
-                Some(Some((swap_id, response_channel))) = self.pending_transfer_proof_acks.next() => {
+                ack = self.pending_transfer_proof_acks.select_next_some() => {
+                    let Some((swap_id, response_channel)) = ack else {
+                        continue;
+                    };
+
                     tracing::trace!(
                         %swap_id,
                         "Dispatching outgoing transfer proof acknowledgment");
@@ -566,7 +615,7 @@ impl EventLoop {
                     }
                 },
 
-                Some(((swap_id, peer_id, sender, span), responder)) = self.queued_swap_handlers.next().fuse() => {
+                ((swap_id, peer_id, sender, span), responder) = self.queued_swap_handlers.select_next_some() => {
                     let _guard = span.enter();
                     tracing::trace!(%swap_id, %peer_id, "Registering swap handle for a swap internally inside the event loop");
 
@@ -576,6 +625,7 @@ impl EventLoop {
                     // Instruct the swarm to continuously redial the peer
                     // TODO: We must remove it again once the swap is complete, otherwise we will redial indefinitely
                     self.swarm.behaviour_mut().redial.add_peer(peer_id);
+                    #[cfg(feature = "tor")]
                     if let Some(tor_priority_tracker) = &self.tor_priority_tracker {
                         tor_priority_tracker.mark_high_priority(peer_id);
                     }
@@ -584,19 +634,43 @@ impl EventLoop {
                     let _ = responder.respond(());
                 },
 
-                Some(((peer_id, addr), responder)) = self.add_peer_address_requests.next().fuse() => {
+                ((peer_id, addr), responder) = self.add_peer_address_requests.select_next_some() => {
                     tracing::trace!(%peer_id, %addr, "Adding peer address to swarm");
                     self.swarm.add_peer_address(peer_id, addr);
                     let _ = responder.respond(());
                 },
 
-                Some(((), responder)) = self.refresh_requests.next().fuse() => {
+                (swap_id, responder) = self.release_swap_handlers.select_next_some() => {
+                    let _ = responder.respond(());
+
+                    let Some((peer_id, _, span)) = self.registered_swap_handlers.remove(&swap_id) else {
+                        continue;
+                    };
+                    let _guard = span.enter();
+
+                    if self.registered_swap_handlers.values().any(|(peer, _, _)| *peer == peer_id) {
+                        tracing::trace!(%swap_id, %peer_id, "Released swap handle; still redialing for another swap");
+                        continue;
+                    }
+
+                    self.swarm.behaviour_mut().redial.remove_peer(&peer_id);
+                    tracing::trace!(%swap_id, %peer_id, "Released swap handle and stopped redialing");
+                },
+
+                ((), responder) = self.refresh_requests.select_next_some() => {
                     // Instruct behaviours
                     self.swarm.behaviour_mut().quotes.refresh();
                     self.swarm.behaviour_mut().discovery.refresh();
 
                     let _ = responder.respond(());
                 },
+
+                _ = &mut self.shutdown => {
+                    tracing::debug!("Event loop was asked to shut down");
+                    break;
+                },
+
+                complete => break,
             }
         }
     }
@@ -615,6 +689,8 @@ impl EventLoop {
 
 #[derive(Debug, Clone)]
 pub struct EventLoopHandle {
+    disabled: DisabledProtocols,
+
     /// When a (PeerId, NewSwap) tuple is sent into this channel, the EventLoop will:
     /// 1. Trigger the swap setup protocol with the specified peer to negotiate the swap parameters
     /// 2. Return the resulting State2 and the still open setup if successful
@@ -669,6 +745,8 @@ pub struct EventLoopHandle {
     /// Channel for triggering a refresh of cached quotes
     refresh_sender: bmrng::unbounded::UnboundedRequestSender<(), ()>,
 
+    release_swap_handler_sender: bmrng::unbounded::UnboundedRequestSender<Uuid, ()>,
+
     // TODO: Extract the Vec<_> into its own struct (QuotesBatch?)
     cached_quotes_receiver: tokio::sync::watch::Receiver<Vec<QuoteWithAddress>>,
 }
@@ -696,10 +774,15 @@ impl EventLoopHandle {
         addr: libp2p::Multiaddr,
     ) -> Result<()> {
         self.add_peer_address_sender
-            .send((peer_id, addr))
-            .context("Failed to queue peer address into event loop")?;
+            .send_receive((peer_id, addr))
+            .await
+            .context("Failed to add peer address to event loop")?;
 
         Ok(())
+    }
+
+    pub async fn release_swap_handle(&mut self, swap_id: Uuid) {
+        let _ = self.release_swap_handler_sender.send_receive(swap_id).await;
     }
 
     /// Creates a SwapEventLoopHandle for a specific swap
@@ -728,7 +811,7 @@ impl EventLoopHandle {
             peer_id,
             swap_id,
             transfer_proof_receiver: Some(transfer_proof_receiver),
-            pending_commit: None,
+            disabled: self.disabled,
         })
     }
 
@@ -746,13 +829,15 @@ impl EventLoopHandle {
         let backoff =
             retry::give_up_eventually(RETRY_MAX_INTERVAL, EXECUTION_SETUP_MAX_ELAPSED_TIME);
 
-        backoff::future::retry_notify(backoff, || async {
-            match self.execution_setup_sender.send_receive((peer_id, swap.clone(), span.clone())).await {
-                Ok(Ok(negotiated)) => {
-                    Ok(negotiated)
+        retry::retry_notify(backoff, || async {
+            let request = self.execution_setup_sender.send_receive((peer_id, swap.clone(), span.clone()));
+
+            match timer::timeout(EXECUTION_SETUP_MAX_ELAPSED_TIME, request).await {
+                Ok(Ok(Ok(state2))) => {
+                    Ok(state2)
                 }
                 // These are errors thrown by the swap_setup/bob behaviour
-                Ok(Err(err)) => {
+                Ok(Ok(Err(err))) => {
                     use swap_p2p::protocols::swap_setup::bob::Error as SetupError;
                     if err.downcast_ref::<SetupError>()
                         .is_some_and(|e| matches!(e, SetupError::SwapRejected(_)))
@@ -762,14 +847,13 @@ impl EventLoopHandle {
                         Err(backoff::Error::transient(err.context("A network error occurred while setting up the swap")))
                     }
                 }
-                // This will happen if we don't establish a connection to Alice within the timeout of the MPSC channel
+                Ok(Err(_)) => {
+                    unreachable!("We never drop the receiver of the execution setup channel, so this should never happen")
+                }
                 // The protocol does not dial Alice it self
                 // This is handled by redial behaviour
-                Err(bmrng::error::RequestError::RecvTimeoutError) => {
+                Err(timer::Elapsed) => {
                     Err(backoff::Error::permanent(anyhow!("We failed to setup the swap in the allotted time by the event loop channel")))
-                }
-                Err(_) => {
-                    unreachable!("We never drop the receiver of the execution setup channel, so this should never happen")
                 }
             }
         }, |err, wait_time: Duration| {
@@ -796,7 +880,7 @@ impl EventLoopHandle {
         );
 
         let span = tracing::Span::current();
-        backoff::future::retry_notify(backoff, || async {
+        retry::retry_notify(backoff, || async {
             match self.quote_sender.send_receive((peer_id, span.clone())).await {
                 Ok(Ok(quote)) => Ok(quote),
                 Ok(Err(err)) => {
@@ -834,7 +918,7 @@ impl EventLoopHandle {
             REQUEST_RESPONSE_PROTOCOL_RETRY_MAX_ELASPED_TIME,
         );
 
-        backoff::future::retry_notify(backoff, || async {
+        retry::retry_notify(backoff, || async {
             match self.cooperative_xmr_redeem_sender.send_receive((peer_id, swap_id, span.clone())).await {
                 Ok(Ok(response)) => Ok(response),
                 Ok(Err(err)) => {
@@ -870,7 +954,7 @@ impl EventLoopHandle {
         // We will retry indefinitely until we succeed
         let backoff = retry::never_give_up(RETRY_MAX_INTERVAL);
 
-        backoff::future::retry_notify(backoff, || async {
+        retry::retry_notify(backoff, || async {
             match self.encrypted_signature_sender.send_receive((peer_id, swap_id, tx_redeem_encsig.clone(), span.clone())).await {
                 Ok(Ok(_)) => Ok(()),
                 Ok(Err(err)) => {
@@ -892,6 +976,12 @@ impl EventLoopHandle {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DisabledProtocols {
+    pub transfer_proof: bool,
+    pub encrypted_signature: bool,
+}
+
 #[derive(Debug)]
 pub struct SwapEventLoopHandle {
     handle: EventLoopHandle,
@@ -899,12 +989,15 @@ pub struct SwapEventLoopHandle {
     swap_id: Uuid,
     transfer_proof_receiver:
         Option<bmrng::unbounded::UnboundedRequestReceiver<monero::TransferProof, ()>>,
-    // The open swap setup until Bob commits to the swap or aborts it
-    pending_commit: Option<PendingCommit>,
+    disabled: DisabledProtocols,
 }
 
 impl SwapEventLoopHandle {
     pub async fn recv_transfer_proof(&mut self) -> Result<monero::TransferProof> {
+        if self.disabled.transfer_proof {
+            std::future::pending::<()>().await;
+        }
+
         let receiver = self
             .transfer_proof_receiver
             .as_mut()
@@ -923,6 +1016,10 @@ impl SwapEventLoopHandle {
     }
 
     pub async fn send_encrypted_signature(&mut self, tx_redeem_encsig: EncryptedSignature) -> () {
+        if self.disabled.encrypted_signature {
+            std::future::pending::<()>().await;
+        }
+
         self.handle
             .send_encrypted_signature(self.peer_id, self.swap_id, tx_redeem_encsig)
             .await
@@ -1017,29 +1114,162 @@ async fn buffer_transfer_proof_if_needed(
         .context("Failed to buffer transfer proof in database")
 }
 
-mod retry {
-    use std::time::Duration;
+#[cfg(test)]
+mod transfer_proof_tests {
+    use super::buffer_transfer_proof_if_needed;
+    use anyhow::{Context, Result, bail};
+    use async_trait::async_trait;
+    use libp2p::{Multiaddr, PeerId};
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+    use swap_core::monero::{MoneroAddressPool, PrivateKey, TransferProof, TxHash};
+    use swap_machine::common::{Database, State};
+    use uuid::Uuid;
 
-    // Constructs a retry config that will retry indefinitely
-    pub(crate) fn never_give_up(max_interval: Duration) -> backoff::ExponentialBackoff {
-        create_retry_config(max_interval, None)
+    #[derive(Default)]
+    struct ProofDatabase {
+        peers: Mutex<HashMap<Uuid, PeerId>>,
+        proofs: Mutex<HashMap<Uuid, TransferProof>>,
     }
 
-    // Constructs a retry config that will retry for a given amount of time
-    pub(crate) fn give_up_eventually(
-        max_interval: Duration,
-        max_elapsed_time: Duration,
-    ) -> backoff::ExponentialBackoff {
-        create_retry_config(max_interval, max_elapsed_time)
+    #[async_trait]
+    impl Database for ProofDatabase {
+        async fn insert_peer_id(&self, swap_id: Uuid, peer_id: PeerId) -> Result<()> {
+            self.peers
+                .lock()
+                .expect("the test peer database lock must be available")
+                .insert(swap_id, peer_id);
+
+            Ok(())
+        }
+
+        async fn get_peer_id(&self, swap_id: Uuid) -> Result<PeerId> {
+            self.peers
+                .lock()
+                .expect("the test peer database lock must be available")
+                .get(&swap_id)
+                .copied()
+                .with_context(|| format!("No peer stored for swap {swap_id}"))
+        }
+
+        async fn insert_monero_address_pool(
+            &self,
+            _swap_id: Uuid,
+            _address: MoneroAddressPool,
+        ) -> Result<()> {
+            unused_database_call()
+        }
+
+        async fn get_monero_address_pool(&self, _swap_id: Uuid) -> Result<MoneroAddressPool> {
+            unused_database_call()
+        }
+
+        async fn get_monero_addresses(&self) -> Result<Vec<monero_address::MoneroAddress>> {
+            unused_database_call()
+        }
+
+        async fn insert_address(&self, _peer_id: PeerId, _address: Multiaddr) -> Result<()> {
+            unused_database_call()
+        }
+
+        async fn get_addresses(&self, _peer_id: PeerId) -> Result<Vec<Multiaddr>> {
+            unused_database_call()
+        }
+
+        async fn get_all_peer_addresses(&self) -> Result<Vec<(PeerId, Vec<Multiaddr>)>> {
+            unused_database_call()
+        }
+
+        async fn get_swap_start_date(&self, _swap_id: Uuid) -> Result<String> {
+            unused_database_call()
+        }
+
+        async fn insert_latest_state(&self, _swap_id: Uuid, _state: State) -> Result<()> {
+            unused_database_call()
+        }
+
+        async fn get_state(&self, _swap_id: Uuid) -> Result<State> {
+            unused_database_call()
+        }
+
+        async fn get_states(&self, _swap_id: Uuid) -> Result<Vec<State>> {
+            unused_database_call()
+        }
+
+        async fn all(&self) -> Result<Vec<(PeerId, Uuid, State)>> {
+            unused_database_call()
+        }
+
+        async fn all_paginated(
+            &self,
+            _limit: u32,
+            _offset: u32,
+        ) -> Result<Vec<(PeerId, Uuid, State, State)>> {
+            unused_database_call()
+        }
+
+        async fn insert_buffered_transfer_proof(
+            &self,
+            swap_id: Uuid,
+            proof: TransferProof,
+        ) -> Result<()> {
+            self.proofs
+                .lock()
+                .expect("the test proof database lock must be available")
+                .insert(swap_id, proof);
+
+            Ok(())
+        }
+
+        async fn get_buffered_transfer_proof(
+            &self,
+            swap_id: Uuid,
+        ) -> Result<Option<TransferProof>> {
+            Ok(self
+                .proofs
+                .lock()
+                .expect("the test proof database lock must be available")
+                .get(&swap_id)
+                .cloned())
+        }
+
+        async fn has_swap(&self, swap_id: Uuid) -> Result<bool> {
+            Ok(self
+                .peers
+                .lock()
+                .expect("the test peer database lock must be available")
+                .contains_key(&swap_id))
+        }
     }
 
-    fn create_retry_config(
-        max_interval: Duration,
-        max_elapsed_time: impl Into<Option<Duration>>,
-    ) -> backoff::ExponentialBackoff {
-        backoff::ExponentialBackoffBuilder::new()
-            .with_max_interval(max_interval)
-            .with_max_elapsed_time(max_elapsed_time.into())
-            .build()
+    fn unused_database_call<T>() -> Result<T> {
+        bail!("This database operation is not part of the transfer-proof buffering test")
+    }
+
+    #[tokio::test]
+    async fn a_proof_for_a_stored_swap_is_buffered() {
+        let database = Arc::new(ProofDatabase::default());
+        let swap_id = Uuid::new_v4();
+        let maker = PeerId::random();
+        let proof = TransferProof::new(
+            TxHash("stored-swap-proof".to_owned()),
+            PrivateKey::from_scalar(monero_oxide_wallet::ed25519::Scalar::ONE),
+        );
+
+        database
+            .insert_peer_id(swap_id, maker)
+            .await
+            .expect("the swap's maker should be stored");
+        buffer_transfer_proof_if_needed(database.clone(), swap_id, maker, proof.clone())
+            .await
+            .expect("an authenticated proof for the stored swap should be buffered");
+
+        assert_eq!(
+            database
+                .get_buffered_transfer_proof(swap_id)
+                .await
+                .expect("the buffered proof should be readable"),
+            Some(proof),
+        );
     }
 }

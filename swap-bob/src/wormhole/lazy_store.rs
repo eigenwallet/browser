@@ -10,7 +10,7 @@ use backoff::backoff::Backoff;
 use futures::FutureExt;
 use libp2p::{Multiaddr, PeerId};
 
-use super::super::WormholeStore;
+use super::WormholeStore;
 
 const WRITE_BACKOFF_INITIAL: Duration = Duration::from_secs(1);
 const WRITE_BACKOFF_MAX: Duration = Duration::from_secs(5 * 60);

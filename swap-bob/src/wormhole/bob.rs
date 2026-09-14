@@ -9,10 +9,8 @@ use libp2p::swarm::{
 use libp2p::{Multiaddr, PeerId};
 use swap_p2p::protocols::wormhole as proto;
 
-mod lazy_store;
-
 use super::WormholeStore;
-use lazy_store::LazyWormholeStore;
+use super::lazy_store::LazyWormholeStore;
 
 pub struct Behaviour {
     inner: proto::InnerBehaviour,
