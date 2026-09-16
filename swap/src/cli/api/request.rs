@@ -1,10 +1,10 @@
 use super::tauri_bindings::TauriHandle;
+use crate::cli::QuoteWithAddress;
 use crate::cli::api::Context;
 use crate::cli::api::tauri_bindings::{
     ApprovalRequestType, MoneroNodeConfig, SelectMakerDetails, SendMoneroDetails, TauriEmitter,
     TauriSwapProgressEvent,
 };
-use crate::cli::list_sellers::QuoteWithAddress;
 use crate::common::{get_logs, redact};
 use crate::monero::MoneroAddressPool;
 use crate::monero::wallet_rpc::MoneroDaemon;

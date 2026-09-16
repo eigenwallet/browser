@@ -1,11 +1,10 @@
-use std::io;
 use std::path::Path;
 use std::str::FromStr;
 
 use anyhow::Result;
+use swap_bob::logging::LogWriter;
 use tracing_appender::rolling::{RollingFileAppender, Rotation};
 use tracing_subscriber::filter::{Directive, LevelFilter};
-use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::fmt::time::UtcTime;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
@@ -129,7 +128,7 @@ pub fn init(
     // Crates: All crates with libp2p at INFO+ level
     // Level: Passed in for our crates, INFO for libp2p
     let tauri_layer = fmt::layer()
-        .with_writer(TauriWriter::new(tauri_handle))
+        .with_writer(tauri_writer(tauri_handle))
         .with_ansi(false)
         .with_timer(UtcTime::rfc_3339())
         .with_target(true)
@@ -253,6 +252,7 @@ mod crates {
         "monero_wallet",
         "monero_wallet_ng",
         "swap_p2p",
+        "swap_bob",
         "swap_env",
         "swap_core",
         "swap_fs",
@@ -270,45 +270,6 @@ mod crates {
 }
 
 /// A writer that forwards tracing log messages to the tauri guest.
-#[derive(Clone)]
-pub struct TauriWriter {
-    tauri_handle: Option<TauriHandle>,
-}
-
-impl TauriWriter {
-    /// Create a new Tauri writer that sends log messages to the tauri guest.
-    pub fn new(tauri_handle: Option<TauriHandle>) -> Self {
-        Self { tauri_handle }
-    }
-}
-
-/// This is needed for tracing to accept this as a writer.
-impl<'a> MakeWriter<'a> for TauriWriter {
-    type Writer = TauriWriter;
-
-    fn make_writer(&'a self) -> Self::Writer {
-        self.clone()
-    }
-}
-
-/// For every write issued by tracing we simply pass the string on as an event to the tauri guest.
-impl std::io::Write for TauriWriter {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        // Since this function accepts bytes, we need to pass to utf8 first
-        let owned_buf = buf.to_owned();
-        let utf8_string = String::from_utf8(owned_buf)
-            .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err))?;
-
-        // Then send to tauri
-        self.tauri_handle.emit_cli_log_event(TauriLogEvent {
-            buffer: utf8_string,
-        });
-
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        // No-op, we don't need to flush anything
-        Ok(())
-    }
+fn tauri_writer(tauri_handle: Option<TauriHandle>) -> LogWriter<impl Fn(TauriLogEvent) + Clone> {
+    LogWriter::new(move |event| tauri_handle.emit_cli_log_event(event))
 }

@@ -1,5 +1,6 @@
 [workspace]
 resolver = "2"
+exclude = ["moksha/engine", "moksha/esplora-balancer", "moksha/monero-balancer"]
 members = [
   "bitcoin-wallet",
   "electrum-pool",
@@ -11,9 +12,13 @@ members = [
   "monero-tests",
   "monero-wallet",
   "monero-wallet-ng",
+  "moksha/browser-test-fixture",
+  "moksha/orchestrator",
+  "moksha/sync-server",
   "src-tauri",
   "swap",
   "swap-asb",
+  "swap-bob",
   "swap-controller",
   "swap-controller-api",
   "swap-core",

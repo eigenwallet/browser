@@ -201,8 +201,8 @@ where
                 result = retry(
                     "Constructing Monero lock transaction",
                     || async {
-                        let has_received_outputs = state3
-                            .shared_wallet_has_received_outputs(
+                        let has_received_outputs = shared_wallet_has_received_outputs(
+                                &state3,
                                 &monero_wallet,
                                 monero_wallet_restore_blockheight,
                                 Some(
@@ -296,7 +296,8 @@ where
                             result.context("Failed to watch Bitcoin cancel timelock while scanning before early refund")?;
                             return Ok(AliceState::SafelyAborted);
                         }
-                        result = state3.shared_wallet_has_received_outputs(
+                        result = shared_wallet_has_received_outputs(
+                            &state3,
                             &monero_wallet,
                             monero_wallet_restore_blockheight,
                             Some(
@@ -486,8 +487,8 @@ where
                             .map_err(backoff::Error::transient)?
                         {
                             Some("Lock transaction has no sufficiently confirmed double spend")
-                        } else if state3
-                            .shared_wallet_has_received_outputs(
+                        } else if shared_wallet_has_received_outputs(
+                                &state3,
                                 &monero_wallet,
                                 monero_wallet_restore_blockheight,
                                 Some(
@@ -1571,4 +1572,23 @@ mod tests {
         );
         assert_eq!(*result.last().unwrap(), test_hermes_funding());
     }
+}
+
+async fn shared_wallet_has_received_outputs(
+    state3: &State3,
+    monero_wallet: &monero::Wallets,
+    restore_height: BlockHeight,
+    inner_retry: Option<backoff::ExponentialBackoff>,
+) -> Result<bool> {
+    let transfer_request = state3.lock_xmr_transfer_request();
+
+    monero_wallet
+        .has_received_outputs(
+            transfer_request.public_spend_key,
+            state3.v,
+            restore_height,
+            None,
+            inner_retry,
+        )
+        .await
 }

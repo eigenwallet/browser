@@ -13,17 +13,14 @@ use monero_oxide_wallet::transaction::{NotPruned, Transaction};
 use monero_simple_request_rpc::SimpleRequestTransport;
 use std::time::Duration;
 use std::{path::PathBuf, sync::Arc};
+use swap_bob::monero_wallet::{self as ops, POLL_INTERVAL, tx_hash_to_bytes};
 use swap_core::monero::primitives::{Amount, BlockHeight, PrivateViewKey, TxHash};
 use tokio::sync::RwLock;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use crate::compat::tx_hash_to_bytes;
 use crate::construction_throttle::ConstructionThrottle;
 use crate::listener::{MoneroTauriHandle, TauriWalletListener};
-
-/// Default poll interval for blockchain queries.
-const POLL_INTERVAL: Duration = Duration::from_secs(10);
 
 pub type TauriHandle = Arc<dyn MoneroTauriHandle>;
 
@@ -319,17 +316,7 @@ impl Wallets {
     }
 
     pub async fn is_transaction_present(&self, tx_hash: &TxHash) -> Result<bool> {
-        use monero_wallet_ng::rpc::{ProvidesTransactionStatus, TransactionStatus};
-
-        let rpc_client = self.rpc_client().await?;
-        let tx_id = tx_hash_to_bytes(tx_hash)?;
-
-        let status = rpc_client
-            .transaction_status(tx_id)
-            .await
-            .context("Failed to query Monero transaction status")?;
-
-        Ok(!matches!(status, TransactionStatus::Unknown))
+        ops::is_transaction_present(self.rpc_client().await?, tx_hash).await
     }
 
     /// Publish a transaction only if it is not already in the daemon's pool or blockchain.
@@ -372,7 +359,10 @@ impl Wallets {
         restore_height: BlockHeight,
         required_confirmations: u64,
     ) -> Result<bool> {
-        anyhow::ensure!(required_confirmations > 0, "Rebuild confirmations must be positive");
+        anyhow::ensure!(
+            required_confirmations > 0,
+            "Rebuild confirmations must be positive"
+        );
         if !self.has_input_confirmed_spent(tx).await? {
             return Ok(false);
         }
@@ -382,22 +372,15 @@ impl Wallets {
             tx.hash(),
             &tx_key_images(tx),
             usize::try_from(restore_height.height).context("Restore height exceeds usize")?,
-            usize::try_from(required_confirmations).context("Rebuild confirmations exceed usize")?,
+            usize::try_from(required_confirmations)
+                .context("Rebuild confirmations exceed usize")?,
         )
         .await
         .context("Failed to establish confirmed Monero input conflict depth")
     }
 
     pub async fn direct_rpc_block_height(&self) -> Result<u64> {
-        use monero_daemon_rpc::prelude::ProvidesBlockchainMeta;
-        let rpc_client = self.rpc_client().await?;
-
-        let height = rpc_client
-            .latest_block_number()
-            .await
-            .context("Failed to get block height from daemon")?;
-
-        Ok(height as u64)
+        ops::block_height(self.rpc_client().await?).await
     }
 
     /// Scans from `start_height` to `target_tip` or the current tip, then the mempool; this can take a long time.
@@ -451,22 +434,15 @@ impl Wallets {
         destinations: Vec<(monero_address::MoneroAddress, f64)>,
         inner_retry: Option<backoff::ExponentialBackoff>,
     ) -> Result<Transaction<NotPruned>> {
-        let rpc_client = self.rpc_client().await?;
-        let tx_id = tx_hash_to_bytes(lock_tx_hash)?;
-
-        let spend_scalar = Zeroizing::new(spend_key.scalar);
-        let view_scalar = Zeroizing::new(view_key.0.scalar);
-
-        monero_wallet_ng::sweep::construct_sweep_tx_to(
-            rpc_client,
-            spend_scalar,
-            view_scalar,
-            tx_id,
+        ops::construct_sweep_to(
+            self.rpc_client().await?,
+            lock_tx_hash,
+            spend_key,
+            view_key,
             destinations,
             inner_retry,
         )
         .await
-        .context("Failed to construct sweep transaction to destinations")
     }
 
     /// Convenience wrapper around [`Self::construct_sweep_to`] for the single-destination case.
@@ -508,23 +484,16 @@ impl Wallets {
         data: Vec<Vec<u8>>,
         inner_retry: Option<backoff::ExponentialBackoff>,
     ) -> Result<Transaction<NotPruned>> {
-        let rpc_client = self.rpc_client().await?;
-        let tx_id = tx_hash_to_bytes(funding_tx_hash)?;
-
-        let spend_scalar = Zeroizing::new(spend_key.scalar);
-        let view_scalar = Zeroizing::new(view_key.0.scalar);
-
-        monero_wallet_ng::sweep::construct_data_tx(
-            rpc_client,
-            spend_scalar,
-            view_scalar,
-            tx_id,
+        ops::construct_data_tx(
+            self.rpc_client().await?,
+            funding_tx_hash,
+            spend_key,
+            view_key,
             destination,
             data,
             inner_retry,
         )
         .await
-        .context("Failed to construct data transaction")
     }
 
     pub async fn construct_multi_destination_tx(
@@ -563,24 +532,14 @@ impl Wallets {
         private_view_key: PrivateViewKey,
         expected_amount: Amount,
     ) -> Result<bool> {
-        let rpc_client = self.rpc_client().await?;
-
-        let tx_id = tx_hash_to_bytes(tx_hash)?;
-        let public_spend_key = public_spend_key.decompress();
-        let private_view_key = Zeroizing::new(private_view_key.0.scalar);
-        let expected_amount = expected_amount.as_pico();
-
-        let result = monero_wallet_ng::verify::verify_transfer(
-            &rpc_client,
-            tx_id,
+        ops::verify_transfer(
+            self.rpc_client().await?,
+            tx_hash,
             public_spend_key,
             private_view_key,
             expected_amount,
         )
         .await
-        .context("Failed to verify transfer")?;
-
-        Ok(result)
     }
 
     /// The amount of the largest output the given view pair receives in
@@ -592,22 +551,13 @@ impl Wallets {
         public_spend_key: monero_oxide_ext::PublicKey,
         private_view_key: PrivateViewKey,
     ) -> Result<Option<Amount>> {
-        let rpc_client = self.rpc_client().await?;
-
-        let tx_id = tx_hash_to_bytes(tx_hash)?;
-        let public_spend_key = public_spend_key.decompress();
-        let private_view_key = Zeroizing::new(private_view_key.0.scalar);
-
-        let amount = monero_wallet_ng::verify::largest_received_utxo(
-            &rpc_client,
-            tx_id,
+        ops::largest_received_utxo(
+            self.rpc_client().await?,
+            tx_hash,
             public_spend_key,
             private_view_key,
         )
         .await
-        .context("Failed to scan transaction for received amount")?;
-
-        Ok(amount.map(Amount::from_pico))
     }
 
     /// Wait until a transfer is verified and confirmed using monero-wallet-ng.
@@ -623,38 +573,13 @@ impl Wallets {
         confirmation_target: u64,
         listener: Option<impl Fn((TxHash, u64, u64)) + Send + 'static>,
     ) -> Result<()> {
-        use monero_wallet_ng::confirmations;
-
-        let rpc_client = self.rpc_client().await?;
-        let tx_id = tx_hash_to_bytes(tx_hash)?;
-        let subscription = confirmations::subscribe(rpc_client, tx_id, POLL_INTERVAL);
-
-        // Wait until target confirmations, emitting events on each status change
-        subscription
-            .wait_until(|status| {
-                let current = status.confirmations();
-
-                if let Some(ref listener) = listener {
-                    listener((tx_hash.clone(), current, confirmation_target));
-                }
-
-                tracing::debug!(
-                    confirmations = current,
-                    target = confirmation_target,
-                    "Monero transaction confirmation status update"
-                );
-
-                status.has_confirmations(confirmation_target)
-            })
-            .await
-            .context("Subscription closed before reaching target confirmations")?;
-
-        tracing::debug!(
-            tx_hash = %tx_hash.0,
-            "Monero transaction fully confirmed"
-        );
-
-        Ok(())
+        ops::wait_until_confirmed(
+            self.rpc_client().await?,
+            tx_hash,
+            confirmation_target,
+            listener,
+        )
+        .await
     }
 
     /// Scans from `restore_height` to the current tip and follows new blocks until a matching transfer arrives; this can take a long time.
@@ -669,39 +594,14 @@ impl Wallets {
         expected_amount: Amount,
         restore_height: BlockHeight,
     ) -> Result<TxHash> {
-        use monero_wallet_ng::scanner;
-
-        let rpc_client = self.rpc_client().await?;
-
-        let public_spend_key = public_spend_key.decompress();
-        let private_view_key = Zeroizing::new(private_view_key.0.scalar);
-
-        let expected_amount = expected_amount.as_pico();
-        let restore_height = restore_height.height as usize;
-
-        let mut subscription = scanner::naive_scanner(
-            rpc_client,
+        ops::wait_for_incoming_transfer(
+            self.rpc_client().await?,
             public_spend_key,
             private_view_key,
+            expected_amount,
             restore_height,
-            POLL_INTERVAL,
         )
-        .context("Failed to create scanner")?;
-
-        let output = subscription
-            .wait_until(|output| output.commitment().amount == expected_amount)
-            .await
-            .context("Scanner subscription closed before finding output")?;
-
-        let tx_hash = hex::encode(output.transaction());
-
-        tracing::debug!(
-            %tx_hash,
-            amount = expected_amount,
-            "Found incoming transfer with expected amount"
-        );
-
-        Ok(TxHash(tx_hash))
+        .await
     }
 
     /// Scans from `restore_height` to the current tip and follows new blocks until `extract` accepts a message; this can take a long time.
@@ -732,6 +632,13 @@ impl Wallets {
             view_scalar.clone(),
             restore_height.height as usize,
             POLL_INTERVAL,
+            scanner::ScanJobLabel::new(
+                "Hermes message",
+                format!(
+                    "Watching for a Hermes message from block {}",
+                    restore_height.height
+                ),
+            ),
         )
         .context("Failed to create scanner")?;
 

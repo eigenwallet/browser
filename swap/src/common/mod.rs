@@ -2,7 +2,7 @@ pub mod tor;
 pub mod tracing_util;
 
 use anyhow::anyhow;
-use std::{collections::HashMap, future::Future, path::PathBuf, time::Duration};
+use std::{collections::HashMap, path::PathBuf};
 use tokio::{
     fs::{File, read_dir},
     io::{AsyncBufReadExt, BufReader},
@@ -33,86 +33,8 @@ pub async fn warn_if_outdated(current_version: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Convenience function for retrying an operation with exponential backoff.
-/// Optionally specify the maximum elapsed time and the maximum interval.
-/// If not specified, the operation may run indefinitely, the default max_interval is 15 seconds.
 ///
-/// # Example
-///
-/// See this example of a retry operation that runs indefinitely, with a max
-/// interval of 60 seconds.
-///
-/// ```ignore rust
-/// use swap::common::retry;
-///
-/// let result = retry("Reality check", || async {
-///     if 1 == 1 {
-///         Ok(())
-///     } else {
-///         anyhow::anyhow!("Math is not mathing").map_err(backoff::Error::transient)
-///     }
-/// }, None, std::time::Duration::from_secs(60));
-/// ```
-pub async fn retry<T, F, Fut>(
-    description: &str,
-    mut op: F,
-    max_elapsed_time: impl Into<Option<Duration>>,
-    max_interval: impl Into<Option<Duration>>,
-) -> Result<T, anyhow::Error>
-where
-    F: FnMut() -> Fut,
-    Fut: Future<Output = Result<T, backoff::Error<anyhow::Error>>>,
-{
-    static DEFAULT_MAX_INTERVAL: Duration = Duration::from_secs(15);
-    use backoff::backoff::Backoff;
-
-    let max_interval = max_interval.into().unwrap_or(DEFAULT_MAX_INTERVAL);
-
-    let mut backoff = backoff::ExponentialBackoffBuilder::new()
-        .with_max_elapsed_time(max_elapsed_time.into())
-        .with_max_interval(max_interval)
-        .build();
-
-    loop {
-        let err = match op().await {
-            Ok(v) => return Ok(v),
-            Err(err) => err,
-        };
-
-        let (err, next) = match err {
-            backoff::Error::Permanent(err) => {
-                tracing::error!(
-                    "Failed operation `{}` with permanent error: {:#?}, we will not retry",
-                    description,
-                    err
-                );
-                return Err(err);
-            }
-            backoff::Error::Transient { err, retry_after } => {
-                match retry_after.or_else(|| backoff.next_backoff()) {
-                    Some(next) => (err, next),
-                    None => {
-                        tracing::error!(
-                            "Failed operation `{}` with error: {:#?}, no more retries left",
-                            description,
-                            err
-                        );
-                        return Err(err);
-                    }
-                }
-            }
-        };
-
-        tracing::warn!(
-            "Failed operation `{}` with error: {:#?}, retrying in {} seconds",
-            description,
-            err,
-            next.as_secs()
-        );
-
-        tokio::time::sleep(next).await;
-    }
-}
+pub use swap_bob::retry::retry;
 
 /// helper macro for [`redact`]... eldrich sorcery
 /// the macro does in essence the following:

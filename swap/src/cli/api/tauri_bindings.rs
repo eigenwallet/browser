@@ -1,15 +1,12 @@
 use super::request::{BalanceResponse, GetMoneroSubaddressesResponse};
+use crate::cli::QuoteWithAddress;
 use crate::cli::api::request::{
     GetMoneroBalanceResponse, GetMoneroHistoryResponse, GetMoneroSyncProgressResponse,
 };
-use crate::cli::list_sellers::QuoteWithAddress;
-use crate::monero::MoneroAddressPool;
-use crate::protocol::bob::HermesProgress;
+use crate::monero;
 use crate::protocol::bob::apollo::ApolloStatus;
-use crate::{monero, network::quote::BidQuote};
 use anyhow::{Context, Result, anyhow, bail};
 use async_trait::async_trait;
-use bitcoin::Txid;
 use libp2p::PeerId;
 use monero_rpc_pool::pool::PoolStatus;
 use serde::{Deserialize, Serialize};
@@ -19,8 +16,14 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use strum::Display;
+use swap_bob::EventLoopEmitter;
 use swap_core::bitcoin;
 use swap_core::bitcoin::ExpiredTimelocks;
+pub use swap_bob::logging::TauriLogEvent;
+pub use swap_bob::progress::{
+    HermesProgressKind, LockBitcoinDetails, SwapProgressEmitter, TauriSwapProgressEvent,
+    TauriSwapProgressEventWrapper,
+};
 use swap_p2p::observe;
 use swap_p2p::protocols::quotes_cached::QuoteStatus;
 use tokio::sync::oneshot;
@@ -85,30 +88,6 @@ pub struct ContextStatus {
     pub monero_wallet_available: bool,
     pub database_available: bool,
     pub tor_available: bool,
-}
-
-#[typeshare]
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct LockBitcoinDetails {
-    #[typeshare(serialized_as = "number")]
-    pub btc_lock_amount: bitcoin::Amount,
-    #[typeshare(serialized_as = "number")]
-    pub btc_network_fee: bitcoin::Amount,
-    #[typeshare(serialized_as = "number")]
-    pub xmr_receive_amount: monero::Amount,
-    pub monero_receive_pool: MoneroAddressPool,
-    #[typeshare(serialized_as = "string")]
-    pub swap_id: Uuid,
-    /// The amount of Bitcoin the taker will only be able to refund with cooperation from the maker
-    #[typeshare(serialized_as = "number")]
-    pub btc_amnesty_amount: bitcoin::Amount,
-    /// Whether we can guarantee we'll get the full refund
-    pub has_full_refund_signature: bool,
-    /// The Apollo transaction fee.
-    /// The user pays it on top of the lock amount and the network fee.
-    /// `None` means no Apollo for the swap.
-    #[typeshare(serialized_as = "Option<number>")]
-    pub btc_apollo_fee: Option<bitcoin::Amount>,
 }
 
 #[typeshare]
@@ -699,6 +678,21 @@ pub trait TauriEmitter {
 }
 
 #[async_trait]
+impl SwapProgressEmitter for TauriHandle {
+    fn emit_swap_progress_event(&self, swap_id: Uuid, event: TauriSwapProgressEvent) {
+        TauriEmitter::emit_swap_progress_event(self, swap_id, event);
+    }
+
+    async fn request_bitcoin_approval(
+        &self,
+        details: LockBitcoinDetails,
+        timeout_secs: u64,
+    ) -> Result<bool> {
+        TauriEmitter::request_bitcoin_approval(self, details, timeout_secs).await
+    }
+}
+
+#[async_trait]
 impl TauriEmitter for TauriHandle {
     async fn request_bitcoin_approval(
         &self,
@@ -773,6 +767,16 @@ impl TauriEmitter for TauriHandle {
     }
 }
 
+impl EventLoopEmitter for TauriHandle {
+    fn emit_peer_connection_change(&self, peer_id: PeerId, change: observe::ConnectionChange) {
+        TauriEmitter::emit_peer_connection_change(self, peer_id, change);
+    }
+
+    fn emit_quotes_progress(&self, peers: Vec<(PeerId, QuoteStatus)>) {
+        TauriEmitter::emit_quotes_progress(self, peers);
+    }
+}
+
 #[async_trait]
 impl TauriEmitter for Option<TauriHandle> {
     fn emit_tauri_event<S: Serialize + Clone>(&self, event: &str, payload: S) -> Result<()> {
@@ -790,7 +794,9 @@ impl TauriEmitter for Option<TauriHandle> {
         timeout_secs: u64,
     ) -> Result<bool> {
         match self {
-            Some(tauri) => tauri.request_bitcoin_approval(details, timeout_secs).await,
+            Some(tauri) => {
+                TauriEmitter::request_bitcoin_approval(tauri, details, timeout_secs).await
+            }
             // If no TauriHandle is available, we just approve the request
             None => Ok(true),
         }
@@ -1036,259 +1042,6 @@ pub enum TauriContextStatusEvent {
     Initializing,
     Available,
     Failed,
-}
-
-/// Data-less mirror of [`HermesProgress`] used to report how far the on-chain
-/// Hermes channel has progressed to the frontend.
-#[typeshare]
-#[derive(Display, Clone, Serialize)]
-pub enum HermesProgressKind {
-    None,
-    Constructing,
-    Constructed,
-    Published,
-    Confirmed,
-}
-
-impl From<&HermesProgress> for HermesProgressKind {
-    fn from(progress: &HermesProgress) -> Self {
-        match progress {
-            HermesProgress::None => HermesProgressKind::None,
-            HermesProgress::Constructing => HermesProgressKind::Constructing,
-            HermesProgress::Constructed(_) => HermesProgressKind::Constructed,
-            HermesProgress::Published(_) => HermesProgressKind::Published,
-            HermesProgress::Confirmed(_) => HermesProgressKind::Confirmed,
-        }
-    }
-}
-
-#[derive(Serialize, Clone)]
-#[typeshare]
-pub struct TauriSwapProgressEventWrapper {
-    #[typeshare(serialized_as = "string")]
-    swap_id: Uuid,
-    event: TauriSwapProgressEvent,
-}
-
-#[derive(Serialize, Clone)]
-#[typeshare]
-#[serde(tag = "type", content = "content")]
-pub enum TauriSwapProgressEvent {
-    Resuming,
-    CheckingMoneroNodeConnectivity,
-    ReceivedQuote(BidQuote),
-    WaitingForBtcDeposit {
-        #[typeshare(serialized_as = "string")]
-        deposit_address: bitcoin::Address,
-        #[typeshare(serialized_as = "number")]
-        balance: bitcoin::Amount,
-        /// The balance without the fees below
-        #[typeshare(serialized_as = "number")]
-        max_giveable: bitcoin::Amount,
-        #[typeshare(serialized_as = "number")]
-        min_bitcoin_lock_tx_fee: bitcoin::Amount,
-        /// The Apollo transaction fee.
-        /// `None` means no Apollo for the swap.
-        #[typeshare(serialized_as = "Option<number>")]
-        apollo_fee: Option<bitcoin::Amount>,
-        known_quotes: Vec<QuoteWithAddress>,
-    },
-    SwapSetupInflight {
-        #[typeshare(serialized_as = "number")]
-        btc_lock_amount: bitcoin::Amount,
-    },
-    RetrievingMoneroBlockheight,
-    BtcLockPublishInflight,
-    BtcLockTxInMempool {
-        #[typeshare(serialized_as = "string")]
-        btc_lock_txid: bitcoin::Txid,
-        #[typeshare(serialized_as = "Option<number>")]
-        btc_lock_confirmations: Option<u64>,
-    },
-    VerifyingXmrLockTx {
-        #[typeshare(serialized_as = "string")]
-        xmr_lock_txid: monero::TxHash,
-    },
-    XmrLockTxInMempool {
-        #[typeshare(serialized_as = "string")]
-        xmr_lock_txid: monero::TxHash,
-        #[typeshare(serialized_as = "Option<number>")]
-        xmr_lock_tx_confirmations: Option<u64>,
-        #[typeshare(serialized_as = "number")]
-        xmr_lock_tx_target_confirmations: u64,
-    },
-    InflightEncSig {
-        /// Whether the encrypted signature has been sent over p2p yet.
-        p2p_sent: bool,
-        /// How far the on-chain Hermes channel has progressed.
-        hermes: HermesProgressKind,
-    },
-    EncryptedSignatureSent {
-        hermes_used: bool,
-    },
-    ConstructingMoneroRedeem,
-    PublishingMoneroRedeem {
-        xmr_redeem_tx_hex: String,
-    },
-    WaitingForXmrConfirmationsBeforeRedeem {
-        #[typeshare(serialized_as = "string")]
-        xmr_lock_txid: monero::TxHash,
-        #[typeshare(serialized_as = "number")]
-        xmr_lock_tx_confirmations: u64,
-        #[typeshare(serialized_as = "number")]
-        xmr_lock_tx_target_confirmations: u64,
-    },
-    XmrRedeemPublished {
-        #[typeshare(serialized_as = "Vec<string>")]
-        xmr_redeem_txids: Vec<monero::TxHash>,
-        xmr_receive_pool: MoneroAddressPool,
-        xmr_redeem_tx_hex: String,
-    },
-    XmrRedeemed {
-        #[typeshare(serialized_as = "Vec<string>")]
-        xmr_redeem_txids: Vec<monero::TxHash>,
-        xmr_receive_pool: MoneroAddressPool,
-    },
-    WaitingForCancelTimelockExpiration, // TODO: Add current confirmations and target confirmations here?
-    CancelTimelockExpired,
-    BtcCancelPublished {
-        #[typeshare(serialized_as = "string")]
-        btc_cancel_txid: Txid,
-        #[typeshare(serialized_as = "number")]
-        btc_cancel_confirmations: u32,
-        #[typeshare(serialized_as = "number")]
-        btc_cancel_target_confirmations: u32,
-    },
-    BtcCancelled {
-        #[typeshare(serialized_as = "string")]
-        btc_cancel_txid: Txid,
-    },
-    // tx_early_refund has been published but has not been confirmed yet
-    // we can still transition into BtcRefunded from here
-    BtcEarlyRefundPublished {
-        #[typeshare(serialized_as = "string")]
-        btc_early_refund_txid: Txid,
-    },
-    // tx_refund has been published but has not been confirmed yet
-    // we can still transition into BtcEarlyRefunded from here
-    BtcRefundPublished {
-        #[typeshare(serialized_as = "string")]
-        btc_refund_txid: Txid,
-    },
-    BtcPartialRefundPublished {
-        #[typeshare(serialized_as = "string")]
-        btc_partial_refund_txid: Txid,
-        #[typeshare(serialized_as = "number")]
-        btc_lock_amount: bitcoin::Amount,
-        #[typeshare(serialized_as = "number")]
-        btc_amnesty_amount: bitcoin::Amount,
-    },
-    // BtcAmnesty was published but not yet confirmed.
-    // Requires BtcPartialRefund to be published first.
-    BtcAmnestyPublished {
-        #[typeshare(serialized_as = "string")]
-        btc_amnesty_txid: Txid,
-        #[typeshare(serialized_as = "number")]
-        btc_lock_amount: bitcoin::Amount,
-        #[typeshare(serialized_as = "number")]
-        btc_amnesty_amount: bitcoin::Amount,
-    },
-    // tx_early_refund has been confirmed
-    BtcEarlyRefunded {
-        #[typeshare(serialized_as = "string")]
-        btc_early_refund_txid: Txid,
-    },
-    // tx_refund has been confirmed
-    BtcRefunded {
-        #[typeshare(serialized_as = "string")]
-        btc_refund_txid: Txid,
-    },
-    // We got partially refunded. Might still be able to get amnesty.
-    BtcPartiallyRefunded {
-        #[typeshare(serialized_as = "string")]
-        btc_partial_refund_txid: Txid,
-        #[typeshare(serialized_as = "number")]
-        btc_lock_amount: bitcoin::Amount,
-        #[typeshare(serialized_as = "number")]
-        btc_amnesty_amount: bitcoin::Amount,
-    },
-    /// Waiting for the earnest deposit timelock to expire after partial refund confirmed.
-    WaitingForEarnestDepositTimelockExpiration {
-        #[typeshare(serialized_as = "string")]
-        btc_partial_refund_txid: Txid,
-        #[typeshare(serialized_as = "number")]
-        btc_lock_amount: bitcoin::Amount,
-        #[typeshare(serialized_as = "number")]
-        btc_amnesty_amount: bitcoin::Amount,
-        /// Total blocks required for timelock (target)
-        #[typeshare(serialized_as = "number")]
-        target_blocks: u32,
-        /// Blocks remaining until expiry
-        #[typeshare(serialized_as = "number")]
-        blocks_until_expiry: u32,
-    },
-    // BtcAmnesty was confirmed.
-    BtcAmnestyReceived {
-        #[typeshare(serialized_as = "string")]
-        btc_amnesty_txid: Txid,
-        #[typeshare(serialized_as = "number")]
-        btc_lock_amount: bitcoin::Amount,
-        #[typeshare(serialized_as = "number")]
-        btc_amnesty_amount: bitcoin::Amount,
-    },
-    // TxWithhold has been published (waiting for confirmation)
-    BtcWithholdPublished {
-        #[typeshare(serialized_as = "string")]
-        btc_withhold_txid: Txid,
-        #[typeshare(serialized_as = "number")]
-        btc_lock_amount: bitcoin::Amount,
-        #[typeshare(serialized_as = "number")]
-        btc_amnesty_amount: bitcoin::Amount,
-    },
-    // TxWithhold has been confirmed - amnesty output is withheld
-    BtcWithheld {
-        #[typeshare(serialized_as = "string")]
-        btc_withhold_txid: Txid,
-        #[typeshare(serialized_as = "number")]
-        btc_lock_amount: bitcoin::Amount,
-        #[typeshare(serialized_as = "number")]
-        btc_amnesty_amount: bitcoin::Amount,
-    },
-    // Alice published TxMercy
-    BtcMercyPublished {
-        #[typeshare(serialized_as = "string")]
-        btc_mercy_txid: Txid,
-        #[typeshare(serialized_as = "number")]
-        btc_lock_amount: bitcoin::Amount,
-        #[typeshare(serialized_as = "number")]
-        btc_amnesty_amount: bitcoin::Amount,
-    },
-    // TxMercy has been confirmed - user received withheld funds back
-    BtcMercyConfirmed {
-        #[typeshare(serialized_as = "string")]
-        btc_mercy_txid: Txid,
-        #[typeshare(serialized_as = "number")]
-        btc_lock_amount: bitcoin::Amount,
-        #[typeshare(serialized_as = "number")]
-        btc_amnesty_amount: bitcoin::Amount,
-    },
-    BtcPunished,
-    AttemptingCooperativeRedeem,
-    CooperativeRedeemAccepted,
-    CooperativeRedeemRejected {
-        reason: String,
-    },
-    Released,
-}
-
-/// This event is emitted whenever there is a log message issued in the CLI.
-///
-/// It contains a json serialized object containing the log message and metadata.
-#[typeshare]
-#[derive(Debug, Serialize, Clone)]
-pub struct TauriLogEvent {
-    /// The serialized object containing the log message and metadata.
-    pub buffer: String,
 }
 
 #[derive(Serialize, Clone)]

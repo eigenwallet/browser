@@ -71,6 +71,7 @@ rust_decimal = { version = "1", features = ["serde-float"] }
 safelog = { workspace = true }
 semver = { workspace = true }
 structopt = "0.3"
+swap-bob = { path = "../swap-bob" }
 swap-controller-api = { path = "../swap-controller-api" }
 swap-core = { path = "../swap-core" }
 swap-db = { path = "../swap-db" }

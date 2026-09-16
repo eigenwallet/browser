@@ -929,6 +929,7 @@ mod builder {
                             relay,
                             namespace,
                             rendezvous_peer_ids.clone(),
+                            env!("CARGO_PKG_VERSION"),
                             db.clone(),
                         )
                     })
@@ -962,7 +963,8 @@ mod builder {
                 let (event_loop, event_loop_handle) = crate::cli::EventLoop::new(
                     swarm,
                     db_for_swarm,
-                    self.tauri_handle.clone(),
+                    Arc::new(self.tauri_handle.clone()),
+                    swap_bob::DisabledProtocols::default(),
                     tor_priority_tracker,
                 )?;
 

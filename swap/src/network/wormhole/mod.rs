@@ -1,10 +1,11 @@
 pub mod alice;
-pub mod bob;
 
 use std::sync::Arc;
 
 use anyhow::Result;
-use libp2p::{Multiaddr, PeerId};
+use libp2p::PeerId;
+
+pub use swap_bob::wormhole::{WormholeStore, bob};
 use tor_hscrypto::pk::HsIdKeypair;
 use tor_hsservice::RunningOnionService;
 
@@ -36,12 +37,4 @@ pub trait PeerTrust {
         &self,
         freshness_hours: u64,
     ) -> Result<Vec<PeerId>>;
-}
-
-/// Stores wormhole addresses received from peers (Bob side).
-#[async_trait::async_trait]
-pub trait WormholeStore {
-    async fn store_wormhole(&self, peer: PeerId, address: Multiaddr, active: bool) -> Result<()>;
-    async fn get_wormhole(&self, peer: PeerId) -> Result<Option<(Multiaddr, bool)>>;
-    async fn get_all_wormholes(&self) -> Result<Vec<(PeerId, Multiaddr)>>;
 }

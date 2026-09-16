@@ -17,7 +17,6 @@ pub use crate::protocol::bob::swap::*;
 pub use swap_machine::bob::*;
 
 pub mod apollo;
-pub(crate) mod common;
 pub mod swap;
 
 use apollo::{ApolloEncryptionKey, ApolloManagerHandle};

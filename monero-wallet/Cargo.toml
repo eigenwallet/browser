@@ -12,6 +12,7 @@ backoff = { workspace = true }
 monero-address = { workspace = true }
 monero-oxide-ext = { path = "../monero-oxide-ext" }
 monero-sys = { path = "../monero-sys" }
+swap-bob = { path = "../swap-bob", default-features = false }
 swap-core = { path = "../swap-core" }
 throttle = { path = "../throttle" }
 uuid = { workspace = true }

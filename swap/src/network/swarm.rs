@@ -15,16 +15,13 @@ use libp2p::{PeerId, SwarmBuilder};
 use libp2p_tor::TorDialPriorityTracker;
 use std::fmt::Debug;
 use std::sync::Arc;
-use std::time::Duration;
 use swap_core::bitcoin;
 use swap_env::env;
+use swap_p2p::defaults::IDLE_CONNECTION_TIMEOUT;
 use swap_p2p::libp2p_ext::MultiAddrExt;
 use swap_p2p::protocols::metered::RequestResponseMetrics;
 use tor_hsservice::RunningOnionService;
 use tor_rtcompat::tokio::TokioRustlsRuntime;
-
-// We keep connections open for 2 minutes
-const IDLE_CONNECTION_TIMEOUT: Duration = Duration::from_secs(60 * 2);
 
 #[allow(clippy::too_many_arguments)]
 pub fn asb<LR>(
