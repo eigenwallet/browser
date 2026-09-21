@@ -1,0 +1,51 @@
+{
+  "name": "gui-shared",
+  "private": true,
+  "version": "0.7.0",
+  "type": "module",
+  "//": "What the desktop client (`src-gui`) and the browser taker (`web`) both use. Neither app reaches past the five entry points below.",
+  "imports": {
+    "#*": "./src/*"
+  },
+  "exports": {
+    "./api": "./src/api.ts",
+    "./components": "./src/components.ts",
+    "./host": "./src/host.ts",
+    "./models": "./src/models.ts",
+    "./store": "./src/store.ts",
+    "./utils": "./src/utils.ts"
+  },
+  "scripts": {
+    "check-bindings": "typeshare --lang=typescript --output-file __temp_bindings.ts ../swap/src ../swap-bob/src ../monero-rpc-pool/src ../electrum-pool/src ../monero-sys/src ../swap-core/src ../swap-p2p/src ../monero-oxide-ext/src ../monero-wallet-ng/src ../moksha/engine/src && dprint fmt __temp_bindings.ts && diff -wbB __temp_bindings.ts ./src/models/tauriModel.ts && rm __temp_bindings.ts",
+    "eslint": "eslint src",
+    "gen-bindings": "typeshare --lang=typescript --output-file ./src/models/tauriModel.ts ../swap/src ../swap-bob/src ../monero-rpc-pool/src ../electrum-pool/src ../monero-sys/src ../swap-core/src ../swap-p2p/src ../monero-oxide-ext/src ../monero-wallet-ng/src ../moksha/engine/src && dprint fmt ./src/models/tauriModel.ts",
+    "gen-bindings-verbose": "RUST_LOG=debug RUST_BACKTRACE=1 typeshare --lang=typescript --output-file ./src/models/tauriModel.ts ../swap/src ../swap-bob/src ../monero-rpc-pool/src ../electrum-pool/src ../monero-sys/src ../swap-core/src ../swap-p2p/src ../monero-oxide-ext/src ../monero-wallet-ng/src ../moksha/engine/src && dprint fmt ./src/models/tauriModel.ts",
+    "tsc": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@emotion/react": "^11.14.0",
+    "@emotion/styled": "^11.14.0",
+    "@mui/icons-material": "^7.1.1",
+    "@mui/material": "^7.1.1",
+    "@reduxjs/toolkit": "^2.3.0",
+    "jdenticon": "^3.3.0",
+    "lodash": "^4.17.21",
+    "multiaddr": "^10.0.1",
+    "notistack": "^3.0.1",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "react-qr-code": "^2.0.15",
+    "react-redux": "^9.2.0",
+    "redux-persist": "^6.0.0",
+    "semver": "^7.6.2",
+    "virtua": "^0.33.2"
+  },
+  "devDependencies": {
+    "@redux-devtools/remote": "^0.9.5",
+    "@types/lodash": "^4.17.6",
+    "@types/react": "^19.1.6",
+    "@types/semver": "^7.5.8",
+    "typescript": "^5.2.2",
+    "vite": "^5.3.1"
+  }
+}

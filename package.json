@@ -1,0 +1,15 @@
+{
+  "name": "eigenwallet-frontends",
+  "private": true,
+  "type": "module",
+  "//": "The frontend workspace root. It exists for one reason: three packages that share `react` need one `node_modules` and one lockfile. No code lives here.",
+  "workspaces": [
+    "src-gui",
+    "src-gui-shared",
+    "moksha/web"
+  ],
+  "resolutions": {
+    "@swc/core": "1.15.47"
+  },
+  "packageManager": "yarn@4.12.0"
+}
