@@ -1,6 +1,6 @@
 import { Box, Card, Chip, Skeleton, Typography } from "@mui/material";
 import StateIndicator from "./StateIndicator";
-import ActionableMonospaceTextBox from "renderer/components/other/ActionableMonospaceTextBox";
+import { ActionableMonospaceTextBox } from "gui-shared/components";
 
 const DUMMY_ADDRESS =
   "888tNkZrPN6JsEgekjMnABU4TBzc2Dt29EPAvkRxbANsAnjyPbb3iQ1YBRk1UXcdRsiKc9dhwMVgN5S9cQUiyoogDavup3H";

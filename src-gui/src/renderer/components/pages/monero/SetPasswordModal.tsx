@@ -3,8 +3,8 @@ import { Button, Dialog, DialogActions, DialogContent } from "@mui/material";
 import { DialogTitle } from "@mui/material";
 import { useState } from "react";
 import { setMoneroWalletPassword } from "renderer/rpc";
-import PromiseInvokeButton from "renderer/components/PromiseInvokeButton";
-import { isContextWithMoneroWallet } from "models/tauriModelExt";
+import { PromiseInvokeButton } from "gui-shared/components";
+import { isContextWithMoneroWallet } from "gui-shared/models";
 import NewPasswordInput from "renderer/components/other/NewPasswordInput";
 
 export default function ChangePasswordModal({

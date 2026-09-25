@@ -6,13 +6,11 @@ import {
   DialogTitle,
 } from "@mui/material";
 import { ButtonProps } from "@mui/material/Button";
-import { parseCliLogString } from "models/cliModel";
-import { GetLogsResponse } from "models/tauriModel";
+import { CliLogsBox, PromiseInvokeButton } from "gui-shared/components";
+import { GetLogsResponse, parseCliLogString } from "gui-shared/models";
+import { HashedLog, hashLogs } from "gui-shared/store";
 import { useState } from "react";
-import PromiseInvokeButton from "renderer/components/PromiseInvokeButton";
 import { getLogsOfSwap } from "renderer/rpc";
-import CliLogsBox from "../../../other/RenderedCliLog";
-import { HashedLog, hashLogs } from "store/features/logsSlice";
 
 export default function SwapLogFileOpenButton({
   swapId,

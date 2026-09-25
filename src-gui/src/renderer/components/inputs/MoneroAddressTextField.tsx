@@ -13,9 +13,9 @@ import { TextFieldProps } from "@mui/material";
 import { useCallback, useEffect, useState } from "react";
 import { getMoneroAddresses } from "renderer/rpc";
 import { isTestnet } from "store/config";
-import { isXmrAddressValid } from "utils/conversionUtils";
+import { TruncatedText } from "gui-shared/components";
+import { isXmrAddressValid } from "gui-shared/utils";
 import ImportContactsIcon from "@mui/icons-material/ImportContacts";
-import TruncatedText from "../other/TruncatedText";
 
 import ListItemButton from "@mui/material/ListItemButton";
 

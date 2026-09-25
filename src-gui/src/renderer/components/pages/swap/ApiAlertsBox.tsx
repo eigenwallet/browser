@@ -1,7 +1,6 @@
 import { Box } from "@mui/material";
 import { Alert, AlertTitle } from "@mui/material";
-import { acknowledgeAlert } from "store/features/alertsSlice";
-import { useAlerts, useAppDispatch } from "store/hooks";
+import { acknowledgeAlert, useAlerts, useAppDispatch } from "gui-shared/store";
 
 export default function ApiAlertsBox() {
   const alerts = useAlerts();

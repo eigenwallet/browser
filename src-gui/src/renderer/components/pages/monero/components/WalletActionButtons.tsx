@@ -27,7 +27,7 @@ import SeedPhraseModal from "../SeedPhraseModal";
 import {
   GetMoneroSeedResponse,
   GetRestoreHeightResponse,
-} from "models/tauriModel";
+} from "gui-shared/models";
 import AsyncActionButton from "renderer/components/AsyncActionButton";
 
 interface WalletActionButtonsProps {

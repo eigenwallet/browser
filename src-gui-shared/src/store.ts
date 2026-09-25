@@ -82,6 +82,8 @@ export {
 
 export { acknowledgeAlert } from "./store/features/alertsSlice";
 
+export { apolloStatusReceived } from "./store/features/apolloSlice";
+
 export {
   addNode,
   addRendezvousPoint,
@@ -98,6 +100,7 @@ export {
   setBitcoinRefundAddress,
   setBitcoinRefundPolicy,
   setDonateToDevelopment,
+  setEnableApollo,
   setEnableMoneroTor,
   setFetchFiatPrices,
   setFiatCurrency,

@@ -3,8 +3,8 @@ import SendTransactionContent from "./components/SendTransactionContent";
 import SendApprovalContent from "./components/SendApprovalContent";
 import { useState } from "react";
 import SendSuccessContent from "./components/SendSuccessContent";
-import { usePendingSendMoneroApproval } from "store/hooks";
-import { SendMoneroResponse } from "models/tauriModel";
+import { SendMoneroResponse } from "gui-shared/models";
+import { usePendingSendMoneroApproval } from "gui-shared/store";
 
 interface SendTransactionModalProps {
   open: boolean;

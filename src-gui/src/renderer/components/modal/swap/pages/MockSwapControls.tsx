@@ -19,17 +19,15 @@ import {
   getMockAlertData,
   getMockAlertCleanupData,
 } from "dev/mockSwapEvents";
-import { useAppDispatch } from "store/hooks";
 import {
   approvalEventReceived,
   rpcSetSwapInfo,
-  timelockChangeEventReceived,
-} from "store/features/rpcSlice";
-import {
+  setMockOnlyDisableTauriCallsOnSwapProgress,
   swapProgressEventReceived,
   swapReset,
-  setMockOnlyDisableTauriCallsOnSwapProgress,
-} from "store/features/swapSlice";
+  timelockChangeEventReceived,
+  useAppDispatch,
+} from "gui-shared/store";
 
 export default function MockSwapControls() {
   const dispatch = useAppDispatch();

@@ -1,6 +1,6 @@
 import { Box, Button, Typography } from "@mui/material";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import InfoBox from "renderer/components/pages/swap/swap/components/InfoBox";
+import { InfoBox } from "gui-shared/components";
 
 const GITHUB_ISSUE_URL =
   "https://github.com/eigenwallet/core/issues/new/choose";

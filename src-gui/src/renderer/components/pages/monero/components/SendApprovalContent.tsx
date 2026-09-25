@@ -9,10 +9,12 @@ import {
 import CheckIcon from "@mui/icons-material/Check";
 import CloseIcon from "@mui/icons-material/Close";
 import { resolveApproval } from "renderer/rpc";
-import { usePendingSendMoneroApproval } from "store/hooks";
-import { PiconeroAmount } from "renderer/components/other/Units";
-import ActionableMonospaceTextBox from "renderer/components/other/ActionableMonospaceTextBox";
-import PromiseInvokeButton from "renderer/components/PromiseInvokeButton";
+import {
+  ActionableMonospaceTextBox,
+  PiconeroAmount,
+  PromiseInvokeButton,
+} from "gui-shared/components";
+import { usePendingSendMoneroApproval } from "gui-shared/store";
 
 interface SendApprovalContentProps {
   onClose: () => void;

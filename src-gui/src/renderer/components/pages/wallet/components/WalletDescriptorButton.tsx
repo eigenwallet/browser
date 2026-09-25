@@ -10,15 +10,17 @@ import {
 } from "@mui/material";
 import { Key as KeyIcon } from "@mui/icons-material";
 import { useState } from "react";
-import ActionableMonospaceTextBox from "renderer/components/other/ActionableMonospaceTextBox";
-import { getWalletDescriptor } from "renderer/rpc";
-import { ExportBitcoinWalletResponse } from "models/tauriModel";
-import PromiseInvokeButton from "renderer/components/PromiseInvokeButton";
 import {
-  isContextWithBitcoinWallet,
+  ActionableMonospaceTextBox,
+  PromiseInvokeButton,
+} from "gui-shared/components";
+import {
+  ExportBitcoinWalletResponse,
   hasDescriptorProperty,
-} from "models/tauriModelExt";
-import { PrivateKeyScamAlert } from "renderer/components/other/PrivateKeyWarning";
+  isContextWithBitcoinWallet,
+} from "gui-shared/models";
+import { getWalletDescriptor } from "renderer/rpc";
+import { PrivateKeyScamAlert } from "gui-shared/components";
 
 const WALLET_DESCRIPTOR_DOCS_URL =
   "https://github.com/eigenwallet/core/blob/master/dev-docs/asb/README.md#exporting-the-bitcoin-wallet-descriptor";

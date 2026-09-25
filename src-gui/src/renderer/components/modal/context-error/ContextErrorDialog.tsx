@@ -9,11 +9,9 @@ import {
   Typography,
 } from "@mui/material";
 import { relaunch } from "@tauri-apps/plugin-process";
-import { useAppSelector } from "store/hooks";
-import CliLogsBox from "renderer/components/other/RenderedCliLog";
-import ActionableMonospaceTextBox from "renderer/components/other/ActionableMonospaceTextBox";
+import { ActionableMonospaceTextBox, CliLogsBox } from "gui-shared/components";
+import { ContextStatusType, useAppSelector } from "gui-shared/store";
 import ContactInfoBox from "renderer/components/other/ContactInfoBox";
-import { ContextStatusType } from "store/features/rpcSlice";
 
 export default function ContextErrorDialog() {
   const logs = useAppSelector((state) => state.logs.state.logs);

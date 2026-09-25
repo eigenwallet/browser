@@ -11,10 +11,10 @@ import {
   LinearProgress,
   useTheme,
 } from "@mui/material";
-import InfoBox from "renderer/components/pages/swap/swap/components/InfoBox";
-import { ReliableNodeInfo } from "models/tauriModel";
+import { InfoBox } from "gui-shared/components";
+import { ReliableNodeInfo } from "gui-shared/models";
+import { useAppSelector } from "gui-shared/store";
 import NetworkWifiIcon from "@mui/icons-material/NetworkWifi";
-import { useAppSelector } from "store/hooks";
 
 export default function MoneroPoolHealthBox() {
   const { poolStatus, isLoading } = useAppSelector((state) => ({

@@ -1,5 +1,5 @@
 import { Link, Typography } from "@mui/material";
-import MoneroIcon from "renderer/components/icons/MoneroIcon";
+import { MoneroIcon } from "gui-shared/components";
 import DepositAddressInfoBox from "renderer/components/pages/swap/swap/components/DepositAddressInfoBox";
 
 const XMR_DONATE_ADDRESS =

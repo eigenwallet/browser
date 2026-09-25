@@ -10,9 +10,9 @@ import {
 } from "@mui/material";
 import { Visibility, VisibilityOff } from "@mui/icons-material";
 import { useState } from "react";
-import { usePendingPasswordApproval } from "store/hooks";
+import { PromiseInvokeButton } from "gui-shared/components";
+import { usePendingPasswordApproval } from "gui-shared/store";
 import { rejectApproval, resolveApproval } from "renderer/rpc";
-import PromiseInvokeButton from "renderer/components/PromiseInvokeButton";
 
 export default function PasswordEntryDialog() {
   const pendingApprovals = usePendingPasswordApproval();

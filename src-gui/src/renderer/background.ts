@@ -1,23 +1,38 @@
 import { listen } from "@tauri-apps/api/event";
-import { TauriEvent } from "models/tauriModel";
 import {
-  contextStatusEventReceived,
-  contextInitializationFailed,
-  timelockChangeEventReceived,
+  fetchAllConversations,
+  updateAlerts,
+  updateRates,
+} from "gui-shared/api";
+import { TauriEvent } from "gui-shared/models";
+import {
+  apolloStatusReceived,
+  applyDefaultNodes,
+  applyDefaultRendezvousPoints,
   approvalEventReceived,
   backgroundProgressEventReceived,
-} from "store/features/rpcSlice";
-import { setBitcoinBalance } from "store/features/bitcoinWalletSlice";
-import { receivedCliLog } from "store/features/logsSlice";
-import { poolStatusReceived } from "store/features/poolSlice";
-import { apolloStatusReceived } from "store/features/apolloSlice";
-import { swapProgressEventReceived } from "store/features/swapSlice";
-import {
-  quotesProgressReceived,
   connectionChangeReceived,
-} from "store/features/p2pSlice";
-import logger from "utils/logger";
-import { fetchAllConversations, updateAlerts, updateRates } from "./api";
+  contextInitializationFailed,
+  contextStatusEventReceived,
+  DEFAULT_NODES,
+  DEFAULT_RENDEZVOUS_POINTS,
+  NEGATIVE_NODES_MAINNET,
+  NEGATIVE_NODES_TESTNET,
+  NEGATIVE_RENDEZVOUS_POINTS,
+  poolStatusReceived,
+  quotesProgressReceived,
+  receivedCliLog,
+  setBalance,
+  setBitcoinBalance,
+  setHasClearedLogsOnUpgrade,
+  setHistory,
+  setSubaddresses,
+  setSyncProgress,
+  swapProgressEventReceived,
+  timelockChangeEventReceived,
+  validateDonateToDevelopmentTip,
+} from "gui-shared/store";
+import { exhaustiveGuard, logger } from "gui-shared/utils";
 import {
   checkContextStatus,
   deleteAllLogs,
@@ -28,26 +43,6 @@ import {
   updateAllNodeStatuses,
 } from "./rpc";
 import { store } from "./store/storeRenderer";
-import { exhaustiveGuard } from "utils/typescriptUtils";
-import {
-  setBalance,
-  setHistory,
-  setSyncProgress,
-} from "store/features/walletSlice";
-import {
-  applyDefaultNodes,
-  applyDefaultRendezvousPoints,
-  setHasClearedLogsOnUpgrade,
-  validateDonateToDevelopmentTip,
-} from "store/features/settingsSlice";
-import {
-  DEFAULT_NODES,
-  DEFAULT_RENDEZVOUS_POINTS,
-  NEGATIVE_NODES_MAINNET,
-  NEGATIVE_NODES_TESTNET,
-  NEGATIVE_RENDEZVOUS_POINTS,
-} from "store/defaults";
-import { setSubaddresses } from "store/features/walletSlice";
 
 const TAURI_UNIFIED_EVENT_CHANNEL_NAME = "tauri-unified-event";
 

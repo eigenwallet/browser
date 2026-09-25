@@ -1,7 +1,7 @@
 import { Button } from "@mui/material";
 import Alert from "@mui/material/Alert";
 import { useNavigate } from "react-router-dom";
-import { useResumeableSwapsCountExcludingPunished } from "store/hooks";
+import { useResumeableSwapsCountExcludingPunished } from "gui-shared/store";
 
 export default function UnfinishedSwapsAlert() {
   const resumableSwapsCount = useResumeableSwapsCountExcludingPunished();

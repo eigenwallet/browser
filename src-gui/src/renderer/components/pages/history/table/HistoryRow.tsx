@@ -2,16 +2,19 @@ import { Box, Collapse, IconButton, TableCell, TableRow } from "@mui/material";
 import ArrowForwardIcon from "@mui/icons-material/ArrowForward";
 import KeyboardArrowDownIcon from "@mui/icons-material/KeyboardArrowDown";
 import KeyboardArrowUpIcon from "@mui/icons-material/KeyboardArrowUp";
-import { GetSwapInfoResponse } from "models/tauriModel";
-import { useState } from "react";
-import TruncatedText from "renderer/components/other/TruncatedText";
-import { PiconeroAmount, SatsAmount } from "../../../other/Units";
-import HistoryRowActions from "./HistoryRowActions";
-import HistoryRowExpanded from "./HistoryRowExpanded";
+import {
+  PiconeroAmount,
+  SatsAmount,
+  TruncatedText,
+} from "gui-shared/components";
 import {
   bobStateNameToHumanReadable,
+  GetSwapInfoResponse,
   GetSwapInfoResponseExt,
-} from "models/tauriModelExt";
+} from "gui-shared/models";
+import { useState } from "react";
+import HistoryRowActions from "./HistoryRowActions";
+import HistoryRowExpanded from "./HistoryRowExpanded";
 
 function AmountTransfer({
   btcAmount,

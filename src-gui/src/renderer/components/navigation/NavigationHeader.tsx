@@ -4,10 +4,12 @@ import SwapHorizOutlinedIcon from "@mui/icons-material/SwapHorizOutlined";
 import FeedbackOutlinedIcon from "@mui/icons-material/FeedbackOutlined";
 import RouteListItemIconButton from "./RouteListItemIconButton";
 import UnfinishedSwapsBadge from "./UnfinishedSwapsCountBadge";
-import { useIsSwapRunning, useTotalUnreadMessagesCount } from "store/hooks";
+import { BitcoinIcon, MoneroIcon } from "gui-shared/components";
+import {
+  useIsSwapRunning,
+  useTotalUnreadMessagesCount,
+} from "gui-shared/store";
 import SettingsIcon from "@mui/icons-material/Settings";
-import BitcoinIcon from "../icons/BitcoinIcon";
-import MoneroIcon from "../icons/MoneroIcon";
 
 export default function NavigationHeader() {
   return (

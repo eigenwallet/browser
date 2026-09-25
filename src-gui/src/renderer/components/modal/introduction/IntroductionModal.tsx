@@ -10,8 +10,9 @@ import Slide07_ReachOut from "./slides/Slide07_ReachOut";
 import {
   setFetchFiatPrices,
   setUserHasSeenIntroduction,
-} from "store/features/settingsSlice";
-import { useAppDispatch, useSettings } from "store/hooks";
+  useAppDispatch,
+  useSettings,
+} from "gui-shared/store";
 
 export default function IntroductionModal() {
   const userHasSeenIntroduction = useSettings((s) => s.userHasSeenIntroduction);

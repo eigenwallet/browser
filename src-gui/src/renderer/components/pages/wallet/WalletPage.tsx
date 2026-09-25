@@ -1,8 +1,8 @@
 import { Box } from "@mui/material";
-import { useAppSelector } from "store/hooks";
+import { ActionableMonospaceTextBox } from "gui-shared/components";
+import { useAppSelector } from "gui-shared/store";
 import WalletOverview from "./components/WalletOverview";
 import WalletActionButtons from "./components/WalletActionButtons";
-import ActionableMonospaceTextBox from "renderer/components/other/ActionableMonospaceTextBox";
 
 export default function WalletPage() {
   const spendableBalance = useAppSelector(

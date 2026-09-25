@@ -2,12 +2,12 @@ import { Box, Button, Typography } from "@mui/material";
 import CheckCircleIcon from "@mui/icons-material/CheckCircle";
 import {
   FiatPiconeroAmount,
+  MonospaceTextBox,
   PiconeroAmount,
-} from "renderer/components/other/Units";
-import MonospaceTextBox from "renderer/components/other/MonospaceTextBox";
+} from "gui-shared/components";
+import { SendMoneroResponse } from "gui-shared/models";
+import { getMoneroTxExplorerUrl } from "gui-shared/utils";
 import ArrowOutwardIcon from "@mui/icons-material/ArrowOutward";
-import { SendMoneroResponse } from "models/tauriModel";
-import { getMoneroTxExplorerUrl } from "../../../../../utils/conversionUtils";
 import { isTestnet } from "store/config";
 import { openUrl } from "@tauri-apps/plugin-opener";
 

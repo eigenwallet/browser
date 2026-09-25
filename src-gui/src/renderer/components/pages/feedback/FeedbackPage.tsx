@@ -1,5 +1,5 @@
 import { Box } from "@mui/material";
-import FeedbackInfoBox from "../help/FeedbackInfoBox";
+import { FeedbackInfoBox } from "gui-shared/components";
 import ConversationsBox from "../help/ConversationsBox";
 import ContactInfoBox from "../help/ContactInfoBox";
 

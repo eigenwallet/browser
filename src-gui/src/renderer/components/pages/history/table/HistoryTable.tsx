@@ -10,7 +10,10 @@ import {
   Typography,
   Skeleton,
 } from "@mui/material";
-import { useSwapInfosSortedByDate, useAreSwapInfosLoaded } from "store/hooks";
+import {
+  useAreSwapInfosLoaded,
+  useSwapInfosSortedByDate,
+} from "gui-shared/store";
 import HistoryRow from "./HistoryRow";
 
 function SkeletonRow({ animate = true }: { animate?: boolean }) {

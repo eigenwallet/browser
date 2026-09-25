@@ -4,8 +4,11 @@ import Slide01_WhatsNew from "./slides/Slide01_WhatsNew";
 import Slide02_SuccessfulSwaps from "./slides/Slide02_SuccessfulSwaps";
 import Slide03_WhatIfICancel from "./slides/Slide03_WhatIfICancel";
 import Slide04_LearnMore from "./slides/Slide04_LearnMore";
-import { setUserHasSeenAntiSpamInfo } from "store/features/settingsSlice";
-import { useAppDispatch, useSettings } from "store/hooks";
+import {
+  setUserHasSeenAntiSpamInfo,
+  useAppDispatch,
+  useSettings,
+} from "gui-shared/store";
 
 export default function AntiSpamInfoModal() {
   const userHasSeenAntiSpamInfo = useSettings((s) => s.userHasSeenAntiSpamInfo);

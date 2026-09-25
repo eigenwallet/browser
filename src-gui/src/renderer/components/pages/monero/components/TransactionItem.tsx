@@ -6,23 +6,20 @@ import {
   MenuItem,
   Typography,
 } from "@mui/material";
-import { TransactionDirection, TransactionInfo } from "models/tauriModel";
+import { FiatPiconeroAmount, PiconeroAmount } from "gui-shared/components";
+import { TransactionDirection, TransactionInfo } from "gui-shared/models";
+import { useMoneroMainAddress, useMoneroSubaddresses } from "gui-shared/store";
+import { getMoneroTxExplorerUrl } from "gui-shared/utils";
 import {
   CallReceived as IncomingIcon,
   MoreVert as MoreVertIcon,
 } from "@mui/icons-material";
 import { CallMade as OutgoingIcon } from "@mui/icons-material";
-import {
-  FiatPiconeroAmount,
-  PiconeroAmount,
-} from "renderer/components/other/Units";
 import ConfirmationsBadge from "./ConfirmationsBadge";
-import { getMoneroTxExplorerUrl } from "utils/conversionUtils";
 import { isTestnet } from "store/config";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import dayjs from "dayjs";
 import { useState } from "react";
-import { useMoneroMainAddress, useMoneroSubaddresses } from "store/hooks";
 import _ from "lodash";
 
 interface TransactionItemProps {

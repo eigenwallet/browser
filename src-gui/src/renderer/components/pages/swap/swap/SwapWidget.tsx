@@ -1,7 +1,7 @@
 import { Box, Button, Dialog, DialogActions, Paper } from "@mui/material";
 import { useState } from "react";
-import { useActiveSwapInfo, useAppSelector } from "store/hooks";
-import SwapStatePage from "renderer/components/pages/swap/swap/SwapStatePage";
+import { SwapStatePage } from "gui-shared/components";
+import { useActiveSwapInfo, useAppSelector } from "gui-shared/store";
 import CancelButton from "./CancelButton";
 import SwapStateStepper from "renderer/components/modal/swap/SwapStateStepper";
 import SwapStatusAlert from "renderer/components/alert/SwapStatusAlert/SwapStatusAlert";

@@ -7,12 +7,12 @@ import {
   DialogTitle,
   Typography,
 } from "@mui/material";
-import ActionableMonospaceTextBox from "../../other/ActionableMonospaceTextBox";
+import { ActionableMonospaceTextBox } from "gui-shared/components";
 import {
   GetMoneroSeedResponse,
   GetRestoreHeightResponse,
-} from "models/tauriModel";
-import { PrivateKeyScamAlert } from "renderer/components/other/PrivateKeyWarning";
+} from "gui-shared/models";
+import { PrivateKeyScamAlert } from "gui-shared/components";
 
 interface SeedPhraseModalProps {
   onClose: () => void;

@@ -1,13 +1,13 @@
 import { useEffect } from "react";
 import { Box } from "@mui/material";
-import { useAppSelector } from "store/hooks";
+import { ActionableMonospaceTextBox } from "gui-shared/components";
+import { useAppSelector } from "gui-shared/store";
 import { initializeMoneroWallet } from "renderer/rpc";
 import {
   WalletOverview,
   TransactionHistory,
   WalletActionButtons,
 } from "./components";
-import ActionableMonospaceTextBox from "renderer/components/other/ActionableMonospaceTextBox";
 import WalletPageLoadingState from "./components/WalletPageLoadingState";
 
 // Main MoneroWalletPage component

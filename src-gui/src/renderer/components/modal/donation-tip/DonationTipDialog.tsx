@@ -10,18 +10,16 @@ import {
   Button,
   Tooltip,
 } from "@mui/material";
+import { ExternalLink } from "gui-shared/components";
 import {
-  DonateToDevelopmentTip,
   DONATE_TO_DEVELOPMENT_OPTIONS,
+  DonateToDevelopmentTip,
   setDonateToDevelopment,
-} from "store/features/settingsSlice";
-import {
   useAppDispatch,
-  useSettings,
   useIsExperiencedUser,
   useIsIdle,
-} from "store/hooks";
-import ExternalLink from "renderer/components/other/ExternalLink";
+  useSettings,
+} from "gui-shared/store";
 import GitHubIcon from "@mui/icons-material/GitHub";
 import { useState } from "react";
 

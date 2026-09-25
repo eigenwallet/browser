@@ -1,8 +1,8 @@
 import { getLogsOfSwap, saveLogFiles } from "renderer/rpc";
-import PromiseInvokeButton from "renderer/components/PromiseInvokeButton";
+import { PromiseInvokeButton } from "gui-shared/components";
+import { logsToRawString } from "gui-shared/utils";
 import { store } from "renderer/store/storeRenderer";
 import { ButtonProps } from "@mui/material";
-import { logsToRawString } from "utils/parseUtils";
 
 interface ExportLogsButtonProps extends ButtonProps {
   swap_id: string;

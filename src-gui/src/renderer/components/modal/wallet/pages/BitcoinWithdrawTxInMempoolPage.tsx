@@ -1,5 +1,5 @@
 import { DialogContentText } from "@mui/material";
-import BitcoinTransactionInfoBox from "renderer/components/pages/swap/swap/components/BitcoinTransactionInfoBox";
+import { BitcoinTransactionInfoBox } from "gui-shared/components";
 
 export default function BtcTxInMempoolPageContent({
   withdrawTxId,

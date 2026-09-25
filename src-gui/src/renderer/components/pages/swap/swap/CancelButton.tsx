@@ -1,8 +1,12 @@
 import { Box, Button } from "@mui/material";
-import { haveFundsBeenLocked } from "models/tauriModelExt";
+import { haveFundsBeenLocked } from "gui-shared/models";
+import {
+  swapReset,
+  useAppDispatch,
+  useAppSelector,
+  useIsSwapRunning,
+} from "gui-shared/store";
 import { getCurrentSwapId, suspendCurrentSwap } from "renderer/rpc";
-import { swapReset } from "store/features/swapSlice";
-import { useAppDispatch, useAppSelector, useIsSwapRunning } from "store/hooks";
 import { useState } from "react";
 import SwapSuspendAlert from "renderer/components/modal/SwapSuspendAlert";
 

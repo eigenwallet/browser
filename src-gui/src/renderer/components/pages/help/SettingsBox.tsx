@@ -23,34 +23,42 @@ import {
   ToggleButton,
   ToggleButtonGroup,
 } from "@mui/material";
+import { InfoBox, Theme } from "gui-shared/components";
 import {
   addNode,
   addRendezvousPoint,
+  Blockchain,
   FiatCurrency,
   moveUpNode,
+  Network,
+  RedeemPolicy,
+  RefundPolicy,
   removeNode,
   removeRendezvousPoint,
   resetSettings,
-  setFetchFiatPrices,
-  setEnableApollo,
-  setFiatCurrency,
-  setTheme,
-  setTorEnabled,
-  setEnableMoneroTor,
-  setUseMoneroRpcPool,
-  setMoneroRedeemPolicy,
-  setMoneroRedeemAddress,
   setBitcoinRefundAddress,
   setBitcoinRefundPolicy,
-  RedeemPolicy,
-  RefundPolicy,
-} from "store/features/settingsSlice";
-import { Blockchain, Network } from "store/types";
-import { useAppDispatch, useNodes, useSettings } from "store/hooks";
+  setEnableApollo,
+  setEnableMoneroTor,
+  setFetchFiatPrices,
+  setFiatCurrency,
+  setMoneroRedeemAddress,
+  setMoneroRedeemPolicy,
+  setStatus,
+  setTheme,
+  setTorEnabled,
+  setUseMoneroRpcPool,
+  useAppDispatch,
+  useNodes,
+  useSettings,
+} from "gui-shared/store";
+import {
+  currencySymbol,
+  isValidMultiAddressWithPeerId,
+} from "gui-shared/utils";
 import ValidatedTextField from "renderer/components/other/ValidatedTextField";
 import HelpIcon from "@mui/icons-material/HelpOutline";
 import { ReactNode, useState } from "react";
-import { Theme } from "renderer/components/theme";
 import {
   Add,
   ArrowUpward,
@@ -61,11 +69,7 @@ import {
 } from "@mui/icons-material";
 
 import { getNetwork } from "store/config";
-import { currencySymbol } from "utils/formatUtils";
-import InfoBox from "renderer/components/pages/swap/swap/components/InfoBox";
-import { isValidMultiAddressWithPeerId } from "utils/parseUtils";
 import { getNodeStatus } from "renderer/rpc";
-import { setStatus } from "store/features/nodesSlice";
 import MoneroAddressTextField from "renderer/components/inputs/MoneroAddressTextField";
 import BitcoinAddressTextField from "renderer/components/inputs/BitcoinAddressTextField";
 import DonationTipDialog, {

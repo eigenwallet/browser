@@ -1,7 +1,6 @@
 import { Box } from "@mui/material";
 import { ReactNode } from "react";
-import ActionableMonospaceTextBox from "renderer/components/other/ActionableMonospaceTextBox";
-import InfoBox from "./InfoBox";
+import { ActionableMonospaceTextBox, InfoBox } from "gui-shared/components";
 import { Alert } from "@mui/material";
 
 type Props = {

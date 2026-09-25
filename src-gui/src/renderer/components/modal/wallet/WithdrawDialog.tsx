@@ -1,12 +1,11 @@
 import { Button, Dialog, DialogActions } from "@mui/material";
 import { useState } from "react";
-import PromiseInvokeButton from "renderer/components/PromiseInvokeButton";
+import { DialogHeader, PromiseInvokeButton } from "gui-shared/components";
+import { isContextWithBitcoinWallet } from "gui-shared/models";
 import { sweepBtc } from "renderer/rpc";
-import DialogHeader from "../DialogHeader";
 import AddressInputPage from "./pages/AddressInputPage";
 import BtcTxInMempoolPageContent from "./pages/BitcoinWithdrawTxInMempoolPage";
 import WithdrawDialogContent from "./WithdrawDialogContent";
-import { isContextWithBitcoinWallet } from "models/tauriModelExt";
 
 export default function WithdrawDialog({
   open,

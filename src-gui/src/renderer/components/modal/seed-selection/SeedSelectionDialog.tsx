@@ -15,19 +15,21 @@ import {
 import NewPasswordInput from "renderer/components/other/NewPasswordInput";
 import { useState, useEffect, useReducer, useRef } from "react";
 import {
-  usePendingSeedSelectionApproval,
+  CircularProgressWithSubtitle,
+  PromiseInvokeButton,
+} from "gui-shared/components";
+import { SeedChoice } from "gui-shared/models";
+import {
   usePendingSeedBackupApproval,
-} from "store/hooks";
+  usePendingSeedSelectionApproval,
+} from "gui-shared/store";
 import { resolveApproval, checkSeed } from "renderer/rpc";
-import { SeedChoice } from "models/tauriModel";
-import PromiseInvokeButton from "renderer/components/PromiseInvokeButton";
 import AddIcon from "@mui/icons-material/Add";
 import RefreshIcon from "@mui/icons-material/Refresh";
 import FolderOpenIcon from "@mui/icons-material/FolderOpen";
-import BackupSeedStep from "./BackupSeedStep";
+import { BackupSeedStep } from "gui-shared/components";
 import OpenWalletStep from "./OpenWalletStep";
 import NameLocationStep from "./NameLocationStep";
-import CircularProgressWithSubtitle from "renderer/components/pages/swap/swap/components/CircularProgressWithSubtitle";
 import { useSnackbar } from "notistack";
 
 // The wallet-setup flow itself is a state machine in Rust
@@ -397,13 +399,13 @@ export default function SeedSelectionDialog() {
   };
 
   const primaryHandlers: Record<PrimaryActionKind, () => void | Promise<void>> =
-  {
-    next: () => dispatch({ type: "next" }),
-    finish: finishBackup,
-    createWallet,
-    restoreWallet: () => resolveSelection(buildSeedChoice("FromSeed")),
-    openWallet: () => resolveSelection(buildSeedChoice("FromWalletPath")),
-  };
+    {
+      next: () => dispatch({ type: "next" }),
+      finish: finishBackup,
+      createWallet,
+      restoreWallet: () => resolveSelection(buildSeedChoice("FromSeed")),
+      openWallet: () => resolveSelection(buildSeedChoice("FromWalletPath")),
+    };
 
   return (
     <Dialog

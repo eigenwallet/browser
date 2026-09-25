@@ -1,7 +1,7 @@
 import { Box, TextField, Typography } from "@mui/material";
 import { open } from "@tauri-apps/plugin-dialog";
 import SearchIcon from "@mui/icons-material/Search";
-import PromiseInvokeButton from "renderer/components/PromiseInvokeButton";
+import { PromiseInvokeButton } from "gui-shared/components";
 
 export default function NameLocationStep({
   name,

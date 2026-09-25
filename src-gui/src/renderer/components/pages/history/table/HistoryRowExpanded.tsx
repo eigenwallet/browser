@@ -8,16 +8,16 @@ import {
   TableRow,
   Typography,
 } from "@mui/material";
-import { GetSwapInfoResponse } from "models/tauriModel";
-import ActionableMonospaceTextBox from "renderer/components/other/ActionableMonospaceTextBox";
-import MonospaceTextBox from "renderer/components/other/MonospaceTextBox";
 import {
+  ActionableMonospaceTextBox,
   MoneroBitcoinExchangeRateFromAmounts,
+  MonospaceTextBox,
   PiconeroAmount,
   SatsAmount,
-} from "renderer/components/other/Units";
+} from "gui-shared/components";
+import { GetSwapInfoResponse } from "gui-shared/models";
+import { getBitcoinTxExplorerUrl } from "gui-shared/utils";
 import { isTestnet } from "store/config";
-import { getBitcoinTxExplorerUrl } from "utils/conversionUtils";
 import SwapLogFileOpenButton from "./SwapLogFileOpenButton";
 import ExportLogsButton from "./ExportLogsButton";
 

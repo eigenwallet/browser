@@ -8,6 +8,12 @@ import topLevelAwait from "vite-plugin-top-level-await";
 
 const mobile = !!/android|ios/.exec(process.env.TAURI_ENV_PLATFORM);
 
+const TYPESHARED_CRATES = [
+  "../swap/src",
+  "../swap-bob/src",
+  "../moksha/engine/src",
+];
+
 // https://vitejs.dev/config/
 export default defineConfig(async () => ({
   plugins: [
@@ -18,17 +24,17 @@ export default defineConfig(async () => ({
     }),
     tsconfigPaths(),
     topLevelAwait(),
-    // Automatically regenerate the typescript bindings when there's a change to the rust code
     watch({
-      pattern: ["../swap/src/**/*"],
+      pattern: TYPESHARED_CRATES.map((crate) => `${crate}/**/*`),
       command: "yarn run gen-bindings",
       silent: true,
     }),
-    // this makes it so that the former plugin can recognize changes to the swap crate
     {
       name: "watch-swap",
       configureServer(server) {
-        server.watcher.add(path.resolve(__dirname, "../swap/src"));
+        for (const crate of TYPESHARED_CRATES) {
+          server.watcher.add(path.resolve(__dirname, crate));
+        }
       },
     },
   ],

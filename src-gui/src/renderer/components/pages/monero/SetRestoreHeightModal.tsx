@@ -16,8 +16,8 @@ import { useState, useEffect } from "react";
 import { getRestoreHeight, setMoneroRestoreHeight } from "renderer/rpc";
 import { DatePicker } from "@mui/x-date-pickers/DatePicker";
 import { Dayjs } from "dayjs";
-import PromiseInvokeButton from "renderer/components/PromiseInvokeButton";
-import { isContextWithMoneroWallet } from "models/tauriModelExt";
+import { PromiseInvokeButton } from "gui-shared/components";
+import { isContextWithMoneroWallet } from "gui-shared/models";
 
 enum RestoreOption {
   BlockHeight = "blockHeight",

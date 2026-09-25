@@ -1,6 +1,6 @@
 import { Step, StepLabel, Stepper, Typography } from "@mui/material";
-import { SwapState } from "models/storeModel";
-import logger from "utils/logger";
+import { SwapState } from "gui-shared/models";
+import { logger } from "gui-shared/utils";
 
 export enum PathType {
   HAPPY_PATH = "happy path",

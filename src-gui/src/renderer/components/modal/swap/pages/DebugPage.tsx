@@ -1,6 +1,6 @@
 import { Box, DialogContentText } from "@mui/material";
-import { useActiveSwapLogs } from "store/hooks";
-import CliLogsBox from "../../../other/RenderedCliLog";
+import { CliLogsBox } from "gui-shared/components";
+import { useActiveSwapLogs } from "gui-shared/store";
 
 export default function DebugPage() {
   const logs = useActiveSwapLogs();

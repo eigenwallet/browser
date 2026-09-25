@@ -17,17 +17,19 @@ import {
 } from "@mui/material";
 import AddOutlinedIcon from "@mui/icons-material/AddOutlined";
 import { useSnackbar } from "notistack";
-import type { SubaddressSummary } from "models/tauriModel";
+import {
+  ActionableMonospaceTextBox,
+  PiconeroAmount,
+  PromiseInvokeButton,
+} from "gui-shared/components";
+import { type SubaddressSummary } from "gui-shared/models";
+import { useMoneroSubaddresses } from "gui-shared/store";
 import { useEffect, useMemo, useRef, useState } from "react";
-import ActionableMonospaceTextBox from "renderer/components/other/ActionableMonospaceTextBox";
-import { PiconeroAmount } from "renderer/components/other/Units";
-import PromiseInvokeButton from "renderer/components/PromiseInvokeButton";
 import {
   createMoneroSubaddress,
   setMoneroSubaddressLabel,
   updateMoneroSubaddresses,
 } from "renderer/rpc";
-import { useMoneroSubaddresses } from "store/hooks";
 
 interface Props {
   open: boolean;

@@ -1,16 +1,20 @@
 import { Box, Button, LinearProgress, Badge, Typography } from "@mui/material";
 import { Alert } from "@mui/material";
 import { useNavigate } from "react-router-dom";
-import { useAppSelector, usePendingBackgroundProcesses } from "store/hooks";
-import { exhaustiveGuard } from "utils/typescriptUtils";
+import {
+  BitcoinIcon,
+  MoneroIcon,
+  TorIcon,
+  TruncatedText,
+} from "gui-shared/components";
+import { TauriBackgroundProgress } from "gui-shared/models";
+import {
+  useAppSelector,
+  usePendingBackgroundProcesses,
+} from "gui-shared/store";
+import { bytesToMb, exhaustiveGuard } from "gui-shared/utils";
 import { LoadingSpinnerAlert } from "./LoadingSpinnerAlert";
-import { bytesToMb } from "utils/conversionUtils";
-import { TauriBackgroundProgress } from "models/tauriModel";
 import { useEffect, useState } from "react";
-import TruncatedText from "../other/TruncatedText";
-import BitcoinIcon from "../icons/BitcoinIcon";
-import MoneroIcon from "../icons/MoneroIcon";
-import TorIcon from "../icons/TorIcon";
 
 function AlertWithLinearProgress({
   title,

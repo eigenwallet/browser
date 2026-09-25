@@ -2,10 +2,9 @@ import { Box, Typography } from "@mui/material";
 import SlideTemplate from "./SlideTemplate";
 import imagePath from "assets/groupWithChatbubbles.png";
 import GitHubIcon from "@mui/icons-material/GitHub";
-import MatrixIcon from "renderer/components/icons/MatrixIcon";
+import { DiscordIcon, MatrixIcon } from "gui-shared/components";
 import LinkIconButton from "renderer/components/icons/LinkIconButton";
 import { IntroSlideProps } from "./SlideTypes";
-import DiscordIcon from "renderer/components/icons/DiscordIcon";
 
 export default function Slide02_ChooseAMaker(props: IntroSlideProps) {
   return (

@@ -4,20 +4,20 @@ import { green, red } from "@mui/material/colors";
 import DoneIcon from "@mui/icons-material/Done";
 import ErrorIcon from "@mui/icons-material/Error";
 import PlayArrowIcon from "@mui/icons-material/PlayArrow";
-import { GetSwapInfoResponse } from "models/tauriModel";
+import { PromiseInvokeButton } from "gui-shared/components";
 import {
   BobStateName,
+  GetSwapInfoResponse,
   GetSwapInfoResponseExt,
   isBobStateNamePossiblyCancellableSwap,
   isBobStateNamePossiblyRefundableSwap,
-} from "models/tauriModelExt";
-import PromiseInvokeButton from "renderer/components/PromiseInvokeButton";
-import { resumeSwap, suspendCurrentSwap } from "renderer/rpc";
+} from "gui-shared/models";
 import {
   useIsSpecificSwapRunning,
   useIsSwapRunning,
   useIsSwapRunningAndHasFundsLocked,
-} from "store/hooks";
+} from "gui-shared/store";
+import { resumeSwap, suspendCurrentSwap } from "renderer/rpc";
 import { useNavigate } from "react-router-dom";
 
 export function SwapResumeButton({

@@ -1,13 +1,12 @@
 import { Box, Typography, Card, LinearProgress } from "@mui/material";
-import { useAppSelector } from "store/hooks";
-import { PiconeroAmount } from "../../../other/Units";
-import { FiatPiconeroAmount } from "../../../other/Units";
-import StateIndicator from "./StateIndicator";
-import humanizeDuration from "humanize-duration";
+import { FiatPiconeroAmount, PiconeroAmount } from "gui-shared/components";
 import {
   GetMoneroBalanceResponse,
   GetMoneroSyncProgressResponse,
-} from "models/tauriModel";
+} from "gui-shared/models";
+import { useAppSelector } from "gui-shared/store";
+import StateIndicator from "./StateIndicator";
+import humanizeDuration from "humanize-duration";
 
 interface TimeEstimationResult {
   blocksLeft: number;

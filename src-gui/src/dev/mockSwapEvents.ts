@@ -8,7 +8,7 @@ import {
   MoneroAddressPool,
   QuoteWithAddress,
   TauriSwapProgressEvent,
-} from "models/tauriModel";
+} from "gui-shared/models";
 
 // Mock transaction IDs
 const MOCK_BTC_LOCK_TXID =
@@ -267,7 +267,7 @@ const happyPath: TauriSwapProgressEvent[] = [
       xmr_receive_pool: MOCK_RECEIVE_POOL,
     },
   },
-  { type: "Released" },
+  { type: "Released", content: {} },
 ];
 
 const cooperativeRedeem: TauriSwapProgressEvent[] = [
@@ -294,7 +294,7 @@ const cooperativeRedeem: TauriSwapProgressEvent[] = [
       xmr_receive_pool: MOCK_RECEIVE_POOL,
     },
   },
-  { type: "Released" },
+  { type: "Released", content: {} },
 ];
 
 const cooperativeRedeemRejected: TauriSwapProgressEvent[] = [
@@ -317,7 +317,7 @@ const cooperativeRedeemRejected: TauriSwapProgressEvent[] = [
     content: { btc_refund_txid: MOCK_BTC_REFUND_TXID },
   },
   { type: "BtcRefunded", content: { btc_refund_txid: MOCK_BTC_REFUND_TXID } },
-  { type: "Released" },
+  { type: "Released", content: {} },
 ];
 
 const earlyRefund: TauriSwapProgressEvent[] = [
@@ -330,7 +330,7 @@ const earlyRefund: TauriSwapProgressEvent[] = [
     type: "BtcEarlyRefunded",
     content: { btc_early_refund_txid: MOCK_BTC_EARLY_REFUND_TXID },
   },
-  { type: "Released" },
+  { type: "Released", content: {} },
 ];
 
 const partialRefundWithAmnesty: TauriSwapProgressEvent[] = [
@@ -389,7 +389,7 @@ const partialRefundWithAmnesty: TauriSwapProgressEvent[] = [
       btc_amnesty_amount: MOCK_BTC_AMNESTY_AMOUNT,
     },
   },
-  { type: "Released" },
+  { type: "Released", content: {} },
 ];
 
 const partialRefundWithBurn: TauriSwapProgressEvent[] = [
@@ -448,7 +448,7 @@ const partialRefundWithBurn: TauriSwapProgressEvent[] = [
       btc_amnesty_amount: MOCK_BTC_AMNESTY_AMOUNT,
     },
   },
-  { type: "Released" },
+  { type: "Released", content: {} },
 ];
 
 const partialRefundWithWithholdAndMercy: TauriSwapProgressEvent[] = [
@@ -523,7 +523,7 @@ const partialRefundWithWithholdAndMercy: TauriSwapProgressEvent[] = [
       btc_amnesty_amount: MOCK_BTC_AMNESTY_AMOUNT,
     },
   },
-  { type: "Released" },
+  { type: "Released", content: {} },
 ];
 
 // The maker offers a rate 10% above its quote during swap setup
@@ -557,6 +557,8 @@ const MOCK_LOCK_BITCOIN_DETAILS_PARTIAL: LockBitcoinDetails = {
   swap_id: MOCK_SWAP_ID,
   btc_amnesty_amount: MOCK_BTC_AMNESTY_AMOUNT,
   has_full_refund_signature: false,
+  cancel_timelock: 20,
+  punish_timelock: 40,
 };
 
 // Full refund version (no amnesty)
@@ -569,6 +571,8 @@ const MOCK_LOCK_BITCOIN_DETAILS_FULL: LockBitcoinDetails = {
   swap_id: MOCK_SWAP_ID,
   btc_amnesty_amount: 0,
   has_full_refund_signature: true,
+  cancel_timelock: 20,
+  punish_timelock: 40,
 };
 
 // Full refund version with a rate 10% above the quote

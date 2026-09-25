@@ -10,10 +10,14 @@ import SettingsPage from "./pages/help/SettingsPage";
 import HistoryPage from "./pages/history/HistoryPage";
 import SwapPage from "./pages/swap/SwapPage";
 import WalletPage from "./pages/wallet/WalletPage";
-import GlobalSnackbarProvider from "./snackbar/GlobalSnackbarProvider";
+import {
+  ErrorBoundary,
+  GlobalSnackbarProvider,
+  Theme as ThemeEnum,
+  themes,
+} from "gui-shared/components";
+import { useSettings } from "gui-shared/store";
 import UpdaterDialog from "./modal/updater/UpdaterDialog";
-import { useSettings } from "store/hooks";
-import { Theme as ThemeEnum, themes } from "./theme";
 import { useEffect } from "react";
 import { setupBackgroundTasks } from "renderer/background";
 import "@fontsource/roboto";
@@ -26,7 +30,6 @@ import { AdapterDayjs } from "@mui/x-date-pickers/AdapterDayjs";
 import PasswordEntryDialog from "./modal/password-entry/PasswordEntryDialog";
 import ContextErrorDialog from "./modal/context-error/ContextErrorDialog";
 import { GlobalDonationTipDialog } from "./modal/donation-tip/DonationTipDialog";
-import ErrorBoundary from "./other/ErrorBoundary";
 
 declare module "@mui/material/styles" {
   interface Theme {

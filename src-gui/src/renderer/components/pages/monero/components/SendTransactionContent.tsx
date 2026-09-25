@@ -7,14 +7,16 @@ import {
   Typography,
 } from "@mui/material";
 import { useState } from "react";
-import { xmrToPiconeros } from "../../../../../utils/conversionUtils";
+import { PromiseInvokeButton } from "gui-shared/components";
+import {
+  isContextWithMoneroWallet,
+  SendMoneroResponse,
+} from "gui-shared/models";
+import { useAppSelector } from "gui-shared/store";
+import { xmrToPiconeros } from "gui-shared/utils";
 import SendAmountInput from "./SendAmountInput";
 import MoneroAddressTextField from "renderer/components/inputs/MoneroAddressTextField";
-import PromiseInvokeButton from "renderer/components/PromiseInvokeButton";
 import { sendMoneroTransaction } from "renderer/rpc";
-import { useAppSelector } from "store/hooks";
-import { SendMoneroResponse } from "models/tauriModel";
-import { isContextWithMoneroWallet } from "models/tauriModelExt";
 
 interface SendTransactionContentProps {
   balance: {

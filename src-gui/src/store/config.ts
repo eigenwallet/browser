@@ -1,5 +1,5 @@
 import { CliMatches, getMatches } from "@tauri-apps/plugin-cli";
-import { Network } from "./types";
+import { Network } from "gui-shared/store";
 
 let matches: CliMatches;
 try {

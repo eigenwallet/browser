@@ -1,7 +1,7 @@
 import { Box, Typography, Card } from "@mui/material";
-import { BitcoinAmount } from "renderer/components/other/Units";
-import { useAppSelector, useSettings } from "store/hooks";
-import { satsToBtc } from "utils/conversionUtils";
+import { BitcoinAmount } from "gui-shared/components";
+import { useAppSelector, useSettings } from "gui-shared/store";
+import { satsToBtc } from "gui-shared/utils";
 import WalletRefreshButton from "../WalletRefreshButton";
 
 interface WalletOverviewProps {

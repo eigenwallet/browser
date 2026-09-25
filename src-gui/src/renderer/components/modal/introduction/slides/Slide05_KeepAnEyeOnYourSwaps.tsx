@@ -1,7 +1,7 @@
 import { Link, SlideProps, Typography } from "@mui/material";
 import SlideTemplate from "./SlideTemplate";
 import imagePath from "assets/mockHistoryPage.svg";
-import ExternalLink from "renderer/components/other/ExternalLink";
+import { ExternalLink } from "gui-shared/components";
 import { IntroSlideProps } from "./SlideTypes";
 
 export default function Slide05_KeepAnEyeOnYourSwaps(props: IntroSlideProps) {

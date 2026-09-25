@@ -1,7 +1,7 @@
 import { Box, Chip } from "@mui/material";
 import { Send as SendIcon } from "@mui/icons-material";
 import { useState } from "react";
-import { useAppSelector } from "store/hooks";
+import { useAppSelector } from "gui-shared/store";
 import WithdrawDialog from "../../../modal/wallet/WithdrawDialog";
 import WalletDescriptorButton from "./WalletDescriptorButton";
 

@@ -6,8 +6,11 @@ import {
   LinearProgress,
   Paper,
 } from "@mui/material";
-import { ExpiredTimelocks } from "models/tauriModel";
-import { GetSwapInfoResponseExt, getAbsoluteBlock } from "models/tauriModelExt";
+import {
+  ExpiredTimelocks,
+  getAbsoluteBlock,
+  GetSwapInfoResponseExt,
+} from "gui-shared/models";
 import HumanizedBitcoinBlockDuration from "renderer/components/other/HumanizedBitcoinBlockDuration";
 
 interface TimelineSegment {

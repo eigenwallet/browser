@@ -1,15 +1,16 @@
 import { Box, Paper, Typography } from "@mui/material";
 import FolderOpenIcon from "@mui/icons-material/FolderOpen";
 import VisibilityIcon from "@mui/icons-material/Visibility";
-import PromiseInvokeButton from "renderer/components/PromiseInvokeButton";
-import { useAppSelector } from "store/hooks";
-import InfoBox from "renderer/components/pages/swap/swap/components/InfoBox";
-import CliLogsBox from "renderer/components/other/RenderedCliLog";
+import {
+  CliLogsBox,
+  InfoBox,
+  PromiseInvokeButton,
+} from "gui-shared/components";
+import { ContextStatusType, useAppSelector } from "gui-shared/store";
 import { getDataDir } from "renderer/rpc";
 import { relaunch } from "@tauri-apps/plugin-process";
 import RotateLeftIcon from "@mui/icons-material/RotateLeft";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
-import { ContextStatusType } from "store/features/rpcSlice";
 import { useEffect, useRef, useState } from "react";
 
 const LOGS_HIDE_AFTER_OUT_OF_VIEW_MS = 10_000;

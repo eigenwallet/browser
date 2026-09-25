@@ -27,24 +27,21 @@ import {
 } from "@mui/material";
 import ChatIcon from "@mui/icons-material/Chat";
 import SendIcon from "@mui/icons-material/Send";
-import InfoBox from "renderer/components/pages/swap/swap/components/InfoBox";
-import TruncatedText from "renderer/components/other/TruncatedText";
-import {
-  useAppSelector,
-  useAppDispatch,
-  useUnreadMessagesCount,
-} from "store/hooks";
-import { markMessagesAsSeen } from "store/features/conversationsSlice";
 import {
   appendFeedbackMessageViaHttp,
   fetchAllConversations,
-} from "renderer/api";
+} from "gui-shared/api";
+import { InfoBox, Theme, TruncatedText } from "gui-shared/components";
+import { Message, PrimitiveDateTimeString } from "gui-shared/models";
+import {
+  markMessagesAsSeen,
+  useAppDispatch,
+  useAppSelector,
+  useUnreadMessagesCount,
+} from "gui-shared/store";
+import { formatDateTime, logger } from "gui-shared/utils";
 import { useSnackbar } from "notistack";
-import logger from "utils/logger";
 import AttachmentIcon from "@mui/icons-material/Attachment";
-import { Message, PrimitiveDateTimeString } from "models/apiModel";
-import { formatDateTime } from "utils/conversionUtils";
-import { Theme } from "renderer/components/theme";
 
 // Hook: sorted feedback IDs by latest activity, then unread
 function useSortedFeedbackIds() {

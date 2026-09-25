@@ -1,7 +1,7 @@
 import TextField, { TextFieldProps } from "@mui/material/TextField";
 import { useCallback, useEffect } from "react";
 import { isTestnet } from "store/config";
-import { isBtcAddressValid } from "utils/conversionUtils";
+import { isBtcAddressValid } from "gui-shared/utils";
 
 type BitcoinAddressTextFieldProps = {
   address: string;

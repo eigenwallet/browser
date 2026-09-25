@@ -1,8 +1,8 @@
 import RefreshIcon from "@mui/icons-material/Refresh";
-import PromiseInvokeButton from "renderer/components/PromiseInvokeButton";
+import { PromiseInvokeButton } from "gui-shared/components";
+import { isContextWithBitcoinWallet } from "gui-shared/models";
+import { useIsSyncingBitcoin } from "gui-shared/store";
 import { checkBitcoinBalance } from "renderer/rpc";
-import { useIsSyncingBitcoin } from "store/hooks";
-import { isContextWithBitcoinWallet } from "models/tauriModelExt";
 
 export default function WalletRefreshButton() {
   const isSyncing = useIsSyncingBitcoin();

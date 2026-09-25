@@ -3,7 +3,7 @@ import { Badge } from "@mui/material";
 import {
   useIsSwapRunning,
   useResumeableSwapsCountExcludingPunished,
-} from "store/hooks";
+} from "gui-shared/store";
 
 export default function UnfinishedSwapsBadge({
   children,

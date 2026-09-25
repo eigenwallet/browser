@@ -1,6 +1,5 @@
-import MatrixIcon from "../icons/MatrixIcon";
+import { DiscordIcon, MatrixIcon } from "gui-shared/components";
 import { MenuBook } from "@mui/icons-material";
-import DiscordIcon from "../icons/DiscordIcon";
 import GitHubIcon from "@mui/icons-material/GitHub";
 import LinkIconButton from "../icons/LinkIconButton";
 import { Box, Tooltip } from "@mui/material";

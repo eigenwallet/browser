@@ -1,5 +1,5 @@
 import { Typography, Box, Paper } from "@mui/material";
-import { TransactionInfo } from "models/tauriModel";
+import { TransactionInfo } from "gui-shared/models";
 import _ from "lodash";
 import dayjs from "dayjs";
 import TransactionItem from "./TransactionItem";

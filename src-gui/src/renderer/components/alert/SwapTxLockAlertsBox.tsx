@@ -1,5 +1,5 @@
 import { Box } from "@mui/material";
-import { useSwapInfosSortedByDate } from "store/hooks";
+import { useSwapInfosSortedByDate } from "gui-shared/store";
 import SwapStatusAlert from "./SwapStatusAlert/SwapStatusAlert";
 
 export default function SwapTxLockAlertsBox() {

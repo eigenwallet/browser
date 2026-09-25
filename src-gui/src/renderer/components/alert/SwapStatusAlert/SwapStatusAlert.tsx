@@ -1,22 +1,24 @@
 import React from "react";
 import { Box, Alert, AlertTitle } from "@mui/material";
+import { SwapMoneroRecoveryButton, TruncatedText } from "gui-shared/components";
 import {
   BobStateName,
+  ExpiredTimelocks,
   GetSwapInfoResponseExt,
   GetSwapInfoResponseExtRunningSwap,
   isGetSwapInfoResponseRunningSwap,
   TimelockCancel,
   TimelockNone,
-} from "models/tauriModelExt";
+} from "gui-shared/models";
+import {
+  selectSwapTimelock,
+  useAppSelector,
+  useIsSpecificSwapRunning,
+} from "gui-shared/store";
+import { exhaustiveGuard } from "gui-shared/utils";
 import { ReactNode } from "react";
-import { exhaustiveGuard } from "utils/typescriptUtils";
 import HumanizedBitcoinBlockDuration from "../../other/HumanizedBitcoinBlockDuration";
-import TruncatedText from "../../other/TruncatedText";
-import { SwapMoneroRecoveryButton } from "../../pages/history/table/SwapMoneroRecoveryButton";
 import { TimelockTimeline } from "./TimelockTimeline";
-import { useIsSpecificSwapRunning, useAppSelector } from "store/hooks";
-import { selectSwapTimelock } from "store/selectors";
-import { ExpiredTimelocks } from "models/tauriModel";
 
 /**
  * Component for displaying a list of messages.

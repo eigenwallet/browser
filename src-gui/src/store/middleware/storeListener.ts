@@ -11,26 +11,23 @@ import {
   changeMoneroNode,
   getCurrentMoneroNodeConfig,
 } from "renderer/rpc";
-import logger from "utils/logger";
+import { fetchFeedbackMessagesViaHttp, updateRates } from "gui-shared/api";
 import {
+  addFeedbackId,
+  addNode,
+  Blockchain,
   contextStatusEventReceived,
   ContextStatusType,
-} from "store/features/rpcSlice";
-import {
-  addNode,
+  Network,
+  setBitcoinAddress,
+  setConversation,
   setFetchFiatPrices,
   setFiatCurrency,
   setUseMoneroRpcPool,
-} from "store/features/settingsSlice";
-import { Blockchain, Network } from "store/types";
-import { fetchFeedbackMessagesViaHttp, updateRates } from "renderer/api";
+  swapProgressEventReceived,
+} from "gui-shared/store";
+import { logger } from "gui-shared/utils";
 import { RootState, store } from "renderer/store/storeRenderer";
-import { swapProgressEventReceived } from "store/features/swapSlice";
-import {
-  addFeedbackId,
-  setConversation,
-} from "store/features/conversationsSlice";
-import { setBitcoinAddress } from "store/features/bitcoinWalletSlice";
 import { createSwapInfoUpdater } from "store/middleware/swapInfoUpdater";
 
 // Create a Map to store throttled functions per swap_id
