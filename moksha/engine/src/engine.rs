@@ -1,0 +1,372 @@
+use crate::channel::{
+    BitcoinLockAmountEstimate, Command, CommandRequest, Emitter, EngineEvent, SeedPhrase,
+    WalletOperationKind,
+};
+use anyhow::{Context, Result, bail};
+use futures::StreamExt;
+use futures::channel::mpsc;
+use std::cell::RefCell;
+
+const QUEUE_DEPTH: usize = 32;
+
+thread_local! {
+    static COMMANDS: RefCell<Option<mpsc::Sender<CommandRequest>>> = const { RefCell::new(None) };
+    static SWAP_DRIVERS: RefCell<Option<crate::swap_drivers::SwapDrivers>> =
+        const { RefCell::new(None) };
+    static WALLET_OPERATIONS: RefCell<Option<crate::wallet_operations::WalletOperations>> =
+        const { RefCell::new(None) };
+}
+
+pub fn start<
+    E: Emitter + swap_bob::EventLoopEmitter + swap_bob::SwapProgressEmitter + Clone + 'static,
+>(
+    emitter: E,
+) {
+    let (sender, receiver) = mpsc::channel(QUEUE_DEPTH);
+    COMMANDS.with(|slot| slot.borrow_mut().replace(sender));
+
+    let swap_drivers = crate::swap_drivers::start(emitter.clone());
+    let swap_driver_handle = swap_drivers.handle();
+    SWAP_DRIVERS.with(|slot| slot.borrow_mut().replace(swap_drivers));
+
+    let wallet_operations = crate::wallet_operations::start(emitter.clone());
+    let wallet_operation_handle = wallet_operations.handle();
+    WALLET_OPERATIONS.with(|slot| slot.borrow_mut().replace(wallet_operations));
+
+    wasm_bindgen_futures::spawn_local(run(
+        receiver,
+        emitter,
+        swap_driver_handle,
+        wallet_operation_handle,
+    ));
+}
+
+#[cfg(test)]
+pub(crate) fn swap_driver_handle() -> Result<crate::swap_drivers::SwapDriverHandle> {
+    SWAP_DRIVERS.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .context("The swap-driver actor has not been started")
+            .map(crate::swap_drivers::SwapDrivers::handle)
+    })
+}
+
+pub fn submit(request: CommandRequest) -> Result<()> {
+    uuid::Uuid::parse_str(&request.request_id)
+        .with_context(|| format!("{} is not a command request id", request.request_id))?;
+    COMMANDS.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let sender = slot.as_mut().context("The engine has not been started")?;
+
+        let Err(error) = sender.try_send(request) else {
+            return Ok(());
+        };
+
+        match error.is_full() {
+            true => bail!("The engine is busy; try again in a moment"),
+            false => bail!("The engine has stopped"),
+        }
+    })
+}
+
+async fn run<
+    E: Emitter + swap_bob::EventLoopEmitter + swap_bob::SwapProgressEmitter + Clone + 'static,
+>(
+    mut commands: mpsc::Receiver<CommandRequest>,
+    emitter: E,
+    swap_drivers: crate::swap_drivers::SwapDriverHandle,
+    wallet_operations: crate::wallet_operations::WalletOperationHandle,
+) {
+    while let Some(request) = commands.next().await {
+        let request_id = request.request_id;
+        let command = request.command;
+        let name = command.name();
+
+        let outcome = match command {
+            Command::SetupWallet {
+                esplora_urls,
+                sync_servers,
+                network,
+                monero_double_spend_safe_confirmations,
+            } => {
+                async {
+                    let replacement = swap_drivers
+                        .begin_wallet_replacement()
+                        .await
+                        .context("Failed to reserve the wallet replacement")?;
+                    let operation_emitter = emitter.clone();
+                    wallet_operations
+                        .start(WalletOperationKind::Setup, move || async move {
+                            crate::setup::run(
+                                &esplora_urls,
+                                sync_servers,
+                                network.into(),
+                                monero_double_spend_safe_confirmations,
+                                replacement,
+                                &operation_emitter,
+                            )
+                            .await
+                        })
+                        .await
+                        .context("Failed to start wallet setup")
+                }
+                .await
+            }
+            Command::SyncWallet => {
+                let operation_emitter = emitter.clone();
+                wallet_operations
+                    .start(WalletOperationKind::Sync, move || async move {
+                        crate::wallet::resync(&operation_emitter).await
+                    })
+                    .await
+                    .context("Failed to start the wallet sync")
+            }
+            Command::FullScanWallet => {
+                let operation_emitter = emitter.clone();
+                wallet_operations
+                    .start(WalletOperationKind::Sync, move || async move {
+                        crate::wallet::full_scan(&operation_emitter).await
+                    })
+                    .await
+                    .context("Failed to start the full wallet scan")
+            }
+            Command::ValidateMoneroAddress { address, network } => {
+                let network = match network {
+                    crate::channel::BitcoinNetwork::Mainnet => monero_address::Network::Mainnet,
+                    crate::channel::BitcoinNetwork::Testnet => monero_address::Network::Stagenet,
+                };
+                monero_address::MoneroAddress::from_str(network, address.trim())
+                    .map(|_| ())
+                    .context("Invalid Monero address")
+            }
+            Command::ValidateBitcoinAddress { address, network } => {
+                crate::swap::parse_refund_address(network.into(), Some(&address))
+                    .map(|_| ())
+                    .context("Invalid Bitcoin address")
+            }
+            Command::EstimateBitcoinLock {
+                query_id,
+                purpose,
+                input,
+            } => crate::btc_wallet::estimate_lock_amount(input)
+                .await
+                .map(|(entered, lock, fee)| {
+                    emitter.emit(EngineEvent::BitcoinLockAmountEstimate(
+                        BitcoinLockAmountEstimate {
+                            query_id,
+                            purpose,
+                            entered_sats: entered.to_sat(),
+                            lock_sats: lock.to_sat(),
+                            fee_sats: fee.to_sat(),
+                        },
+                    ));
+                })
+                .context("Failed to estimate the Bitcoin lock amount"),
+            Command::SubscribeMaker { maker, quote_url } => {
+                crate::swap::subscribe_maker(&maker, quote_url.as_deref(), &emitter).await
+            }
+            Command::SolveCaptcha { maker } => crate::swap::solve_captcha(&maker, &emitter).await,
+            Command::StartSwap {
+                maker,
+                monero_nodes,
+                btc_sats,
+                monero_receive_address,
+                bitcoin_refund_address,
+            } => {
+                let driver_emitter = emitter.clone();
+                let driver_handle = swap_drivers.clone();
+                swap_drivers
+                    .start(move |identity, cancellation| async move {
+                        let crate::swap_drivers::DriverKind::Start { flow_id } = identity.kind
+                        else {
+                            bail!("The swap-driver actor assigned a resume identity to a start");
+                        };
+
+                        crate::swap::start_flow(
+                            identity.swap_id,
+                            flow_id,
+                            cancellation,
+                            driver_handle,
+                            &maker,
+                            btc_sats,
+                            &monero_nodes,
+                            &monero_receive_address,
+                            bitcoin_refund_address.as_deref(),
+                            &driver_emitter,
+                        )
+                        .await
+                    })
+                    .await
+                    .map(|_| ())
+            }
+            Command::ListResumableSwaps => crate::database::resumable_swaps().await.map(|swaps| {
+                emitter.emit(EngineEvent::ResumableSwaps(swaps));
+            }),
+            Command::ListPastSwaps { limit, offset } => crate::database::past_swaps(limit, offset)
+                .await
+                .map(|page| emitter.emit(EngineEvent::PastSwaps(page))),
+            Command::ResumeSwap {
+                swap_id,
+                monero_nodes,
+            } => {
+                async {
+                    let parsed = uuid::Uuid::parse_str(&swap_id)
+                        .with_context(|| format!("{swap_id} is not a swap id"))?;
+                    crate::database::set_auto_resume(parsed, true)
+                        .await
+                        .with_context(|| {
+                            format!("Failed to enable auto-resume for swap {parsed}")
+                        })?;
+                    resume_swap_driver(&swap_drivers, parsed, monero_nodes, emitter.clone()).await
+                }
+                .await
+            }
+            Command::ResumeAllSwaps { monero_nodes } => {
+                async {
+                    let live = swap_drivers
+                        .snapshot()
+                        .await
+                        .context("Failed to read running swaps before startup resume")?
+                        .into_iter()
+                        .map(|driver| driver.swap_id)
+                        .collect::<std::collections::HashSet<_>>();
+                    let swap_ids = crate::database::auto_resumable_swap_ids()
+                        .await
+                        .context("Failed to read auto-resume preferences")?;
+                    for swap_id in swap_ids {
+                        if live.contains(&swap_id.to_string()) {
+                            continue;
+                        }
+                        resume_swap_driver(
+                            &swap_drivers,
+                            swap_id,
+                            monero_nodes.clone(),
+                            emitter.clone(),
+                        )
+                        .await
+                        .with_context(|| format!("Failed to auto-resume swap {swap_id}"))?;
+                    }
+                    Ok(())
+                }
+                .await
+            }
+            Command::ListSwapDrivers => swap_drivers.snapshot().await.map(|snapshot| {
+                emitter.emit(EngineEvent::SwapDrivers(snapshot));
+            }),
+            Command::ResolveApproval { request_id, accept } => {
+                crate::channel::resolve_approval(&request_id, accept)
+            }
+            Command::ResolveSetup {
+                request_id,
+                response,
+            } => crate::channel::resolve_setup(&request_id, response),
+            Command::ResolveCaptcha { request_id, token } => {
+                crate::channel::resolve_captcha(&request_id, token)
+            }
+            Command::ResolveSwapStart {
+                request_id,
+                response,
+            } => crate::channel::resolve_swap_start(&request_id, response),
+            Command::CancelSwap {
+                swap_id,
+                disable_auto_resume,
+            } => {
+                async {
+                    let swap_id = uuid::Uuid::parse_str(&swap_id)
+                        .with_context(|| format!("{swap_id} is not a swap id"))?;
+                    if disable_auto_resume {
+                        crate::database::set_auto_resume(swap_id, false)
+                            .await
+                            .with_context(|| {
+                                format!("Failed to disable auto-resume for swap {swap_id}")
+                            })?;
+                    }
+                    swap_drivers
+                        .cancel(swap_id)
+                        .await
+                        .with_context(|| format!("Cannot cancel swap {swap_id}"))
+                }
+                .await
+            }
+            Command::MemoryUsage => {
+                emitter.emit(EngineEvent::MemoryUsage(crate::channel::memory_usage()));
+                Ok(())
+            }
+            Command::SyncSummary => crate::sync::summary().await.map(|summary| {
+                emitter.emit(EngineEvent::SyncSummary(summary));
+            }),
+            Command::GetSeedPhrase { query_id } => crate::wallet::seed_phrase()
+                .await
+                .map(|seed| emitter.emit(EngineEvent::SeedPhrase(SeedPhrase { query_id, seed })))
+                .context("Failed to read the active wallet's seed phrase"),
+            Command::ExportWalletBackup {
+                query_id,
+                network,
+                fingerprint,
+            } => {
+                async {
+                    let network = network.into();
+                    let (filename, archive) =
+                        crate::backup::export_zip(network, &fingerprint).await?;
+                    emitter.emit(EngineEvent::WalletBackup(
+                        crate::channel::WalletBackupExport {
+                            query_id,
+                            filename,
+                            archive,
+                        },
+                    ));
+                    Ok(())
+                }
+                .await
+            }
+            Command::MoneroScannerWorkload => {
+                emitter.emit(EngineEvent::MoneroScannerWorkload(
+                    monero_wallet_ng::scanner::workload_status(),
+                ));
+                Ok(())
+            }
+        };
+
+        let error = outcome
+            .err()
+            .map(|error| crate::channel::error_chain(&error));
+
+        if let Some(error) = &error {
+            tracing::error!(target: "moksha_engine", %error, command = %name, "Command failed");
+        }
+
+        emitter.emit(EngineEvent::CommandDone {
+            request_id,
+            command: name,
+            error,
+        });
+    }
+}
+
+async fn resume_swap_driver<E>(
+    swap_drivers: &crate::swap_drivers::SwapDriverHandle,
+    swap_id: uuid::Uuid,
+    monero_nodes: Vec<crate::channel::MoneroNodeUrl>,
+    emitter: E,
+) -> Result<()>
+where
+    E: Emitter + swap_bob::EventLoopEmitter + swap_bob::SwapProgressEmitter + Clone + 'static,
+{
+    swap_drivers
+        .resume(swap_id, move |identity, cancellation| async move {
+            let crate::swap_drivers::DriverKind::Resume = identity.kind else {
+                bail!("The swap-driver actor assigned a start identity to a resume");
+            };
+
+            crate::swap::resume(
+                identity.swap_id,
+                cancellation,
+                &monero_nodes,
+                Default::default(),
+                &emitter,
+            )
+            .await
+        })
+        .await
+        .map(|_| ())
+}

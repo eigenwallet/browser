@@ -1,0 +1,121 @@
+[package]
+name = "moksha-engine"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "A browser-based taker (Bob), compiled to WebAssembly"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+libp2p = { version = "0.54.1", features = [
+  "websocket-websys",
+  "noise",
+  "yamux",
+  "request-response",
+  "json",
+  "identify",
+  "ping",
+  "relay",
+  "macros",
+  "wasm-bindgen",
+] }
+
+getrandom = { version = "0.3", features = ["wasm_js"] }
+getrandom_02 = { package = "getrandom", version = "0.2", features = ["js"] }
+
+futures = "0.3"
+futures-timer = { version = "3", features = ["wasm-bindgen"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+url = "2"
+chacha20poly1305 = "0.10"
+hmac = "0.12"
+
+bdk_wallet = "2"
+bdk_esplora = { version = "0.22", default-features = false, features = ["async"] }
+moksha-esplora-balancer = { path = "../esplora-balancer" }
+moksha-monero-balancer = { path = "../monero-balancer" }
+bip39 = "2"
+
+swap-p2p = { path = "../../swap-p2p", default-features = false }
+
+sha2 = "0.10"
+bitcoin = { version = "0.32", features = ["serde"] }
+
+swap-bob = { path = "../../swap-bob", default-features = false, features = ["relay"] }
+swap-core = { path = "../../swap-core" }
+swap-db = { path = "../../swap-db" }
+swap-machine = { path = "../../swap-machine" }
+swap-env = { path = "../../swap-env", default-features = false }
+monero-address = { git = "https://github.com/kayabaNerve/monero-oxide.git" }
+monero-oxide-ext = { path = "../../monero-oxide-ext" }
+
+backoff = { version = "0.4", default-features = false, features = ["wasm-bindgen"] }
+web-time = "1"
+
+anyhow = "1"
+async-trait = "0.1"
+uuid = { version = "1", features = ["v4", "serde", "js"] }
+automerge = { version = "0.10", features = ["wasm"] }
+crc32fast = "1"
+zip = { version = "4.6.1", default-features = false }
+
+bitcoin-wallet = { path = "../../bitcoin-wallet", default-features = false }
+
+tokio = { version = "1", default-features = false, features = ["sync"] }
+
+monero-daemon-rpc = { git = "https://github.com/kayabaNerve/monero-oxide.git" }
+monero-interface = { git = "https://github.com/kayabaNerve/monero-oxide.git" }
+send_wrapper = { version = "0.6", features = ["futures"] }
+
+monero-oxide-wallet = { git = "https://github.com/kayabaNerve/monero-oxide.git", package = "monero-wallet" }
+
+monero-wallet-ng = { path = "../../monero-wallet-ng" }
+
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+console_error_panic_hook = "0.1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["json"] }
+
+typeshare = "1"
+js-sys = "0.3"
+serde-wasm-bindgen = "0.6"
+indexed_db_futures = "0.6"
+
+[dev-dependencies]
+wasm-bindgen-test = "0.3"
+
+[lints.rust]
+unused_crate_dependencies = "warn"
+unconditional_recursion = "deny"
+
+[dependencies.web-sys]
+version = "0.3"
+features = [
+  "console",
+  "DedicatedWorkerGlobalScope",
+  "WorkerGlobalScope",
+  "WorkerNavigator",
+  "StorageManager",
+  "FileSystemDirectoryHandle",
+  "FileSystemFileHandle",
+  "FileSystemSyncAccessHandle",
+  "FileSystemGetFileOptions",
+  "FileSystemGetDirectoryOptions",
+  "FileSystemReadWriteOptions",
+  "Event",
+  "DomStringList",
+  "Request",
+  "RequestInit",
+  "Response",
+  "Headers",
+]
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+debug = "line-tables-only"
+strip = "none"
