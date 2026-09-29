@@ -1,0 +1,177 @@
+const buildVersion = new URL(import.meta.url).searchParams.get("v");
+
+function versionedAssetUrl(asset) {
+  const url = new URL(asset, import.meta.url);
+  if (buildVersion !== null) url.searchParams.set("v", buildVersion);
+  return url;
+}
+
+Error.stackTraceLimit = Infinity;
+let panicDetail = null;
+let dead = false;
+
+function report(text) {
+  postMessage(
+    JSON.stringify({
+      channelName: "CliLog",
+      event: { buffer: text },
+    }),
+  );
+}
+
+const consoleError = console.error.bind(console);
+console.error = (...args) => {
+  consoleError(...args);
+  const detail = args
+    .map((arg) =>
+      arg instanceof Error ? arg.stack || arg.message : String(arg),
+    )
+    .join(" ");
+  if (detail.startsWith("panicked at ")) panicDetail = detail;
+  report(detail);
+};
+
+function die(reason) {
+  if (dead) return;
+  dead = true;
+  const message = String(reason);
+  const stack = reason instanceof Error ? reason.stack : undefined;
+  const thrown = !stack
+    ? message
+    : stack.startsWith(message)
+      ? stack
+      : `${message}\n${stack}`;
+  const detail =
+    panicDetail === null ? thrown : `${panicDetail}\n\nFatal trap:\n${thrown}`;
+  report(`engine died: ${detail}`);
+  postMessage(JSON.stringify({ engineDied: { reason: detail } }));
+}
+
+function isFatal(reason) {
+  return reason instanceof WebAssembly.RuntimeError;
+}
+
+self.addEventListener("unhandledrejection", (e) => {
+  if (isFatal(e.reason)) {
+    die(e.reason);
+    return;
+  }
+
+  report(`unhandled rejection: ${e.reason}`);
+});
+
+self.addEventListener("error", (e) => {
+  die(e.error ?? `${e.message} at ${e.filename}:${e.lineno}:${e.colno}`);
+});
+
+const PROGRESS_INTERVAL_MS = 100;
+
+function postLoad(load) {
+  postMessage(JSON.stringify({ engineLoad: load }));
+}
+
+function totalBytes(response) {
+  const uncompressed = response.headers.get("X-Uncompressed-Length");
+  if (uncompressed !== null) return Number(uncompressed);
+
+  if (response.headers.get("Content-Encoding") !== null) return null;
+
+  const length = response.headers.get("Content-Length");
+  return length === null ? null : Number(length);
+}
+
+async function fetchEngineWasm() {
+  const url = versionedAssetUrl("moksha_engine_bg.wasm");
+  const response = await fetch(url);
+
+  if (!response.ok) {
+    throw new Error(`fetching ${url} failed with HTTP ${response.status}`);
+  }
+
+  const compilationResponse = response.clone();
+  const total = totalBytes(response);
+
+  const reader = response.body.getReader();
+  const chunks = [];
+  let loaded = 0;
+  let lastPost = 0;
+
+  postLoad({ phase: "downloading", loaded, total });
+
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+
+    chunks.push(value);
+    loaded += value.length;
+
+    const now = performance.now();
+    if (now - lastPost < PROGRESS_INTERVAL_MS) continue;
+
+    lastPost = now;
+    postLoad({ phase: "downloading", loaded, total });
+  }
+
+  postLoad({ phase: "downloading", loaded, total });
+
+  const bytes = new Uint8Array(loaded);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.length;
+  }
+
+  return { bytes, compilationResponse };
+}
+
+async function engineWasmHash(bytes) {
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return [...new Uint8Array(digest)]
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("")
+    .slice(0, 16);
+}
+
+let send;
+try {
+  const engine = await import(versionedAssetUrl("moksha_engine.js").href);
+  send = engine.send;
+  const { default: init, start } = engine;
+  const { bytes, compilationResponse } = await fetchEngineWasm();
+  postMessage(JSON.stringify({ engineWasmHash: await engineWasmHash(bytes) }));
+  postLoad({ phase: "starting" });
+  await init({ module_or_path: compilationResponse });
+  start(new URL(import.meta.url).searchParams.get("sync") ?? "");
+} catch (err) {
+  die(err);
+  throw err;
+}
+
+postLoad({ phase: "ready" });
+
+self.onmessage = ({ data }) => {
+  try {
+    send(data);
+  } catch (err) {
+    if (isFatal(err)) {
+      die(err);
+      return;
+    }
+
+    report(String(err));
+    if (
+      typeof data === "object" &&
+      data !== null &&
+      typeof data.request_id === "string"
+    ) {
+      postMessage(
+        JSON.stringify({
+          commandRejected: {
+            request_id: data.request_id,
+            error: String(err),
+          },
+        }),
+      );
+    }
+  }
+};

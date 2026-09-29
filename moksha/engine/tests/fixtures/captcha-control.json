@@ -1,0 +1,24 @@
+{
+  "client": [
+    {"type":"submit_captcha","request_id":"request-id","token":"captcha-token"},
+    {"type":"submit_lease","request_id":"request-id","lease":"issued-lease"},
+    {"type":"cancel","request_id":"request-id"}
+  ],
+  "server": [
+    {"type":"challenge_prompt","request_id":"request-id","site_key":"site-key","timeout_secs":120},
+    {"type":"authorized","request_id":"request-id","lease":"issued-lease","connection":"accepted"},
+    {"type":"authorized","request_id":"request-id","lease":"issued-lease","connection":"backend_unavailable"},
+    {"type":"rejected","request_id":"request-id","reason":"invalid_response"},
+    {"type":"rejected","request_id":"request-id","reason":"invalid_lease"},
+    {"type":"rejected","request_id":"request-id","reason":"cancelled"},
+    {"type":"rejected","request_id":"request-id","reason":"verification_unavailable"}
+  ],
+  "invalid_server": [
+    {"type":"authorized","request_id":"request-id","connection":"accepted"},
+    {"type":"authorized","request_id":"request-id","lease":null,"connection":"accepted"},
+    {"type":"authorized","request_id":"request-id","lease":"issued-lease"},
+    {"type":"authorized","request_id":"request-id","lease":"issued-lease","connection":"unknown"},
+    {"type":"rejected","request_id":"request-id","reason":"invalid_response","lease":"issued-lease"},
+    {"type":"rejected","request_id":"request-id","reason":"backend_unavailable"}
+  ]
+}
