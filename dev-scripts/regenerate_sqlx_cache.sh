@@ -57,13 +57,13 @@ export DATABASE_URL
 echo "🗄️  Creating database..."
 cargo sqlx database create
 
-for dir in swap monero-sys monero-rpc-pool; do
+for dir in swap monero-sys monero-rpc-pool moksha/sync-server; do
     echo "🔄 Running migrations in $dir..."
     (cd "$WORKSPACE_ROOT/$dir" && rm -rf .sqlx && cargo sqlx migrate run --ignore-missing)
 done
 
 echo "⚡ Preparing SQLx query cache..."
-cargo sqlx prepare --workspace
+cargo sqlx prepare --workspace -- --all-targets
 
 echo "✅ SQLx query cache regenerated successfully!"
 echo "📝 The .sqlx directory has been updated with the latest query metadata."

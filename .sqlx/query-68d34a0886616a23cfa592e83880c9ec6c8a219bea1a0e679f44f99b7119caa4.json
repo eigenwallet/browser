@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT blob FROM sync_blobs WHERE peer_id = ?1 AND blob_id = ?2 ORDER BY seq LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "blob",
+        "ordinal": 0,
+        "type_info": "Blob"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "68d34a0886616a23cfa592e83880c9ec6c8a219bea1a0e679f44f99b7119caa4"
+}

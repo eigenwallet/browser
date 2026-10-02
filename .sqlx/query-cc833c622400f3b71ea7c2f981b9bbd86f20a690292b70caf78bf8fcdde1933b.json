@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT peer_id FROM trusted_peers",
+  "describe": {
+    "columns": [
+      {
+        "name": "peer_id",
+        "ordinal": 0,
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "cc833c622400f3b71ea7c2f981b9bbd86f20a690292b70caf78bf8fcdde1933b"
+}

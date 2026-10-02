@@ -1,0 +1,18 @@
+services:
+  sync-server:
+    build:
+      context: ../..
+      dockerfile: moksha/sync-server/Dockerfile
+    environment:
+      MOKSHA_SYNC_BIND_ADDRESS: 0.0.0.0:8110
+      MOKSHA_SYNC_DATABASE: /data/sync.sqlite3
+      MOKSHA_SYNC_TRUSTED_PEERS_TOKEN:
+      RUST_LOG: ${RUST_LOG:-info}
+    ports:
+      - "127.0.0.1:8110:8110"
+    volumes:
+      - sync-data:/data
+    restart: unless-stopped
+
+volumes:
+  sync-data:

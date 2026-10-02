@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO sync_blobs (peer_id, seq, blob_id, blob, created_at_ms)\n           SELECT ?1, COALESCE(MAX(seq), 0) + 1, ?2, ?3, ?4\n           FROM sync_blobs WHERE peer_id = ?1\n           RETURNING seq AS \"seq!: i64\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "seq!: i64",
+        "ordinal": 0,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "0ecdb7911c59c23a0d2031bbd18c909093d6e834c3dc7e8782fd67dcd54e5fd9"
+}

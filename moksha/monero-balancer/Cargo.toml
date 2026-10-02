@@ -1,0 +1,33 @@
+[package]
+name = "moksha-monero-balancer"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Several Monero daemons used as one, as an HttpTransport a MoneroDaemon can be built on"
+
+[dependencies]
+futures = "0.3"
+tracing = "0.1"
+
+monero-daemon-rpc = { git = "https://github.com/kayabaNerve/monero-oxide.git" }
+monero-interface = { git = "https://github.com/kayabaNerve/monero-oxide.git" }
+
+futures-timer = { version = "3", features = ["wasm-bindgen"] }
+
+getrandom_02 = { package = "getrandom", version = "0.2", features = ["js"] }
+
+[dev-dependencies]
+js-sys = "0.3"
+send_wrapper = { version = "0.6", features = ["futures"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+wasm-bindgen-test = "0.3"
+web-sys = { version = "0.3", features = [
+  "Headers",
+  "Request",
+  "RequestInit",
+  "Response",
+  "WorkerGlobalScope",
+] }

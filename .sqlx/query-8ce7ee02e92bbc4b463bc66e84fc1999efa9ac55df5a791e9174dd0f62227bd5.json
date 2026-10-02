@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT seq, blob FROM sync_blobs WHERE peer_id = ?1 AND seq > ?2 ORDER BY seq ASC",
+  "describe": {
+    "columns": [
+      {
+        "name": "seq",
+        "ordinal": 0,
+        "type_info": "Integer"
+      },
+      {
+        "name": "blob",
+        "ordinal": 1,
+        "type_info": "Blob"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "8ce7ee02e92bbc4b463bc66e84fc1999efa9ac55df5a791e9174dd0f62227bd5"
+}

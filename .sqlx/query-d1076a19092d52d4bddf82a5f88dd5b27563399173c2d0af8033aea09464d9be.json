@@ -1,0 +1,32 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT blob_id, length(blob) AS \"size!: i64\",\n                  MIN(created_at_ms) AS \"created_at_ms!: i64\"\n           FROM sync_blobs WHERE peer_id = ?1\n           GROUP BY blob_id ORDER BY MIN(created_at_ms), blob_id",
+  "describe": {
+    "columns": [
+      {
+        "name": "blob_id",
+        "ordinal": 0,
+        "type_info": "Text"
+      },
+      {
+        "name": "size!: i64",
+        "ordinal": 1,
+        "type_info": "Null"
+      },
+      {
+        "name": "created_at_ms!: i64",
+        "ordinal": 2,
+        "type_info": "Null"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "d1076a19092d52d4bddf82a5f88dd5b27563399173c2d0af8033aea09464d9be"
+}
