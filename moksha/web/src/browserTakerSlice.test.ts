@@ -1,0 +1,996 @@
+import {
+  BitcoinLockEstimatePurpose,
+  BitcoinNetwork,
+  ConnectionStatus,
+  StorageIssueReason,
+  StorageKeyClass,
+  type PastSwap,
+  type ResumableSwap,
+  type SyncSummary,
+  WalletOperationKind,
+  type WalletSetupRequest,
+} from "gui-shared/models";
+import { describe, expect, it } from "vitest";
+import defaultMoneroNodes from "../../default-monero-nodes.json";
+import browserTakerReducer, {
+  PERSISTED_BROWSER_TAKER_FIELDS,
+  KNOWN_MAKERS,
+  bitcoinDepositLeft,
+  bitcoinDepositTargeted,
+  bitcoinLockEstimateReceived,
+  bitcoinLockEstimateRequested,
+  bitcoinWalletStatusReceived,
+  setBitcoinAmountInput,
+  captchaAvailableReceived,
+  captchaChallengeReceived,
+  captchaFinished,
+  captchaRequestSettled,
+  makerDialAddresses,
+  makerQuoteReceived,
+  makerSubscribed,
+  makerSubscriptionCommandCompleted,
+  makerSubscriptionFailed,
+  makerSubscriptionRequested,
+  makerSubscriptionRetryRequested,
+  peerConnectionStatusReceived,
+  pastSwapsFailed,
+  pastSwapsReceived,
+  pastSwapsRequested,
+  pastSwapsSucceeded,
+  resumableSwapsFailed,
+  resumableSwapsReceived,
+  resumableSwapsRequested,
+  resumableSwapsSucceeded,
+  resetSettings,
+  setMaker,
+  syncSummaryReceived,
+  setSyncServers,
+  swapTutorialFinished,
+  swapTutorialPostponed,
+  redialScheduledReceived,
+  walletOperationStarted,
+  walletOperationFinished,
+  walletReady,
+  walletSetupStepReceived,
+} from "./browserTakerSlice";
+import browserSwapsReducer from "./browserSwapsSlice";
+import { SWAP_TUTORIAL_POSTPONE_MS } from "./swapTutorial";
+import { selectMakerOfferView } from "./makerOffer";
+import type { BrowserRootState } from "./store";
+
+describe("browserTakerReducer storage decisions", () => {
+  it("initializes mainnet with all four shared HTTPS Monero defaults", () => {
+    const state = browserTakerReducer(undefined, { type: "init" });
+    const nodes =
+      state.endpoints[BitcoinNetwork.Mainnet].moneroNode.split("\n");
+
+    expect(nodes).toEqual(defaultMoneroNodes);
+    expect(new Set(nodes).size).toBe(4);
+    const operatorDomains = new Set(
+      nodes.map((node) =>
+        new URL(node).hostname.split(".").slice(-2).join("."),
+      ),
+    );
+    expect(operatorDomains.size).toBeGreaterThanOrEqual(3);
+    expect(nodes.every((node) => new URL(node).protocol === "https:")).toBe(
+      true,
+    );
+  });
+
+  it("dials the deployed testnet maker through its CAPTCHA guard", () => {
+    const makers = KNOWN_MAKERS[BitcoinNetwork.Testnet];
+    const addresses = makerDialAddresses(
+      BitcoinNetwork.Testnet,
+      makers[0].address,
+    );
+
+    expect(makers).toHaveLength(1);
+    expect(addresses).toEqual([makers[0].address]);
+    expect(makers[0].address).toBe(
+      "/dns4/hermes.eigenwallet.org/tcp/443/x-parity-wss/%2Fcaptcha-protected/p2p/12D3KooWGAWDhDe68B89EScNMAR8XNzVSt8uMMWn8pwse6T2U68K",
+    );
+  });
+
+  it("offers the mainnet WebSocket makers with MyExchange as the default", () => {
+    expect(KNOWN_MAKERS[BitcoinNetwork.Mainnet]).toEqual([
+      {
+        label: "MyExchange",
+        address:
+          "/dns4/p2p.myexchange.cash/tcp/443/x-parity-wss/%2Fcaptcha-protected/p2p/12D3KooWGxRNSCR5bfpoBARLJJRqpqzYeFZdrP8mmrsEZwEQy4nV",
+        quoteUrl: "https://p2p.myexchange.cash/quote",
+      },
+      {
+        label: "0xHaha",
+        address:
+          "/dns4/swap.0xhaha.com/tcp/443/wss/p2p/12D3KooWR7p9R73VEBRPYtWa17Nvm95unfSbSjZPZ9oZJm8ui7v4",
+      },
+      {
+        label: "MikaSwap",
+        address:
+          "/dns4/relay.mikaswap.com/tcp/443/wss/p2p/12D3KooWJPgHZHL7v4GWvNkv5SuGA9ToBiACwetFrmtLPJysiZF5",
+      },
+      {
+        label: "xmr.pub",
+        address:
+          "/dns4/swap.xmr.pub/tcp/443/wss/p2p/12D3KooWDKas8eZDQVKhCuPRHoinmkwPbq4y7Bo4uZwDiWVHVou4",
+      },
+      {
+        label: "WhaleSwap",
+        address:
+          "/dns4/whaleswap.club/tcp/443/wss/p2p/12D3KooWNTqfRudnVnTrScS5urcoq5gGbjKfJWXTWzymW4FpfPkL",
+      },
+    ]);
+
+    const state = browserTakerReducer(undefined, { type: "initial" });
+    expect(state.endpoints[BitcoinNetwork.Mainnet].maker).toBe(
+      KNOWN_MAKERS[BitcoinNetwork.Mainnet][0].address,
+    );
+  });
+
+  it("dials a custom maker address on its own", () => {
+    expect(
+      makerDialAddresses(
+        BitcoinNetwork.Testnet,
+        "/dns4/custom.example/tcp/443/wss/p2p/custom",
+      ),
+    ).toEqual(["/dns4/custom.example/tcp/443/wss/p2p/custom"]);
+  });
+
+  it("keeps CAPTCHA state when an HTTP quote arrives", () => {
+    let state = readyWalletState();
+    const maker = state.endpoints[state.network].maker.trim();
+    state = browserTakerReducer(
+      state,
+      makerSubscribed({ maker, peer_id: "maker-peer" }),
+    );
+    state = browserTakerReducer(state, captchaAvailableReceived("maker-peer"));
+    state = browserTakerReducer(
+      state,
+      captchaChallengeReceived({
+        request_id: "required",
+        site_key: "site-key",
+        timeout_secs: 120,
+        required: true,
+        received_at_ms: 1_000,
+      }),
+    );
+
+    state = browserTakerReducer(
+      state,
+      makerQuoteReceived({
+        peer_id: "maker-peer",
+        quote: {
+          price: 0.005,
+          min_quantity: 10_000,
+          max_quantity: 1_000_000,
+          refund_policy: { type: "FullRefund" },
+        },
+      }),
+    );
+
+    expect(state.captchaAvailable).toBe(true);
+    expect(state.captchaChallenges).toHaveLength(1);
+  });
+
+  it("shows a required CAPTCHA failure while the maker has a quote", () => {
+    let state = readyWalletState();
+    const maker = state.endpoints[state.network].maker.trim();
+    state = browserTakerReducer(
+      state,
+      makerSubscribed({ maker, peer_id: "maker-peer" }),
+    );
+    state = browserTakerReducer(
+      state,
+      makerQuoteReceived({
+        peer_id: "maker-peer",
+        quote: {
+          price: 0.005,
+          min_quantity: 10_000,
+          max_quantity: 1_000_000,
+          refund_policy: { type: "FullRefund" },
+        },
+      }),
+    );
+    state = browserTakerReducer(
+      state,
+      captchaChallengeReceived({
+        request_id: "required",
+        site_key: "site-key",
+        timeout_secs: 120,
+        required: true,
+        received_at_ms: 1_000,
+      }),
+    );
+
+    state = browserTakerReducer(
+      state,
+      captchaFinished({ request_id: "required", error: "lease rejected" }),
+    );
+
+    expect(state.captchaError).toBe("lease rejected");
+  });
+  it("queues concurrent CAPTCHA challenges and finishes only the addressed one", () => {
+    let state = browserTakerReducer(
+      undefined,
+      captchaChallengeReceived({
+        request_id: "captcha-1",
+        site_key: "site-key",
+        timeout_secs: 120,
+        required: true,
+        received_at_ms: 1_000,
+      }),
+    );
+    state = browserTakerReducer(
+      state,
+      captchaChallengeReceived({
+        request_id: "captcha-2",
+        site_key: "site-key",
+        timeout_secs: 120,
+        required: true,
+        received_at_ms: 2_000,
+      }),
+    );
+    state = browserTakerReducer(
+      state,
+      captchaFinished({ request_id: "captcha-1", error: "rejected" }),
+    );
+
+    expect(state.captchaChallenges.map(({ request_id }) => request_id)).toEqual(
+      ["captcha-2"],
+    );
+    expect(state.captchaError).toBe("rejected");
+  });
+
+  it("replaces a failed CAPTCHA when redialing produces a fresh challenge", () => {
+    let state = browserTakerReducer(
+      undefined,
+      captchaChallengeReceived({
+        request_id: "failed-captcha",
+        site_key: "site-key",
+        timeout_secs: 120,
+        required: true,
+        received_at_ms: 1_000,
+      }),
+    );
+    state = browserTakerReducer(
+      state,
+      captchaFinished({
+        request_id: "failed-captcha",
+        error: "verification failed",
+      }),
+    );
+    state = browserTakerReducer(
+      state,
+      captchaChallengeReceived({
+        request_id: "redial-captcha",
+        site_key: "site-key",
+        timeout_secs: 120,
+        required: true,
+        received_at_ms: 3_000,
+      }),
+    );
+
+    expect(state.captchaError).toBeNull();
+    expect(state.captchaChallenges).toEqual([
+      {
+        request_id: "redial-captcha",
+        site_key: "site-key",
+        timeout_secs: 120,
+        required: true,
+        received_at_ms: 3_000,
+      },
+    ]);
+  });
+
+  it("clears a CAPTCHA failure and maker subscription for an immediate retry", () => {
+    let state = readyWalletState();
+    const maker = state.endpoints[state.network].maker.trim();
+    state = browserTakerReducer(
+      state,
+      makerSubscribed({ maker, peer_id: "maker-peer" }),
+    );
+    state = browserTakerReducer(
+      state,
+      captchaFinished({ request_id: "captcha", error: "connection closed" }),
+    );
+
+    state = browserTakerReducer(state, makerSubscriptionRetryRequested());
+
+    expect(state.captchaError).toBeNull();
+    expect(state.makerSubscription).toBeNull();
+  });
+
+  it("clears the previous maker's CAPTCHA state when the maker changes", () => {
+    let state = readyWalletState();
+    const maker = state.endpoints[state.network].maker.trim();
+    state = browserTakerReducer(
+      state,
+      makerSubscribed({ maker, peer_id: "maker-peer" }),
+    );
+    state = browserTakerReducer(
+      state,
+      captchaChallengeReceived({
+        request_id: "captcha",
+        site_key: "site-key",
+        timeout_secs: 120,
+        required: true,
+        received_at_ms: 1_000,
+      }),
+    );
+
+    state = browserTakerReducer(state, setMaker(""));
+
+    expect(state.makerSubscription).toBeNull();
+    expect(state.captchaChallenges).toEqual([]);
+    expect(state.captchaError).toBeNull();
+  });
+
+  it("ignores a Bitcoin fee estimate superseded by a newer query", () => {
+    let state = browserTakerReducer(
+      undefined,
+      bitcoinLockEstimateRequested({
+        purpose: BitcoinLockEstimatePurpose.Entered,
+        request_id: "new-query",
+      }),
+    );
+    state = browserTakerReducer(
+      state,
+      bitcoinLockEstimateReceived({
+        query_id: "old-query",
+        purpose: BitcoinLockEstimatePurpose.Entered,
+        entered_sats: 100_000,
+        lock_sats: 99_000,
+        fee_sats: 1_000,
+      }),
+    );
+
+    expect(
+      state.bitcoinLockEstimates[BitcoinLockEstimatePurpose.Entered],
+    ).toBeUndefined();
+    expect(
+      state.bitcoinLockEstimateStatus[BitcoinLockEstimatePurpose.Entered],
+    ).toMatchObject({ type: "pending", request_id: "new-query" });
+  });
+
+  it("keeps sync servers persisted and scoped to the selected network", () => {
+    const initial = browserTakerReducer(undefined, { type: "initial" });
+    const selected = initial.network;
+    const other =
+      selected === BitcoinNetwork.Mainnet
+        ? BitcoinNetwork.Testnet
+        : BitcoinNetwork.Mainnet;
+    const otherServers = initial.syncServers[other];
+
+    const state = browserTakerReducer(
+      initial,
+      setSyncServers("https://one.example\nhttps://two.example"),
+    );
+
+    expect(state.syncServers[selected]).toBe(
+      "https://one.example\nhttps://two.example",
+    );
+    expect(state.syncServers[other]).toBe(otherServers);
+    expect(PERSISTED_BROWSER_TAKER_FIELDS).toEqual([
+      "endpoints",
+      "syncServers",
+      "lastKnownBalance",
+      "swapTutorial",
+      "moneroLockConfirmations",
+    ]);
+  });
+
+  it("resets the selected network's settings without touching wallet or swap inputs", () => {
+    const initial = browserTakerReducer(undefined, { type: "initial" });
+    const network = initial.network;
+    const other =
+      network === BitcoinNetwork.Mainnet
+        ? BitcoinNetwork.Testnet
+        : BitcoinNetwork.Mainnet;
+    const customized = {
+      ...initial,
+      bitcoinAmountInput: "0.123",
+      moneroLockConfirmations: 10 as const,
+      captchaError: "old maker error",
+      endpoints: {
+        ...initial.endpoints,
+        [network]: {
+          ...initial.endpoints[network],
+          maker: "custom maker",
+          esploraUrl: "https://custom.example/bitcoin",
+          moneroNode: "https://custom.example/monero",
+          moneroAddress: "keep payout address",
+          bitcoinRefundAddress: "keep refund address",
+        },
+        [other]: {
+          ...initial.endpoints[other],
+          maker: "other custom maker",
+        },
+      },
+      syncServers: {
+        ...initial.syncServers,
+        [network]: "https://custom.example/sync",
+        [other]: "https://other.example/sync",
+      },
+    };
+
+    const reset = browserTakerReducer(customized, resetSettings());
+
+    expect(reset.endpoints[network]).toEqual({
+      ...initial.endpoints[network],
+      moneroAddress: "keep payout address",
+      bitcoinRefundAddress: "keep refund address",
+    });
+    expect(reset.syncServers[network]).toBe(initial.syncServers[network]);
+    expect(reset.endpoints[other]).toEqual(customized.endpoints[other]);
+    expect(reset.syncServers[other]).toBe("https://other.example/sync");
+    expect(reset.moneroLockConfirmations).toBe(initial.moneroLockConfirmations);
+    expect(reset.bitcoinAmountInput).toBe("0.123");
+    expect(reset.wallet).toBe(customized.wallet);
+    expect(reset.captchaError).toBeNull();
+    expect(browserTakerReducer(reset, resetSettings())).toEqual(reset);
+  });
+
+  it("owes the tutorial until it is postponed or finished", () => {
+    const initial = browserTakerReducer(undefined, { type: "init" });
+    expect(initial.swapTutorial).toEqual({ status: "pending" });
+
+    const postponed = browserTakerReducer(
+      initial,
+      swapTutorialPostponed({ nowMs: 5_000 }),
+    );
+    expect(postponed.swapTutorial).toEqual({
+      status: "postponed",
+      showAfterMs: 5_000 + SWAP_TUTORIAL_POSTPONE_MS,
+    });
+
+    const finished = browserTakerReducer(postponed, swapTutorialFinished());
+    expect(finished.swapTutorial).toEqual({ status: "finished" });
+  });
+
+  it("keeps ready and blocked resumable entries tagged", () => {
+    const entries: ResumableSwap[] = [
+      {
+        type: "Ready",
+        content: {
+          swap_id: "ready-swap",
+          btc_amount: 100_000,
+          xmr_amount: 2_000_000_000_000,
+          btc_lock_fee: 1_000,
+          cancel_timelock: 20,
+          punish_timelock: 40,
+          state_name: "btc is locked",
+          updated_at: "2026-08-10 12:00:00 UTC",
+          warnings: [
+            {
+              key_class: StorageKeyClass.MakerPeer,
+              reason: StorageIssueReason.ConcurrentValues,
+            },
+          ],
+        },
+      },
+      {
+        type: "Blocked",
+        content: {
+          swap_id: "blocked-swap",
+          key_class: StorageKeyClass.MoneroAddress,
+          reason: StorageIssueReason.ConcurrentValues,
+        },
+      },
+    ];
+
+    const state = browserTakerReducer(
+      undefined,
+      resumableSwapsReceived(entries),
+    );
+
+    expect(state.resumableSwaps).toEqual(entries);
+    expect(state.resumableSwaps[0].type).toBe("Ready");
+    expect(state.resumableSwaps[1].type).toBe("Blocked");
+  });
+
+  it("keeps local and replica synchronization state together", () => {
+    const summary: SyncSummary = {
+      type: "Configured",
+      content: {
+        servers: [],
+        startup: {
+          confirmed_targets: 1,
+          configured_targets: 2,
+          missing_targets: 1,
+          unconfirmed_targets: 0,
+        },
+        rows: [
+          {
+            blob_id: "downloaded-blob",
+            created_at_ms: 7,
+            encrypted_size_bytes: 42,
+            local: {
+              type: "Applied",
+              content: {
+                authored_here: false,
+                received_remotely: true,
+              },
+            },
+            replicas: {
+              confirmed_targets: 1,
+              configured_targets: 2,
+              missing_targets: 1,
+              uploading_targets: 0,
+              unconfirmed_targets: 0,
+            },
+            servers: [],
+          },
+        ],
+      },
+    };
+
+    const state = browserTakerReducer(undefined, syncSummaryReceived(summary));
+
+    expect(state.syncSummary).toEqual(summary);
+    expect(state.syncSummary?.type).toBe("Configured");
+    if (state.syncSummary?.type !== "Configured") {
+      throw new Error("The configured synchronization summary was lost");
+    }
+    expect(state.syncSummary.content.rows[0].local.type).toBe("Applied");
+    expect(state.syncSummary.content.rows[0].replicas.missing_targets).toBe(1);
+  });
+
+  it("records a rejected list instead of treating the empty list as success", () => {
+    let state = browserTakerReducer(
+      undefined,
+      resumableSwapsRequested("request-1"),
+    );
+    state = browserTakerReducer(
+      state,
+      resumableSwapsFailed({
+        request_id: "request-1",
+        error: "database unavailable",
+      }),
+    );
+
+    expect(state.resumableSwaps).toEqual([]);
+    expect(state.resumableSwapsStatus).toEqual({
+      type: "failed",
+      error: "database unavailable",
+    });
+  });
+
+  it("does not call a query ready until its data event arrived", () => {
+    let state = browserTakerReducer(
+      undefined,
+      resumableSwapsRequested("request-1"),
+    );
+    state = browserTakerReducer(state, resumableSwapsSucceeded("request-1"));
+
+    expect(state.resumableSwapsStatus).toEqual({
+      type: "failed",
+      error:
+        "The engine completed the resumable-swap query without returning a list",
+    });
+
+    state = browserTakerReducer(state, resumableSwapsRequested("request-2"));
+    state = browserTakerReducer(state, resumableSwapsReceived([]));
+    state = browserTakerReducer(state, resumableSwapsSucceeded("request-2"));
+
+    expect(state.resumableSwapsStatus).toEqual({ type: "ready" });
+  });
+
+  it("distinguishes unread history from a successfully read empty history", () => {
+    let state = browserTakerReducer(undefined, { type: "initial" });
+    expect(state.pastSwaps).toEqual([]);
+    expect(state.pastSwapsStatus).toEqual({ type: "idle" });
+
+    state = browserTakerReducer(state, pastSwapsRequested("history-1"));
+    state = browserTakerReducer(
+      state,
+      pastSwapsReceived({ swaps: [], offset: 0 }),
+    );
+    state = browserTakerReducer(state, pastSwapsSucceeded("history-1"));
+
+    expect(state.pastSwaps).toEqual([]);
+    expect(state.pastSwapsStatus).toEqual({ type: "ready" });
+  });
+
+  it("retains a failed history query as a rendered retry state", () => {
+    let state = browserTakerReducer(undefined, pastSwapsRequested("history-1"));
+    state = browserTakerReducer(
+      state,
+      pastSwapsFailed({
+        request_id: "history-1",
+        error: "database unavailable",
+      }),
+    );
+
+    expect(state.pastSwapsStatus).toEqual({
+      type: "failed",
+      error: "database unavailable",
+    });
+    expect(state.pastSwapsNextOffset).toBe(0);
+  });
+
+  it("appends paginated history through the oldest entry", () => {
+    const newest = pastSwap("newest", 3);
+    const middle = pastSwap("middle", 2);
+    const oldest = pastSwap("oldest", 1);
+    let state = browserTakerReducer(undefined, pastSwapsRequested("history-1"));
+    state = browserTakerReducer(
+      state,
+      pastSwapsReceived({
+        swaps: [newest, middle],
+        offset: 0,
+        next_offset: 2,
+      }),
+    );
+    state = browserTakerReducer(state, pastSwapsSucceeded("history-1"));
+    state = browserTakerReducer(state, pastSwapsRequested("history-2"));
+    state = browserTakerReducer(
+      state,
+      pastSwapsReceived({
+        swaps: [oldest],
+        offset: 2,
+      }),
+    );
+    state = browserTakerReducer(state, pastSwapsSucceeded("history-2"));
+
+    expect(state.pastSwaps.map((swap) => swap.swap_id)).toEqual([
+      "newest",
+      "middle",
+      "oldest",
+    ]);
+    expect(state.pastSwapsNextOffset).toBeUndefined();
+    expect(state.pastSwapsStatus).toEqual({ type: "ready" });
+  });
+
+  it("invalidates wallet-scoped facts when Rust announces a new wallet", () => {
+    let state = browserTakerReducer(
+      undefined,
+      bitcoinWalletStatusReceived({
+        confirmed_sats: 10,
+        pending_sats: 2,
+        max_giveable_sats: 8,
+        max_giveable_fee_sats: 2,
+        chain_height: 42,
+        address: "old-address",
+      }),
+    );
+    state = browserTakerReducer(state, resumableSwapsReceived([]));
+    state = browserTakerReducer(
+      state,
+      syncSummaryReceived({ type: "NotConfigured" }),
+    );
+    state = browserTakerReducer(
+      state,
+      walletReady({
+        mnemonic: "new seed",
+        fingerprint: "new-wallet",
+        address: "new-address",
+        network: "testnet",
+        peer_id: "new-peer",
+      }),
+    );
+
+    expect(state.wallet?.address).toBe("new-address");
+    expect(state.bitcoin).toBeNull();
+    expect(state.resumableSwapsStatus).toEqual({ type: "idle" });
+    expect(state.syncSummary).toBeNull();
+    expect(state.syncSummaryStatus).toEqual({ type: "idle" });
+  });
+
+  it("keeps the deposit page open through a wallet sync but leaves it on a new amount", () => {
+    let state = browserTakerReducer(undefined, bitcoinDepositTargeted(50_000));
+    expect(state.bitcoinDepositTarget).toBe(50_000);
+
+    state = browserTakerReducer(
+      state,
+      bitcoinWalletStatusReceived({
+        confirmed_sats: 10_000,
+        pending_sats: 0,
+        max_giveable_sats: 9_000,
+        max_giveable_fee_sats: 1_000,
+        chain_height: 43,
+        address: "deposit-address",
+      }),
+    );
+    expect(state.bitcoinDepositTarget).toBe(50_000);
+
+    state = browserTakerReducer(state, setBitcoinAmountInput("0.2"));
+    expect(state.bitcoinDepositTarget).toBeNull();
+  });
+
+  it("returns from the deposit page with the entered amount intact", () => {
+    let state = browserTakerReducer(undefined, setBitcoinAmountInput("0.0005"));
+    state = browserTakerReducer(state, bitcoinDepositTargeted(50_000));
+    expect(state.bitcoinDepositTarget).toBe(50_000);
+
+    state = browserTakerReducer(state, bitcoinDepositLeft());
+    expect(state.bitcoinDepositTarget).toBeNull();
+    expect(state.bitcoinAmountInput).toBe("0.0005");
+  });
+
+  it("opens the local wallet while its initial chain sync continues", () => {
+    const request = {
+      request_id: "setup-request",
+      answered: false,
+      step: {
+        type: "BackupSeed",
+        content: { seed: "disposable test words", first_wallet_setup: true },
+      },
+    } satisfies WalletSetupRequest;
+    let state = browserTakerReducer(
+      undefined,
+      walletSetupStepReceived(request),
+    );
+
+    state = browserTakerReducer(
+      state,
+      walletSetupStepReceived({ ...request, answered: true }),
+    );
+
+    expect(state.walletSetup).toBeNull();
+    expect(state.walletSetupInProgress).toBe(true);
+    state = browserTakerReducer(
+      state,
+      walletOperationStarted({ operation: WalletOperationKind.Setup }),
+    );
+
+    state = browserTakerReducer(
+      state,
+      walletReady({
+        mnemonic: "disposable test words",
+        fingerprint: "disposable-wallet",
+        address: "wallet-address",
+        network: "testnet",
+        peer_id: "wallet-peer",
+      }),
+    );
+
+    expect(state.walletSetupInProgress).toBe(false);
+    expect(state.activeWalletOperation).toBe(WalletOperationKind.Setup);
+
+    state = browserTakerReducer(
+      state,
+      walletOperationFinished({
+        operation: WalletOperationKind.Setup,
+        outcome: { type: "Completed" },
+      }),
+    );
+
+    expect(state.walletSetupInProgress).toBe(false);
+    expect(state.activeWalletOperation).toBeNull();
+  });
+
+  it("treats a post-open setup failure as a retryable synchronization failure", () => {
+    let state = browserTakerReducer(
+      readyWalletState(),
+      walletOperationFinished({
+        operation: WalletOperationKind.Setup,
+        outcome: { type: "Failed", content: { error: "Chain scan failed" } },
+      }),
+    );
+    expect(state.walletSetupError).toBeNull();
+    expect(state.walletOperations[WalletOperationKind.Setup]).toEqual({
+      type: "Failed",
+      content: { error: "Chain scan failed" },
+    });
+
+    state = browserTakerReducer(
+      state,
+      walletOperationStarted({ operation: WalletOperationKind.Sync }),
+    );
+    expect(state.activeWalletOperation).toBe(WalletOperationKind.Sync);
+    expect(state.walletOperations[WalletOperationKind.Setup]).toBeUndefined();
+
+    state = browserTakerReducer(
+      state,
+      walletOperationFinished({
+        operation: WalletOperationKind.Sync,
+        outcome: { type: "Completed" },
+      }),
+    );
+    expect(state.walletSetupError).toBeNull();
+    expect(state.activeWalletOperation).toBeNull();
+  });
+});
+
+function pastSwap(swapId: string, finishedAt: number): PastSwap {
+  return {
+    swap_id: swapId,
+    btc_amount: 100_000,
+    xmr_amount: 2_000_000_000_000,
+    state_name: "xmr is redeemed",
+    finished_at_micros: finishedAt,
+  };
+}
+
+describe("maker subscription state", () => {
+  it("offers a CAPTCHA only for the subscribed maker", () => {
+    let state = readyWalletState();
+    const maker = state.endpoints[state.network].maker.trim();
+    state = browserTakerReducer(
+      state,
+      makerSubscribed({ maker, peer_id: "maker-peer" }),
+    );
+
+    state = browserTakerReducer(state, captchaAvailableReceived("other-peer"));
+    expect(state.captchaAvailable).toBe(false);
+
+    state = browserTakerReducer(state, captchaAvailableReceived("maker-peer"));
+    expect(state.captchaAvailable).toBe(true);
+  });
+
+  it("clears the CAPTCHA offer when the subscribed maker connects", () => {
+    let state = readyWalletState();
+    const maker = state.endpoints[state.network].maker.trim();
+    state = browserTakerReducer(
+      state,
+      makerSubscribed({ maker, peer_id: "maker-peer" }),
+    );
+    state = browserTakerReducer(state, captchaAvailableReceived("maker-peer"));
+    state = browserTakerReducer(
+      state,
+      captchaFinished({ request_id: "required", error: "lease rejected" }),
+    );
+
+    state = browserTakerReducer(
+      state,
+      peerConnectionStatusReceived({
+        peer_id: "maker-peer",
+        status: ConnectionStatus.Connected,
+      }),
+    );
+
+    expect(state.captchaAvailable).toBe(false);
+    expect(state.captchaError).toBeNull();
+  });
+
+  it("settles an optional CAPTCHA request from the engine result", () => {
+    let state = readyWalletState();
+    const maker = state.endpoints[state.network].maker.trim();
+    state = browserTakerReducer(
+      state,
+      makerSubscribed({ maker, peer_id: "maker-peer" }),
+    );
+    state = browserTakerReducer(state, captchaAvailableReceived("maker-peer"));
+
+    state = browserTakerReducer(
+      state,
+      captchaRequestSettled("could not reach the guard"),
+    );
+    expect(state.captchaRequest).toEqual({
+      type: "failed",
+      error: "could not reach the guard",
+    });
+
+    state = browserTakerReducer(state, captchaRequestSettled(null));
+    expect(state.captchaRequest).toEqual({ type: "idle" });
+    expect(state.captchaAvailable).toBe(false);
+  });
+
+  it("clears a scheduled deadline when its dial goes in flight", () => {
+    let state = browserTakerReducer(
+      undefined,
+      redialScheduledReceived({
+        peer_id: "maker-peer",
+        next_attempt_at_ms: 43_000,
+      }),
+    );
+
+    state = browserTakerReducer(
+      state,
+      peerConnectionStatusReceived({
+        peer_id: "maker-peer",
+        status: ConnectionStatus.Disconnected,
+      }),
+    );
+    expect(state.nextRedialAttemptAtMs["maker-peer"]).toBe(43_000);
+
+    state = browserTakerReducer(
+      state,
+      peerConnectionStatusReceived({
+        peer_id: "maker-peer",
+        status: ConnectionStatus.Dialing,
+      }),
+    );
+
+    expect(state.nextRedialAttemptAtMs["maker-peer"]).toBeUndefined();
+  });
+
+  it("ignores stale failures and detects a completion without a peer event", () => {
+    let state = readyWalletState();
+    const maker = state.endpoints[state.network].maker.trim();
+    state = browserTakerReducer(
+      state,
+      makerSubscriptionRequested({ maker, request_id: "new" }),
+    );
+    state = browserTakerReducer(
+      state,
+      makerSubscriptionFailed({
+        maker,
+        request_id: "old",
+        error: "old failure",
+      }),
+    );
+    expect(state.makerSubscription).toEqual({
+      type: "requested",
+      maker,
+      request_id: "new",
+    });
+
+    state = browserTakerReducer(
+      state,
+      makerSubscriptionCommandCompleted({ maker, request_id: "new" }),
+    );
+    expect(state.makerSubscription).toEqual({
+      type: "failed",
+      maker,
+      error:
+        "The engine completed the request without identifying the maker peer",
+    });
+
+    state = browserTakerReducer(state, makerSubscriptionRetryRequested());
+    expect(state.makerSubscription).toBeNull();
+  });
+
+  it("falls back to the plain disconnected state without a scheduled redial", () => {
+    let state = readyWalletState();
+    expect(selectMakerOfferView(rootState(state))).toEqual({ type: "idle" });
+
+    const maker = state.endpoints[state.network].maker.trim();
+    state = browserTakerReducer(
+      state,
+      makerSubscribed({ maker, peer_id: "maker-peer" }),
+    );
+    expect(
+      selectMakerOfferView(
+        rootState(state, {
+          "maker-peer": ConnectionStatus.Disconnected,
+        }),
+      ),
+    ).toEqual({ type: "disconnected", nextAttemptAtMs: null });
+  });
+
+  it("includes the scheduler-provided deadline for a disconnected maker", () => {
+    let state = readyWalletState();
+    const maker = state.endpoints[state.network].maker.trim();
+    state = browserTakerReducer(
+      state,
+      makerSubscribed({ maker, peer_id: "maker-peer" }),
+    );
+
+    expect(
+      selectMakerOfferView(
+        rootState(
+          state,
+          { "maker-peer": ConnectionStatus.Disconnected },
+          { "maker-peer": 43_000 },
+        ),
+      ),
+    ).toEqual({ type: "disconnected", nextAttemptAtMs: 43_000 });
+  });
+});
+
+function readyWalletState() {
+  return browserTakerReducer(
+    undefined,
+    walletReady({
+      mnemonic: "seed words",
+      fingerprint: "wallet-id",
+      address: "wallet-address",
+      network: "testnet",
+      peer_id: "wallet-peer",
+    }),
+  );
+}
+
+function rootState(
+  browserTaker: ReturnType<typeof browserTakerReducer>,
+  connectionStatus: Record<string, ConnectionStatus> = {},
+  nextRedialAttemptAtMs: Record<string, number> = {},
+): BrowserRootState {
+  browserTaker = { ...browserTaker, nextRedialAttemptAtMs };
+  return {
+    browserTaker,
+    browserSwaps: browserSwapsReducer(undefined, { type: "initial" }),
+    p2p: { connectionStatus, lastAddress: {}, quoteStatus: {} },
+  } as unknown as BrowserRootState;
+}

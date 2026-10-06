@@ -1,0 +1,43 @@
+{
+  "name": "moksha-web",
+  "private": true,
+  "version": "0.7.0",
+  "type": "module",
+  "//": "The browser taker's page. Builds into `moksha/engine/www`, next to the wasm-bindgen output and `worker.js` it is served with.",
+  "scripts": {
+    "build": "vite build",
+    "dev": "vite",
+    "eslint": "eslint src package-wasm.ts",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "tsc": "tsc --noEmit",
+    "package-wasm": "tsx package-wasm.ts"
+  },
+  "dependencies": {
+    "@emotion/react": "^11.14.0",
+    "@emotion/styled": "^11.14.0",
+    "@fontsource/roboto": "^5.1.0",
+    "@mui/material": "^7.1.1",
+    "@reduxjs/toolkit": "^2.3.0",
+    "gui-shared": "workspace:*",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "react-qr-code": "^2.0.15",
+    "react-redux": "^9.2.0",
+    "redux-persist": "^6.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.29",
+    "@types/react": "^19.1.6",
+    "@types/react-dom": "^19.1.5",
+    "@vitejs/plugin-react": "^4.2.1",
+    "babel-plugin-react-compiler": "^1.0.0",
+    "jsdom": "26.1.0",
+    "tsx": "^4.23.13",
+    "typescript": "^5.2.2",
+    "vite": "^5.3.1",
+    "vite-plugin-top-level-await": "^1.4.4",
+    "vite-tsconfig-paths": "^4.3.2",
+    "vitest": "^2.1.1"
+  }
+}

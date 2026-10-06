@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="./src/assets/eigen-orangefren-hug-rounded.svg"
+    />
+    <title>EigenWallet - Secure Web Swap</title>
+    <style>
+      html,
+      body,
+      #root {
+        min-height: 100%;
+        margin: 0;
+      }
+
+      body {
+        background: #121212;
+        color: rgba(255, 255, 255, 0.87);
+        font-family:
+          Roboto,
+          system-ui,
+          -apple-system,
+          BlinkMacSystemFont,
+          "Segoe UI",
+          sans-serif;
+        -webkit-font-smoothing: antialiased;
+      }
+
+      .bootstrap-shell {
+        box-sizing: border-box;
+        display: grid;
+        min-height: 100dvh;
+        place-items: center;
+        padding: 40px 16px;
+      }
+
+      .bootstrap-card {
+        width: 100%;
+        max-width: 680px;
+      }
+
+      .bootstrap-logo {
+        display: block;
+        width: auto;
+        height: 32px;
+      }
+
+      .bootstrap-card h1 {
+        font-size: 3rem;
+        font-weight: 750;
+        letter-spacing: -0.035em;
+        line-height: 1.167;
+        margin: 4px 0 0;
+      }
+
+      .bootstrap-card p {
+        color: rgba(255, 255, 255, 0.7);
+        font-size: 1rem;
+        line-height: 1.5;
+        margin: 8px 0 32px;
+      }
+
+      .bootstrap-status {
+        font-size: 1rem;
+        font-weight: 700;
+        line-height: 1.5;
+      }
+
+      .bootstrap-bar {
+        background: rgba(244, 81, 30, 0.3);
+        border-radius: 999px;
+        height: 8px;
+        margin-top: 12px;
+        overflow: hidden;
+        position: relative;
+      }
+
+      .bootstrap-bar::after {
+        animation: bootstrap-slide 1.6s ease-in-out infinite;
+        background: #f4511e;
+        border-radius: 999px;
+        content: "";
+        height: 100%;
+        left: -40%;
+        position: absolute;
+        top: 0;
+        width: 40%;
+      }
+
+      @keyframes bootstrap-slide {
+        to {
+          left: 100%;
+        }
+      }
+
+      @media (max-width: 600px) {
+        .bootstrap-card h1 {
+          font-size: 2.25rem;
+        }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        .bootstrap-bar::after {
+          animation: none;
+          left: 0;
+          width: 100%;
+        }
+      }
+    </style>
+    <script>
+      if (!location.pathname.endsWith("/")) {
+        location.replace(
+          location.pathname + "/" + location.search + location.hash,
+        );
+      }
+    </script>
+  </head>
+
+  <body>
+    <div id="root">
+      <main class="bootstrap-shell" role="status" aria-live="polite">
+        <div class="bootstrap-card">
+          <img
+            class="bootstrap-logo"
+            src="./src/assets/eigen-orangefren-hug-rounded.svg"
+            alt="eigenwallet"
+            width="801"
+            height="532"
+          />
+          <h1>Starting eigenwallet</h1>
+          <p class="bootstrap-loading">
+            Loading the wallet application. The first visit can take longer over
+            Tor.
+          </p>
+          <div class="bootstrap-loading bootstrap-status">
+            Downloading the application
+          </div>
+          <div class="bootstrap-loading bootstrap-bar" aria-hidden="true"></div>
+          <noscript>
+            <style>
+              .bootstrap-loading {
+                display: none;
+              }
+            </style>
+            <p>
+              <strong>JavaScript is disabled.</strong> Enable JavaScript for
+              this site and reload the page; it is required to run the wallet.
+            </p>
+          </noscript>
+        </div>
+      </main>
+    </div>
+    <script type="module" src="./src/main.tsx"></script>
+  </body>
+</html>

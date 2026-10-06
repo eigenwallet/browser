@@ -1,0 +1,991 @@
+import type { SyncSummary } from "gui-shared/models";
+import { store } from "./store";
+import { parseEngineMessage } from "./engineMessages";
+import { browserCrashes } from "./engineCrashes";
+import { browserLogs } from "./logStore";
+import {
+  type ApprovalRequest,
+  type BitcoinLockAmountInput,
+  BitcoinLockEstimatePurpose,
+  type Command,
+  type CommandRequest,
+  type EngineEvent,
+  type LockBitcoinApproval,
+  type SwapStartResponse,
+  type WalletSetupResponse,
+  type BitcoinNetwork,
+  type WalletBackupExport,
+} from "gui-shared/models";
+import {
+  approvalEventReceived,
+  connectionChangeReceived,
+  peerStateCleared,
+  quotesProgressReceived,
+} from "gui-shared/store";
+import {
+  autoResumeFailed,
+  autoResumeRequested,
+  autoResumeSucceeded,
+  browserWalletChanged,
+  swapDriverQueryStopped,
+  swapDriverTransitionReceived,
+  swapDriversFailed,
+  swapDriversReceived,
+  swapDriversRequested,
+  swapDriversSucceeded,
+  swapProgressReceived,
+  swapStartStepReceived,
+} from "./browserSwapsSlice";
+import {
+  bitcoinLockEstimateFailed,
+  bitcoinLockEstimateReceived,
+  bitcoinLockEstimateRequested,
+  bitcoinLockEstimateSucceeded,
+  bitcoinWalletStatusReceived,
+  captchaChallengeReceived,
+  captchaAvailableReceived,
+  captchaRequestSettled,
+  captchaFinished,
+  engineDeathReceived,
+  engineQueriesStopped,
+  engineLoadChanged,
+  makerQuoteReceived,
+  makerSubscribed,
+  peerConnectionStatusReceived,
+  redialScheduledReceived,
+  memoryUsageFailed,
+  memoryUsageReceived,
+  memoryUsageRequested,
+  memoryUsageSucceeded,
+  moneroScannerWorkloadFailed,
+  moneroScannerWorkloadReceived,
+  moneroScannerWorkloadRequested,
+  moneroScannerWorkloadSucceeded,
+  pastSwapsFailed,
+  pastSwapsReceived,
+  pastSwapsReloaded,
+  pastSwapsRequested,
+  pastSwapsSucceeded,
+  resumableSwapsFailed,
+  resumableSwapsReceived,
+  resumableSwapsRequested,
+  resumableSwapsSucceeded,
+  syncSummaryFailed,
+  syncSummaryReceived,
+  syncSummaryRequested,
+  syncSummarySucceeded,
+  walletOperationStarted,
+  walletOperationFinished,
+  walletReady,
+  walletSetupStepReceived,
+} from "./browserTakerSlice";
+
+type CommandDiscriminant = Command["cmd"];
+
+const buildVersion = new URL(import.meta.url).pathname;
+
+function versionedAssetUrl(asset: string): URL {
+  const url = new URL(asset, document.baseURI);
+  url.searchParams.set("v", buildVersion);
+  return url;
+}
+
+const workerUrl = versionedAssetUrl("worker.js");
+const worker = new Worker(workerUrl, { type: "module" });
+
+export type EngineLoad =
+  | {
+      phase: "downloading";
+      loaded: number;
+      total: number | null;
+    }
+  | { phase: "starting" }
+  | { phase: "ready" };
+
+interface EngineLoadMessage {
+  engineLoad: EngineLoad;
+}
+
+interface EngineWasmHashMessage {
+  engineWasmHash: string;
+}
+
+export interface EngineDeath {
+  reason: string;
+}
+
+interface EngineDiedMessage {
+  engineDied: EngineDeath;
+}
+
+interface CommandRejectedMessage {
+  commandRejected: {
+    request_id: string;
+    error: string;
+  };
+}
+
+const MEMORY_INTERVAL_MS = 60_000;
+
+export const PAST_SWAPS_PAGE_SIZE = 10;
+
+let memoryTimer: ReturnType<typeof setInterval> | null = null;
+
+let remoteChangesSeen = 0;
+
+function remotelyAppliedChanges(summary: SyncSummary): number {
+  if (summary.type !== "Configured") return 0;
+  return summary.content.rows.filter(
+    (row) =>
+      row.local.type === "Applied" && row.local.content.received_remotely,
+  ).length;
+}
+
+function startMemorySampling(): void {
+  if (memoryTimer != null) {
+    return;
+  }
+
+  requestDiagnostics();
+  memoryTimer = setInterval(requestDiagnostics, MEMORY_INTERVAL_MS);
+}
+
+function stopMemorySampling(): void {
+  if (memoryTimer == null) {
+    return;
+  }
+
+  clearInterval(memoryTimer);
+  memoryTimer = null;
+}
+
+export function requestMemoryUsage(): void {
+  if (store.getState().browserTaker.memoryStatus.type === "pending") {
+    return;
+  }
+
+  const requestId = crypto.randomUUID();
+  store.dispatch(memoryUsageRequested(requestId));
+  sendCommand({ cmd: "memory_usage" }).then(
+    () => store.dispatch(memoryUsageSucceeded(requestId)),
+    (error: unknown) =>
+      store.dispatch(
+        memoryUsageFailed({
+          request_id: requestId,
+          error: errorMessage(error),
+        }),
+      ),
+  );
+}
+
+export function requestMoneroScannerWorkload(): void {
+  if (
+    store.getState().browserTaker.moneroScannerWorkloadStatus.type === "pending"
+  ) {
+    return;
+  }
+
+  const requestId = crypto.randomUUID();
+  store.dispatch(moneroScannerWorkloadRequested(requestId));
+  sendCommand({ cmd: "monero_scanner_workload" }).then(
+    () => store.dispatch(moneroScannerWorkloadSucceeded(requestId)),
+    (error: unknown) =>
+      store.dispatch(
+        moneroScannerWorkloadFailed({
+          request_id: requestId,
+          error: errorMessage(error),
+        }),
+      ),
+  );
+}
+
+export function requestBitcoinLockEstimate(
+  purpose: BitcoinLockEstimatePurpose,
+  input: BitcoinLockAmountInput,
+): void {
+  const requestId = crypto.randomUUID();
+  store.dispatch(
+    bitcoinLockEstimateRequested({ purpose, request_id: requestId }),
+  );
+  sendCommand({
+    cmd: "estimate_bitcoin_lock",
+    args: { query_id: requestId, purpose, input },
+  }).then(
+    () =>
+      store.dispatch(
+        bitcoinLockEstimateSucceeded({ purpose, request_id: requestId }),
+      ),
+    (error: unknown) =>
+      store.dispatch(
+        bitcoinLockEstimateFailed({
+          purpose,
+          request_id: requestId,
+          error: errorMessage(error),
+        }),
+      ),
+  );
+}
+
+export function requestSyncSummary(): void {
+  if (store.getState().browserTaker.syncSummaryStatus.type === "pending") {
+    return;
+  }
+
+  const requestId = crypto.randomUUID();
+  store.dispatch(syncSummaryRequested(requestId));
+  sendCommand({ cmd: "sync_summary" }).then(
+    () => store.dispatch(syncSummarySucceeded(requestId)),
+    (error: unknown) =>
+      store.dispatch(
+        syncSummaryFailed({
+          request_id: requestId,
+          error: errorMessage(error),
+        }),
+      ),
+  );
+}
+
+export function requestSwapDrivers(): void {
+  if (store.getState().browserSwaps.driversStatus.type === "pending") {
+    return;
+  }
+
+  const requestId = crypto.randomUUID();
+  store.dispatch(swapDriversRequested(requestId));
+  sendCommand({ cmd: "list_swap_drivers" }).then(
+    () => store.dispatch(swapDriversSucceeded(requestId)),
+    (error: unknown) =>
+      store.dispatch(
+        swapDriversFailed({
+          request_id: requestId,
+          error: errorMessage(error),
+        }),
+      ),
+  );
+}
+
+function requestDiagnostics(): void {
+  requestMemoryUsage();
+  requestMoneroScannerWorkload();
+  requestSwapDrivers();
+  if (store.getState().browserTaker.wallet != null) {
+    requestSyncSummary();
+    refreshResumableSwaps();
+  }
+}
+
+function configuredMoneroNodes(): string[] {
+  const taker = store.getState().browserTaker;
+  return taker.endpoints[taker.network].moneroNode
+    .split(/\r?\n/)
+    .map((url) => url.trim())
+    .filter(Boolean);
+}
+
+const AUTO_RESUME_FIRST_RETRY_MS = 500;
+const AUTO_RESUME_MAX_RETRY_MS = 30_000;
+const AUTO_RESUME_RETRY_MULTIPLIER = 2;
+
+type AutoResumeChain = "live" | "superseded" | "engine-gone";
+
+function autoResumeChain(requestId: string): AutoResumeChain {
+  const state = store.getState();
+  if (state.browserTaker.died != null) {
+    return "engine-gone";
+  }
+
+  const status = state.browserSwaps.autoResumeStatus;
+  if (status.type !== "pending" || status.request_id !== requestId) {
+    return "superseded";
+  }
+
+  return "live";
+}
+
+function autoResumeMustStop(requestId: string, error: string): boolean {
+  const chain = autoResumeChain(requestId);
+  if (chain === "live") {
+    return false;
+  }
+
+  if (chain === "engine-gone") {
+    store.dispatch(autoResumeFailed({ request_id: requestId, error }));
+  }
+  return true;
+}
+
+function waitForAutoResumeRetry(
+  requestId: string,
+  delayMs: number,
+): Promise<void> {
+  return new Promise((resolve) => {
+    function stopWaiting(): void {
+      clearTimeout(timer);
+      unsubscribe();
+      resolve();
+    }
+
+    const timer = setTimeout(stopWaiting, delayMs);
+    const unsubscribe = store.subscribe(() => {
+      if (autoResumeChain(requestId) !== "live") {
+        stopWaiting();
+      }
+    });
+  });
+}
+
+async function driveAutoResume(requestId: string): Promise<void> {
+  let retryMs = AUTO_RESUME_FIRST_RETRY_MS;
+
+  for (let attempt = 1; ; attempt += 1) {
+    let failure: string;
+    try {
+      await sendCommand({
+        cmd: "resume_all_swaps",
+        args: { monero_nodes: configuredMoneroNodes() },
+      });
+      store.dispatch(autoResumeSucceeded(requestId));
+      return;
+    } catch (error: unknown) {
+      failure = errorMessage(error);
+    }
+
+    if (autoResumeMustStop(requestId, failure)) {
+      return;
+    }
+
+    console.warn(
+      `Startup auto-resume attempt ${attempt} failed, retrying in ${retryMs}ms`,
+      failure,
+    );
+
+    await waitForAutoResumeRetry(requestId, retryMs);
+    if (autoResumeMustStop(requestId, failure)) {
+      return;
+    }
+
+    retryMs = Math.min(
+      retryMs * AUTO_RESUME_RETRY_MULTIPLIER,
+      AUTO_RESUME_MAX_RETRY_MS,
+    );
+  }
+}
+
+export function requestAutoResume(): void {
+  if (store.getState().browserSwaps.autoResumeStatus.type === "pending") {
+    return;
+  }
+
+  const requestId = crypto.randomUUID();
+  store.dispatch(autoResumeRequested(requestId));
+  void driveAutoResume(requestId);
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+interface PendingCommand {
+  command: CommandDiscriminant;
+  resolve: () => void;
+  reject: (error: Error) => void;
+}
+
+const outstanding = new Map<string, PendingCommand>();
+
+interface PendingSeedPhrase {
+  commandDone: boolean;
+  seed: string | null;
+  resolve: (seed: string) => void;
+  reject: (error: Error) => void;
+}
+
+const seedPhraseQueries = new Map<string, PendingSeedPhrase>();
+
+interface PendingBackup {
+  result: WalletBackupExport | null;
+}
+const backupQueries = new Map<string, PendingBackup>();
+
+let loadedWasmHash: string | null = null;
+
+function engineDied(death: EngineDeath): void {
+  if (store.getState().browserTaker.died != null) {
+    return;
+  }
+
+  browserCrashes.record({
+    id: crypto.randomUUID(),
+    occurredAt: new Date().toISOString(),
+    network: store.getState().browserTaker.network,
+    wasmHash: loadedWasmHash,
+    expectedWasmHash: import.meta.env.VITE_ENGINE_WASM_HASH ?? null,
+    userAgent: navigator.userAgent,
+    detail: death.reason,
+  });
+  stopMemorySampling();
+  worker.terminate();
+
+  const waiting = [...outstanding.values()];
+  outstanding.clear();
+  const seedQueries = [...seedPhraseQueries.values()];
+  seedPhraseQueries.clear();
+  backupQueries.clear();
+
+  for (const pending of waiting) {
+    pending.reject(
+      new Error(`the engine stopped before ${pending.command} finished`),
+    );
+  }
+  for (const pending of seedQueries) {
+    pending.reject(
+      new Error("the engine stopped before get_seed_phrase finished"),
+    );
+  }
+
+  const queryError = `The engine stopped: ${death.reason}`;
+  store.dispatch(swapDriverQueryStopped(queryError));
+  store.dispatch(engineQueriesStopped(queryError));
+  store.dispatch(engineDeathReceived(death));
+}
+
+worker.onerror = (event) => {
+  const error: unknown = event.error;
+  const message = error instanceof Error ? String(error) : event.message;
+  const stack =
+    error instanceof Error && error.stack
+      ? error.stack.startsWith(message)
+        ? error.stack
+        : `${message}\n${error.stack}`
+      : message;
+  engineDied({ reason: String(stack || "the worker stopped") });
+};
+
+worker.onmessageerror = () => {
+  engineDied({ reason: "a message from the engine could not be read" });
+};
+
+worker.onmessage = ({ data }: MessageEvent<string>) => {
+  try {
+    handleEngineMessage(data);
+  } catch (error: unknown) {
+    engineDied({
+      reason: `The engine message protocol failed: ${errorMessage(error)}`,
+    });
+  }
+};
+
+function handleEngineMessage(data: string): void {
+  if (store.getState().browserTaker.died != null) {
+    return;
+  }
+
+  const message = parseEngineMessage(data) as unknown as
+    | EngineEvent
+    | EngineLoadMessage
+    | EngineWasmHashMessage
+    | EngineDiedMessage
+    | CommandRejectedMessage;
+
+  if ("engineLoad" in message) {
+    store.dispatch(engineLoadChanged(message.engineLoad));
+
+    if (message.engineLoad.phase === "ready") {
+      startMemorySampling();
+    }
+
+    return;
+  }
+
+  if ("engineWasmHash" in message) {
+    loadedWasmHash = message.engineWasmHash;
+    const expected = import.meta.env.VITE_ENGINE_WASM_HASH;
+    if (
+      expected != null &&
+      expected !== "" &&
+      expected !== message.engineWasmHash
+    ) {
+      engineDied({
+        reason:
+          `This page was built against a different engine (expected ${expected}, ` +
+          `loaded ${message.engineWasmHash}). They cannot talk to each other, so ` +
+          `nothing here would work. Reload; if it persists the deployment is ` +
+          `half-built and needs rebuilding.`,
+      });
+    }
+    return;
+  }
+
+  if ("engineDied" in message) {
+    engineDied(message.engineDied);
+    return;
+  }
+
+  if ("commandRejected" in message) {
+    const rejection = message.commandRejected;
+    const pending = outstanding.get(rejection.request_id);
+    if (pending == null) {
+      engineDied({
+        reason: `The engine rejected unknown request ${rejection.request_id}: ${rejection.error}`,
+      });
+      return;
+    }
+
+    outstanding.delete(rejection.request_id);
+    pending.reject(new Error(rejection.error));
+    return;
+  }
+
+  switch (message.channelName) {
+    case "SwapProgress":
+      store.dispatch(swapProgressReceived(message.event));
+      break;
+
+    case "CliLog":
+      browserLogs.record(message.event);
+      break;
+
+    case "WalletReady":
+      remoteChangesSeen = 0;
+      store.dispatch(browserWalletChanged());
+      store.dispatch(peerStateCleared());
+      store.dispatch(walletReady(message.event));
+      requestAutoResume();
+      requestSyncSummary();
+      refreshResumableSwaps();
+      refreshPastSwaps();
+      requestSwapDrivers();
+      break;
+    case "WalletSetup":
+      store.dispatch(walletSetupStepReceived(message.event));
+      break;
+    case "CaptchaChallenge":
+      store.dispatch(
+        captchaChallengeReceived({
+          ...message.event,
+          received_at_ms: Date.now(),
+        }),
+      );
+      break;
+    case "CaptchaFinished":
+      store.dispatch(captchaFinished(message.event));
+      break;
+    case "CaptchaAvailable":
+      store.dispatch(captchaAvailableReceived(message.event.peer_id));
+      break;
+    case "CaptchaRequestSettled":
+      store.dispatch(captchaRequestSettled(message.event.error ?? null));
+      break;
+    case "SwapStart":
+      store.dispatch(swapStartStepReceived(message.event));
+      if (
+        message.event.step.type === "Approve" &&
+        message.event.request_id != null
+      ) {
+        store.dispatch(
+          approvalEventReceived(
+            toApprovalRequest({
+              request_id: message.event.request_id,
+              details: message.event.step.content.details,
+              expiration_ts: message.event.step.content.expiration_ts,
+              answer: message.event.step.content.answer,
+            }),
+          ),
+        );
+      }
+      break;
+    case "MakerSubscribed":
+      store.dispatch(makerSubscribed(message.event));
+      break;
+    case "MakerQuote":
+      store.dispatch(makerQuoteReceived(message.event));
+      break;
+    case "PeerConnection":
+      store.dispatch(connectionChangeReceived(message.event));
+      if (message.event.change.type === "Connection") {
+        store.dispatch(
+          peerConnectionStatusReceived({
+            peer_id: message.event.peer_id,
+            status: message.event.change.content,
+          }),
+        );
+      }
+      break;
+    case "PeerRedialScheduled":
+      store.dispatch(
+        redialScheduledReceived({
+          peer_id: message.event.peer_id,
+          next_attempt_at_ms: Date.now() + message.event.next_dial_in_ms,
+        }),
+      );
+      break;
+    case "QuotesProgress":
+      store.dispatch(quotesProgressReceived(message.event.peers));
+      break;
+    case "ResumableSwaps":
+      store.dispatch(resumableSwapsReceived(message.event));
+      break;
+    case "PastSwaps":
+      store.dispatch(pastSwapsReceived(message.event));
+      break;
+    case "SwapDrivers":
+      store.dispatch(swapDriversReceived(message.event));
+      break;
+    case "SwapDriverTransition":
+      store.dispatch(swapDriverTransitionReceived(message.event));
+      if (
+        message.event.transition.type === "Completed" ||
+        message.event.transition.type === "Cancelled" ||
+        message.event.transition.type === "Failed"
+      ) {
+        refreshResumableSwaps();
+        refreshPastSwaps();
+      }
+      break;
+    case "WalletOperationStarted":
+      store.dispatch(walletOperationStarted(message.event));
+      break;
+    case "WalletOperationFinished":
+      store.dispatch(walletOperationFinished(message.event));
+      break;
+    case "BitcoinWalletStatus":
+      store.dispatch(bitcoinWalletStatusReceived(message.event));
+      break;
+
+    case "BitcoinLockAmountEstimate":
+      store.dispatch(bitcoinLockEstimateReceived(message.event));
+      break;
+
+    case "LockBitcoinApproval":
+      store.dispatch(approvalEventReceived(toApprovalRequest(message.event)));
+      break;
+
+    case "MemoryUsage":
+      store.dispatch(memoryUsageReceived(message.event));
+      break;
+
+    case "MoneroScannerWorkload":
+      store.dispatch(moneroScannerWorkloadReceived(message.event));
+      break;
+
+    case "SyncSummary": {
+      store.dispatch(syncSummaryReceived(message.event));
+      const applied = remotelyAppliedChanges(message.event);
+      if (applied > remoteChangesSeen) {
+        remoteChangesSeen = applied;
+        refreshResumableSwaps();
+        refreshPastSwaps();
+        requestAutoResume();
+      }
+      break;
+    }
+
+    case "WalletBackup": {
+      const pending = backupQueries.get(message.event.query_id);
+      if (pending == null) {
+        engineDied({
+          reason: "The engine returned an unknown wallet backup query",
+        });
+      } else {
+        pending.result = message.event;
+      }
+      break;
+    }
+
+    case "SeedPhrase": {
+      const pending = seedPhraseQueries.get(message.event.query_id);
+      if (pending == null) {
+        engineDied({
+          reason: `The engine returned an unknown seed phrase query ${message.event.query_id}`,
+        });
+      } else {
+        pending.seed = message.event.seed;
+        if (pending.commandDone) {
+          seedPhraseQueries.delete(message.event.query_id);
+          pending.resolve(message.event.seed);
+        }
+      }
+      break;
+    }
+
+    case "CommandDone": {
+      const pending = outstanding.get(message.event.request_id);
+      if (pending == null) {
+        engineDied({
+          reason: `The engine completed unknown request ${message.event.request_id}`,
+        });
+      } else {
+        outstanding.delete(message.event.request_id);
+        if (pending.command !== message.event.command) {
+          pending.reject(
+            new Error(
+              `request ${message.event.request_id} sent ${pending.command} but completed as ${message.event.command}`,
+            ),
+          );
+        } else if (message.event.error != null) {
+          pending.reject(new Error(message.event.error));
+        } else {
+          pending.resolve();
+        }
+      }
+      break;
+    }
+    default:
+      engineDied({
+        reason: `The engine sent unknown channel ${String((message as { channelName: unknown }).channelName)}`,
+      });
+  }
+}
+
+function toApprovalRequest(approval: LockBitcoinApproval): ApprovalRequest {
+  const request = {
+    request_id: approval.request_id,
+    request: { type: "LockBitcoin", content: approval.details },
+  } as const;
+
+  if (approval.answer == null) {
+    return {
+      ...request,
+      request_status: {
+        state: "Pending",
+        content: { expiration_ts: approval.expiration_ts },
+      },
+    };
+  }
+
+  if (!approval.answer) {
+    return { ...request, request_status: { state: "Rejected" } };
+  }
+
+  return {
+    ...request,
+    request_status: {
+      state: "Resolved",
+      content: { approve_input: true as unknown as object },
+    },
+  };
+}
+
+export function resolveApproval(
+  requestId: string,
+  accept: boolean,
+): Promise<void> {
+  const startFlow = Object.values(
+    store.getState().browserSwaps.startFlows,
+  ).find(
+    ({ request }) =>
+      request.request_id === requestId && request.step.type === "Approve",
+  );
+  if (startFlow != null) {
+    return resolveSwapStart(requestId, {
+      type: "Approval",
+      content: accept,
+    });
+  }
+
+  return sendCommand({
+    cmd: "resolve_approval",
+    args: { request_id: requestId, accept },
+  });
+}
+
+export function resolveSetup(
+  requestId: string,
+  response: WalletSetupResponse,
+): Promise<void> {
+  return sendCommand({
+    cmd: "resolve_setup",
+    args: { request_id: requestId, response },
+  });
+}
+
+export function cancelSwap(
+  swapId: string,
+  disableAutoResume: boolean,
+): Promise<void> {
+  return sendCommand({
+    cmd: "cancel_swap",
+    args: {
+      swap_id: swapId,
+      disable_auto_resume: disableAutoResume,
+    },
+  });
+}
+
+export function resumeSwap(swapId: string): Promise<void> {
+  return sendCommand({
+    cmd: "resume_swap",
+    args: {
+      swap_id: swapId,
+      monero_nodes: configuredMoneroNodes(),
+    },
+  });
+}
+
+export function resolveSwapStart(
+  requestId: string,
+  response: SwapStartResponse,
+): Promise<void> {
+  return sendCommand({
+    cmd: "resolve_swap_start",
+    args: { request_id: requestId, response },
+  });
+}
+
+export function resolveCaptcha(
+  requestId: string,
+  token?: string,
+): Promise<void> {
+  return sendCommand({
+    cmd: "resolve_captcha",
+    args: { request_id: requestId, token },
+  });
+}
+
+export function solveCaptcha(maker: string[]): Promise<void> {
+  return sendCommand({ cmd: "solve_captcha", args: { maker } });
+}
+
+function ensureEngineIsAlive(): void {
+  const death = store.getState().browserTaker.died;
+  if (death != null) {
+    throw new Error(`the engine has stopped: ${death.reason}`);
+  }
+}
+
+export async function sendCommand(command: Command): Promise<void> {
+  ensureEngineIsAlive();
+
+  return new Promise((resolve, reject) => {
+    const requestId = crypto.randomUUID();
+    const request: CommandRequest = {
+      request_id: requestId,
+      command,
+    };
+    outstanding.set(requestId, { command: command.cmd, resolve, reject });
+
+    try {
+      worker.postMessage(request);
+    } catch (error) {
+      outstanding.delete(requestId);
+      reject(error instanceof Error ? error : new Error(String(error)));
+    }
+  });
+}
+
+export function getSeedPhrase(): Promise<string> {
+  const queryId = crypto.randomUUID();
+  return new Promise((resolve, reject) => {
+    const pending: PendingSeedPhrase = {
+      commandDone: false,
+      seed: null,
+      resolve,
+      reject,
+    };
+    seedPhraseQueries.set(queryId, pending);
+
+    sendCommand({
+      cmd: "get_seed_phrase",
+      args: { query_id: queryId },
+    }).then(
+      () => {
+        pending.commandDone = true;
+        if (pending.seed != null) {
+          seedPhraseQueries.delete(queryId);
+          resolve(pending.seed);
+        }
+      },
+      (error: unknown) => {
+        seedPhraseQueries.delete(queryId);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      },
+    );
+  });
+}
+
+export async function exportWalletBackup(
+  network: BitcoinNetwork,
+  fingerprint: string,
+): Promise<WalletBackupExport> {
+  const queryId = crypto.randomUUID();
+  const pending: PendingBackup = { result: null };
+  backupQueries.set(queryId, pending);
+  try {
+    await sendCommand({
+      cmd: "export_wallet_backup",
+      args: { query_id: queryId, network, fingerprint },
+    });
+    if (pending.result == null) {
+      throw new Error(
+        "The engine completed the backup without returning an archive",
+      );
+    }
+    return pending.result;
+  } finally {
+    backupQueries.delete(queryId);
+  }
+}
+
+export function refreshResumableSwaps(): void {
+  if (store.getState().browserTaker.resumableSwapsStatus.type === "pending") {
+    return;
+  }
+
+  const requestId = crypto.randomUUID();
+  store.dispatch(resumableSwapsRequested(requestId));
+  sendCommand({ cmd: "list_resumable_swaps" }).then(
+    () => store.dispatch(resumableSwapsSucceeded(requestId)),
+    (error: unknown) =>
+      store.dispatch(
+        resumableSwapsFailed({
+          request_id: requestId,
+          error: errorMessage(error),
+        }),
+      ),
+  );
+}
+
+function requestPastSwapsPage(offset: number): void {
+  if (store.getState().browserTaker.pastSwapsStatus.type === "pending") {
+    return;
+  }
+
+  const requestId = crypto.randomUUID();
+  store.dispatch(pastSwapsRequested(requestId));
+  sendCommand({
+    cmd: "list_past_swaps",
+    args: { limit: PAST_SWAPS_PAGE_SIZE, offset },
+  }).then(
+    () => {
+      store.dispatch(pastSwapsSucceeded(requestId));
+      if (store.getState().browserTaker.pastSwapsStatus.type === "ready") {
+        loadOlderPastSwaps();
+      }
+    },
+    (error: unknown) =>
+      store.dispatch(
+        pastSwapsFailed({
+          request_id: requestId,
+          error: errorMessage(error),
+        }),
+      ),
+  );
+}
+
+export function refreshPastSwaps(): void {
+  if (store.getState().browserTaker.pastSwapsStatus.type === "pending") {
+    return;
+  }
+
+  store.dispatch(pastSwapsReloaded());
+  requestPastSwapsPage(0);
+}
+
+export function loadOlderPastSwaps(): void {
+  const { pastSwapsNextOffset } = store.getState().browserTaker;
+  if (pastSwapsNextOffset == null) {
+    return;
+  }
+
+  requestPastSwapsPage(pastSwapsNextOffset);
+}

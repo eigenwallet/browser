@@ -1,0 +1,436 @@
+import { createSlice, type PayloadAction } from "@reduxjs/toolkit";
+import {
+  SwapDriverKind,
+  SwapDriverPhase,
+  type LockBitcoinDetails,
+  type SwapDriverSnapshot,
+  type SwapDriverTransition,
+  type SwapDriverTransitionKind,
+  type SwapStartRequest,
+  type SwapStartStep,
+  type SwapState,
+  type TauriSwapProgressEventWrapper,
+} from "gui-shared/models";
+import { exhaustiveGuard } from "gui-shared/utils";
+import {
+  engineQueryFailed,
+  engineQueryResponseReceived,
+  engineQuerySucceeded,
+  failedEngineQuery,
+  type EngineQueryStatus,
+  idleEngineQuery,
+} from "./engineQuery";
+
+export type TerminalSwapDriverTransition = Extract<
+  SwapDriverTransitionKind,
+  { type: "Completed" | "Cancelled" | "Failed" }
+>;
+
+export interface BrowserSwapDriver {
+  kind: SwapDriverKind;
+  flow_id?: string;
+  phase: SwapDriverPhase | null;
+  terminal: TerminalSwapDriverTransition | null;
+}
+
+export type SwapPlaybackAction =
+  { type: "none" } | { type: "suspend"; stopping: boolean } | { type: "play" };
+
+export function selectSwapPlaybackAction(
+  driver: BrowserSwapDriver | null,
+  canResume: boolean,
+): SwapPlaybackAction {
+  if (driver?.phase != null) {
+    return {
+      type: "suspend",
+      stopping: driver.phase === SwapDriverPhase.Stopping,
+    };
+  }
+  if (canResume && driver?.terminal?.type !== "Completed") {
+    return { type: "play" };
+  }
+  return { type: "none" };
+}
+
+export interface SwapAmounts {
+  btc_amount: number;
+  xmr_amount: number;
+}
+
+export interface BrowserStartFlow {
+  swap_id: string;
+  request: SwapStartRequest;
+}
+
+export type DismissedSwapCard =
+  { type: "hidden" } | { type: "failed"; error: string };
+
+export interface SwapSetupView {
+  seenSwapCardIds: string[];
+  hiddenGeneration: number;
+  revealed: boolean;
+  offeredGeneration: number | null;
+}
+
+export interface BrowserSwapsState {
+  progress: Record<string, SwapState>;
+  drivers: Record<string, BrowserSwapDriver>;
+  driversStatus: EngineQueryStatus;
+  autoResumeStatus: EngineQueryStatus;
+  startFlows: Record<string, BrowserStartFlow>;
+  dismissedCards: Record<string, DismissedSwapCard>;
+  swapSetupView: SwapSetupView;
+  collapsedCards: Record<string, true>;
+  approvedAmounts: Record<string, SwapAmounts>;
+  approvedDetails: Record<string, LockBitcoinDetails>;
+  backupReminderVisible: boolean;
+  backupReminderShownFor: Record<string, true>;
+}
+
+export const PERSISTED_BROWSER_SWAPS_FIELDS = [
+  "dismissedCards",
+  "collapsedCards",
+] as const satisfies readonly (keyof BrowserSwapsState)[];
+
+export function selectPreRunStartFlow(
+  state: BrowserSwapsState,
+): BrowserStartFlow | null {
+  return (
+    Object.values(state.startFlows).find(
+      ({ request }) => request.step.type !== "Run",
+    ) ?? null
+  );
+}
+
+export function selectSwapCardIds(state: BrowserSwapsState): string[] {
+  const preRunIds = new Set(
+    Object.values(state.startFlows)
+      .filter(({ request }) => request.step.type !== "Run")
+      .map(({ swap_id }) => swap_id),
+  );
+  const ids = new Set(Object.keys(state.drivers));
+
+  for (const flow of Object.values(state.startFlows)) {
+    ids.add(flow.swap_id);
+  }
+  for (const swapId of Object.keys(state.progress)) {
+    ids.add(swapId);
+  }
+
+  return [...ids].filter(
+    (swapId) => !preRunIds.has(swapId) && state.dismissedCards[swapId] == null,
+  );
+}
+
+export function selectAnySwapDriverLive(state: BrowserSwapsState): boolean {
+  return Object.values(state.drivers).some((driver) => driver.phase != null);
+}
+
+function initialState(): BrowserSwapsState {
+  return {
+    progress: {},
+    drivers: {},
+    driversStatus: idleEngineQuery(),
+    autoResumeStatus: idleEngineQuery(),
+    startFlows: {},
+    dismissedCards: {},
+    swapSetupView: {
+      seenSwapCardIds: [],
+      hiddenGeneration: 0,
+      revealed: false,
+      offeredGeneration: null,
+    },
+    collapsedCards: {},
+    approvedAmounts: {},
+    approvedDetails: {},
+    backupReminderVisible: false,
+    backupReminderShownFor: {},
+  };
+}
+
+function startFlowSwapId(step: SwapStartStep): string {
+  switch (step.type) {
+    case "Starting":
+    case "Run":
+      return step.content.swap_id;
+    case "Approve":
+      return step.content.details.swap_id;
+    default:
+      return exhaustiveGuard(step);
+  }
+}
+
+const browserSwapsSlice = createSlice({
+  name: "browserSwaps",
+  initialState: initialState(),
+  reducers: {
+    swapProgressReceived(
+      slice,
+      action: PayloadAction<TauriSwapProgressEventWrapper>,
+    ) {
+      const { swap_id, event } = action.payload;
+      if (
+        event.type === "BtcLockPublishInflight" &&
+        !Object.hasOwn(slice.backupReminderShownFor, swap_id) &&
+        Object.values(slice.startFlows).some(
+          (flow) =>
+            flow.swap_id === swap_id && flow.request.step.type === "Run",
+        )
+      ) {
+        slice.backupReminderShownFor[swap_id] = true;
+        slice.backupReminderVisible = true;
+      }
+      const current = slice.progress[swap_id];
+      if (current == null) {
+        slice.progress[swap_id] = {
+          curr: event,
+          prev: null,
+          swapId: swap_id,
+        };
+        return;
+      }
+
+      if (current.curr.type !== "Released") {
+        current.prev = current.curr;
+      }
+      current.curr = event;
+    },
+    swapBackupReminderDismissed(slice) {
+      slice.backupReminderVisible = false;
+    },
+    swapStartStepReceived(slice, action: PayloadAction<SwapStartRequest>) {
+      const request = action.payload;
+      const swapId = startFlowSwapId(request.step);
+
+      if (
+        request.step.type === "Approve" &&
+        request.step.content.answer === false
+      ) {
+        delete slice.startFlows[request.flow_id];
+        delete slice.progress[swapId];
+        delete slice.drivers[swapId];
+        delete slice.approvedAmounts[swapId];
+        delete slice.approvedDetails[swapId];
+        slice.dismissedCards[swapId] = { type: "hidden" };
+        return;
+      }
+
+      slice.startFlows[request.flow_id] = {
+        swap_id: swapId,
+        request,
+      };
+
+      if (request.step.type === "Approve") {
+        const { details } = request.step.content;
+        slice.approvedAmounts[details.swap_id] = {
+          btc_amount: details.btc_lock_amount,
+          xmr_amount: details.xmr_receive_amount,
+        };
+        slice.approvedDetails[details.swap_id] = details;
+      }
+    },
+    swapDriversReceived(slice, action: PayloadAction<SwapDriverSnapshot[]>) {
+      for (const driver of Object.values(slice.drivers)) {
+        driver.phase = null;
+      }
+
+      for (const snapshot of action.payload) {
+        const existing = slice.drivers[snapshot.swap_id];
+        if (existing?.terminal == null) {
+          delete slice.dismissedCards[snapshot.swap_id];
+        }
+        slice.drivers[snapshot.swap_id] = {
+          kind: snapshot.kind,
+          flow_id: snapshot.flow_id,
+          phase: snapshot.phase,
+          terminal: existing?.terminal ?? null,
+        };
+      }
+      slice.driversStatus = engineQueryResponseReceived(slice.driversStatus);
+    },
+    swapDriversRequested(slice, action: PayloadAction<string>) {
+      slice.driversStatus = {
+        type: "pending",
+        request_id: action.payload,
+        response_received: false,
+      };
+    },
+    swapDriversSucceeded(slice, action: PayloadAction<string>) {
+      const status = engineQuerySucceeded(
+        slice.driversStatus,
+        action.payload,
+        "The engine completed the swap-driver query without returning a registry",
+      );
+      if (status.type === "failed") {
+        for (const driver of Object.values(slice.drivers)) {
+          driver.phase = null;
+        }
+      }
+      slice.driversStatus = status;
+    },
+    swapDriversFailed(
+      slice,
+      action: PayloadAction<{ request_id: string; error: string }>,
+    ) {
+      if (
+        slice.driversStatus.type !== "pending" ||
+        slice.driversStatus.request_id !== action.payload.request_id
+      ) {
+        return;
+      }
+
+      for (const driver of Object.values(slice.drivers)) {
+        driver.phase = null;
+      }
+      slice.driversStatus = engineQueryFailed(
+        slice.driversStatus,
+        action.payload,
+      );
+    },
+    swapDriverQueryStopped(slice, action: PayloadAction<string>) {
+      for (const driver of Object.values(slice.drivers)) {
+        driver.phase = null;
+      }
+      slice.driversStatus = failedEngineQuery(action.payload);
+    },
+    autoResumeRequested(slice, action: PayloadAction<string>) {
+      slice.autoResumeStatus = {
+        type: "pending",
+        request_id: action.payload,
+        response_received: true,
+      };
+    },
+    autoResumeSucceeded(slice, action: PayloadAction<string>) {
+      slice.autoResumeStatus = engineQuerySucceeded(
+        slice.autoResumeStatus,
+        action.payload,
+        "The startup auto-resume command did not complete",
+      );
+    },
+    autoResumeFailed(
+      slice,
+      action: PayloadAction<{ request_id: string; error: string }>,
+    ) {
+      if (
+        slice.autoResumeStatus.type !== "pending" ||
+        slice.autoResumeStatus.request_id !== action.payload.request_id
+      ) {
+        return;
+      }
+      slice.autoResumeStatus = engineQueryFailed(
+        slice.autoResumeStatus,
+        action.payload,
+      );
+    },
+    browserWalletChanged(slice) {
+      const dismissedCards = { ...slice.dismissedCards };
+      const collapsedCards = { ...slice.collapsedCards };
+      return { ...initialState(), dismissedCards, collapsedCards };
+    },
+    swapSetupViewSaved(slice, action: PayloadAction<SwapSetupView>) {
+      slice.swapSetupView = action.payload;
+    },
+    swapCardCollapsed(slice, action: PayloadAction<string>) {
+      slice.collapsedCards[action.payload] = true;
+    },
+    swapCardExpanded(slice, action: PayloadAction<string>) {
+      delete slice.collapsedCards[action.payload];
+    },
+    swapTerminalCardDismissed(slice, action: PayloadAction<string>) {
+      const terminal = slice.drivers[action.payload]?.terminal;
+      if (terminal == null) {
+        return;
+      }
+
+      slice.dismissedCards[action.payload] =
+        terminal.type === "Failed"
+          ? { type: "failed", error: terminal.content.error }
+          : { type: "hidden" };
+    },
+    swapDriverTransitionReceived(
+      slice,
+      action: PayloadAction<SwapDriverTransition>,
+    ) {
+      const { swap_id, kind, flow_id, transition } = action.payload;
+
+      switch (transition.type) {
+        case "Started":
+          delete slice.dismissedCards[swap_id];
+          slice.drivers[swap_id] = {
+            kind,
+            flow_id,
+            phase:
+              kind === SwapDriverKind.Start
+                ? SwapDriverPhase.Initiating
+                : SwapDriverPhase.Running,
+            terminal: null,
+          };
+          return;
+        case "Running":
+          delete slice.dismissedCards[swap_id];
+          slice.drivers[swap_id] = {
+            kind,
+            flow_id,
+            phase: SwapDriverPhase.Running,
+            terminal: null,
+          };
+          return;
+        case "WaitingRetry":
+          delete slice.dismissedCards[swap_id];
+          slice.drivers[swap_id] = {
+            kind,
+            flow_id,
+            phase: SwapDriverPhase.WaitingRetry,
+            terminal: null,
+          };
+          return;
+        case "Stopping":
+          delete slice.dismissedCards[swap_id];
+          slice.drivers[swap_id] = {
+            kind,
+            flow_id,
+            phase: SwapDriverPhase.Stopping,
+            terminal: null,
+          };
+          return;
+        case "Completed":
+        case "Cancelled":
+        case "Failed":
+          if (kind === SwapDriverKind.Start && flow_id != null) {
+            delete slice.startFlows[flow_id];
+          }
+          slice.drivers[swap_id] = {
+            kind,
+            flow_id,
+            phase: null,
+            terminal: transition,
+          };
+          return;
+        default:
+          exhaustiveGuard(transition);
+      }
+    },
+  },
+});
+
+export const {
+  swapBackupReminderDismissed,
+  swapProgressReceived,
+  swapStartStepReceived,
+  swapDriversReceived,
+  swapDriversRequested,
+  swapDriversSucceeded,
+  swapDriversFailed,
+  swapDriverQueryStopped,
+  autoResumeRequested,
+  autoResumeSucceeded,
+  autoResumeFailed,
+  browserWalletChanged,
+  swapSetupViewSaved,
+  swapCardCollapsed,
+  swapCardExpanded,
+  swapTerminalCardDismissed,
+  swapDriverTransitionReceived,
+} = browserSwapsSlice.actions;
+
+export default browserSwapsSlice.reducer;
