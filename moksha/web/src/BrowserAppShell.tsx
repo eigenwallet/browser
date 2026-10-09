@@ -1,0 +1,430 @@
+import {
+  Box,
+  Button,
+  IconButton,
+  Paper,
+  Table,
+  TableBody,
+  TableCell,
+  TableRow,
+  Tooltip,
+  Typography,
+} from "@mui/material";
+import { ChevronRight, SettingsOutlined } from "@mui/icons-material";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
+import EigenwalletLogo from "./EigenwalletLogo";
+import { swapTutorialAnchor } from "./swapTutorial";
+
+export type AppPage = "swap" | "wallet" | "settings" | "diagnostics";
+
+export function appPageFromHash(hash: string): AppPage {
+  switch (hash) {
+    case "#wallet":
+      return "wallet";
+    case "#settings":
+      return "settings";
+    case "#diagnostics":
+      return "diagnostics";
+    default:
+      return "swap";
+  }
+}
+
+interface BrowserAppShellProps {
+  walletReady: boolean;
+  balance: ReactNode;
+  connectionStatus: string;
+  quoteStatus: string;
+  connectionColor: "default" | "success" | "warning" | "error";
+  connectionDetail?: string | null;
+  headerNotice?: ReactNode;
+  notices: ReactNode;
+  walletPanel: ReactNode;
+  settingsPanel: ReactNode;
+  diagnosticsPanel: ReactNode;
+  children: ReactNode;
+}
+
+export default function BrowserAppShell({
+  walletReady,
+  balance,
+  connectionStatus,
+  quoteStatus,
+  connectionColor,
+  connectionDetail = null,
+  headerNotice = null,
+  notices,
+  walletPanel,
+  settingsPanel,
+  diagnosticsPanel,
+  children,
+}: BrowserAppShellProps) {
+  const mainScrollRef = useRef<HTMLElement>(null);
+  const [page, setPage] = useState<AppPage>(() =>
+    typeof window === "undefined"
+      ? "swap"
+      : appPageFromHash(window.location.hash),
+  );
+  const previousPageRef = useRef(page);
+  const walletWasReadyRef = useRef(false);
+
+  useEffect(() => {
+    if (!walletReady) {
+      walletWasReadyRef.current = false;
+      return;
+    }
+    if (walletWasReadyRef.current) {
+      return;
+    }
+
+    walletWasReadyRef.current = true;
+    window.history.replaceState(
+      null,
+      "",
+      `${window.location.pathname}${window.location.search}`,
+    );
+    setPage("swap");
+  }, [walletReady]);
+
+  useEffect(() => {
+    const handleHashChange = () => {
+      setPage(appPageFromHash(window.location.hash));
+    };
+    handleHashChange();
+    window.addEventListener("hashchange", handleHashChange);
+    return () => window.removeEventListener("hashchange", handleHashChange);
+  }, []);
+
+  useEffect(() => {
+    if (previousPageRef.current === page) return;
+
+    previousPageRef.current = page;
+    mainScrollRef.current?.scrollTo({ top: 0 });
+    mainScrollRef.current?.focus();
+  }, [page]);
+
+  const navigate = (event: MouseEvent, nextPage: AppPage) => {
+    event.preventDefault();
+    const hash = nextPage === "swap" ? "" : `#${nextPage}`;
+    if (window.location.hash !== hash) window.location.hash = hash;
+  };
+
+  const pages: Record<
+    Exclude<AppPage, "swap">,
+    { title: string; content: ReactNode }
+  > = {
+    wallet: { title: "Wallet", content: walletPanel },
+    settings: {
+      title: "Settings",
+      content: (
+        <>
+          {settingsPanel}
+          <Button
+            color="inherit"
+            data-testid="app-diagnostics-open"
+            href="#diagnostics"
+            onClick={(event) => navigate(event, "diagnostics")}
+            startIcon={<DiagnosticsIcon />}
+            endIcon={<ChevronRight />}
+            sx={{
+              minHeight: 48,
+              px: 2,
+              justifyContent: "flex-start",
+              textTransform: "none",
+              fontWeight: 700,
+              borderRadius: 3,
+              bgcolor: "action.hover",
+              "&:hover": { bgcolor: "action.selected" },
+              "& .MuiButton-endIcon": { ml: "auto" },
+            }}
+          >
+            Diagnostics, sync and logs
+          </Button>
+        </>
+      ),
+    },
+    diagnostics: {
+      title: "Diagnostics",
+      content: (
+        <>
+          <Table
+            size="small"
+            data-testid="app-connection-status"
+            role="status"
+            sx={{ width: "fit-content", "& td": { border: 0, py: 0.25 } }}
+          >
+            <TableBody>
+              <TableRow>
+                <TableCell sx={{ color: "text.secondary", pl: 0 }}>
+                  Connection
+                </TableCell>
+                <TableCell
+                  sx={{
+                    color:
+                      connectionColor === "default"
+                        ? "text.primary"
+                        : `${connectionColor}.main`,
+                  }}
+                >
+                  {connectionStatus}
+                </TableCell>
+              </TableRow>
+              <TableRow>
+                <TableCell sx={{ color: "text.secondary", pl: 0 }}>
+                  Quote
+                </TableCell>
+                <TableCell>{quoteStatus}</TableCell>
+              </TableRow>
+            </TableBody>
+          </Table>
+          {connectionDetail != null && (
+            <Typography
+              data-testid="app-connection-detail"
+              variant="body2"
+              color="text.secondary"
+              sx={{ overflowWrap: "anywhere" }}
+            >
+              {connectionDetail}
+            </Typography>
+          )}
+          {diagnosticsPanel}
+        </>
+      ),
+    },
+  };
+  const activePage = page === "swap" ? null : pages[page];
+  const backTo: AppPage = page === "diagnostics" ? "settings" : "swap";
+  const backLabel = backTo === "settings" ? "Back to settings" : "Back to swap";
+
+  return (
+    <Box
+      data-testid="browser-app"
+      sx={{
+        width: "100%",
+        height: "100dvh",
+        minWidth: 0,
+        overflow: "hidden",
+        display: "flex",
+        flexDirection: "column",
+        bgcolor: "background.default",
+      }}
+    >
+      <Paper
+        component="header"
+        square
+        elevation={0}
+        sx={{
+          flexShrink: 0,
+          minWidth: 0,
+          minHeight: 64,
+          px: { xs: 1.5, sm: 2.5 },
+          display: "flex",
+          alignItems: "center",
+          borderBottom: "1px solid",
+          borderColor: "divider",
+          zIndex: 2,
+        }}
+      >
+        <Box
+          sx={{
+            width: "100%",
+            maxWidth: "60rem",
+            mx: "auto",
+            display: "flex",
+            alignItems: "center",
+            gap: { xs: 0.75, sm: 1 },
+            minWidth: 0,
+            "& .MuiIconButton-root": {
+              width: 40,
+              height: 40,
+              bgcolor: "action.hover",
+              "&:hover": { bgcolor: "action.selected" },
+            },
+          }}
+        >
+          {page !== "swap" && (
+            <Tooltip title={backLabel}>
+              <IconButton
+                data-testid="app-page-back"
+                aria-label={backLabel}
+                href={backTo === "swap" ? "#" : `#${backTo}`}
+                onClick={(event) => navigate(event, backTo)}
+              >
+                <BackIcon />
+              </IconButton>
+            </Tooltip>
+          )}
+          {page === "swap" && (
+            <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
+              <EigenwalletLogo />
+              <Typography
+                fontWeight={700}
+                sx={{
+                  fontSize: { xs: 18, sm: 22 },
+                  letterSpacing: "-0.04em",
+                  "@media (max-width: 359px)": { display: "none" },
+                }}
+              >
+                eigenwallet
+              </Typography>
+            </Box>
+          )}
+          <Box sx={{ mr: "auto" }} />
+
+          <Button
+            {...swapTutorialAnchor("wallet")}
+            color="inherit"
+            data-testid="app-wallet-open"
+            aria-label="Open wallet"
+            href="#wallet"
+            onClick={(event) => navigate(event, "wallet")}
+            startIcon={<WalletIcon />}
+            sx={{
+              minWidth: 0,
+              maxWidth: { xs: 152, sm: 220 },
+              px: { xs: 1, sm: 1.5 },
+              "@media (max-width: 419px)": {
+                "& .MuiButton-startIcon": { display: "none" },
+              },
+              minHeight: 40,
+              bgcolor: "action.hover",
+              borderRadius: 999,
+              textTransform: "none",
+              "&:hover": { bgcolor: "action.selected" },
+            }}
+          >
+            <Box sx={{ minWidth: 0, textAlign: "left" }}>
+              <Typography
+                variant="caption"
+                component="div"
+                fontWeight={700}
+                noWrap
+              >
+                {walletReady ? balance : "No wallet"}
+              </Typography>
+            </Box>
+          </Button>
+
+          <Tooltip title="Settings">
+            <IconButton
+              data-testid="app-settings-open"
+              aria-label="Open settings"
+              href="#settings"
+              onClick={(event) => navigate(event, "settings")}
+            >
+              <SettingsOutlined />
+            </IconButton>
+          </Tooltip>
+        </Box>
+      </Paper>
+
+      {headerNotice}
+
+      <Box
+        component="main"
+        ref={mainScrollRef}
+        tabIndex={-1}
+        data-testid={
+          page === "swap" ? "browser-primary-surface" : `app-page-${page}`
+        }
+        sx={{
+          flex: 1,
+          minHeight: 0,
+          minWidth: 0,
+          overflowY: "auto",
+          overflowX: "hidden",
+          outline: "none",
+          px: { xs: 1.5, sm: 3, lg: 4 },
+          py: { xs: 2, sm: 3 },
+          "&:focus-visible": {
+            outline: "2px solid",
+            outlineColor: "primary.main",
+            outlineOffset: "-2px",
+          },
+        }}
+      >
+        <Box
+          sx={{
+            width: "100%",
+            maxWidth: "60rem",
+            minHeight: "100%",
+            mx: "auto",
+            display: "flex",
+            flexDirection: "column",
+            gap: { xs: 2, sm: 3 },
+          }}
+        >
+          {activePage == null ? (
+            <>
+              {notices}
+              {children}
+            </>
+          ) : (
+            <>
+              <Typography component="h1" variant="h4">
+                {activePage.title}
+              </Typography>
+              {activePage.content}
+            </>
+          )}
+        </Box>
+      </Box>
+    </Box>
+  );
+}
+
+function SvgIcon({ children }: { children: ReactNode }) {
+  return (
+    <Box
+      component="svg"
+      viewBox="0 0 24 24"
+      aria-hidden="true"
+      sx={{ width: "1em", height: "1em", fill: "none", stroke: "currentColor" }}
+    >
+      {children}
+    </Box>
+  );
+}
+
+function WalletIcon() {
+  return (
+    <SvgIcon>
+      <path
+        strokeWidth="1.8"
+        d="M4 7.5h15a1 1 0 0 1 1 1v10H5a2 2 0 0 1-2-2v-11a2 2 0 0 1 2-2h12"
+      />
+      <path strokeWidth="1.8" d="M16 11h4v4h-4a2 2 0 1 1 0-4Z" />
+    </SvgIcon>
+  );
+}
+
+function DiagnosticsIcon() {
+  return (
+    <SvgIcon>
+      <path
+        strokeWidth="1.8"
+        strokeLinecap="round"
+        d="M4.5 20V10m5 10V6m5 14v-7m5 7V4"
+      />
+    </SvgIcon>
+  );
+}
+
+function BackIcon() {
+  return (
+    <SvgIcon>
+      <path
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        d="m13 18-6-6 6-6M7 12h10"
+      />
+    </SvgIcon>
+  );
+}
