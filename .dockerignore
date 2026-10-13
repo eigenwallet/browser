@@ -2,7 +2,13 @@
 target/
 target-check/
 
+.git/
+
 Dockerfile
+
+moksha/engine/www*/*
+!moksha/engine/www/agent-bridge.js
+!moksha/engine/www/worker.js
 
 # IDE files
 .vscode/
@@ -26,7 +32,6 @@ dev-docs/
 src-tauri/target/
 
 # GUI development files
-src-gui/node_modules/
 src-gui/dist/
 src-gui/.next/
 

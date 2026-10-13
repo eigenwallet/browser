@@ -1,0 +1,16 @@
+[source]
+repository = "https://github.com/eigenwallet/core-wasm.git"
+github_token = "github_pat_FAKE_GITHUB"
+
+[page]
+network = "mainnet"
+maker_address = "/dns4/asb.example.org/tcp/443/wss/p2p/12D3KooWGAWDhDe68B89EScNMAR8XNzVSt8uMMWn8pwse6T2U68K"
+hostname = "demo-mainnet.example.org"
+sync_server_urls = ["https://sync.example.net/sync/"]
+local_port = 8093
+
+[sync_server]
+trusted_peers_token = "FAKE_SYNC_TOKEN"
+
+[cloudflare]
+tunnel_token = "FAKE_TUNNEL_TOKEN"

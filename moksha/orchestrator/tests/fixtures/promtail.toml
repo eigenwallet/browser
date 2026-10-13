@@ -1,0 +1,5 @@
+
+[promtail]
+loki_push_url = "https://loki.example.com/loki/api/v1/push"
+loki_push_token = "FAKE_LOKI_TOKEN"
+instance = "moksha-test-1"

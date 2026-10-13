@@ -1,0 +1,14 @@
+[source]
+repository = "https://github.com/eigenwallet/core-wasm.git"
+github_token = "github_pat_..."
+
+[page]
+network = "mainnet"
+maker_address = ""
+hostname = "demo-mainnet.eigenwallet.org"
+sync_server_urls = ["https://demo-mainnet.eigenwallet.org/sync"]
+
+[sync_server]
+
+[cloudflare]
+tunnel_token = "eyJh..."

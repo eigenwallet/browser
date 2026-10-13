@@ -151,6 +151,8 @@ impl IntoIterator for MonerodArgs {
             args.push("--disable-rpc-ban".to_string());
         }
 
+        args.push("--rpc-access-control-origins=*".to_string());
+
         args.into_iter()
     }
 }

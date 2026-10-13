@@ -29,3 +29,18 @@ rust-libp2p/
 bdk/
 
 .direnv/
+
+node_modules
+.yarn
+
+/moksha/AUTOMERGE-MIGRATION.md
+/moksha/AUTOMERGE.md
+/moksha/CONCURRENT-SWAPS.md
+/moksha/DOCUMENT-AND-SYNC.md
+/moksha/EXPORT-IMPORT.md
+/moksha/MULTI-SERVER-SYNC.md
+/moksha/ORCHESTRATOR.md
+/moksha/SELF-HOST.md
+/moksha/WASM-ONLY-TESTS.md
+/moksha/engine/SIGNING.md
+/moksha/engine/SQLITE-PLAN.md

@@ -1,0 +1,69 @@
+# syntax=docker/dockerfile:1.7@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e
+
+FROM --platform=linux/amd64 rust:1.97.1-bookworm@sha256:14bc9c5966e7b3a385794b3d5389a8765668342025fbcc7b2e3d2866ac4bd8c3 AS wasm-builder
+
+RUN sed -i \
+        -e 's|http://deb.debian.org/debian-security|http://snapshot.debian.org/archive/debian-security/20251020T000000Z|' \
+        -e 's|http://deb.debian.org/debian|http://snapshot.debian.org/archive/debian/20251020T000000Z|' \
+        /etc/apt/sources.list.d/debian.sources && \
+    apt-get -o Acquire::Check-Valid-Until=false update && \
+    apt-get install --yes --no-install-recommends clang=1:14.0-55.7~deb12u1 && \
+    rm -rf /var/lib/apt/lists/*
+
+RUN rustup target add wasm32-unknown-unknown
+RUN cargo install wasm-bindgen-cli --version 0.2.126 --locked
+RUN cargo install typeshare-cli --version 1.13.3 --locked
+
+WORKDIR /build/core
+COPY . .
+
+RUN set -eu; \
+    locked_version="$(awk '\
+        $0 == "name = \"wasm-bindgen\"" { found = 1; next } \
+        found && /^version = / { gsub(/[\" ]/, "", $3); print $3; exit } \
+    ' moksha/engine/Cargo.lock)"; \
+    installed_version="$(wasm-bindgen --version | awk '{print $2}')"; \
+    test "$locked_version" = "$installed_version"
+
+RUN cd src-gui-shared && typeshare --lang=typescript --output-file src/models/tauriModel.ts \
+        ../swap/src ../swap-bob/src ../monero-rpc-pool/src ../electrum-pool/src \
+        ../monero-sys/src ../swap-core/src ../swap-p2p/src ../monero-oxide-ext/src \
+        ../monero-wallet-ng/src ../moksha/engine/src
+
+ARG VITE_NETWORK=testnet
+RUN cd moksha/engine && \
+    env -u CC -u CXX cargo build \
+        --locked \
+        --release \
+        --target wasm32-unknown-unknown && \
+    wasm-bindgen --keep-debug \
+        --target web \
+        --no-typescript \
+        --out-dir "$([ "$VITE_NETWORK" = mainnet ] && echo www-mainnet || echo www)" \
+        ../../target/wasm32-unknown-unknown/release/moksha_engine.wasm
+
+FROM --platform=linux/amd64 node:22.22.1-bookworm@sha256:f90672bf4c76dfc077d17be4c115b1ae7731d2e8558b457d86bca42aeb193866 AS web-builder
+
+WORKDIR /build/core
+COPY . .
+COPY --from=wasm-builder /build/core/moksha/engine moksha/engine
+COPY --from=wasm-builder /build/core/src-gui-shared/src/models/tauriModel.ts src-gui-shared/src/models/
+
+RUN corepack enable && corepack install
+RUN yarn install --immutable
+
+ARG VITE_NETWORK=testnet
+ARG VITE_MAKER_ADDRESS
+ARG VITE_MAINNET_SYNC_SERVER_URLS=""
+ARG VITE_TESTNET_SYNC_SERVER_URLS=""
+RUN moksha/web/build-release.sh && \
+    cp -r "moksha/engine/$([ "$VITE_NETWORK" = mainnet ] && echo www-mainnet || echo www)" /build/www && \
+    cp -r /build/www /build/www-server && \
+    rm -f /build/www-server/agent-bridge.js
+
+FROM scratch AS artifact
+COPY --from=web-builder /build/www /www
+
+FROM --platform=linux/amd64 nginxinc/nginx-unprivileged@sha256:9b87ad3dd9f431c733f19dfb278c7eb3dba9dca381942c79818bb42f1a566a83 AS server
+COPY --from=web-builder /build/www-server /usr/share/nginx/html
+COPY moksha/web/nginx.conf /etc/nginx/conf.d/default.conf

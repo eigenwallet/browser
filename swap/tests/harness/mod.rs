@@ -1,4 +1,5 @@
 mod bitcoind;
+pub mod browser;
 mod electrs;
 
 use anyhow::{Context, Result, bail};
@@ -238,6 +239,8 @@ ask_spread = "0"
         .parse()
         .expect("failed to parse Alice's address");
 
+    let alice_ws_listen_address = ws_listen_address();
+
     let alice_rpc_port = std::net::TcpListener::bind(("127.0.0.1", 0))
         .unwrap()
         .local_addr()
@@ -251,7 +254,10 @@ ask_spread = "0"
     let (alice_handle, alice_swap_handle, alice_rpc_server_handle) = start_alice(
         &alice_seed,
         alice_db_path.clone(),
-        alice_listen_address.clone(),
+        &[
+            alice_listen_address.clone(),
+            alice_ws_listen_address.clone(),
+        ],
         env_config,
         alice_bitcoin_wallet.clone(),
         alice_monero_wallet.clone(),
@@ -335,6 +341,7 @@ ask_spread = "0"
         alice_db_path,
         alice_config_path,
         alice_listen_address,
+        alice_ws_listen_address,
         alice_rpc_port,
         alice_rpc_server_handle,
         alice_rpc_client,
@@ -353,6 +360,13 @@ ask_spread = "0"
         refund_policy: refund_policy.unwrap_or_default(),
         alice_hermes_funding_amount,
         monerod_container_id: containers._monerod_container.id().to_string(),
+        bitcoind_url: containers.bitcoind_url.clone(),
+        electrs_http_port: containers.electrs.get_host_port_ipv4(electrs::HTTP_PORT),
+        monerod_rpc_port: containers
+            ._monerod_container
+            .ports()
+            .map_to_host_port_ipv4(image::RPC_PORT)
+            .expect("monerod rpc port should be mapped to some external port"),
         monero,
     };
 
@@ -439,7 +453,7 @@ pub async fn init_electrs_container(
 async fn start_alice(
     seed: &Seed,
     db_path: PathBuf,
-    listen_address: Multiaddr,
+    listen_addresses: &[Multiaddr],
     env_config: Config,
     bitcoin_wallet: Arc<bitcoin_wallet::Wallet>,
     monero_wallet: Arc<monero::Wallets>,
@@ -499,7 +513,9 @@ async fn start_alice(
         None,
     )
     .unwrap();
-    swarm.listen_on(listen_address).unwrap();
+    for listen_address in listen_addresses {
+        swarm.listen_on(listen_address.clone()).unwrap();
+    }
 
     let (event_loop, swap_handle, service) = asb::EventLoop::new(
         swarm,
@@ -942,13 +958,20 @@ impl BobParams {
                 relay,
                 XmrBtcNamespace::Testnet,
                 Vec::new(),
+                env!("CARGO_PKG_VERSION"),
                 db.clone(),
             )
         })
         .await?;
         swarm.add_peer_address(self.alice_peer_id, self.alice_address.clone());
 
-        cli::EventLoop::new(swarm, db.clone(), None, tor_priority_tracker)
+        cli::EventLoop::new(
+            swarm,
+            db.clone(),
+            Arc::new(()),
+            Default::default(),
+            tor_priority_tracker,
+        )
     }
 }
 
@@ -984,6 +1007,7 @@ pub struct TestContext {
     alice_db_path: PathBuf,
     pub alice_config_path: PathBuf,
     alice_listen_address: Multiaddr,
+    alice_ws_listen_address: Multiaddr,
     alice_rpc_port: u16,
     #[allow(dead_code)]
     alice_rpc_server_handle: tokio_util::task::AbortOnDropHandle<()>,
@@ -1005,6 +1029,10 @@ pub struct TestContext {
 
     // Store the container ID as String instead of reference
     monerod_container_id: String,
+
+    bitcoind_url: Url,
+    electrs_http_port: u16,
+    monerod_rpc_port: u16,
 
     // Handle for the Monero daemon. This allows us to skip waiting times by generating
     // blocks instantly
@@ -1040,7 +1068,10 @@ impl TestContext {
         let (alice_handle, alice_swap_handle, alice_rpc_server_handle) = start_alice(
             &self.alice_seed,
             self.alice_db_path.clone(),
-            self.alice_listen_address.clone(),
+            &[
+                self.alice_listen_address.clone(),
+                self.alice_ws_listen_address.clone(),
+            ],
             self.env_config,
             self.alice_bitcoin_wallet.clone(),
             self.alice_monero_wallet.clone(),
@@ -1071,11 +1102,15 @@ impl TestContext {
         self.alice_listen_address = format!("/ip4/127.0.0.1/tcp/{}", new_listen_port)
             .parse()
             .expect("failed to parse Alice's address");
+        self.alice_ws_listen_address = ws_listen_address();
 
         let (alice_handle, alice_swap_handle, alice_rpc_server_handle) = start_alice(
             &self.alice_seed,
             self.alice_db_path.clone(),
-            self.alice_listen_address.clone(),
+            &[
+                self.alice_listen_address.clone(),
+                self.alice_ws_listen_address.clone(),
+            ],
             self.env_config,
             self.alice_bitcoin_wallet.clone(),
             self.alice_monero_wallet.clone(),
@@ -1174,6 +1209,66 @@ impl TestContext {
 
     pub fn xmr_amount(&self) -> monero::Amount {
         self.xmr_amount
+    }
+
+    pub fn btc_amount(&self) -> bitcoin::Amount {
+        self.btc_amount
+    }
+
+    pub fn maker_websocket_multiaddr(&self) -> String {
+        format!(
+            "{}/p2p/{}",
+            self.alice_ws_listen_address,
+            self.alice_handle.peer_id.to_base58()
+        )
+    }
+
+    pub fn esplora_url(&self) -> String {
+        format!("http://127.0.0.1:{}", self.electrs_http_port)
+    }
+
+    pub fn monerod_url(&self) -> String {
+        format!("http://127.0.0.1:{}", self.monerod_rpc_port)
+    }
+
+    pub async fn bob_monero_receive_address(&self) -> String {
+        self.bob_monero_wallet
+            .main_wallet()
+            .await
+            .main_address()
+            .await
+            .unwrap()
+            .to_string()
+    }
+
+    pub async fn fund_bitcoin(&self, address: &str, amount: bitcoin::Amount) -> Result<()> {
+        let address = address
+            .parse::<bitcoin::Address<bitcoin::address::NetworkUnchecked>>()
+            .context("Not a Bitcoin address")?
+            .require_network(self.env_config.bitcoin_network)
+            .context("Address is for the wrong network")?;
+
+        mint(self.bitcoind_url.clone(), address, amount).await
+    }
+
+    pub async fn assert_bob_received_xmr(&self) {
+        assert_eventual_balance(
+            &*self.bob_monero_wallet.main_wallet().await,
+            Ordering::Greater,
+            self.bob_redeemed_xmr_balance(),
+        )
+        .await
+        .unwrap();
+    }
+
+    pub async fn assert_bob_received_no_xmr(&self) {
+        assert_eventual_balance(
+            &*self.bob_monero_wallet.main_wallet().await,
+            Ordering::Equal,
+            self.bob_refunded_xmr_balance(),
+        )
+        .await
+        .unwrap();
     }
 
     pub async fn bob_swap(&mut self) -> (bob::Swap, BobApplicationHandle) {
@@ -1881,6 +1976,18 @@ fn random_prefix() -> String {
         .take(LEN)
         .collect();
     chars
+}
+
+fn ws_listen_address() -> Multiaddr {
+    let port = std::net::TcpListener::bind(("127.0.0.1", 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+
+    format!("/ip4/127.0.0.1/tcp/{}/ws", port)
+        .parse()
+        .expect("failed to parse Alice's websocket address")
 }
 
 async fn mine(bitcoind_client: Client, reward_address: bitcoin::Address) -> Result<()> {
