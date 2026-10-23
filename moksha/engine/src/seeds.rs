@@ -41,17 +41,16 @@ impl SeedStore {
         })
     }
 
-    fn remember(&self, network: Network, mnemonic: &Mnemonic, created_at_ms: f64) -> Result<()> {
+    async fn remember(
+        &self,
+        network: Network,
+        mnemonic: &Mnemonic,
+        created_at_ms: f64,
+    ) -> Result<()> {
         let key = SeedDocumentKey::RememberedSeed {
             network,
             id: fingerprint(mnemonic),
         };
-        if self
-            .document
-            .read(|document| Ok(string_at_optional(document, &key)?.is_some()))?
-        {
-            return Ok(());
-        }
         let stored = serde_json::to_string(&StoredSeed {
             mnemonic: mnemonic.to_string(),
             created_at_ms,
@@ -60,10 +59,14 @@ impl SeedStore {
 
         self.document
             .change(|document| {
+                if string_at_optional(document, &key)?.is_some() {
+                    return Ok(());
+                }
                 document
                     .put(ROOT, key.encode()?, stored)
                     .map_err(Into::into)
             })
+            .await
             .context("Could not remember this wallet's seed")
     }
 
@@ -122,42 +125,34 @@ impl SeedStore {
             .context("The remembered seed phrase is no longer valid")
     }
 
-    fn forget(&self, network: Network, id: &str) -> Result<()> {
+    async fn forget(&self, network: Network, id: &str) -> Result<()> {
         let key = SeedDocumentKey::RememberedSeed {
             network,
             id: id.to_owned(),
         };
         let encoded_key = key.encode()?;
-        let present = self
-            .document
-            .read(|document| Ok(!document.get_all(ROOT, &encoded_key)?.is_empty()))?;
-        if !present {
-            return Ok(());
-        }
         self.document
             .change(|document| document.delete(ROOT, encoded_key).map_err(Into::into))
+            .await
             .context("Could not forget this wallet")
     }
 
-    fn actor_id(&self) -> Result<ActorId> {
-        if let Some(actor) = self.document.read(actor_at)? {
-            return Ok(actor);
-        }
-
-        let bytes = crate::wallet::rand_entropy::<16>()?;
+    async fn actor_id(&self) -> Result<ActorId> {
         self.document
             .change(|document| {
-                document
-                    .put(
-                        ROOT,
-                        SeedDocumentKey::DeviceActor.encode()?,
-                        ScalarValue::Bytes(bytes.to_vec()),
-                    )
-                    .map_err(anyhow::Error::from)
+                if let Some(actor) = actor_at(document)? {
+                    return Ok(actor);
+                }
+                let bytes = crate::wallet::rand_entropy::<16>()?;
+                document.put(
+                    ROOT,
+                    SeedDocumentKey::DeviceActor.encode()?,
+                    ScalarValue::Bytes(bytes.to_vec()),
+                )?;
+                Ok(ActorId::from(bytes))
             })
-            .context("Could not store the Automerge actor id")?;
-
-        Ok(ActorId::from(bytes))
+            .await
+            .context("Could not store the Automerge actor id")
     }
 }
 
@@ -165,6 +160,7 @@ pub async fn remember(network: Network, mnemonic: &Mnemonic) -> Result<()> {
     store()
         .await?
         .remember(network, mnemonic, js_sys::Date::now())
+        .await
 }
 
 pub async fn list(network: Network) -> Result<Vec<RememberedWallet>> {
@@ -176,11 +172,11 @@ pub async fn open(network: Network, id: &str) -> Result<Mnemonic> {
 }
 
 pub async fn forget(network: Network, id: &str) -> Result<()> {
-    store().await?.forget(network, id)
+    store().await?.forget(network, id).await
 }
 
 pub(crate) async fn actor_id() -> Result<ActorId> {
-    store().await?.actor_id()
+    store().await?.actor_id().await
 }
 
 async fn store() -> Result<SeedStore> {
@@ -270,12 +266,15 @@ mod tests {
         let store = SeedStore::open(&name()).await.expect("open seed store");
         store
             .remember(Network::Testnet, &mnemonic(OTHER), 20.0)
+            .await
             .expect("remember newer seed");
         store
             .remember(Network::Testnet, &mnemonic(WORDS), 10.0)
+            .await
             .expect("remember older seed");
         store
             .remember(Network::Testnet, &mnemonic(WORDS), 30.0)
+            .await
             .expect("ignore duplicate seed");
 
         let wallets = store.list(Network::Testnet).expect("list seeds");
@@ -289,6 +288,7 @@ mod tests {
         );
         store
             .forget(Network::Testnet, &wallets[0].id)
+            .await
             .expect("forget seed");
         assert_eq!(store.list(Network::Testnet).expect("list seeds").len(), 1);
     }
@@ -299,17 +299,23 @@ mod tests {
         let first = SeedStore::open(&first_name)
             .await
             .expect("open first profile");
-        let first_actor = first.actor_id().expect("create first actor");
+        let first_actor = first.actor_id().await.expect("create first actor");
         drop(first);
         let first = SeedStore::open(&first_name)
             .await
             .expect("reload first profile");
-        assert_eq!(first.actor_id().expect("reload first actor"), first_actor);
+        assert_eq!(
+            first.actor_id().await.expect("reload first actor"),
+            first_actor
+        );
 
         let second = SeedStore::open(&second_name)
             .await
             .expect("open second profile");
-        assert_ne!(second.actor_id().expect("create second actor"), first_actor);
+        assert_ne!(
+            second.actor_id().await.expect("create second actor"),
+            first_actor
+        );
     }
 
     #[wasm_bindgen_test::wasm_bindgen_test]
@@ -404,13 +410,13 @@ mod tests {
         use super::*;
 
         #[wasm_bindgen_test::wasm_bindgen_test]
-        #[ignore = "requires dedicated browser worker OPFS"]
+        #[ignore = "requires browser storage fixture"]
         async fn seed_operations_preserve_order_and_creation_time() {
             assert_seed_operations_preserve_order_and_creation_time().await;
         }
 
         #[wasm_bindgen_test::wasm_bindgen_test]
-        #[ignore = "requires dedicated browser worker OPFS"]
+        #[ignore = "requires browser storage fixture"]
         async fn actor_ids_are_profile_local_and_survive_reload() {
             assert_actor_ids_are_profile_local_and_survive_reload().await;
         }

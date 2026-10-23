@@ -1,0 +1,355 @@
+#!/usr/bin/env python3
+"""Exercise the packaged Firefox extension and website through real WebDriver.
+
+Requires geckodriver on PATH, a Firefox binary, and a completed moksha-firefox
+build. Uses a disposable browser profile; never imports or funds a real wallet.
+"""
+import argparse
+import base64
+import functools
+import http.server
+import json
+import os
+import pathlib
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+
+
+def wait_for(check, timeout=30):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        value = check()
+        if value:
+            return value
+        time.sleep(0.1)
+    raise AssertionError("Timed out waiting for browser state")
+
+
+class Website(http.server.SimpleHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == "/":
+            page = (pathlib.Path(self.directory) / "index.html").read_text()
+            observe = "<script>window.bridgeMessages=[];addEventListener('message',e=>{if(e.source===window)bridgeMessages.push(e.data)});</script>"
+            body = page.replace("<head>", "<head>" + observe).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        super().do_GET()
+
+    def log_message(self, *args):
+        pass
+
+
+class Browser:
+    def __init__(self, port, request_timeout=60):
+        self.base = f"http://127.0.0.1:{port}"
+        self.session = ""
+        self.request_timeout = request_timeout
+
+    def request(self, method, path, data=None, session=True):
+        prefix = f"/session/{self.session}" if session else ""
+        request = urllib.request.Request(
+            self.base + prefix + path, method=method,
+            data=None if data is None else json.dumps(data).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=self.request_timeout) as response:
+                return json.load(response)["value"]
+        except urllib.error.HTTPError as error:
+            raise RuntimeError(error.read().decode()) from error
+
+    def script(self, script, *args):
+        return self.request("POST", "/execute/sync", {"script": script, "args": list(args)})
+
+    def select(self, handle):
+        self.request("POST", "/window", {"handle": handle})
+
+    def find_tab(self, marker):
+        for handle in self.request("GET", "/window/handles"):
+            try:
+                self.select(handle)
+                if marker in self.request("GET", "/url"):
+                    return handle
+            except RuntimeError as error:
+                if '"error":"no such window"' not in str(error):
+                    raise
+        return None
+
+    def screenshot(self, path):
+        path.write_bytes(base64.b64decode(self.request("GET", "/screenshot")))
+
+
+def run(browser, site, extension, screenshots, network, permissions_only=False, captcha=False):
+    browser.request("POST", "/url", {"url": site})
+    wait_for(lambda: browser.script("return document.body.innerText.includes('Install the wallet extension')"))
+    download = browser.script("return document.querySelector('a[download]').href")
+    with urllib.request.urlopen(download) as response:
+        assert response.read() == extension.read_bytes(), "Website download differs from tested extension"
+    assert browser.script("return document.body.innerText.includes('Load Temporary Add-on')")
+    browser.screenshot(screenshots / "website-install.png")
+    browser.request("POST", "/moz/addon/install", {"path": str(extension), "temporary": True})
+    browser.request("POST", "/url", {"url": site})
+    website_tab = browser.request("GET", "/window")
+    wait_for(lambda: browser.find_tab("site-permission.html"))
+    wait_for(lambda: browser.script("return document.querySelector('#origin').textContent") == site.rstrip("/"))
+    assert browser.script("return document.querySelector('#allow').disabled")
+    browser.screenshot(screenshots / "unknown-site-warning.png")
+    browser.script("document.querySelector('#deny').click()")
+    browser.select(website_tab)
+    wait_for(lambda: browser.script("return document.body.innerText.includes('Website access was not approved')"))
+    assert browser.find_tab("/index.html") is None, "Denying access opened a wallet"
+
+    browser.select(website_tab)
+    browser.request("POST", "/refresh", {})
+    wait_for(lambda: browser.find_tab("site-permission.html"))
+    time.sleep(60)
+    permission_tab = browser.request("GET", "/window")
+    browser.select(website_tab)
+    browser.request("POST", "/refresh", {})
+    wait_for(lambda: browser.script("return bridgeMessages.some(m=>m.type==='available')"))
+    assert browser.script("return !document.body.innerText.includes('Another website is waiting')"), "Reload did not retain the pending access warning"
+    browser.select(permission_tab)
+    browser.script("document.querySelector('#understood').click();document.querySelector('#allow').click()")
+    wallet_tab = wait_for(lambda: browser.find_tab("/index.html"))
+    print("PASS: approval after background inactivity and website reload", flush=True)
+    browser.select(website_tab)
+    wait_for(lambda: browser.script("return !!document.querySelector('[data-testid=browser-app]')"), 60)
+    assert browser.script("return performance.getEntriesByType('resource').every(e=>!e.name.includes('worker.js')&&!e.name.includes('.wasm'))"), "Website loaded a wallet engine"
+    browser.screenshot(screenshots / "website-connected.png")
+    time.sleep(45)
+    assert not browser.script("return document.body.innerText.includes('The engine stopped')"), "Idle event-page suspension disconnected the website"
+    browser.select(wallet_tab)
+    wait_for(lambda: browser.script("return !!document.querySelector('[data-testid=browser-app]')"))
+    wait_for(lambda: browser.script("return !!document.querySelector('[data-testid=extension-home]')"))
+    assert browser.script("return !document.querySelector('[data-testid=extension-diagram]')"), "Wallet setup entry must hide the diagram"
+    assert browser.script("return !document.querySelector('[data-testid=swap-start]')"), "Extension homepage allows starting a swap"
+    browser.screenshot(screenshots / "extension-home.png")
+
+    browser.select(website_tab)
+    for command in ["get_seed_phrase", "export_wallet_backup", "resolve_approval", "resolve_swap_start", "setup_wallet"]:
+        session = browser.script("return bridgeMessages.find(m=>m.channel==='moksha-page'&&m.type==='connect').session")
+        browser.script("const s=document.createElement('script');s.textContent='window.postMessage('+JSON.stringify(arguments[0])+',location.origin)';document.head.append(s);s.remove()", {
+            "channel": "moksha-page", "network": network, "session": session, "buildCommit": browser.script("return bridgeMessages.find(m=>m.channel==='moksha-page'&&m.type==='connect').buildCommit"), "type": "command", "id": command, "command": {"cmd": command, "args": {"accept": True}},
+        })
+        try:
+            wait_for(lambda: browser.script("return bridgeMessages.some(m=>m.type==='rejected'&&m.id===arguments[0])", command))
+        except AssertionError:
+            print(browser.script("return bridgeMessages.map(m=>({channel:m.channel,type:m.type,id:m.id,session:m.session,error:m.error}))"), flush=True)
+            raise
+        browser.request("POST", "/refresh", {})
+        try:
+            wait_for(lambda: browser.script("return !!document.querySelector('[data-testid=browser-app]')"))
+        except AssertionError:
+            print("Reconnect failed after", command, browser.script("return {text:document.body.innerText,messages:bridgeMessages.map(m=>({type:m.type,error:m.error}))}"), flush=True)
+            raise
+    assert browser.script(r"""return bridgeMessages.filter(m=>m.type==='event').every(m=>!JSON.stringify(JSON.parse(m.data)).includes('"mnemonic"')&&!JSON.stringify(JSON.parse(m.data)).includes('"seed":'))"""), "Secret data crossed into the website"
+
+    browser.request("DELETE", "/window")
+    browser.select(wallet_tab)
+    assert browser.script("return !!document.querySelector('[data-testid=browser-app]')"), "Closing the website stopped the wallet"
+    new_tab = browser.request("POST", "/window/new", {"type": "tab"})["handle"]
+    browser.select(new_tab)
+    browser.request("POST", "/url", {"url": site})
+    wait_for(lambda: browser.script("return !!document.querySelector('[data-testid=browser-app]')"))
+    assert browser.find_tab("site-permission.html") is None, "Session grant was lost"
+    handles = browser.request("GET", "/window/handles")
+    assert len(handles) == 2, "Connecting created a second wallet tab"
+
+    browser.select(wallet_tab)
+    label = 'Enable ' + site.rstrip('/')
+    print("PASS: connection, reconnect and privileged-command rejection", flush=True)
+    if permissions_only:
+        return
+    wait_for(lambda: browser.script("return !!document.querySelector('[data-testid=wallet-setup]')"))
+    browser.script("document.querySelector('[data-testid=wallet-setup]').click()")
+    wait_for(lambda: browser.script("return !!document.querySelector('[data-testid=wallet-setup-widget] [data-testid=setup-screen-backup]')"))
+    assert browser.script("return !document.querySelector('[role=dialog]')"), "Wallet setup escaped the homepage widget"
+    assert browser.script("return !document.querySelector('[data-testid=extension-diagram]')"), "Setup prompt did not hide the introduction"
+    assert browser.script("return !document.body.innerText.includes('Your wallet runs here')")
+    browser.script("document.querySelector('[data-testid=setup-backup-import]').click()")
+    wait_for(lambda: browser.script("return !!document.querySelector('[data-testid=setup-screen-choices]')"))
+    browser.script("document.querySelector('[data-testid=wallet-setup-widget]').scrollIntoView({block:'center'})")
+    browser.screenshot(screenshots / "wallet-setup-choices.png")
+    browser.script("document.querySelector('[data-testid=setup-existing-seed]').click()")
+    wait_for(lambda: browser.script("return !!document.querySelector('[data-testid=setup-seed-input]')"))
+    assert browser.script("return !!document.querySelector('[data-testid=wallet-setup-widget] [data-testid=setup-seed-input]')")
+    browser.screenshot(screenshots / "wallet-setup-restore.png")
+    browser.script("document.querySelector('[data-testid=setup-route-back]').click()")
+    wait_for(lambda: browser.script("return !!document.querySelector('[data-testid=setup-screen-choices]')"))
+    browser.script("document.querySelector('[data-testid=setup-new-seed]').click()")
+    wait_for(lambda: browser.script("return !!document.querySelector('[data-testid=setup-backup-continue]')"))
+    browser.script("document.querySelector('[data-testid=setup-screen-backup] input[type=checkbox]').click();document.querySelector('[data-testid=setup-backup-continue]').click()")
+    wait_for(lambda: browser.script("return !!document.querySelector('[data-testid=wallet-setup-confirmation]')"), 180)
+    assert browser.script("return !document.querySelector('[data-testid=extension-diagram]')"), "Confirmation must hide the diagram"
+    time.sleep(0.4)
+    browser.screenshot(screenshots / "wallet-ready-confirmation.png")
+    browser.script("document.querySelector('[data-testid=wallet-setup-confirmation] button').click()")
+    assert browser.script("return new Promise(resolve=>requestAnimationFrame(()=>{const diagram=document.querySelector('[data-testid=extension-diagram]');const modal=document.querySelector('[role=dialog][aria-modal=true]');resolve(!modal||!diagram||getComputedStyle(diagram).display==='none')}))"), "Diagram appeared behind a closing modal"
+    wait_for(lambda: browser.script("return !document.querySelector('[data-testid=wallet-setup-confirmation]')"))
+    wait_for(lambda: browser.script("return !!document.querySelector('[data-testid=extension-diagram]')"))
+    assert browser.script("return Array.from(document.querySelectorAll('[data-testid=extension-diagram] a')).some(a=>a.href===arguments[0]&&a.textContent.includes('Open site'))", site)
+    assert browser.script("return document.querySelectorAll('input[aria-label='+JSON.stringify(arguments[0])+']').length===1 && !!document.querySelector('[data-testid=extension-diagram] input[aria-label='+JSON.stringify(arguments[0])+']')", label)
+    try:
+        wait_for(lambda: browser.script("return getComputedStyle(document.querySelector('[data-testid=extension-diagram]')).display!=='none'"))
+    except AssertionError:
+        print("Remaining modal diagnostics:", browser.script("return Array.from(document.querySelectorAll('[role=dialog][aria-modal=true]')).map(e=>({label:e.getAttribute('aria-label'),labelledby:e.getAttribute('aria-labelledby'),visible:!!e.getClientRects().length,heading:e.querySelector('h1,h2,h3')?.textContent}))"), flush=True)
+        raise
+    browser.screenshot(screenshots / "extension-ready-home.png")
+    browser.select(wallet_tab)
+    browser.script("location.hash=''")
+    sites_tab = wallet_tab
+    label = 'Enable ' + site.rstrip('/')
+    wait_for(lambda: browser.script("return !!document.querySelector('input[aria-label='+JSON.stringify(arguments[0])+']')", label))
+    assert browser.script("return document.querySelector('input[aria-label='+JSON.stringify(arguments[0])+']').checked", label)
+    browser.script("document.querySelector('input[aria-label='+JSON.stringify(arguments[0])+']').click()", label)
+    browser.select(new_tab)
+    wait_for(lambda: browser.script("return document.body.innerText.includes('connection closed')"))
+    browser.request("POST", "/refresh", {})
+    wait_for(lambda: browser.script("return document.body.innerText.includes('Website access is disabled')"))
+    assert browser.find_tab("site-permission.html") is None
+    browser.select(sites_tab)
+    wait_for(lambda: browser.script("return !document.querySelector('input[aria-label='+JSON.stringify(arguments[0])+']').checked", label))
+    browser.screenshot(screenshots / "connected-sites.png")
+    browser.script("document.querySelector('input[aria-label='+JSON.stringify(arguments[0])+']').click()", label)
+    wait_for(lambda: browser.script("return document.querySelector('input[aria-label='+JSON.stringify(arguments[0])+']').checked", label))
+    browser.select(new_tab)
+    browser.request("POST", "/refresh", {})
+    wait_for(lambda: browser.script("return !!document.querySelector('[data-testid=browser-app]')"))
+    assert browser.find_tab("site-permission.html") is None
+    browser.select(wallet_tab)
+    browser.script("location.hash=''")
+    print("PASS: homepage site permission revocation and re-enabling", flush=True)
+    print("PASS: wallet setup, confirmation, integrated site controls and prompt hiding", flush=True)
+    browser.script("window.requestPulseCount=0;const icon=document.querySelector('[data-testid=request-activity]');const animate=icon.animate.bind(icon);icon.animate=(...args)=>{window.requestPulseCount++;return animate(...args)}")
+    browser.select(new_tab)
+    wait_for(lambda: browser.script("return !!document.querySelector('[data-testid=swap-sats]')"), 120)
+    browser.script("const input=document.querySelector('[data-testid=swap-sats]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'0.0012');input.dispatchEvent(new Event('input',{bubbles:true}))")
+    def estimated():
+        return browser.script("return bridgeMessages.some(m=>m.type==='event'&&typeof m.data==='string'&&JSON.parse(m.data).channelName==='BitcoinLockAmountEstimate'&&JSON.parse(m.data).event.entered_sats===120000)")
+    try:
+        wait_for(estimated, 90)
+    except AssertionError:
+        print("Estimate bridge diagnostics:", browser.script("return bridgeMessages.filter(m=>m.type==='command'||m.type==='rejected'||m.type==='done').map(({type,id,command,error})=>({type,id,command,error}))"), flush=True)
+        raise
+    estimate = browser.script("return bridgeMessages.filter(m=>m.type==='event'&&typeof m.data==='string').map(m=>JSON.parse(m.data)).filter(m=>m.channelName==='BitcoinLockAmountEstimate'&&m.event.entered_sats===120000).at(-1).event")
+    assert estimate["lock_sats"] > 0 and estimate["fee_sats"] > 0
+    assert estimate["lock_sats"] + estimate["fee_sats"] == 120000
+    browser.screenshot(screenshots / "website-fee-estimate.png")
+    for sats in range(130000, 130040):
+        browser.script("const input=document.querySelector('[data-testid=swap-sats]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,arguments[0]);input.dispatchEvent(new Event('input',{bubbles:true}))", f"{sats / 100000000:.8f}")
+    wait_for(lambda: browser.script("return bridgeMessages.some(m=>m.type==='event'&&typeof m.data==='string'&&JSON.parse(m.data).channelName==='BitcoinLockAmountEstimate'&&JSON.parse(m.data).event.entered_sats===130039)"), 90)
+    assert browser.script("return document.querySelector('[data-testid=swap-sats]').value==='0.00130039' && !document.body.innerText.includes('connection closed')"), "Rapid amount edits disconnected the website or changed the input"
+    print("PASS: 40 rapid amount edits settle on the newest estimate without disconnecting", flush=True)
+    browser.select(wallet_tab)
+    wait_for(lambda: browser.script("return window.requestPulseCount>0"))
+    browser.script("document.querySelector('[aria-label=\"How the extension works\"]').click()")
+    wait_for(lambda: browser.script("return document.body.innerText.includes('Your wallet, connected to swap sites')"))
+    browser.select(new_tab)
+    session = browser.script("return bridgeMessages.find(m=>m.channel==='moksha-page'&&m.type==='connect').session")
+    browser.script("const s=document.createElement('script');s.textContent='window.postMessage('+JSON.stringify(arguments[0])+',location.origin)';document.head.append(s);s.remove()", {
+        "channel": "moksha-page", "network": network, "session": session, "buildCommit": browser.script("return bridgeMessages.find(m=>m.channel==='moksha-page'&&m.type==='connect').buildCommit"),
+        "type": "command", "id": "help-popover-review",
+        "command": {"cmd": "resume_swap", "args": {"swap_id": "00000000-0000-4000-8000-000000000000"}},
+    })
+    browser.select(wallet_tab)
+    wait_for(lambda: browser.script("return document.body.innerText.includes('Resume this swap?')"))
+    assert browser.script("return !document.querySelector('[data-testid=extension-diagram]') && !document.body.innerText.includes('Your wallet, connected to swap sites')")
+    time.sleep(0.4)
+    browser.screenshot(screenshots / "website-request-review.png")
+    browser.script("Array.from(document.querySelectorAll('[role=dialog] button')).find(b=>b.textContent==='Decline').click()")
+    wait_for(lambda: browser.script("return !!document.querySelector('[data-testid=extension-diagram]')"))
+    assert browser.script("return !document.body.innerText.includes('Your wallet, connected to swap sites')"), "Help popover reopened with a detached anchor"
+    browser.select(new_tab)
+    wait_for(lambda: browser.script("return bridgeMessages.some(m=>m.type==='rejected'&&m.id==='help-popover-review'&&m.error.includes('declined'))"))
+    if captcha:
+        browser.select(new_tab)
+        browser.request("POST", "/refresh", {})
+        wait_for(lambda: browser.script("return !!document.querySelector('[data-testid=browser-app]')"))
+        wait_for(lambda: browser.script("return !!document.querySelector('[data-testid=captcha-offer] button:not(:disabled)')"), 90)
+        browser.script("document.querySelector('[data-testid=captcha-offer] button').click()")
+        browser.select(wallet_tab)
+        wait_for(lambda: browser.script("return !!document.querySelector('[data-testid=captcha-dialog]')"), 60)
+        assert browser.script("return !document.querySelector('[data-testid=extension-diagram]')"), "CAPTCHA did not hide the diagram"
+        browser.screenshot(screenshots / "captcha-prompt.png")
+        time.sleep(60)
+        assert browser.script("return !!document.querySelector('[data-testid=captcha-dialog]') && !document.querySelector('[data-testid=extension-diagram]')"), "Price refresh dismissed an active CAPTCHA"
+        browser.screenshot(screenshots / "captcha-after-price-refresh.png")
+        browser.script("Array.from(document.querySelectorAll('[data-testid=captcha-dialog] button')).find(b=>b.textContent==='Cancel connection').click()")
+        wait_for(lambda: browser.script("return !document.querySelector('[data-testid=captcha-dialog]') && !!document.querySelector('[data-testid=extension-diagram]')"), 60)
+        assert browser.script("return !document.body.innerText.includes('The engine stopped')")
+        print("PASS: real optional CAPTCHA survives a price refresh, hides the diagram and cancels cleanly; no token submitted", flush=True)
+    print("PASS: bundled download, unsigned installation instructions, unknown-site warning, denial, session grant, wallet homepage, site links, idle background suspension, no website worker, privileged-command rejection, reconnect, single wallet tab, site disable and re-enable, website review hides diagram and resets help")
+
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--firefox", required=True)
+    parser.add_argument("--mobile", action="store_true")
+    parser.add_argument("--tor", action="store_true", help="Use Tor Browser with an already running SOCKS proxy on 9150")
+    parser.add_argument("--network", choices=["testnet", "mainnet"], default="testnet")
+    parser.add_argument("--geckodriver", default="geckodriver")
+    parser.add_argument("--permissions-only", action="store_true", help="Test extension access without depending on a live maker quote")
+    parser.add_argument("--captcha", action="store_true", help="Also hold the configured maker's optional CAPTCHA open across a price refresh, then cancel")
+    parser.add_argument("--extension", type=pathlib.Path, default=pathlib.Path("target/moksha-firefox"))
+    parser.add_argument("--website", type=pathlib.Path, default=pathlib.Path("target/moksha-site"))
+    parser.add_argument("--screenshots", type=pathlib.Path, default=pathlib.Path("/tmp/moksha-extension-screenshots"))
+    args = parser.parse_args()
+    args.screenshots.mkdir(parents=True, exist_ok=True)
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Website, directory=str(args.website.resolve())))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    browser = Browser(port)
+    prefs = {"general.useragent.override": "Mozilla/5.0 (Android 14; Mobile; rv:140.0) Gecko/140.0 Firefox/140.0"} if args.mobile else {}
+    driver_env = os.environ.copy()
+    if args.tor:
+        driver_env["TOR_SKIP_LAUNCH"] = "1"
+        prefs.update({"intl.locale.requested": "en-US", "privacy.spoof_english": 2})
+    with tempfile.TemporaryFile() as log:
+        driver = subprocess.Popen([args.geckodriver, "--port", str(port)], stdout=log, stderr=log, env=driver_env)
+        try:
+            def ready():
+                try:
+                    return browser.request("GET", "/status", session=False)["ready"]
+                except urllib.error.URLError:
+                    return False
+            wait_for(ready)
+            result = browser.request("POST", "/session", {"capabilities": {"alwaysMatch": {
+                "browserName": "firefox", "moz:firefoxOptions": {"binary": args.firefox,
+                "args": ["-headless", "--remote-allow-system-access"],
+                "prefs": prefs},
+            }}}, session=False)
+            browser.session = result["sessionId"]
+            browser.request("POST", "/window/rect", {"width": 1440, "height": 1050})
+            if args.mobile:
+                browser.request("POST", "/window/rect", {"width": 390, "height": 844})
+                browser.request("POST", "/url", {"url": f"http://127.0.0.1:{server.server_port}/"})
+                wait_for(lambda: browser.script("return !!document.querySelector('[data-testid=desktop-only]')"))
+                assert browser.script("return document.body.innerText.includes('Switch to a desktop computer')")
+                assert browser.script("return !bridgeMessages.some(m=>m.type==='connect')"), "Mobile page connected to a wallet"
+                assert browser.script("return performance.getEntriesByType('resource').every(e=>!e.name.includes('worker.js')&&!e.name.includes('.wasm')&&!e.name.includes('BrowserTakerPage'))"), "Mobile page loaded wallet code"
+                browser.screenshot(args.screenshots / "mobile-desktop-only.png")
+                print("PASS: mobile desktop-only message; no wallet code, WASM or connection")
+            else:
+                run(browser, f"http://127.0.0.1:{server.server_port}/", args.extension.resolve(), args.screenshots, args.network, args.permissions_only, args.captcha)
+        finally:
+            if browser.session:
+                browser.request("DELETE", "")
+            driver.terminate()
+            driver.wait(timeout=10)
+            server.shutdown()
+
+
+if __name__ == "__main__":
+    main()

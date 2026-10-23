@@ -1,3 +1,4 @@
+import useModalDialogOpen from "./useModalDialogOpen";
 import {
   Box,
   Button,
@@ -52,7 +53,12 @@ export default function SwapTutorial({ active }: { active: boolean }) {
   const titleId = useId();
   const textId = useId();
 
-  const open = active && rehydrated && swapTutorialIsDue(record, mountedAtMs);
+  const modalOpen = useModalDialogOpen();
+  const open =
+    active &&
+    !modalOpen &&
+    rehydrated &&
+    swapTutorialIsDue(record, mountedAtMs);
   const step = SWAP_TUTORIAL_STEPS[stepIndex];
   const last = stepIndex === SWAP_TUTORIAL_STEPS.length - 1;
 

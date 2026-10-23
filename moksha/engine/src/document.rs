@@ -1,16 +1,34 @@
 use crate::log::{ChangeLog, ChangeRecord, Record, StoredRecord};
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result};
 use automerge::{ActorId, AutoCommit, Change};
-use std::{cell::RefCell, rc::Rc};
+use futures::{
+    channel::oneshot,
+    lock::{Mutex, OwnedMutexGuard},
+};
+use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 #[derive(Clone)]
 pub(crate) struct Document {
-    inner: Rc<RefCell<Option<LoggedDocument>>>,
+    inner: Rc<LoggedDocument>,
 }
 
 struct LoggedDocument {
-    document: AutoCommit,
-    log: ChangeLog,
+    document: RefCell<Option<AutoCommit>>,
+    records: RefCell<Vec<StoredRecord>>,
+    log: Arc<Mutex<ChangeLog>>,
+}
+
+struct PendingWrite<'a> {
+    inner: &'a LoggedDocument,
+    completed: bool,
+}
+
+impl Drop for PendingWrite<'_> {
+    fn drop(&mut self) {
+        if !self.completed {
+            self.inner.document.borrow_mut().take();
+        }
+    }
 }
 
 impl Document {
@@ -27,9 +45,12 @@ impl Document {
                 .apply_changes([change])
                 .with_context(|| format!("Failed to apply change at log byte {}", record.id))?;
         }
-
         Ok(Self {
-            inner: Rc::new(RefCell::new(Some(LoggedDocument { document, log }))),
+            inner: Rc::new(LoggedDocument {
+                document: RefCell::new(Some(document)),
+                records: RefCell::new(log.records().to_vec()),
+                log: Arc::new(Mutex::new(log)),
+            }),
         })
     }
 
@@ -39,70 +60,50 @@ impl Document {
     }
 
     pub(crate) fn read<T>(&self, operation: impl FnOnce(&AutoCommit) -> Result<T>) -> Result<T> {
-        let inner = self.inner.try_borrow().map_err(|_| {
-            anyhow::anyhow!("The Automerge document is already borrowed by another operation")
-        })?;
-        let document = inner
-            .as_ref()
-            .context("This Automerge document handle is poisoned")?;
-        operation(&document.document)
+        let slot = self
+            .inner
+            .document
+            .try_borrow()
+            .context("The Automerge document is already borrowed")?;
+        operation(
+            slot.as_ref()
+                .context("This Automerge document handle is poisoned")?,
+        )
     }
 
-    pub(crate) fn change<T>(
+    pub(crate) async fn change<T>(
         &self,
         operation: impl FnOnce(&mut AutoCommit) -> Result<T>,
     ) -> Result<T> {
-        let mut slot = self.inner.try_borrow_mut().map_err(|_| {
-            anyhow::anyhow!("The Automerge document is already borrowed by another operation")
-        })?;
-        let Some(inner) = slot.as_mut() else {
-            bail!("This Automerge document handle is poisoned");
-        };
+        let log = self.inner.log.clone().lock_owned().await;
+        let mut document = self.read(|document| Ok(document.clone()))?;
         let created_at_ms = now_millis()?;
-        let heads = inner.document.get_heads();
-        let value = match operation(&mut inner.document) {
-            Ok(value) => value,
-            Err(error) => {
-                slot.take();
-                return Err(error).context("Failed to mutate the Automerge document");
-            }
-        };
-        let Some(_) = inner.document.commit() else {
+        let heads = document.get_heads();
+        let value = operation(&mut document).context("Failed to mutate the Automerge document")?;
+        if document.commit().is_none() {
             return Ok(value);
-        };
-        let mut changes = inner.document.get_changes(&heads);
-        if changes.len() != 1 {
-            let count = changes.len();
-            slot.take();
-            bail!("One Automerge transaction produced {count} changes");
         }
-        let change = changes.remove(0);
+        let mut changes = document.get_changes(&heads);
+        anyhow::ensure!(
+            changes.len() == 1,
+            "One Automerge transaction produced {} changes",
+            changes.len()
+        );
         let record = Record::Change(ChangeRecord {
             created_at_ms,
             ours: true,
-            bytes: change.raw_bytes().to_vec(),
+            bytes: changes.remove(0).raw_bytes().to_vec(),
         });
-        if let Err(error) = inner.log.append(record) {
-            slot.take();
-            return Err(error).context("Failed to make the Automerge change durable");
-        }
-        crate::sync::wake();
-
+        self.append(log, Some(document), record, true).await?;
         Ok(value)
     }
 
-    pub(crate) fn receive(&self, bytes: Vec<u8>) -> Result<()> {
+    pub(crate) async fn receive(&self, bytes: Vec<u8>) -> Result<()> {
         let change =
             Change::from_bytes(bytes.clone()).context("Invalid remote Automerge change")?;
-        let mut slot = self.inner.try_borrow_mut().map_err(|_| {
-            anyhow::anyhow!("The Automerge document is already borrowed by another operation")
-        })?;
-        let Some(inner) = slot.as_mut() else {
-            bail!("This Automerge document handle is poisoned");
-        };
-
-        let mut updated = inner.document.clone();
-        updated
+        let log = self.inner.log.clone().lock_owned().await;
+        let mut document = self.read(|document| Ok(document.clone()))?;
+        document
             .apply_changes([change])
             .context("Failed to apply a remote Automerge change")?;
         let record = Record::Change(ChangeRecord {
@@ -110,13 +111,51 @@ impl Document {
             ours: false,
             bytes,
         });
-        if let Err(error) = inner.log.append(record) {
-            slot.take();
-            return Err(error).context("Failed to make a remote Automerge change durable");
-        }
-        inner.document = updated;
+        self.append(log, Some(document), record, false).await
+    }
 
-        Ok(())
+    async fn append(
+        &self,
+        mut log: OwnedMutexGuard<ChangeLog>,
+        document: Option<AutoCommit>,
+        record: Record,
+        notify_sync: bool,
+    ) -> Result<()> {
+        let inner = self.inner.clone();
+        let (reply, response) = oneshot::channel();
+        wasm_bindgen_futures::spawn_local(async move {
+            let result = async {
+                let mut pending = PendingWrite {
+                    inner: &inner,
+                    completed: false,
+                };
+                let id = log
+                    .append(record.clone())
+                    .await
+                    .context("Failed to make the Automerge record durable")?;
+                if let Some(document) = document {
+                    inner.document.borrow_mut().replace(document);
+                }
+                inner.records.borrow_mut().push(StoredRecord { id, record });
+                pending.completed = true;
+                if notify_sync {
+                    crate::sync::wake();
+                }
+                Ok(())
+            }
+            .await;
+            if let Err(Err(error)) = reply.send(result) {
+                tracing::error!(%error, "A document write failed after its caller stopped");
+            }
+        });
+        response
+            .await
+            .context("The document writer stopped without an acknowledgement")?
+    }
+
+    pub(crate) async fn wait_for_writes(&self) -> Result<()> {
+        let _log = self.inner.log.lock().await;
+        self.read(|_| Ok(()))
     }
 
     pub(crate) fn validate_merge(&self, changes: &[Change]) -> Result<()> {
@@ -133,7 +172,7 @@ impl Document {
         })
     }
 
-    pub(crate) fn receive_missing_changes(&self, changes: &[Change]) -> Result<()> {
+    pub(crate) async fn receive_missing_changes(&self, changes: &[Change]) -> Result<()> {
         let mut stored = std::collections::HashSet::new();
         for record in self.log_records()? {
             if let Record::Change(change) = record.record {
@@ -142,59 +181,34 @@ impl Document {
         }
         for change in changes {
             if stored.insert(change.hash()) {
-                self.receive(change.raw_bytes().to_vec())?;
+                self.receive(change.raw_bytes().to_vec()).await?;
             }
         }
         Ok(())
     }
 
-    pub(crate) fn skip(&self, blob_id: [u8; 32]) -> Result<()> {
-        if self.log_records()?.iter().any(|record| {
-            matches!(
-                &record.record,
-                Record::SkippedBlob { blob_id: stored } if *stored == blob_id
-            )
-        }) {
-            return Ok(());
-        }
-        self.append_metadata(Record::SkippedBlob { blob_id })
+    pub(crate) async fn skip(&self, blob_id: [u8; 32]) -> Result<()> {
+        let log = self.inner.log.clone().lock_owned().await;
+        self.read(|_| Ok(()))?;
+        if self.log_records()?.iter().any(|record| matches!(&record.record, Record::SkippedBlob { blob_id: stored } if *stored == blob_id)) { return Ok(()); }
+        let record = Record::SkippedBlob { blob_id };
+        self.append(log, None, record, false).await
     }
 
     pub(crate) fn log_records(&self) -> Result<Vec<StoredRecord>> {
-        let inner = self.inner.try_borrow().map_err(|_| {
-            anyhow::anyhow!("The Automerge document is already borrowed by another operation")
-        })?;
-        let document = inner
-            .as_ref()
-            .context("This Automerge document handle is poisoned")?;
-        Ok(document.log.records().to_vec())
+        self.read(|_| Ok(self.inner.records.borrow().clone()))
     }
 
     pub(crate) fn actor(&self) -> Result<ActorId> {
         self.read(|document| Ok(document.get_actor().clone()))
     }
 
-    fn append_metadata(&self, record: Record) -> Result<()> {
-        let mut slot = self.inner.try_borrow_mut().map_err(|_| {
-            anyhow::anyhow!("The Automerge document is already borrowed by another operation")
-        })?;
-        let Some(inner) = slot.as_mut() else {
-            bail!("This Automerge document handle is poisoned");
-        };
-        if let Err(error) = inner.log.append(record) {
-            slot.take();
-            return Err(error).context("Failed to append Automerge sync metadata");
-        }
-        Ok(())
-    }
-
     #[cfg(test)]
     fn close_log_for_test(&self) {
         self.inner
-            .borrow()
-            .as_ref()
-            .expect("live document")
             .log
+            .try_lock()
+            .expect("idle log")
             .close_for_test();
     }
 }
@@ -213,7 +227,7 @@ mod browser_tests {
     }
 
     #[wasm_bindgen_test::wasm_bindgen_test]
-    #[ignore = "requires dedicated browser worker OPFS"]
+    #[ignore = "requires browser storage fixture"]
     async fn reload_then_append_writes_one_new_change() {
         let name = format!("document-reload-append-{}", uuid::Uuid::new_v4());
         let document = Document::open(&name, actor(1))
@@ -221,6 +235,7 @@ mod browser_tests {
             .expect("open document");
         document
             .change(|document| document.put(ROOT, "first", "one").map_err(Into::into))
+            .await
             .expect("write first change");
         assert_eq!(document.log_records().expect("read log").len(), 1);
         drop(document);
@@ -230,6 +245,7 @@ mod browser_tests {
             .expect("reload document");
         document
             .change(|document| document.put(ROOT, "second", "two").map_err(Into::into))
+            .await
             .expect("write second change");
         let records = document.log_records().expect("read log");
         assert_eq!(records.len(), 2);
@@ -249,14 +265,16 @@ mod browser_tests {
     }
 
     #[wasm_bindgen_test::wasm_bindgen_test]
-    #[ignore = "requires dedicated browser worker OPFS"]
+    #[ignore = "requires browser storage fixture"]
     async fn an_orphan_survives_reload_and_resolves_with_its_dependency() {
         let source = Document::temporary(actor(2)).await.expect("open source");
         source
             .change(|document| document.put(ROOT, "first", "one").map_err(Into::into))
+            .await
             .expect("write dependency");
         source
             .change(|document| document.put(ROOT, "second", "two").map_err(Into::into))
+            .await
             .expect("write dependent change");
         let records = source.log_records().expect("read source log");
         let changes: Vec<Vec<u8>> = records
@@ -269,13 +287,17 @@ mod browser_tests {
 
         let name = format!("document-orphan-reload-{}", uuid::Uuid::new_v4());
         let target = Document::open(&name, actor(3)).await.expect("open target");
-        target.receive(changes[1].clone()).expect("queue orphan");
+        target
+            .receive(changes[1].clone())
+            .await
+            .expect("queue orphan");
         drop(target);
         let target = Document::open(&name, actor(3))
             .await
             .expect("reload orphan");
         target
             .receive(changes[0].clone())
+            .await
             .expect("apply dependency");
         target
             .read(|document| {
@@ -287,14 +309,14 @@ mod browser_tests {
     }
 
     #[wasm_bindgen_test::wasm_bindgen_test]
-    #[ignore = "requires dedicated browser worker OPFS"]
+    #[ignore = "requires browser storage fixture"]
     async fn a_skipped_blob_id_is_durable_and_idempotent() {
         let name = format!("document-skipped-blob-{}", uuid::Uuid::new_v4());
         let document = Document::open(&name, actor(5))
             .await
             .expect("open document");
-        document.skip([7; 32]).expect("record skipped blob");
-        document.skip([7; 32]).expect("repeat skipped blob");
+        document.skip([7; 32]).await.expect("record skipped blob");
+        document.skip([7; 32]).await.expect("repeat skipped blob");
         assert_eq!(document.log_records().expect("read log").len(), 1);
         drop(document);
 
@@ -308,16 +330,18 @@ mod browser_tests {
     }
 
     #[wasm_bindgen_test::wasm_bindgen_test]
-    #[ignore = "requires dedicated browser worker OPFS"]
+    #[ignore = "requires browser storage fixture"]
     async fn a_failed_change_append_drops_the_document() {
         let document = Document::temporary(actor(4)).await.expect("open document");
         document.close_log_for_test();
         assert!(document
             .change(|document| document.put(ROOT, "first", "one").map_err(Into::into))
+            .await
             .is_err());
         assert!(document.read(|_| Ok(())).is_err());
         assert!(document
             .change(|document| document.put(ROOT, "second", "two").map_err(Into::into))
+            .await
             .is_err());
     }
 }
@@ -327,7 +351,7 @@ mod browser_tests_contract {
     use super::*;
 
     #[wasm_bindgen_test::wasm_bindgen_test]
-    #[ignore = "requires dedicated browser worker OPFS"]
+    #[ignore = "requires browser storage fixture"]
     async fn document_contract() {
         use automerge::{transaction::Transactable, ReadDoc, ROOT};
 
@@ -341,6 +365,7 @@ mod browser_tests_contract {
             .expect("open source document");
         source
             .change(|document| document.put(ROOT, "first", "one").map_err(Into::into))
+            .await
             .expect("write dependency");
         let first_size = source
             .log_records()
@@ -358,6 +383,7 @@ mod browser_tests_contract {
             .expect("reload source document");
         source
             .change(|document| document.put(ROOT, "second", "two").map_err(Into::into))
+            .await
             .expect("write dependent change");
         let records = source.log_records().expect("read source log");
         let changes = records
@@ -377,6 +403,7 @@ mod browser_tests_contract {
             .expect("open target document");
         target
             .change(|document| document.put(ROOT, "target", "three").map_err(Into::into))
+            .await
             .expect("write target profile change");
         let target_change = target
             .log_records()
@@ -389,14 +416,19 @@ mod browser_tests_contract {
             .expect("target profile change");
         source
             .receive(target_change)
+            .await
             .expect("merge target profile into source profile");
-        target.receive(changes[1].clone()).expect("queue orphan");
+        target
+            .receive(changes[1].clone())
+            .await
+            .expect("queue orphan");
         drop(target);
         let target = Document::open(&target_name, actor(2))
             .await
             .expect("reload orphan");
         target
             .receive(changes[0].clone())
+            .await
             .expect("apply dependency");
         target
             .read(|document| {
@@ -422,10 +454,12 @@ mod browser_tests_contract {
         poisoned.close_log_for_test();
         assert!(poisoned
             .change(|document| document.put(ROOT, "lost", "change").map_err(Into::into))
+            .await
             .is_err());
         assert!(poisoned.read(|_| Ok(())).is_err());
         assert!(poisoned
             .change(|document| document.put(ROOT, "later", "change").map_err(Into::into))
+            .await
             .is_err());
     }
 }

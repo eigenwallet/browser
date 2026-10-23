@@ -49,15 +49,19 @@ COPY . .
 COPY --from=wasm-builder /build/core/moksha/engine moksha/engine
 COPY --from=wasm-builder /build/core/src-gui-shared/src/models/tauriModel.ts src-gui-shared/src/models/
 
+RUN apt-get update && apt-get install -y --no-install-recommends python3 && rm -rf /var/lib/apt/lists/*
 RUN corepack enable && corepack install
 RUN yarn install --immutable
 
 ARG VITE_NETWORK=testnet
+ARG VITE_GIT_COMMIT
 ARG VITE_MAKER_ADDRESS
+ARG VITE_SITE_URL
+ARG VITE_CAPTCHA_FRAME_URL
 ARG VITE_MAINNET_SYNC_SERVER_URLS=""
 ARG VITE_TESTNET_SYNC_SERVER_URLS=""
 RUN moksha/web/build-release.sh && \
-    cp -r "moksha/engine/$([ "$VITE_NETWORK" = mainnet ] && echo www-mainnet || echo www)" /build/www && \
+    cp -r "target/moksha-site$([ "$VITE_NETWORK" = mainnet ] && echo -mainnet || true)" /build/www && \
     cp -r /build/www /build/www-server && \
     rm -f /build/www-server/agent-bridge.js
 

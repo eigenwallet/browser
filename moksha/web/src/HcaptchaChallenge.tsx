@@ -9,146 +9,43 @@ import {
 } from "@mui/material";
 import { CircularProgressWithSubtitle } from "gui-shared/components";
 import type { CaptchaChallenge } from "gui-shared/models";
-import { useAppDispatch } from "gui-shared/store";
 import {
   useCallback,
   useEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
+import { type BrowserCaptchaChallenge } from "./browserTakerSlice";
+import { usesExtension } from "./extensionTransport";
+import { extensionCaptchas } from "./connectedCaptcha";
 import {
-  captchaFinished,
-  type BrowserCaptchaChallenge,
-} from "./browserTakerSlice";
-import { resolveCaptcha } from "./engine";
+  answerWebsiteCaptcha,
+  subscribeWebsiteCaptcha,
+  websiteCaptchaSnapshot,
+} from "./websiteCaptcha";
 import { MakerConnectionRetryView } from "./MakerRedialCountdown";
 import { secondsUntilRetry } from "./RetryBackoffAlert";
 
-const HCAPTCHA_SCRIPT_ID = "moksha-hcaptcha-api";
-const HCAPTCHA_ONLOAD_CALLBACK = "mokshaHcaptchaLoaded";
-const HCAPTCHA_SCRIPT_URL = `https://js.hcaptcha.com/1/api.js?onload=${HCAPTCHA_ONLOAD_CALLBACK}&render=explicit`;
+import {
+  loadHcaptcha,
+  renderHcaptcha,
+  hcaptchaAutoRetryDelayMs,
+} from "./hcaptchaApi";
+import { ExtensionCaptcha } from "./ExtensionCaptcha";
+export {
+  loadHcaptcha,
+  renderHcaptcha,
+  hcaptchaAutoRetryDelayMs,
+  HCAPTCHA_LOAD_TIMEOUT_MS,
+  HCAPTCHA_UNREACHABLE_ERROR,
+  type HcaptchaApi,
+} from "./hcaptchaApi";
+
 export const CAPTCHA_EXPIRY_GRACE_SECS = 2;
 export const CAPTCHA_EXPIRED_ERROR =
   "The CAPTCHA challenge expired before the maker confirmed it.";
-
-export const HCAPTCHA_LOAD_TIMEOUT_MS = 20_000;
-export const HCAPTCHA_UNREACHABLE_ERROR =
-  "hCaptcha did not load. Check that js.hcaptcha.com is reachable, then retry.";
-
-export interface HcaptchaApi {
-  render(
-    container: HTMLElement,
-    options: {
-      sitekey: string;
-      theme: "light" | "dark";
-      size: "normal" | "compact";
-      callback: (token: string) => void;
-      "expired-callback": () => void;
-      "error-callback": (error: string) => void;
-    },
-  ): string | number;
-  reset(widgetId: string | number): void;
-  remove(widgetId: string | number): void;
-}
-
-interface HcaptchaWindow extends Window {
-  hcaptcha?: HcaptchaApi;
-  mokshaHcaptchaLoaded?: () => void;
-}
-
-let hcaptchaLoad: Promise<HcaptchaApi> | null = null;
-
-function loadedApi(): HcaptchaApi | undefined {
-  return (window as HcaptchaWindow).hcaptcha;
-}
-
-export function loadHcaptcha(): Promise<HcaptchaApi> {
-  const available = loadedApi();
-  if (available != null) {
-    return Promise.resolve(available);
-  }
-  if (hcaptchaLoad != null) {
-    return hcaptchaLoad;
-  }
-
-  hcaptchaLoad = new Promise((resolve, reject) => {
-    const hcaptchaWindow = window as HcaptchaWindow;
-    const existing = document.querySelector<HTMLScriptElement>(
-      `#${HCAPTCHA_SCRIPT_ID}`,
-    );
-    const script = existing ?? document.createElement("script");
-    const deadline = setTimeout(
-      () => failed(HCAPTCHA_UNREACHABLE_ERROR),
-      HCAPTCHA_LOAD_TIMEOUT_MS,
-    );
-    const failed = (reason: string) => {
-      clearTimeout(deadline);
-      script.remove();
-      delete hcaptchaWindow.mokshaHcaptchaLoaded;
-      hcaptchaLoad = null;
-      reject(new Error(reason));
-    };
-    const ready = () => {
-      const api = loadedApi();
-      if (api == null) {
-        failed("The hCaptcha API loaded without becoming available");
-        return;
-      }
-      clearTimeout(deadline);
-      delete hcaptchaWindow.mokshaHcaptchaLoaded;
-      resolve(api);
-    };
-    hcaptchaWindow.mokshaHcaptchaLoaded = ready;
-    script.addEventListener(
-      "error",
-      () => failed("The hCaptcha API could not be loaded"),
-      { once: true },
-    );
-    if (existing != null) {
-      return;
-    }
-    script.id = HCAPTCHA_SCRIPT_ID;
-    script.src = HCAPTCHA_SCRIPT_URL;
-    script.async = true;
-    script.defer = true;
-    script.crossOrigin = "anonymous";
-    document.head.appendChild(script);
-  });
-
-  return hcaptchaLoad;
-}
-
-export function renderHcaptcha(
-  api: HcaptchaApi,
-  container: HTMLElement,
-  siteKey: string,
-  theme: "light" | "dark",
-  size: "normal" | "compact",
-  onToken: (token: string) => void,
-  onExpired: () => void,
-  onError: (error: string) => void,
-): () => void {
-  let widgetId: string | number | null = null;
-  widgetId = api.render(container, {
-    sitekey: siteKey,
-    theme,
-    size,
-    callback: onToken,
-    "expired-callback": () => {
-      if (widgetId != null) {
-        api.reset(widgetId);
-      }
-      onExpired();
-    },
-    "error-callback": onError,
-  });
-  return () => {
-    if (widgetId != null) {
-      api.remove(widgetId);
-    }
-  };
-}
 
 export function startCaptchaExpiryBackstop(
   challenge: BrowserCaptchaChallenge,
@@ -177,18 +74,6 @@ export function startCaptchaExpiryBackstop(
     }
   };
 }
-
-export function hcaptchaAutoRetryDelayMs(
-  errorCode: string,
-  retriesSoFar: number,
-): number | null {
-  if (errorCode !== "network-error" && errorCode !== "internal-error") {
-    return null;
-  }
-  return HCAPTCHA_AUTO_RETRY_DELAYS_MS[retriesSoFar] ?? null;
-}
-
-const HCAPTCHA_AUTO_RETRY_DELAYS_MS = [1_000, 2_000, 4_000, 8_000];
 
 function HcaptchaWidget({
   challenge,
@@ -329,7 +214,7 @@ export function HcaptchaChallengeView({
         margin: "0 auto",
       }}
     >
-      <Box data-testid="captcha-inline">
+      <Box data-testid="captcha-heading">
         <Typography component="h2" variant="h6">
           Confirm you are human
         </Typography>
@@ -389,50 +274,66 @@ export default function HcaptchaChallenge({
 }: {
   challenge: BrowserCaptchaChallenge;
 }) {
-  const dispatch = useAppDispatch();
-  const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  if (usesExtension) return <WebsiteHcaptchaChallenge challenge={challenge} />;
+  return <ExtensionHcaptchaChallenge challenge={challenge} />;
+}
 
-  useEffect(
-    () =>
-      startCaptchaExpiryBackstop(challenge, () =>
-        dispatch(
-          captchaFinished({
-            request_id: challenge.request_id,
-            error: CAPTCHA_EXPIRED_ERROR,
-          }),
-        ),
-      ),
-    [challenge, dispatch],
+function WebsiteHcaptchaChallenge({
+  challenge,
+}: {
+  challenge: BrowserCaptchaChallenge;
+}) {
+  const requests = useSyncExternalStore(
+    subscribeWebsiteCaptcha,
+    websiteCaptchaSnapshot,
+    websiteCaptchaSnapshot,
   );
-
+  const request = requests.get(challenge.request_id);
   const submit = useCallback(
-    (token?: string) => {
-      if (submitting) {
-        return;
-      }
-      setSubmitting(true);
-      setError(null);
-      resolveCaptcha(challenge.request_id, token).catch((failure: unknown) => {
-        setSubmitting(false);
-        setError(failure instanceof Error ? failure.message : String(failure));
-      });
-    },
-    [challenge.request_id, submitting],
+    (token?: string) => answerWebsiteCaptcha(challenge.request_id, token),
+    [challenge.request_id],
   );
-
+  if (!request)
+    return (
+      <CircularProgressWithSubtitle description="Waiting for the extension…" />
+    );
   return (
     <HcaptchaChallengeView
-      submitting={submitting}
-      error={error}
+      submitting={request.submitted}
+      error={request.error}
       onCancel={() => submit()}
-      widget={
-        <HcaptchaWidget
-          key={challenge.request_id}
-          challenge={challenge}
-          onToken={(token) => submit(token)}
-        />
-      }
+      widget={<HcaptchaWidget challenge={challenge} onToken={submit} />}
+    />
+  );
+}
+
+function ExtensionHcaptchaChallenge({
+  challenge,
+}: {
+  challenge: BrowserCaptchaChallenge;
+}) {
+  const requests = useSyncExternalStore(
+    extensionCaptchas.subscribe,
+    extensionCaptchas.snapshot,
+    extensionCaptchas.snapshot,
+  );
+  const request = requests.get(challenge.request_id);
+  const submit = useCallback(
+    (token?: string) => {
+      void extensionCaptchas.submit(challenge.request_id, token);
+    },
+    [challenge.request_id],
+  );
+  if (!request)
+    return (
+      <CircularProgressWithSubtitle description="Preparing the challenge…" />
+    );
+  return (
+    <HcaptchaChallengeView
+      submitting={request.submitted}
+      error={request.error}
+      onCancel={() => submit()}
+      widget={<ExtensionCaptcha challenge={challenge} onToken={submit} />}
     />
   );
 }

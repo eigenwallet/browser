@@ -1,0 +1,377 @@
+import { afterEach, expect, it, vi } from "vitest";
+import { installExtensionEngineHost } from "./extensionEngineHost";
+import { extensionSnapshot, PRIVATE_ENGINE_ERROR } from "./extensionProtocol";
+import { websiteControlSnapshot } from "./websiteControl";
+import type { ExtensionMessage, ExtensionPort } from "./extensionApi";
+import browserTakerReducer from "./browserTakerSlice";
+import browserSwapsReducer from "./browserSwapsSlice";
+import { subscribeWebsiteRequests } from "./extensionActivity";
+
+function fixture() {
+  let receiveHost!: (
+    message: ExtensionMessage,
+    sender: NonNullable<ExtensionPort["sender"]>,
+  ) => unknown;
+  let nextPort: ExtensionPort;
+  const subscribers = new Set<() => void>();
+  const state = {
+    browserTaker: browserTakerReducer(undefined, { type: "init" }),
+    browserSwaps: browserSwapsReducer(undefined, { type: "init" }),
+    rpc: { state: { approvalRequests: {} } },
+  };
+  const worker = new EventTarget();
+  const execute = vi.fn(async () => undefined);
+  const reportFailure = vi.fn();
+  const focus = vi.fn(async () => ({ ok: true }));
+  vi.stubGlobal("browser", {
+    tabs: { connect: () => nextPort },
+    runtime: {
+      id: "moksha",
+      getURL: (path: string) => `moz-extension://wallet/${path}`,
+      sendMessage: focus,
+      onMessage: {
+        addListener: (listener: typeof receiveHost) => {
+          receiveHost = listener;
+        },
+      },
+    },
+  });
+  installExtensionEngineHost({
+    worker: worker as Worker,
+    execute,
+    reportFailure,
+    snapshot: () => extensionSnapshot(state),
+    subscribe: (fn) => {
+      subscribers.add(fn);
+      return () => {
+        subscribers.delete(fn);
+      };
+    },
+    moneroNodes: () => ["https://configured-node.test"],
+  });
+  const attach = (
+    sender: ExtensionPort["sender"] = {
+      id: "moksha",
+      url: "moz-extension://wallet/_generated_background_page.html",
+    },
+    privateWindow = false,
+  ) => {
+    const messages: unknown[] = [];
+    let receive: ((message: ExtensionMessage) => void) | undefined;
+    let close: (() => void) | undefined;
+    const port: ExtensionPort = {
+      name: "moksha-host",
+      sender,
+      postMessage: (message) => messages.push(message),
+      disconnect: vi.fn(),
+      onMessage: {
+        addListener: (fn) => {
+          receive = fn;
+        },
+      },
+      onDisconnect: {
+        addListener: (fn) => {
+          close = fn;
+        },
+      },
+    };
+    nextPort = port;
+    const attached = receiveHost(
+      {
+        type: "moksha-attach-site",
+        origin: "https://orange.test",
+        network: "testnet",
+        session: "session",
+        tabId: 1,
+        privateWindow,
+      },
+      sender!,
+    );
+    void Promise.resolve(attached).catch(() => undefined);
+    receive?.({ type: "ready" });
+    messages.splice(0, 1);
+    return {
+      messages,
+      receive: (message: ExtensionMessage) => receive?.(message),
+      close: () => close?.(),
+    };
+  };
+  const emit = (data: object) =>
+    worker.dispatchEvent(
+      new MessageEvent("message", { data: JSON.stringify(data) }),
+    );
+  const publish = () => {
+    for (const fn of subscribers) fn();
+  };
+  return {
+    attach,
+    emit,
+    execute,
+    state,
+    publish,
+    subscribers,
+    focus,
+    reportFailure,
+  };
+}
+
+afterEach(() => {
+  websiteControlSnapshot()?.answer(false);
+  vi.unstubAllGlobals();
+});
+
+it("signals activity only for real authorized website requests", async () => {
+  const received = vi.fn();
+  const unsubscribe = subscribeWebsiteRequests(received);
+  const f = fixture();
+  try {
+    const site = f.attach();
+    expect(received).not.toHaveBeenCalled();
+    site.receive({
+      type: "command",
+      id: "secret",
+      command: { cmd: "get_seed_phrase" },
+    });
+    expect(received).not.toHaveBeenCalled();
+    site.receive({
+      type: "command",
+      id: "sync",
+      command: { cmd: "sync_wallet" },
+    });
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+    expect(received).toHaveBeenCalledOnce();
+    site.close();
+    site.receive({
+      type: "command",
+      id: "closed",
+      command: { cmd: "sync_wallet" },
+    });
+    expect(received).toHaveBeenCalledOnce();
+  } finally {
+    unsubscribe();
+  }
+});
+
+it("rejects a content script trying to impersonate the authorized background connection", () => {
+  const f = fixture();
+  const site = f.attach({
+    id: "moksha",
+    url: "https://orange.test",
+    tab: { id: 9 },
+  });
+  site.receive({
+    type: "command",
+    id: "forged",
+    command: { cmd: "sync_wallet" },
+  });
+  expect(site.messages).toEqual([]);
+  expect(f.execute).not.toHaveBeenCalled();
+});
+
+it("keeps command completions private to the requesting tab", async () => {
+  const f = fixture();
+  const first = f.attach();
+  const second = f.attach();
+  first.receive({
+    type: "command",
+    id: "first",
+    command: { cmd: "sync_wallet" },
+  });
+  await vi.waitFor(() =>
+    expect(first.messages).toContainEqual({
+      type: "done",
+      id: "first",
+      command: "sync_wallet",
+    }),
+  );
+  expect(second.messages).toHaveLength(1);
+  f.emit({
+    channelName: "CommandDone",
+    event: { request_id: "host-private-id", command: "sync_wallet" },
+  });
+  expect(JSON.stringify(second.messages)).not.toContain("host-private-id");
+});
+
+it("pushes state to both tabs without duplicating history or exporting seed events", async () => {
+  const f = fixture();
+  const first = f.attach();
+  const second = f.attach();
+  f.emit({ channelName: "WalletReady", event: { mnemonic: "secret" } });
+  f.emit({ channelName: "SeedPhrase", event: { seed: "secret" } });
+  f.emit({ channelName: "PastSwaps", event: { offset: 10, swaps: [] } });
+  expect(first.messages).toHaveLength(1);
+  f.state.browserTaker = { ...f.state.browserTaker, load: { phase: "ready" } };
+  f.publish();
+  f.publish();
+  await vi.waitFor(() => expect(first.messages).toHaveLength(2));
+  expect(second.messages).toEqual(first.messages);
+  expect(JSON.stringify(first.messages)).not.toContain("secret");
+  const replacement = f.attach();
+  expect(replacement.messages[0]).toEqual(first.messages[1]);
+  first.close();
+  expect(f.subscribers.size).toBe(3);
+});
+
+it("blocks spending approvals and backup requests even on an authorized port", async () => {
+  const f = fixture();
+  const site = f.attach();
+  for (const cmd of [
+    "resolve_approval",
+    "resolve_swap_start",
+    "get_seed_phrase",
+    "export_wallet_backup",
+  ]) {
+    site.receive({
+      type: "command",
+      id: cmd,
+      command: { cmd, args: { accept: true } },
+    });
+  }
+  await vi.waitFor(() => expect(site.messages).toHaveLength(5));
+  expect(f.execute).not.toHaveBeenCalled();
+  expect(site.messages.slice(1)).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ type: "rejected", id: "resolve_approval" }),
+    ]),
+  );
+});
+
+it("requires extension-owned review before a website can suspend a swap", async () => {
+  const f = fixture();
+  const site = f.attach();
+  site.receive({
+    type: "command",
+    id: "stop",
+    command: {
+      cmd: "cancel_swap",
+      args: { swap_id: "swap", disable_auto_resume: true },
+    },
+  });
+  expect(f.execute).not.toHaveBeenCalled();
+  await vi.waitFor(() =>
+    expect(websiteControlSnapshot()?.origin).toBe("https://orange.test"),
+  );
+  websiteControlSnapshot()!.answer(true);
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+  expect(site.messages).toContainEqual({
+    type: "done",
+    id: "stop",
+    command: "cancel_swap",
+  });
+});
+
+it("disconnecting a site cancels its pending review without stopping the wallet", async () => {
+  const f = fixture();
+  const site = f.attach();
+  site.receive({
+    type: "command",
+    id: "stop",
+    command: {
+      cmd: "cancel_swap",
+      args: { swap_id: "swap", disable_auto_resume: false },
+    },
+  });
+  site.close();
+  await Promise.resolve();
+  expect(websiteControlSnapshot()).toBeNull();
+  expect(f.execute).not.toHaveBeenCalled();
+  expect(f.subscribers.size).toBe(1);
+});
+
+it("focuses only an accepted review and ignores an answer from an old dialog", async () => {
+  const f = fixture();
+  const site = f.attach();
+  const request = (id: string) =>
+    site.receive({
+      type: "command",
+      id,
+      command: { cmd: "resume_swap", args: { swap_id: "swap" } },
+    });
+  request("first");
+  const oldReview = websiteControlSnapshot()!;
+  request("second");
+  await vi.waitFor(() =>
+    expect(site.messages).toContainEqual(
+      expect.objectContaining({ type: "rejected", id: "second" }),
+    ),
+  );
+  expect(f.focus).toHaveBeenCalledOnce();
+  oldReview.answer(false);
+  await vi.waitFor(() =>
+    expect(site.messages).toContainEqual(
+      expect.objectContaining({ type: "rejected", id: "first" }),
+    ),
+  );
+  request("third");
+  const current = websiteControlSnapshot();
+  expect(current).not.toBeNull();
+  oldReview.answer(true);
+  expect(websiteControlSnapshot()).toBe(current);
+  expect(f.execute).not.toHaveBeenCalled();
+  site.close();
+});
+
+it("drops the review when focusing fails, allowing a later request", async () => {
+  const f = fixture();
+  const site = f.attach();
+  f.focus.mockRejectedValueOnce(new Error("Window closed"));
+  site.receive({
+    type: "command",
+    id: "focus-failed",
+    command: { cmd: "resume_swap", args: { swap_id: "swap" } },
+  });
+  await vi.waitFor(() =>
+    expect(site.messages).toContainEqual(
+      expect.objectContaining({
+        type: "rejected",
+        id: "focus-failed",
+        error: PRIVATE_ENGINE_ERROR,
+      }),
+    ),
+  );
+  expect(websiteControlSnapshot()).toBeNull();
+  expect(f.execute).not.toHaveBeenCalled();
+  site.close();
+});
+
+it("does not send a private command failure to the requesting website", async () => {
+  const f = fixture();
+  const site = f.attach();
+  const error = new Error(
+    "Node https://user:secret@node.test/provider-token failed",
+  );
+
+  try {
+    f.execute.mockRejectedValueOnce(error);
+    site.receive({
+      type: "command",
+      id: "private-error",
+      command: { cmd: "sync_wallet" },
+    });
+    await vi.waitFor(() =>
+      expect(site.messages).toContainEqual({
+        type: "rejected",
+        id: "private-error",
+        error: PRIVATE_ENGINE_ERROR,
+      }),
+    );
+    expect(JSON.stringify(site.messages)).not.toContain("provider-token");
+    expect(f.reportFailure).toHaveBeenCalledWith("https://orange.test", error);
+  } finally {
+    site.close();
+  }
+});
+
+it("omits a private-window origin from retained error reports", async () => {
+  const f = fixture();
+  const site = f.attach(undefined, true);
+  site.receive({
+    type: "command",
+    id: "private-window-error",
+    command: { cmd: "get_seed_phrase" },
+  });
+  await vi.waitFor(() =>
+    expect(f.reportFailure).toHaveBeenCalledWith(null, expect.any(Error)),
+  );
+  site.close();
+});

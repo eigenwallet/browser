@@ -1,7 +1,7 @@
 use crate::channel::{BitcoinWalletStatus, Emitter, EngineEvent, SyncServerUrls, WalletReady};
 use crate::esplora;
 use crate::storage;
-use anyhow::{Context, Result, bail};
+use anyhow::{bail, Context, Result};
 use bdk_wallet::bitcoin::bip32::Xpriv;
 use bdk_wallet::bitcoin::{Amount, Network, Weight};
 use bdk_wallet::template::Bip84;
@@ -75,7 +75,7 @@ pub(crate) fn now_micros() -> i64 {
 const NETWORK_IDENTITY_DOMAIN: &[u8] = b"eigenwallet/moksha-engine/libp2p-identity/v1";
 
 fn network_identity(seed: &[u8; 64]) -> Result<identity::Keypair> {
-    use bdk_wallet::bitcoin::hashes::{Hash, HashEngine, sha256};
+    use bdk_wallet::bitcoin::hashes::{sha256, Hash, HashEngine};
 
     let mut engine = sha256::Hash::engine();
     engine.input(NETWORK_IDENTITY_DOMAIN);
@@ -143,7 +143,7 @@ pub(crate) async fn seed_phrase() -> Result<String> {
 }
 
 pub(crate) fn fingerprint(mnemonic: &Mnemonic) -> String {
-    use bdk_wallet::bitcoin::hashes::{Hash, sha256};
+    use bdk_wallet::bitcoin::hashes::{sha256, Hash};
 
     let digest = sha256::Hash::hash(mnemonic.to_string().as_bytes());
 
@@ -279,8 +279,8 @@ fn requires_full_scan(newly_generated: bool, seen_before: bool) -> bool {
 }
 
 async fn ensure_same_chain(client: &esplora::Client, network: Network) -> Result<()> {
-    use bdk_wallet::bitcoin::BlockHash;
     use bdk_wallet::bitcoin::hashes::Hash;
+    use bdk_wallet::bitcoin::BlockHash;
 
     let served = client
         .genesis_hash()

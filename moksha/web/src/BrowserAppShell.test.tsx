@@ -7,6 +7,24 @@ afterEach(() => {
 });
 
 describe("browser app navigation", () => {
+  it.each(["#settings", "#diagnostics"])(
+    "keeps %s inside the extension",
+    (hash) => {
+      const markup = renderShellAt(hash, false);
+      expect(appPageFromHash(hash, false)).toBe("swap");
+      expect(markup).toContain('data-testid="browser-primary-surface"');
+      expect(markup).not.toContain('data-testid="app-settings-open"');
+      expect(markup).not.toContain("settings tools");
+      expect(markup).not.toContain("diagnostics tools");
+    },
+  );
+  it("has no dedicated site-management page", () => {
+    const markup = renderShellAt("#sites");
+    expect(appPageFromHash("#sites")).toBe("swap");
+    expect(markup).toContain('data-testid="browser-primary-surface"');
+    expect(markup).not.toContain('data-testid="app-page-sites"');
+    expect(markup).not.toContain("Connected sites");
+  });
   it("links every persistent control to its page hash", () => {
     const markup = renderShellAt("");
 
@@ -78,7 +96,7 @@ describe("browser app navigation", () => {
   });
 });
 
-function renderShellAt(hash: string) {
+function renderShellAt(hash: string, walletControls = true) {
   Object.defineProperty(globalThis, "window", {
     configurable: true,
     value: { location: { hash } },
@@ -86,6 +104,7 @@ function renderShellAt(hash: string) {
 
   return renderToStaticMarkup(
     <BrowserAppShell
+      walletControls={walletControls}
       walletReady
       balance="21 sats"
       connectionStatus="Connected"

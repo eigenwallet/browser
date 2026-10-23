@@ -145,7 +145,7 @@ fn validate_stamp(micros: i64, actor: &ActorId) -> Result<()> {
 }
 
 mod stored_micros {
-    use serde::{Deserialize, Deserializer, Serializer, de::Error as _};
+    use serde::{de::Error as _, Deserialize, Deserializer, Serializer};
 
     pub(super) fn serialize<S>(micros: &i64, serializer: S) -> Result<S::Ok, S::Error>
     where
@@ -176,7 +176,7 @@ mod stored_micros {
 
 mod stored_actor {
     use automerge::ActorId;
-    use serde::{Deserialize, Deserializer, Serializer, de::Error as _};
+    use serde::{de::Error as _, Deserialize, Deserializer, Serializer};
 
     pub(super) fn serialize<S>(actor: &ActorId, serializer: S) -> Result<S::Ok, S::Error>
     where
@@ -265,17 +265,15 @@ mod tests {
         }
         .encode()
         .expect("encode key");
-        assert!(
-            SwapDocumentKey::decode(&encoded.replace("0000000000000000001", "-000000000000000001"))
-                .is_err()
-        );
-        assert!(
-            SwapDocumentKey::decode(&encoded.replace(
-                "01010101010101010101010101010101",
-                "010101010101010101010101010101"
-            ))
-            .is_err()
-        );
+        assert!(SwapDocumentKey::decode(
+            &encoded.replace("0000000000000000001", "-000000000000000001")
+        )
+        .is_err());
+        assert!(SwapDocumentKey::decode(&encoded.replace(
+            "01010101010101010101010101010101",
+            "010101010101010101010101010101"
+        ))
+        .is_err());
     }
 
     #[wasm_bindgen_test::wasm_bindgen_test]

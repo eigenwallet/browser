@@ -1,0 +1,93 @@
+export interface ExtensionMessage {
+  type?: string;
+  id?: string;
+  network?: string;
+  origin?: string;
+  command?: unknown;
+  result?: unknown;
+  request?: unknown;
+  nonce?: unknown;
+  session?: string;
+  tabId?: number;
+  privateWindow?: boolean;
+}
+export interface ExtensionPort {
+  name: string;
+  sender?: {
+    id?: string;
+    url?: string;
+    tab?: { id?: number };
+    frameId?: number;
+  };
+  postMessage(message: unknown): void;
+  disconnect(): void;
+  onMessage: {
+    addListener(listener: (message: ExtensionMessage) => void): void;
+  };
+  onDisconnect: { addListener(listener: () => void): void };
+}
+
+export function extensionApi() {
+  return (
+    globalThis as unknown as {
+      browser: {
+        storage: {
+          local: {
+            get(key: string | string[]): Promise<Record<string, unknown>>;
+            set(values: Record<string, unknown>): Promise<void>;
+            remove(key: string): Promise<void>;
+          };
+          onChanged: {
+            addListener(
+              listener: (changes: unknown, area: string) => void,
+            ): void;
+            removeListener(
+              listener: (changes: unknown, area: string) => void,
+            ): void;
+          };
+        };
+        tabs: {
+          create(options: {
+            url: string;
+            active: boolean;
+          }): Promise<{ id: number }>;
+          update(
+            tabId: number,
+            options: { url?: string; active?: boolean },
+          ): Promise<unknown>;
+          remove(tabId: number): Promise<void>;
+          onRemoved: {
+            addListener(listener: (tabId: number) => void): void;
+            removeListener(listener: (tabId: number) => void): void;
+          };
+          connect(
+            tabId: number,
+            options: { name: string; frameId: number },
+          ): ExtensionPort;
+        };
+        runtime: {
+          id: string;
+          getURL(path: string): string;
+          sendMessage(message: unknown): Promise<unknown>;
+          onMessage: {
+            removeListener(
+              listener: (
+                message: ExtensionMessage,
+                sender: NonNullable<ExtensionPort["sender"]>,
+              ) => unknown,
+            ): void;
+            addListener(
+              listener: (
+                message: ExtensionMessage,
+                sender: NonNullable<ExtensionPort["sender"]>,
+              ) => unknown,
+            ): void;
+          };
+          onConnect: {
+            addListener(listener: (port: ExtensionPort) => void): void;
+          };
+        };
+      };
+    }
+  ).browser;
+}

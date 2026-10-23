@@ -161,7 +161,7 @@ describe("hCaptcha widget", () => {
         state,
         captchaFinished({
           request_id: challenge.request_id,
-          error: CAPTCHA_EXPIRED_ERROR,
+          resolution: { type: "Failed", content: CAPTCHA_EXPIRED_ERROR },
         }),
       );
     });
@@ -177,7 +177,7 @@ describe("hCaptcha widget", () => {
     stop();
   });
 
-  it("renders inline without dialog semantics or an app-blocking backdrop", () => {
+  it("renders the contents of the shared CAPTCHA dialog", () => {
     const markup = renderToStaticMarkup(
       <HcaptchaChallengeView
         submitting={false}
@@ -188,7 +188,7 @@ describe("hCaptcha widget", () => {
     );
 
     expect(markup).toContain('data-testid="captcha-dialog"');
-    expect(markup).toContain('data-testid="captcha-inline"');
+    expect(markup).toContain('data-testid="captcha-heading"');
     expect(markup).toContain('data-testid="captcha-challenge"');
     expect(markup).toContain('data-testid="hcaptcha-widget"');
     expect(markup).toContain("This maker asks for a CAPTCHA");

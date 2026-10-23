@@ -3,7 +3,6 @@ import {
   Box,
   Button,
   CircularProgress,
-  Dialog,
   FormControlLabel,
   Paper,
   Radio,
@@ -12,6 +11,7 @@ import {
   Typography,
 } from "@mui/material";
 import {
+  AccountBalanceWalletOutlined,
   AddCircleOutline,
   ArrowForward,
   FolderOpenOutlined,
@@ -35,7 +35,11 @@ import { useBrowserSelector } from "./store";
 import { buildChoice } from "./walletSetupAnswers";
 import { SeedIdentityDiagram, WalletPrimer } from "./WalletSetupVisuals";
 
-export default function WalletSetupWizard() {
+export default function WalletSetupWizard({
+  idle = null,
+}: {
+  idle?: ReactNode;
+}) {
   const request = useBrowserSelector((state) => state.browserTaker.walletSetup);
   const inProgress = useBrowserSelector(
     (state) => state.browserTaker.walletSetupInProgress,
@@ -49,25 +53,66 @@ export default function WalletSetupWizard() {
     }
   }, [inProgress, request]);
 
+  const content =
+    request != null ? (
+      <WalletSetupStep
+        key={request.request_id}
+        request={request}
+        existingSeedDraft={existingSeedDraft}
+        choosingWallet={choosingWallet}
+        onExistingSeedDraftChange={setExistingSeedDraft}
+        onChooseWallet={() => setChoosingWallet(true)}
+      />
+    ) : inProgress ? (
+      <WalletSetupProgress />
+    ) : (
+      idle
+    );
+
+  if (content === null) return null;
   return (
-    <Dialog
-      open={request != null || inProgress}
-      fullScreen
-      aria-labelledby="wallet-setup-title"
+    <Paper
+      variant="outlined"
+      component="section"
+      aria-label="Wallet setup"
+      data-testid="wallet-setup-widget"
+      sx={{
+        width: "100%",
+        maxWidth: 680,
+        mx: "auto",
+        overflow: "hidden",
+        borderRadius: 4,
+        "& h1": {
+          fontSize: { xs: "1.5rem", sm: "1.75rem" },
+          fontWeight: 700,
+        },
+      }}
     >
-      {request != null ? (
-        <WalletSetupStep
-          key={request.request_id}
-          request={request}
-          existingSeedDraft={existingSeedDraft}
-          choosingWallet={choosingWallet}
-          onExistingSeedDraftChange={setExistingSeedDraft}
-          onChooseWallet={() => setChoosingWallet(true)}
-        />
-      ) : (
-        inProgress && <WalletSetupProgress />
-      )}
-    </Dialog>
+      <Box
+        sx={{
+          px: { xs: 2.5, sm: 3.5 },
+          py: 1.5,
+          borderBottom: "1px solid",
+          borderColor: "divider",
+          display: "flex",
+          alignItems: "center",
+          gap: 1,
+        }}
+      >
+        <AccountBalanceWalletOutlined fontSize="small" color="primary" />
+        <Typography variant="body2" fontWeight={700}>
+          Wallet setup
+        </Typography>
+        <Typography
+          variant="caption"
+          color="text.secondary"
+          sx={{ ml: "auto" }}
+        >
+          In your extension
+        </Typography>
+      </Box>
+      {content}
+    </Paper>
   );
 }
 
@@ -259,7 +304,12 @@ function AutomaticSetupAnswer({
   return (
     <Box
       role="status"
-      sx={{ minHeight: "100dvh", display: "grid", placeItems: "center", p: 2 }}
+      sx={{
+        minHeight: 220,
+        display: "grid",
+        placeItems: "center",
+        p: 2,
+      }}
     >
       <CircularProgressWithSubtitle description="Preparing wallet setup…" />
     </Box>
@@ -1134,16 +1184,16 @@ function WizardFrame({
     <Box
       data-testid={screenTestId}
       sx={{
-        height: "100dvh",
+        height: "auto",
         minWidth: 0,
         display: "flex",
         flexDirection: "column",
         overflow: "hidden",
-        bgcolor: "background.default",
+        bgcolor: "background.paper",
       }}
     >
       <Box
-        component="main"
+        component={"section"}
         ref={mainRef}
         tabIndex={-1}
         aria-labelledby="wallet-setup-title"
@@ -1155,8 +1205,8 @@ function WizardFrame({
           overflowY: "auto",
           overflowX: "hidden",
           outline: "none",
-          px: { xs: 2, sm: 4 },
-          py: { xs: 3, sm: 5, lg: 6 },
+          px: { xs: 2.5, sm: 3.5 },
+          py: 3,
           "& > *": { my: "auto" },
         }}
       >

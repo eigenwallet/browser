@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{bail, ensure, Context, Result};
 use http_body_util::{BodyExt, Full};
 use hyper::body::{Bytes, Incoming};
 use hyper::header::{ACCESS_CONTROL_ALLOW_ORIGIN, CONTENT_TYPE};
@@ -9,8 +9,8 @@ use hyper_util::rt::TokioIo;
 use rust_decimal::Decimal;
 use serde_json::json;
 use std::process::Stdio;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 use swap::asb::FixedRate;
 use swap::protocol::alice;
@@ -189,10 +189,6 @@ pub async fn run_swap(scenario: Scenario) {
         let mut browser = spawn_browser_taker()
             .await
             .context("Could not start the browser taker")?;
-        browser
-            .grant_durable_storage()
-            .await
-            .context("Could not grant durable storage to the browser taker")?;
 
         let serving = async {
             let starting = AtomicBool::new(false);
@@ -347,96 +343,11 @@ fn total_funding(ctx: &super::TestContext, outcome: Outcome) -> bitcoin::Amount 
 struct BrowserTaker {
     test: tokio::process::Child,
     _driver: tokio::process::Child,
-    webdriver_url: String,
-}
-
-#[derive(serde::Deserialize)]
-struct WebDriverResponse<T> {
-    value: T,
-}
-
-#[derive(serde::Deserialize)]
-struct WebDriverSession {
-    id: String,
 }
 
 impl BrowserTaker {
     async fn wait(&mut self) -> std::io::Result<std::process::ExitStatus> {
         self.test.wait().await
-    }
-
-    async fn grant_durable_storage(&mut self) -> Result<()> {
-        let client = reqwest::Client::new();
-        let deadline = tokio::time::Instant::now() + BROWSER_STARTUP_TIMEOUT;
-
-        loop {
-            if let Some(exit) = self
-                .test
-                .try_wait()
-                .context("Could not inspect the browser test process")?
-            {
-                bail!("The browser test exited before its storage grant: {exit}");
-            }
-
-            let sessions = client
-                .get(format!("{}/sessions", self.webdriver_url))
-                .send()
-                .await
-                .context("Could not query ChromeDriver sessions")?
-                .error_for_status()
-                .context("ChromeDriver rejected the session query")?
-                .json::<WebDriverResponse<Vec<WebDriverSession>>>()
-                .await
-                .context("ChromeDriver returned an invalid session list")?;
-
-            if sessions.value.len() > 1 {
-                bail!("ChromeDriver reported more than one browser test session");
-            }
-
-            if let Some(session) = sessions.value.first() {
-                let current_url = client
-                    .get(format!("{}/session/{}/url", self.webdriver_url, session.id))
-                    .send()
-                    .await
-                    .context("Could not ask ChromeDriver for the browser origin")?
-                    .error_for_status()
-                    .context("ChromeDriver rejected the browser-origin query")?
-                    .json::<WebDriverResponse<String>>()
-                    .await
-                    .context("ChromeDriver returned an invalid browser origin")?;
-                let current_url = url::Url::parse(&current_url.value)
-                    .context("ChromeDriver returned a malformed browser URL")?;
-
-                if matches!(current_url.scheme(), "http" | "https") {
-                    let origin = current_url.origin().ascii_serialization();
-                    client
-                        .post(format!(
-                            "{}/session/{}/goog/cdp/execute",
-                            self.webdriver_url, session.id
-                        ))
-                        .json(&json!({
-                            "cmd": "Browser.grantPermissions",
-                            "params": {
-                                "origin": origin,
-                                "permissions": ["durableStorage"],
-                            },
-                        }))
-                        .send()
-                        .await
-                        .context("Could not send Chrome's durable-storage grant")?
-                        .error_for_status()
-                        .context("Chrome rejected the durable-storage grant")?;
-
-                    return Ok(());
-                }
-            }
-
-            ensure!(
-                tokio::time::Instant::now() < deadline,
-                "ChromeDriver never exposed the navigated browser test session"
-            );
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
     }
 }
 
@@ -524,7 +435,6 @@ async fn spawn_browser_taker() -> Result<BrowserTaker> {
     Ok(BrowserTaker {
         test,
         _driver: driver,
-        webdriver_url,
     })
 }
 
@@ -598,7 +508,6 @@ async fn control(
     let path = request.uri().path().to_owned();
 
     let body = match path.as_str() {
-        "/storage-ready" => "ok".to_owned(),
         "/setup" => json!({
             "esplora_url": ctx.esplora_url(),
             "blackhole_url": black_hole_url,

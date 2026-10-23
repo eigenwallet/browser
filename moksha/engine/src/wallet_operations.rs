@@ -290,10 +290,7 @@ mod tests {
                 .start(WalletOperationKind::Sync, || pending())
                 .await
                 .expect("the first operation should register");
-            assert_eq!(
-                emitter.0.borrow().started,
-                vec![WalletOperationKind::Sync]
-            );
+            assert_eq!(emitter.0.borrow().started, vec![WalletOperationKind::Sync]);
             let built = Rc::new(RefCell::new(false));
             let second_built = built.clone();
             let error = handle

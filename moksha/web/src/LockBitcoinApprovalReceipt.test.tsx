@@ -1,3 +1,7 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { resolveLockBitcoinApproval } from "gui-shared/components";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { PendingLockBitcoinApprovalRequest } from "gui-shared/models";
@@ -17,11 +21,31 @@ vi.mock("gui-shared/components", async (importOriginal) => {
       <span>{amount} piconero</span>
     ),
     MoneroIcon: () => null,
-    PromiseInvokeButton: ({ children }: { children: React.ReactNode }) => (
-      <button>{children}</button>
+    PromiseInvokeButton: ({
+      children,
+      disabled,
+      onInvoke,
+      "data-testid": testId,
+    }: {
+      children: React.ReactNode;
+      disabled?: boolean;
+      onInvoke: () => unknown;
+      "data-testid"?: string;
+    }) => (
+      <button
+        data-testid={testId}
+        disabled={disabled}
+        onClick={() => {
+          onInvoke();
+        }}
+      >
+        {children}
+      </button>
     ),
   };
 });
+
+vi.mock("./extensionTransport", () => ({ usesExtension: false }));
 
 function offer(
   overrides: Partial<PendingLockBitcoinApprovalRequest["request"]["content"]>,
@@ -50,7 +74,7 @@ function offer(
 }
 
 describe("LockBitcoinApprovalReceipt", () => {
-  it("states the total that leaves the wallet: the lock plus its fee", () => {
+  it("states the total that leaves the wallet: the lock plus its network fee", () => {
     const markup = renderToStaticMarkup(
       <LockBitcoinApprovalReceipt request={offer({})} />,
     );
@@ -100,4 +124,44 @@ describe("LockBitcoinApprovalReceipt", () => {
     expect(markup).toContain("Tip");
     expect(markup).toContain("100000000000 piconero");
   });
+});
+
+it("does not approve final spending until the offer has been focused for a second", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  const originalScroll = HTMLElement.prototype.scrollIntoView;
+  HTMLElement.prototype.scrollIntoView = vi.fn();
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const confirm = () =>
+    container.querySelector<HTMLButtonElement>(
+      '[data-testid="lock-bitcoin-confirm"]',
+    )!;
+  vi.mocked(resolveLockBitcoinApproval).mockClear();
+  try {
+    await act(async () =>
+      root.render(<LockBitcoinApprovalReceipt request={offer({})} />),
+    );
+    await act(async () => confirm().click());
+    expect(resolveLockBitcoinApproval).not.toHaveBeenCalled();
+    await act(async () => vi.advanceTimersByTime(1000));
+    await act(async () => confirm().click());
+    expect(resolveLockBitcoinApproval).toHaveBeenCalledTimes(1);
+    expect(resolveLockBitcoinApproval).toHaveBeenCalledWith("offer", true);
+    focus.mockReturnValue(false);
+    await act(async () => window.dispatchEvent(new Event("blur")));
+    expect(confirm().disabled).toBe(true);
+    expect(
+      container.querySelector<HTMLButtonElement>(
+        '[data-testid="lock-bitcoin-deny"]',
+      )!.disabled,
+    ).toBe(false);
+  } finally {
+    await act(async () => root.unmount());
+    HTMLElement.prototype.scrollIntoView = originalScroll;
+    focus.mockRestore();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
 });

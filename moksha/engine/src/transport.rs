@@ -103,6 +103,7 @@ enum EnsureLeaseAction {
 }
 
 enum CaptchaOutcome {
+    Cancelled,
     Authorized {
         lease: String,
         connection: ConnectionOutcome,
@@ -416,26 +417,41 @@ where
 {
     let page_request_id = Uuid::new_v4().to_string();
     let completion = CaptchaCompletion::new(emitter, &page_request_id);
-    let answer = answer_captcha(
-        connection,
-        emitter,
-        &page_request_id,
-        request_id,
-        site_key,
-        timeout_secs,
-        required,
-    )
-    .await;
-    let result = match answer {
-        Ok(answer) => finish_captcha_answer(solve, answer).await,
-        Err(error) => Err(error),
+    let mut cancelled = false;
+    let result = swap_p2p::timer::timeout(Duration::from_secs(timeout_secs), async {
+        let answer = answer_captcha(
+            connection,
+            emitter,
+            &page_request_id,
+            request_id,
+            site_key,
+            timeout_secs,
+            required,
+        )
+        .await?;
+        cancelled = matches!(answer, CaptchaOutcome::Cancelled);
+        finish_captcha_answer(solve, answer).await
+    })
+    .await
+    .context("The maker did not finish CAPTCHA verification in time")
+    .and_then(|result| result);
+    let resolution = if cancelled {
+        crate::channel::CaptchaResolution::Cancelled
+    } else if let Err(error) = &result {
+        crate::channel::CaptchaResolution::Failed(format!("{error:#}"))
+    } else {
+        crate::channel::CaptchaResolution::Verified
     };
-    completion.finish(result.as_ref().err().map(|error| format!("{error:#}")));
+    completion.finish(resolution);
     result
 }
 
 async fn finish_captcha_answer(solve: CaptchaSolve, answer: CaptchaOutcome) -> Result<()> {
     match answer {
+        CaptchaOutcome::Cancelled => {
+            solve.finish(None).await?;
+            bail!("The CAPTCHA was cancelled")
+        }
         CaptchaOutcome::Authorized { lease, connection } => {
             solve.finish(Some(lease)).await?;
             connection.into_result()
@@ -609,21 +625,12 @@ fn captcha_lease_cache_key(lease_scope: &Multiaddr) -> String {
 }
 
 async fn load_captcha_lease(lease_scope: &Multiaddr) -> Result<Option<String>> {
-    #[cfg(test)]
-    if !test_runtime_has_indexed_db() {
-        return Ok(None);
-    }
     crate::cache::get(&captcha_lease_cache_key(lease_scope)).await
 }
 
 fn spawn_captcha_lease_put(lease_scope: Multiaddr, lease: String) -> oneshot::Receiver<Result<()>> {
     let (sender, receiver) = oneshot::channel();
     wasm_bindgen_futures::spawn_local(async move {
-        #[cfg(test)]
-        if !test_runtime_has_indexed_db() {
-            let _ = sender.send(Ok(()));
-            return;
-        }
         let result = crate::cache::put(&captcha_lease_cache_key(&lease_scope), &lease).await;
         let _ = sender.send(result);
     });
@@ -633,11 +640,6 @@ fn spawn_captcha_lease_put(lease_scope: Multiaddr, lease: String) -> oneshot::Re
 fn spawn_captcha_lease_remove(lease_scope: Multiaddr) -> oneshot::Receiver<Result<()>> {
     let (sender, receiver) = oneshot::channel();
     wasm_bindgen_futures::spawn_local(async move {
-        #[cfg(test)]
-        if !test_runtime_has_indexed_db() {
-            let _ = sender.send(Ok(()));
-            return;
-        }
         let result = crate::cache::remove(&captcha_lease_cache_key(&lease_scope)).await;
         let _ = sender.send(result);
     });
@@ -664,15 +666,6 @@ async fn await_captcha_lease_cache(
             "The task to {action} the CAPTCHA reconnect lease stopped",
         ),
     }
-}
-
-#[cfg(test)]
-fn test_runtime_has_indexed_db() -> bool {
-    js_sys::Reflect::has(
-        &js_sys::global(),
-        &wasm_bindgen::JsValue::from_str("indexedDB"),
-    )
-    .unwrap_or(false)
 }
 
 async fn resume_with_captcha_lease<C>(
@@ -702,6 +695,7 @@ async fn finish_captcha_resume(remote_address: &Multiaddr, result: CaptchaOutcom
             bail!(RejectionReason::InvalidLease)
         }
         CaptchaOutcome::Rejected { reason } => bail!(reason),
+        CaptchaOutcome::Cancelled => bail!("The CAPTCHA was cancelled"),
     }
 }
 
@@ -780,8 +774,8 @@ impl<'a, E: Emitter> CaptchaCompletion<'a, E> {
         }
     }
 
-    fn finish(self, error: Option<String>) {
-        crate::channel::finish_captcha(self.emitter, self.request_id, error);
+    fn finish(self, resolution: crate::channel::CaptchaResolution) {
+        crate::channel::finish_captcha(self.emitter, self.request_id, resolution);
     }
 }
 
@@ -790,7 +784,7 @@ impl<E: Emitter> Drop for CaptchaCompletion<'_, E> {
         crate::channel::finish_captcha(
             self.emitter,
             self.request_id,
-            Some("The maker connection closed before CAPTCHA verification finished".to_owned()),
+            crate::channel::CaptchaResolution::Cancelled,
         );
     }
 }
@@ -816,17 +810,24 @@ where
         required,
     )
     .await?;
-    let response = if let Some(token) = token {
-        ClientControl::SubmitCaptcha {
+    let Some(token) = token else {
+        send_control(
+            connection,
+            &ClientControl::Cancel {
+                request_id: guard_request_id,
+            },
+        )
+        .await?;
+        return Ok(CaptchaOutcome::Cancelled);
+    };
+    send_control(
+        connection,
+        &ClientControl::SubmitCaptcha {
             request_id: guard_request_id.clone(),
             token,
-        }
-    } else {
-        ClientControl::Cancel {
-            request_id: guard_request_id.clone(),
-        }
-    };
-    send_control(connection, &response).await?;
+        },
+    )
+    .await?;
 
     receive_captcha_outcome(connection, &guard_request_id, timeout_secs).await
 }
@@ -923,7 +924,7 @@ async fn receive_control<C: futures::AsyncRead + Unpin, T: for<'de> Deserialize<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::channel::{CaptchaChallenge, CaptchaFinished, EngineEvent};
+    use crate::channel::{CaptchaChallenge, CaptchaFinished, CaptchaResolution, EngineEvent};
     use futures::task::{Context as TaskContext, Poll};
     use std::borrow::Cow;
     use std::cell::RefCell;
@@ -941,7 +942,7 @@ mod tests {
         Available(String),
         Finished {
             request_id: String,
-            error: Option<String>,
+            resolution: CaptchaResolution,
         },
     }
 
@@ -988,10 +989,17 @@ mod tests {
                 return;
             }
 
-            if let EngineEvent::CaptchaFinished(CaptchaFinished { request_id, error }) = event {
+            if let EngineEvent::CaptchaFinished(CaptchaFinished {
+                request_id,
+                resolution,
+            }) = event
+            {
                 self.events
                     .borrow_mut()
-                    .push(RecordedCaptchaEvent::Finished { request_id, error });
+                    .push(RecordedCaptchaEvent::Finished {
+                        request_id,
+                        resolution,
+                    });
             }
         }
     }
@@ -1302,7 +1310,10 @@ mod tests {
                     required: false,
                     ..
                 },
-                RecordedCaptchaEvent::Finished { error: None, .. },
+                RecordedCaptchaEvent::Finished {
+                    resolution: CaptchaResolution::Verified,
+                    ..
+                },
             ]
         ));
         assert_eq!(written_control(&connection)["type"], "submit_captcha");
@@ -1387,7 +1398,7 @@ mod tests {
     }
 
     #[wasm_bindgen_test::wasm_bindgen_test]
-    #[ignore = "requires browser IndexedDB"]
+    #[ignore = "requires browser storage fixture"]
     async fn browser_tests_captcha_lease_survives_memory_reset() {
         let remote_address = guarded_address(&format!("{}.example", Uuid::new_v4()));
         let maker = MakerAddress::new(remote_address.clone()).expect("maker address");
@@ -1437,6 +1448,78 @@ mod tests {
     }
 
     #[wasm_bindgen_test::wasm_bindgen_test]
+    async fn submitting_a_token_does_not_restart_the_challenge_deadline() {
+        let emitter = RecordingEmitter::default();
+        let mut connection = ScriptedConnection::challenged(1);
+        let remote_address = guarded_address("late-answer.example");
+        let maker = MakerAddress::new(remote_address.clone()).expect("maker address");
+        forget_captcha_lease(&remote_address);
+        let EnsureLeaseAction::Solve(solve) = captcha_ensure_action(&maker.multiaddrs) else {
+            panic!("the first caller should own the solve")
+        };
+        let mut handshake = Box::pin(complete_captcha_solve(
+            &mut connection,
+            &emitter,
+            solve,
+            true,
+        ));
+        assert!(futures::poll!(handshake.as_mut()).is_pending());
+        let request_id = match emitter.events.borrow().as_slice() {
+            [RecordedCaptchaEvent::Challenge { request_id, .. }] => request_id.clone(),
+            _ => panic!("the guard should have opened one challenge"),
+        };
+        swap_p2p::timer::sleep(Duration::from_millis(600)).await;
+        crate::channel::resolve_captcha(&request_id, Some("late-token".to_owned()))
+            .expect("the answer is within the challenge window");
+        let error = swap_p2p::timer::timeout(Duration::from_millis(800), handshake)
+            .await
+            .expect("verification must use the remaining window, not a fresh second")
+            .expect_err("the silent guard should time out");
+        assert!(format!("{error:#}").contains("did not finish CAPTCHA verification in time"));
+        assert!(matches!(
+            emitter.events.borrow().last(),
+            Some(RecordedCaptchaEvent::Finished {
+                resolution: CaptchaResolution::Failed(_),
+                ..
+            })
+        ));
+    }
+
+    #[wasm_bindgen_test::wasm_bindgen_test]
+    async fn cancelling_a_solve_is_not_a_verification_failure() {
+        let remote_address = guarded_address("cancelled.example");
+        let maker = MakerAddress::new(remote_address).expect("maker address");
+        let EnsureLeaseAction::Solve(solve) = captcha_ensure_action(&maker.multiaddrs) else {
+            panic!("the first caller should own the solve")
+        };
+        let emitter = RecordingEmitter::default();
+        let mut connection = ScriptedConnection::challenged(120);
+        let mut handshake = Box::pin(complete_captcha_solve(
+            &mut connection,
+            &emitter,
+            solve,
+            true,
+        ));
+        assert!(futures::poll!(handshake.as_mut()).is_pending());
+        let request_id = match emitter.events.borrow().as_slice() {
+            [RecordedCaptchaEvent::Challenge { request_id, .. }] => request_id.clone(),
+            _ => panic!("one challenge should be open"),
+        };
+        crate::channel::resolve_captcha(&request_id, None).expect("cancel challenge");
+        handshake
+            .await
+            .expect_err("a cancelled connection must not proceed");
+        assert_eq!(written_control(&connection)["type"], "cancel");
+        assert!(matches!(
+            emitter.events.borrow().last(),
+            Some(RecordedCaptchaEvent::Finished {
+                resolution: CaptchaResolution::Cancelled,
+                ..
+            })
+        ));
+    }
+
+    #[wasm_bindgen_test::wasm_bindgen_test]
     async fn dropped_solve_finishes_the_page_challenge() {
         let remote_address = guarded_address("dropped.example");
         let maker = MakerAddress::new(remote_address.clone()).expect("maker address");
@@ -1469,9 +1552,9 @@ mod tests {
                 },
                 RecordedCaptchaEvent::Finished {
                     request_id,
-                    error: Some(error),
+                    resolution: CaptchaResolution::Cancelled,
                 },
-            ] if challenge_id == request_id && error.contains("connection closed")
+            ] if challenge_id == request_id
         ));
         forget_captcha_lease(&remote_address);
     }

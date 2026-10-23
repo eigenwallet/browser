@@ -1,3 +1,4 @@
+import { deploymentMaker } from "./siteMaker";
 import { createSelector } from "@reduxjs/toolkit";
 import {
   ConnectionStatus,
@@ -111,7 +112,7 @@ export function selectMakerOfferView(state: BrowserRootState): MakerOfferView {
   }
 
   const taker = state.browserTaker;
-  const maker = taker.endpoints[taker.network].maker.trim();
+  const maker = deploymentMaker(taker.network).address;
   if (maker === "" || taker.wallet == null) {
     return { type: "idle" };
   }

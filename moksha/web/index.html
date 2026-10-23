@@ -91,6 +91,16 @@
         width: 40%;
       }
 
+      .bootstrap-card button {
+        border: 0;
+        border-radius: 8px;
+        padding: 14px 24px;
+        font: inherit;
+        color: #111;
+        background: #fff;
+        cursor: pointer;
+      }
+
       @keyframes bootstrap-slide {
         to {
           left: 100%;
@@ -111,13 +121,7 @@
         }
       }
     </style>
-    <script>
-      if (!location.pathname.endsWith("/")) {
-        location.replace(
-          location.pathname + "/" + location.search + location.hash,
-        );
-      }
-    </script>
+    <script src="./canonical-url.js"></script>
   </head>
 
   <body>
@@ -154,6 +158,6 @@
         </div>
       </main>
     </div>
-    <script type="module" src="./src/main.tsx"></script>
+    <script type="module" src="./src/bootstrap.ts"></script>
   </body>
 </html>

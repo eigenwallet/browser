@@ -159,34 +159,29 @@ impl AutomergeDatabase {
             field: SwapField::MoneroAddress,
         };
         let address = monero_redeem_address.to_string();
-        let (write_peer, write_address) = self.document.read(|document| {
-            Ok((
-                ensure_insertable(document, &peer_key, &peer_id, "maker")?,
-                ensure_insertable(document, &address_key, &address, "Monero address")?,
-            ))
-        })?;
-        if !write_peer && !write_address {
-            return Ok(());
-        }
-
         let stamp = self.write_stamp()?;
-        self.document.change(|document| {
-            if write_peer {
-                document.put(
-                    ROOT,
-                    peer_key.encode()?,
-                    StampedValue::new(stamp.clone(), peer_id).encode()?,
-                )?;
-            }
-            if write_address {
-                document.put(
-                    ROOT,
-                    address_key.encode()?,
-                    StampedValue::new(stamp, address).encode()?,
-                )?;
-            }
-            Ok(())
-        })
+        self.document
+            .change(|document| {
+                let write_peer = ensure_insertable(document, &peer_key, &peer_id, "maker")?;
+                let write_address =
+                    ensure_insertable(document, &address_key, &address, "Monero address")?;
+                if write_peer {
+                    document.put(
+                        ROOT,
+                        peer_key.encode()?,
+                        StampedValue::new(stamp.clone(), peer_id).encode()?,
+                    )?;
+                }
+                if write_address {
+                    document.put(
+                        ROOT,
+                        address_key.encode()?,
+                        StampedValue::new(stamp, address).encode()?,
+                    )?;
+                }
+                Ok(())
+            })
+            .await
     }
 
     fn state_records(&self, swap_id: Uuid) -> Result<Vec<StateRecord>> {
@@ -227,10 +222,11 @@ impl AutomergeDatabase {
         resolve_auto_resume(scan, swap_id)
     }
 
-    fn set_auto_resume(&self, swap_id: Uuid, auto_resume: bool) -> Result<()> {
+    async fn set_auto_resume(&self, swap_id: Uuid, auto_resume: bool) -> Result<()> {
         let stamp = self.write_stamp()?;
         self.document
             .change(|document| put_auto_resume(document, swap_id, stamp, auto_resume))
+            .await
     }
 
     fn auto_resume_candidates(&self, candidates: Vec<Uuid>) -> Result<Vec<Uuid>> {
@@ -370,25 +366,25 @@ impl AutomergeDatabase {
         Ok(())
     }
 
-    fn insert_state_at(&self, swap_id: Uuid, state: State, now_micros: i64) -> Result<()> {
+    async fn insert_state_at(&self, swap_id: Uuid, state: State, now_micros: i64) -> Result<()> {
         let blob = serde_json::to_string(&Swap::from(state))
             .with_context(|| format!("Failed to serialize the state of swap {swap_id}"))?;
-        let entry_id = self.allocate_state_entry(now_micros)?;
-        let key = SwapDocumentKey::StateEntry {
-            swap_id,
-            entry_id: entry_id.clone(),
-        };
-        let encoded_key = key.encode()?;
-        let occupied = self
-            .document
-            .read(|document| Ok(!document.get_all(ROOT, &encoded_key)?.is_empty()))?;
-        anyhow::ensure!(
-            !occupied,
-            "The actor-owned state entry {encoded_key} is already occupied"
-        );
         self.document
-            .change(|document| document.put(ROOT, encoded_key, blob).map_err(Into::into))?;
-        self.mark_state_allocated(&entry_id)
+            .change(|document| {
+                let entry_id = self.allocate_state_entry(now_micros)?;
+                let key = SwapDocumentKey::StateEntry {
+                    swap_id,
+                    entry_id: entry_id.clone(),
+                };
+                let encoded_key = key.encode()?;
+                anyhow::ensure!(
+                    document.get_all(ROOT, &encoded_key)?.is_empty(),
+                    "The actor-owned state entry {encoded_key} is already occupied"
+                );
+                document.put(ROOT, encoded_key, blob)?;
+                self.mark_state_allocated(&entry_id)
+            })
+            .await
     }
 }
 
@@ -410,6 +406,7 @@ pub(crate) async fn set_auto_resume(swap_id: Uuid, auto_resume: bool) -> Result<
     AutomergeDatabase::open()
         .await?
         .set_auto_resume(swap_id, auto_resume)
+        .await
 }
 
 pub(crate) async fn auto_resumable_swap_ids() -> Result<Vec<Uuid>> {
@@ -478,8 +475,7 @@ pub(crate) async fn resumable_swap_scan() -> Result<StorageScan<ReadyResumableSw
                 break;
             }
         }
-        let Some((btc_amount, xmr_amount, btc_lock_fee, cancel_timelock, punish_timelock)) =
-            terms
+        let Some((btc_amount, xmr_amount, btc_lock_fee, cancel_timelock, punish_timelock)) = terms
         else {
             scan.issues.push(StorageIssue {
                 swap_id: Some(swap_id),
@@ -544,16 +540,20 @@ fn resumable_entries(scan: StorageScan<ReadyResumableSwap>) -> Result<Vec<Resuma
 #[async_trait]
 impl Database for AutomergeDatabase {
     async fn insert_peer_id(&self, swap_id: Uuid, peer_id: PeerId) -> Result<()> {
-        insert_once(
-            &self.document,
-            SwapDocumentKey::SwapField {
-                swap_id,
-                field: SwapField::MakerPeer,
-            },
-            peer_id.to_string(),
-            "maker",
-            self.write_stamp()?,
-        )
+        SendWrapper::new(async {
+            insert_once(
+                &self.document,
+                SwapDocumentKey::SwapField {
+                    swap_id,
+                    field: SwapField::MakerPeer,
+                },
+                peer_id.to_string(),
+                "maker",
+                self.write_stamp()?,
+            )
+            .await
+        })
+        .await
     }
 
     async fn get_peer_id(&self, swap_id: Uuid) -> Result<PeerId> {
@@ -566,17 +566,21 @@ impl Database for AutomergeDatabase {
         swap_id: Uuid,
         address_pool: MoneroAddressPool,
     ) -> Result<()> {
-        let address = single_redeem_address(address_pool, swap_id)?.to_string();
-        insert_once(
-            &self.document,
-            SwapDocumentKey::SwapField {
-                swap_id,
-                field: SwapField::MoneroAddress,
-            },
-            address,
-            "Monero address",
-            self.write_stamp()?,
-        )
+        SendWrapper::new(async {
+            let address = single_redeem_address(address_pool, swap_id)?.to_string();
+            insert_once(
+                &self.document,
+                SwapDocumentKey::SwapField {
+                    swap_id,
+                    field: SwapField::MoneroAddress,
+                },
+                address,
+                "Monero address",
+                self.write_stamp()?,
+            )
+            .await
+        })
+        .await
     }
 
     async fn get_monero_address_pool(&self, swap_id: Uuid) -> Result<MoneroAddressPool> {
@@ -603,10 +607,14 @@ impl Database for AutomergeDatabase {
     }
 
     async fn insert_address(&self, peer_id: PeerId, address: Multiaddr) -> Result<()> {
-        insert_set_member(
-            &self.document,
-            SwapDocumentKey::PeerAddress { peer_id, address },
-        )
+        SendWrapper::new(async {
+            insert_set_member(
+                &self.document,
+                SwapDocumentKey::PeerAddress { peer_id, address },
+            )
+            .await
+        })
+        .await
     }
 
     async fn get_addresses(&self, peer_id: PeerId) -> Result<Vec<Multiaddr>> {
@@ -651,7 +659,11 @@ impl Database for AutomergeDatabase {
     }
 
     async fn insert_latest_state(&self, swap_id: Uuid, state: State) -> Result<()> {
-        self.insert_state_at(swap_id, state, current_micros()?)
+        SendWrapper::new(async {
+            self.insert_state_at(swap_id, state, current_micros()?)
+                .await
+        })
+        .await
     }
 
     async fn get_state(&self, swap_id: Uuid) -> Result<State> {
@@ -708,18 +720,23 @@ impl Database for AutomergeDatabase {
         swap_id: Uuid,
         proof: TransferProof,
     ) -> Result<()> {
-        let proof = serde_json::to_string(&proof)
-            .with_context(|| format!("Failed to serialize the transfer proof of swap {swap_id}"))?;
-        insert_once(
-            &self.document,
-            SwapDocumentKey::SwapField {
-                swap_id,
-                field: SwapField::TransferProof,
-            },
-            proof,
-            "transfer proof",
-            self.write_stamp()?,
-        )
+        SendWrapper::new(async {
+            let proof = serde_json::to_string(&proof).with_context(|| {
+                format!("Failed to serialize the transfer proof of swap {swap_id}")
+            })?;
+            insert_once(
+                &self.document,
+                SwapDocumentKey::SwapField {
+                    swap_id,
+                    field: SwapField::TransferProof,
+                },
+                proof,
+                "transfer proof",
+                self.write_stamp()?,
+            )
+            .await
+        })
+        .await
     }
 
     async fn get_buffered_transfer_proof(&self, swap_id: Uuid) -> Result<Option<TransferProof>> {
@@ -744,31 +761,35 @@ impl Database for AutomergeDatabase {
     }
 }
 
-fn insert_once(
+async fn insert_once(
     document: &Document,
     key: SwapDocumentKey,
     value: String,
     field: &str,
     stamp: WriteStamp,
 ) -> Result<()> {
-    let write = document.read(|document| ensure_insertable(document, &key, &value, field))?;
-    if !write {
-        return Ok(());
-    }
-    let stored = StampedValue::new(stamp, value).encode()?;
-    document.change(|document| {
-        document
-            .put(ROOT, key.encode()?, stored)
-            .map_err(Into::into)
-    })
+    document
+        .change(|document| {
+            if !ensure_insertable(document, &key, &value, field)? {
+                return Ok(());
+            }
+            let stored = StampedValue::new(stamp, value).encode()?;
+            document
+                .put(ROOT, key.encode()?, stored)
+                .map_err(Into::into)
+        })
+        .await
 }
 
-fn insert_set_member(document: &Document, key: SwapDocumentKey) -> Result<()> {
-    let present = document.read(|document| address_present(document, &key))?;
-    if present {
-        return Ok(());
-    }
-    document.change(|document| document.put(ROOT, key.encode()?, true).map_err(Into::into))
+async fn insert_set_member(document: &Document, key: SwapDocumentKey) -> Result<()> {
+    document
+        .change(|document| {
+            if address_present(document, &key)? {
+                return Ok(());
+            }
+            document.put(ROOT, key.encode()?, true).map_err(Into::into)
+        })
+        .await
 }
 
 fn monero_address_scan(
@@ -1395,7 +1416,7 @@ mod browser_tests_contract {
     use super::*;
 
     #[wasm_bindgen_test::wasm_bindgen_test]
-    #[ignore = "requires dedicated browser worker OPFS"]
+    #[ignore = "requires browser storage fixture"]
     async fn persisted_database_contract() {
         use crate::log::Record;
 
@@ -1428,7 +1449,7 @@ mod browser_tests_contract {
             AutomergeDatabase::new(
                 Document::open(name, actor)
                     .await
-                    .expect("reload OPFS database document"),
+                    .expect("reload extension storage database document"),
             )
             .expect("open reloaded database")
         }
@@ -1445,6 +1466,7 @@ mod browser_tests_contract {
             for change in first.iter().chain(second) {
                 document
                     .receive(change.clone())
+                    .await
                     .expect("persist a merged database change");
             }
             drop(document);
@@ -1473,20 +1495,23 @@ mod browser_tests_contract {
         let left = AutomergeDatabase::new(
             Document::open(&left_name, left_actor.clone())
                 .await
-                .expect("open left OPFS database document"),
+                .expect("open left extension storage database document"),
         )
         .expect("open left database");
         left.insert_peer_id(healthy_swap, maker)
             .await
             .expect("insert the healthy maker");
         left.insert_state_at(healthy_swap, first_state.clone(), 10)
+            .await
             .expect("append the left actor's healthy state");
         left.set_auto_resume(healthy_swap, false)
+            .await
             .expect("disable automatic resume for the healthy swap");
         left.insert_peer_id(divergent_swap, maker)
             .await
             .expect("insert the divergent swap maker");
         left.insert_state_at(divergent_swap, first_state.clone(), 30)
+            .await
             .expect("append the divergent swap state");
         left.insert_monero_address_pool(divergent_swap, MoneroAddressPool::from(left_address))
             .await
@@ -1495,11 +1520,12 @@ mod browser_tests_contract {
         let right = AutomergeDatabase::new(
             Document::open(&right_name, right_actor.clone())
                 .await
-                .expect("open right OPFS database document"),
+                .expect("open right extension storage database document"),
         )
         .expect("open right database");
         right
             .insert_state_at(healthy_swap, current_state.clone(), 20)
+            .await
             .expect("append the right actor's healthy state");
         right
             .insert_monero_address_pool(divergent_swap, MoneroAddressPool::from(right_address))
@@ -1602,9 +1628,11 @@ mod tests {
         let micros = 1_786_207_822_978_000;
         database
             .insert_state_at(swap_id, first_state(), micros)
+            .await
             .expect("insert first state");
         database
             .insert_state_at(swap_id, last_state(), micros)
+            .await
             .expect("insert second state");
 
         let records = database.state_records(swap_id).expect("read states");
@@ -1624,12 +1652,14 @@ mod tests {
             100,
             ActorId::from([9_u8; 16]),
             &remote,
-        );
+        )
+        .await;
         database
             .state_records(swap_id)
             .expect("observe remote state");
         database
             .insert_state_at(swap_id, first_state(), 1)
+            .await
             .expect("append after clock rollback");
 
         let records = database.state_records(swap_id).expect("read states");
@@ -1648,10 +1678,14 @@ mod tests {
             i64::MAX,
             ActorId::from([9_u8; 16]),
             &last,
-        );
+        )
+        .await;
         let database = AutomergeDatabase::new(document).expect("open database");
 
-        assert!(database.insert_state_at(swap_id, first_state(), 1).is_err());
+        assert!(database
+            .insert_state_at(swap_id, first_state(), 1)
+            .await
+            .is_err());
         assert_eq!(
             database
                 .state_records(swap_id)
@@ -1710,8 +1744,7 @@ mod tests {
             omitted,
         ];
 
-        let (first, next) =
-            paginate_finished_records(records, 2, 0).expect("read newest page");
+        let (first, next) = paginate_finished_records(records, 2, 0).expect("read newest page");
         assert_eq!(
             first
                 .iter()
@@ -1732,9 +1765,7 @@ mod tests {
         )
         .expect("read oldest page");
         assert_eq!(
-            last.iter()
-                .map(|record| record.swap_id)
-                .collect::<Vec<_>>(),
+            last.iter().map(|record| record.swap_id).collect::<Vec<_>>(),
             vec![oldest]
         );
         assert_eq!(next, None);
@@ -1751,10 +1782,9 @@ mod tests {
             states: Vec::new(),
             first_state: State::Bob(swap_machine::bob::BobState::SafelyAborted),
             last_state: State::Bob(swap_machine::bob::BobState::XmrRedeemed {
-                tx_lock_id:
-                    "0000000000000000000000000000000000000000000000000000000000000000"
-                        .parse()
-                        .expect("valid transaction id"),
+                tx_lock_id: "0000000000000000000000000000000000000000000000000000000000000000"
+                    .parse()
+                    .expect("valid transaction id"),
             }),
         }
     }
@@ -1769,6 +1799,7 @@ mod tests {
             serde_json::to_string(&Swap::from(state.clone())).expect("serialize expected state");
         database
             .insert_state_at(swap_id, state, 42)
+            .await
             .expect("insert state");
         let key = SwapDocumentKey::StateEntry {
             swap_id,
@@ -1907,6 +1938,7 @@ mod tests {
             .expect("read the default preference"));
         database
             .set_auto_resume(swap_id, false)
+            .await
             .expect("disable automatic resume");
         assert!(!database
             .auto_resume(swap_id)
@@ -2264,6 +2296,7 @@ mod tests {
         for change in first.iter().chain(second) {
             document
                 .receive(change.raw_bytes().to_vec())
+                .await
                 .expect("receive forked change");
         }
         AutomergeDatabase::new(document).expect("open merged database")
@@ -2280,13 +2313,20 @@ mod tests {
     const ADDRESS_A: &str = "44Ato7HveWidJYUAVw5QffEcEtSH1DwzSP3FPPkHxNAS4LX9CqgucphTisH978FLHE34YNEx7FcbBfQLQUU8m3NUC4VqsRa";
     const ADDRESS_B: &str = "53gEuGZUhP9JMEBZoGaFNzhwEgiG7hwQdMCqFxiyiTeFPmkbt1mAoNybEUvYBKHcnrSgxnVWgZsTvRBaHBNXPa8tHiCU51a";
 
-    fn put_raw_state(document: &Document, swap_id: Uuid, micros: i64, actor: ActorId, blob: &str) {
+    async fn put_raw_state(
+        document: &Document,
+        swap_id: Uuid,
+        micros: i64,
+        actor: ActorId,
+        blob: &str,
+    ) {
         let key = SwapDocumentKey::StateEntry {
             swap_id,
             entry_id: StateEntryId::new(micros, actor).expect("valid entry id"),
         };
         document
             .change(|document| document.put(ROOT, key.encode()?, blob).map_err(Into::into))
+            .await
             .expect("put raw state");
     }
 
@@ -2333,49 +2373,49 @@ mod tests {
         use super::*;
 
         #[wasm_bindgen_test::wasm_bindgen_test]
-        #[ignore = "requires dedicated browser worker OPFS"]
+        #[ignore = "requires browser storage fixture"]
         async fn automerge_satisfies_the_database_contract() {
             assert_automerge_satisfies_the_database_contract().await;
         }
 
         #[wasm_bindgen_test::wasm_bindgen_test]
-        #[ignore = "requires dedicated browser worker OPFS"]
+        #[ignore = "requires browser storage fixture"]
         async fn same_millisecond_appends_receive_distinct_orders() {
             assert_same_millisecond_appends_receive_distinct_orders().await;
         }
 
         #[wasm_bindgen_test::wasm_bindgen_test]
-        #[ignore = "requires dedicated browser worker OPFS"]
+        #[ignore = "requires browser storage fixture"]
         async fn an_observed_remote_stamp_monotonizes_a_rolled_back_clock() {
             assert_an_observed_remote_stamp_monotonizes_a_rolled_back_clock().await;
         }
 
         #[wasm_bindgen_test::wasm_bindgen_test]
-        #[ignore = "requires dedicated browser worker OPFS"]
+        #[ignore = "requires browser storage fixture"]
         async fn state_clock_overflow_is_reported_before_mutation() {
             assert_state_clock_overflow_is_reported_before_mutation().await;
         }
 
         #[wasm_bindgen_test::wasm_bindgen_test]
-        #[ignore = "requires dedicated browser worker OPFS"]
+        #[ignore = "requires browser storage fixture"]
         async fn a_state_entry_is_one_opaque_json_scalar() {
             assert_a_state_entry_is_one_opaque_json_scalar().await;
         }
 
         #[wasm_bindgen_test::wasm_bindgen_test]
-        #[ignore = "requires dedicated browser worker OPFS"]
+        #[ignore = "requires browser storage fixture"]
         async fn differing_write_once_registers_select_no_candidate() {
             assert_differing_write_once_registers_select_no_candidate().await;
         }
 
         #[wasm_bindgen_test::wasm_bindgen_test]
-        #[ignore = "requires dedicated browser worker OPFS"]
+        #[ignore = "requires browser storage fixture"]
         async fn auto_resume_defaults_on_and_persists_opt_out() {
             assert_auto_resume_defaults_on_and_persists_opt_out().await;
         }
 
         #[wasm_bindgen_test::wasm_bindgen_test]
-        #[ignore = "requires dedicated browser worker OPFS"]
+        #[ignore = "requires browser storage fixture"]
         async fn aggregate_reads_quarantine_only_affected_swaps() {
             assert_aggregate_reads_quarantine_only_affected_swaps().await;
         }

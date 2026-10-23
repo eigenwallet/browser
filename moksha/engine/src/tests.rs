@@ -11,8 +11,8 @@ use serde::Deserialize;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::time::Duration;
-use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
+use wasm_bindgen::JsCast;
 use wasm_bindgen_test::wasm_bindgen_test;
 use web_sys::{Request, RequestInit, Response};
 
@@ -696,8 +696,6 @@ fn expectations(
 async fn browser_swap() {
     console_error_panic_hook::set_once();
 
-    control("GET", "storage-ready", "").await;
-
     crate::tracing_bridge::install(TestEmitter).expect("the log bridge should install");
 
     let setup: Setup = serde_json::from_str(&control("GET", "setup", "").await)
@@ -800,16 +798,12 @@ async fn browser_swap() {
         .await
         .expect("the actor should report both registered drivers");
     assert_eq!(together.len(), 2);
-    assert!(
-        together
-            .iter()
-            .any(|entry| entry.swap_id == first.swap_id.to_string())
-    );
-    assert!(
-        together
-            .iter()
-            .any(|entry| entry.swap_id == second.swap_id.to_string())
-    );
+    assert!(together
+        .iter()
+        .any(|entry| entry.swap_id == first.swap_id.to_string()));
+    assert!(together
+        .iter()
+        .any(|entry| entry.swap_id == second.swap_id.to_string()));
 
     drivers
         .cancel(first.swap_id)
@@ -960,11 +954,9 @@ async fn run_concurrent_browser_swaps(setup: &Setup) {
         "both newly-started drivers",
     )
     .await;
-    assert!(
-        together
-            .iter()
-            .all(|driver| driver.kind == SwapDriverKind::Start)
-    );
+    assert!(together
+        .iter()
+        .all(|driver| driver.kind == SwapDriverKind::Start));
 
     wait_for_swap_progress(second).await;
     assert_one_event_loop(3, "two product swap drivers");

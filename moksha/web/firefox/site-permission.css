@@ -1,0 +1,69 @@
+:root {
+  color-scheme: dark;
+  font:
+    16px/1.5 system-ui,
+    sans-serif;
+  background: #151719;
+  color: #f4f4f4;
+}
+body {
+  margin: 0;
+}
+main {
+  max-width: 36rem;
+  padding: 28px;
+  margin: auto;
+}
+h1 {
+  font-size: 2rem;
+  line-height: 1.15;
+  margin: 12px 0 22px;
+}
+.eyebrow {
+  color: #f5a353;
+  font-weight: 700;
+}
+.origin {
+  padding: 16px;
+  border: 2px solid #f5a353;
+  border-radius: 8px;
+  font-family: monospace;
+  overflow-wrap: anywhere;
+}
+.warning,
+#error {
+  color: #ffb098;
+  font-weight: 700;
+}
+label {
+  display: flex;
+  align-items: start;
+  gap: 10px;
+}
+input {
+  margin-top: 6px;
+}
+.actions {
+  display: flex;
+  gap: 12px;
+  margin-top: 24px;
+}
+button {
+  padding: 12px 16px;
+  border-radius: 8px;
+  border: 1px solid #888;
+  background: #282b2e;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+#allow {
+  background: #ed8b32;
+  color: #171717;
+  border-color: transparent;
+  font-weight: 700;
+}
+button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}

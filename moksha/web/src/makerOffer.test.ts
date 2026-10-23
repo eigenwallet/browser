@@ -1,3 +1,4 @@
+import { deploymentMaker } from "./siteMaker";
 import {
   SwapDriverKind,
   SwapDriverPhase,
@@ -327,7 +328,7 @@ function rootState(
       peer_id: "wallet-peer",
     }),
   );
-  const maker = browserTaker.endpoints[browserTaker.network].maker.trim();
+  const maker = deploymentMaker(browserTaker.network).address;
   browserTaker = browserTakerReducer(
     browserTaker,
     makerSubscribed({ maker, peer_id: "maker-peer" }),

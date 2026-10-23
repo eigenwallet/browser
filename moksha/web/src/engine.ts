@@ -1,8 +1,16 @@
+import { extensionDetected, extensionReconnected } from "./browserTakerSlice";
 import type { SyncSummary } from "gui-shared/models";
 import { store } from "./store";
 import { parseEngineMessage } from "./engineMessages";
 import { browserCrashes } from "./engineCrashes";
 import { browserLogs } from "./logStore";
+import { ExtensionTransport, usesExtension } from "./extensionTransport";
+import {
+  extensionSnapshot,
+  extensionSnapshotReceived,
+  type ExtensionSnapshot,
+} from "./extensionProtocol";
+import type { EngineQueryStatus } from "./engineQuery";
 import {
   type ApprovalRequest,
   type BitcoinLockAmountInput,
@@ -90,8 +98,20 @@ function versionedAssetUrl(asset: string): URL {
   return url;
 }
 
-const workerUrl = versionedAssetUrl("worker.js");
-const worker = new Worker(workerUrl, { type: "module" });
+async function extensionWorker(): Promise<Worker> {
+  const bridge = await (
+    await import("./extensionStorage")
+  ).extensionStorageBridge();
+  const worker = new Worker(versionedAssetUrl("extension-worker.js"), {
+    type: "module",
+  });
+  bridge(worker);
+  return worker;
+}
+
+const worker = usesExtension
+  ? new ExtensionTransport()
+  : await extensionWorker();
 
 export type EngineLoad =
   | {
@@ -199,6 +219,16 @@ export function requestMoneroScannerWorkload(): void {
   );
 }
 
+type PendingAmountEstimate = {
+  requestId: string;
+  input: BitcoinLockAmountInput;
+};
+const waitingAmountEstimates = new Map<
+  BitcoinLockEstimatePurpose,
+  PendingAmountEstimate
+>();
+const runningAmountEstimates = new Set<BitcoinLockEstimatePurpose>();
+
 export function requestBitcoinLockEstimate(
   purpose: BitcoinLockEstimatePurpose,
   input: BitcoinLockAmountInput,
@@ -207,23 +237,44 @@ export function requestBitcoinLockEstimate(
   store.dispatch(
     bitcoinLockEstimateRequested({ purpose, request_id: requestId }),
   );
-  sendCommand({
-    cmd: "estimate_bitcoin_lock",
-    args: { query_id: requestId, purpose, input },
-  }).then(
-    () =>
-      store.dispatch(
-        bitcoinLockEstimateSucceeded({ purpose, request_id: requestId }),
-      ),
-    (error: unknown) =>
-      store.dispatch(
-        bitcoinLockEstimateFailed({
-          purpose,
-          request_id: requestId,
-          error: errorMessage(error),
-        }),
-      ),
-  );
+  waitingAmountEstimates.set(purpose, { requestId, input });
+  if (runningAmountEstimates.has(purpose)) return;
+  runningAmountEstimates.add(purpose);
+  void drainAmountEstimates(purpose);
+}
+
+async function drainAmountEstimates(
+  purpose: BitcoinLockEstimatePurpose,
+): Promise<void> {
+  try {
+    while (waitingAmountEstimates.has(purpose)) {
+      const { requestId, input } = waitingAmountEstimates.get(purpose)!;
+      waitingAmountEstimates.delete(purpose);
+      const status =
+        store.getState().browserTaker.bitcoinLockEstimateStatus[purpose];
+      if (status.type !== "pending" || status.request_id !== requestId)
+        continue;
+      try {
+        await sendCommand({
+          cmd: "estimate_bitcoin_lock",
+          args: { query_id: requestId, purpose, input },
+        });
+        store.dispatch(
+          bitcoinLockEstimateSucceeded({ purpose, request_id: requestId }),
+        );
+      } catch (error) {
+        store.dispatch(
+          bitcoinLockEstimateFailed({
+            purpose,
+            request_id: requestId,
+            error: errorMessage(error),
+          }),
+        );
+      }
+    }
+  } finally {
+    runningAmountEstimates.delete(purpose);
+  }
 }
 
 export function requestSyncSummary(): void {
@@ -372,6 +423,7 @@ async function driveAutoResume(requestId: string): Promise<void> {
 }
 
 export function requestAutoResume(): void {
+  if (usesExtension) return;
   if (store.getState().browserSwaps.autoResumeStatus.type === "pending") {
     return;
   }
@@ -475,12 +527,57 @@ worker.onmessage = ({ data }: MessageEvent<string>) => {
   }
 };
 
+let extensionNeedsRefresh = true;
 function handleEngineMessage(data: string): void {
-  if (store.getState().browserTaker.died != null) {
+  const parsed = parseEngineMessage(data);
+  if (usesExtension && "extensionConnection" in parsed) {
+    const connection = parsed.extensionConnection as {
+      state: string;
+      detail?: string;
+    };
+    if (connection.state !== "connected") {
+      extensionNeedsRefresh = true;
+      const pending = [...outstanding.values()];
+      outstanding.clear();
+      for (const request of pending)
+        request.reject(
+          new Error(
+            "The extension connection closed before the request completed. Check its status in the extension before retrying.",
+          ),
+        );
+      store.dispatch(engineQueriesStopped("The extension is disconnected"));
+    }
     return;
   }
-
-  const message = parseEngineMessage(data) as unknown as
+  if (usesExtension && "extensionDetected" in parsed) {
+    store.dispatch(extensionDetected());
+    return;
+  }
+  if (usesExtension && "extensionSnapshot" in parsed) {
+    const snapshot = parsed.extensionSnapshot as ExtensionSnapshot;
+    if (
+      snapshot.browserTaker.network !== store.getState().browserTaker.network
+    ) {
+      throw new Error("The website and extension use different networks");
+    }
+    if (extensionNeedsRefresh && snapshot.browserTaker.died === null) {
+      store.dispatch(extensionReconnected());
+      extensionNeedsRefresh = false;
+    }
+    if (
+      snapshot.browserTaker.wallet?.fingerprint !==
+      store.getState().browserTaker.wallet?.fingerprint
+    ) {
+      store.dispatch(browserWalletChanged());
+      store.dispatch(peerStateCleared());
+      if (snapshot.browserTaker.wallet !== null)
+        store.dispatch(walletReady(snapshot.browserTaker.wallet));
+    }
+    store.dispatch(extensionSnapshotReceived(snapshot));
+    return;
+  }
+  if (store.getState().browserTaker.died != null) return;
+  const message = parsed as unknown as
     | EngineEvent
     | EngineLoadMessage
     | EngineWasmHashMessage
@@ -550,7 +647,7 @@ function handleEngineMessage(data: string): void {
       store.dispatch(browserWalletChanged());
       store.dispatch(peerStateCleared());
       store.dispatch(walletReady(message.event));
-      requestAutoResume();
+      if (!usesExtension) requestAutoResume();
       requestSyncSummary();
       refreshResumableSwaps();
       refreshPastSwaps();
@@ -988,4 +1085,112 @@ export function loadOlderPastSwaps(): void {
   }
 
   requestPastSwapsPage(pastSwapsNextOffset);
+}
+
+function sharedWebsiteQuery(
+  start: () => void,
+  status: () => EngineQueryStatus,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    let started = false;
+    const check = () => {
+      if (!started) return;
+      const result = status();
+      if (result.type === "pending") return;
+      unsubscribe();
+      if (result.type === "ready") resolve();
+      else
+        reject(
+          new Error(
+            result.type === "failed"
+              ? result.error
+              : "The wallet query did not start",
+          ),
+        );
+    };
+    const unsubscribe = store.subscribe(check);
+    try {
+      start();
+      started = true;
+      check();
+    } catch (error) {
+      unsubscribe();
+      reject(error);
+    }
+  });
+}
+
+if (
+  import.meta.env.VITE_FIREFOX_EXTENSION === true &&
+  worker instanceof Worker
+) {
+  const { installExtensionEngineHost } = await import("./extensionEngineHost");
+  installExtensionEngineHost({
+    worker,
+    snapshot: () => extensionSnapshot(store.getState()),
+    subscribe: store.subscribe,
+    execute: async (command) => {
+      switch (command.cmd) {
+        case "memory_usage":
+          return sharedWebsiteQuery(
+            requestMemoryUsage,
+            () => store.getState().browserTaker.memoryStatus,
+          );
+        case "monero_scanner_workload":
+          return sharedWebsiteQuery(
+            requestMoneroScannerWorkload,
+            () => store.getState().browserTaker.moneroScannerWorkloadStatus,
+          );
+        case "sync_summary":
+          return sharedWebsiteQuery(
+            requestSyncSummary,
+            () => store.getState().browserTaker.syncSummaryStatus,
+          );
+        case "list_swap_drivers":
+          return sharedWebsiteQuery(
+            requestSwapDrivers,
+            () => store.getState().browserSwaps.driversStatus,
+          );
+        case "list_resumable_swaps":
+          return sharedWebsiteQuery(
+            refreshResumableSwaps,
+            () => store.getState().browserTaker.resumableSwapsStatus,
+          );
+        case "list_past_swaps":
+          if (command.args.offset === 0)
+            return sharedWebsiteQuery(
+              refreshPastSwaps,
+              () => store.getState().browserTaker.pastSwapsStatus,
+            );
+          if (
+            command.args.offset !==
+            store.getState().browserTaker.pastSwapsNextOffset
+          ) {
+            throw new Error(
+              "The swap history changed; reload it before requesting another page",
+            );
+          }
+          return sharedWebsiteQuery(
+            loadOlderPastSwaps,
+            () => store.getState().browserTaker.pastSwapsStatus,
+          );
+        default:
+          return sendCommand(command);
+      }
+    },
+    moneroNodes: configuredMoneroNodes,
+    reportFailure: (origin, error) =>
+      browserLogs.record({
+        buffer: JSON.stringify({
+          timestamp: new Date().toISOString(),
+          level: "WARN",
+          target: "website_request",
+          fields: {
+            message: "Website request failed",
+            ...(origin === null ? {} : { origin }),
+            error: errorMessage(error),
+          },
+        }),
+      }),
+  });
 }

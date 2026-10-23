@@ -1,0 +1,632 @@
+import { expect, it, vi } from "vitest";
+// @ts-expect-error Packaged directly by Firefox.
+import { installSiteAccess, siteOrigin } from "../firefox/site-access.js";
+
+function fixture(standardOrigins: string[] = [], development = true) {
+  const session: Record<string, unknown> = {};
+  let receive!: (
+    message: Record<string, unknown>,
+    sender: Record<string, unknown>,
+  ) => unknown;
+  const removed = new Set<(id: number) => void>();
+  const api = {
+    runtime: {
+      id: "moksha",
+      getURL: (path: string) => `moz-extension://wallet/${path}`,
+      onMessage: {
+        addListener: (fn: typeof receive) => {
+          receive = fn;
+        },
+      },
+    },
+    storage: {
+      session: {
+        get: async (key: string | string[] | null) =>
+          key === null
+            ? { ...session }
+            : Object.fromEntries(
+                (Array.isArray(key) ? key : [key]).map((k) => [k, session[k]]),
+              ),
+        set: async (values: object) => {
+          Object.assign(session, values);
+        },
+        remove: async (keys: string[]) => {
+          keys.forEach((key) => delete session[key]);
+        },
+      },
+    },
+    tabs: {
+      query: vi.fn(async () => [{ id: 3 }]),
+      sendMessage: vi.fn(async (_id: number, _message: object) => ({
+        ready: true,
+      })),
+    },
+    windows: {
+      create: vi.fn(async (_options: { url: string }) => ({ id: 7 })),
+      onRemoved: {
+        addListener: (fn: (id: number) => void) => removed.add(fn),
+        removeListener: (fn: (id: number) => void) => removed.delete(fn),
+      },
+    },
+  };
+  const openWallet = vi.fn(async () => ({ id: 3 }));
+  const restart = () => {
+    removed.clear();
+    installSiteAccess(
+      { standardOrigins, network: "testnet", openWallet, development },
+      api,
+    );
+  };
+  restart();
+  const send = async (
+    message: Record<string, unknown>,
+    sender: Record<string, unknown>,
+  ) => receive(message, sender);
+  const connect = (url: string, extra = {}, message = {}) =>
+    send(
+      {
+        type: "moksha-site-connect",
+        network: "testnet",
+        session: "document-session",
+        ...message,
+      },
+      { id: "moksha", frameId: 0, url, tab: { id: 1 }, ...extra },
+    );
+  const prompt = () => {
+    const url = api.windows.create.mock.calls.at(-1)![0].url;
+    return {
+      id: new URL(url).searchParams.get("request"),
+      sender: { id: "moksha", url },
+    };
+  };
+  const decide = (action: string) => {
+    const { id, sender } = prompt();
+    return send({ type: "moksha-site-decision", id, action }, sender);
+  };
+  return {
+    api,
+    session,
+    openWallet,
+    connect,
+    prompt,
+    decide,
+    send,
+    restart,
+    closePrompt: () => {
+      for (const fn of removed) fn(7);
+    },
+  };
+}
+
+it("connects an exact standard origin without a warning", async () => {
+  const f = fixture(["https://demo-mainnet.eigenwallet.org"]);
+  await f.connect("https://demo-mainnet.eigenwallet.org/swaps");
+  expect(f.api.tabs.sendMessage).toHaveBeenCalledWith(3, {
+    type: "moksha-attach-site",
+    origin: "https://demo-mainnet.eigenwallet.org",
+    network: "testnet",
+    session: "document-session",
+    tabId: 1,
+    privateWindow: false,
+  });
+  expect(f.api.windows.create).not.toHaveBeenCalled();
+  expect(f.openWallet).toHaveBeenCalledWith(false);
+});
+
+it("requires an extension-owned decision and ignores an origin claimed by the page", async () => {
+  const f = fixture(["https://demo-mainnet.eigenwallet.org"]);
+  const connection = f.connect(
+    "http://localhost:8894/swaps",
+    {},
+    { origin: "https://demo-mainnet.eigenwallet.org" },
+  );
+  await vi.waitFor(() => expect(f.api.windows.create).toHaveBeenCalledOnce());
+  expect(f.openWallet).not.toHaveBeenCalled();
+  const { id } = f.prompt();
+  await expect(
+    f.send(
+      { type: "moksha-site-decision", id, action: "allow" },
+      { id: "moksha", url: "http://localhost:8894" },
+    ),
+  ).rejects.toThrow("extension prompt");
+  await f.decide("allow");
+  await connection;
+  await f.connect("http://localhost:8894/swaps");
+  expect(f.api.tabs.sendMessage).toHaveBeenCalledWith(
+    3,
+    expect.objectContaining({ origin: "http://localhost:8894" }),
+  );
+});
+
+it.each(["deny", "close"])(
+  "does not open the wallet after %s",
+  async (action) => {
+    const f = fixture();
+    expect(await f.connect("http://localhost:8888")).toEqual({
+      pending: true,
+      state: "permission_pending",
+    });
+    await vi.waitFor(() => expect(f.api.windows.create).toHaveBeenCalledOnce());
+    if (action === "deny") await f.decide("deny");
+    else f.closePrompt();
+    await vi.waitFor(() =>
+      expect(f.api.tabs.sendMessage).toHaveBeenCalledWith(
+        1,
+        {
+          type: "moksha-site-access-result",
+          session: "document-session",
+          allowed: false,
+        },
+        { frameId: 0 },
+      ),
+    );
+    expect(f.openWallet).not.toHaveBeenCalled();
+    expect(
+      Object.keys(f.session).filter((key) => key.startsWith("moksha-site:")),
+    ).toEqual([]);
+  },
+);
+
+it("retains session grants across background suspension without keeping a broker port alive", async () => {
+  const f = fixture();
+  const connection = f.connect("http://localhost:8888");
+  await vi.waitFor(() => expect(f.api.windows.create).toHaveBeenCalled());
+  await f.decide("allow");
+  await connection;
+  f.restart();
+  await f.connect("http://localhost:8888/another-page");
+  expect(f.api.windows.create).toHaveBeenCalledOnce();
+});
+
+it("keeps private-window grants separate and revokes them from the wallet tab", async () => {
+  const f = fixture();
+  const normal = f.connect("http://localhost:8888");
+  await vi.waitFor(() => expect(f.api.windows.create).toHaveBeenCalledTimes(1));
+  await f.decide("allow");
+  await normal;
+  const privateConnection = f.connect("http://localhost:8888", {
+    tab: { id: 2, incognito: true },
+  });
+  await vi.waitFor(() => expect(f.api.windows.create).toHaveBeenCalledTimes(2));
+  await f.decide("allow");
+  await privateConnection;
+  await f.send(
+    { type: "moksha-disconnect-sites" },
+    {
+      id: "moksha",
+      url: "moz-extension://wallet/index.html#wallet",
+      tab: { id: 3 },
+    },
+  );
+  expect(
+    Object.keys(f.session).filter((key) => key.startsWith("moksha-site:")),
+  ).toEqual([]);
+  expect(f.api.tabs.sendMessage).toHaveBeenCalledWith(3, {
+    type: "moksha-close-sites",
+  });
+});
+
+it("rejects subframes and senders outside the extension", () => {
+  const sender = {
+    id: "moksha",
+    url: "https://demo-mainnet.eigenwallet.org",
+    frameId: 0,
+    tab: { id: 1 },
+  };
+  expect(() => siteOrigin({ ...sender, frameId: 2 }, "moksha")).toThrow();
+  expect(() => siteOrigin({ ...sender, id: "other" }, "moksha")).toThrow();
+});
+
+const walletSender = {
+  id: "moksha",
+  url: "moz-extension://wallet/index.html",
+  tab: { id: 3 },
+};
+it.each([
+  "https://evil.example",
+  "http://localhost:8888",
+  "https://demo-mainnet.eigenwallet.org:8443",
+])(
+  "rejects %s in release builds even with a stored grant or a spoofed origin",
+  async (origin) => {
+    const f = fixture(
+      ["https://demo-mainnet.eigenwallet.org", "https://atomic.orangefren.com"],
+      false,
+    );
+    f.session[`moksha-site:normal:${origin}`] = true;
+    f.session[`moksha-site-seen:normal:${origin}`] = {
+      origin,
+      url: origin,
+      privateWindow: false,
+    };
+    await expect(
+      f.connect(origin, {}, { origin: "https://atomic.orangefren.com" }),
+    ).rejects.toThrow("does not allow");
+    await expect(f.connect(origin, {}, { probe: true })).rejects.toThrow(
+      "does not allow",
+    );
+    await expect(
+      f.send(
+        { type: "moksha-open-wallet" },
+        { id: "moksha", frameId: 0, url: origin, tab: { id: 1 } },
+      ),
+    ).rejects.toThrow("does not allow");
+    await expect(
+      f.send(
+        {
+          type: "moksha-set-site",
+          origin,
+          enabled: true,
+          privateWindow: false,
+        },
+        walletSender,
+      ),
+    ).rejects.toThrow("does not allow");
+    const sites = (await f.send(
+      { type: "moksha-list-sites" },
+      walletSender,
+    )) as { origin: string }[];
+    expect(sites.some((site) => site.origin === origin)).toBe(false);
+    expect(f.openWallet).not.toHaveBeenCalled();
+    expect(f.api.windows.create).not.toHaveBeenCalled();
+    expect(f.api.tabs.sendMessage).not.toHaveBeenCalled();
+  },
+);
+it("lists denied attempts and lets only the extension enable them", async () => {
+  const f = fixture();
+  const attempt = f.connect("http://localhost:8888/swaps");
+  await attempt;
+  await vi.waitFor(() => expect(f.api.windows.create).toHaveBeenCalled());
+  await f.decide("deny");
+  expect(await f.send({ type: "moksha-list-sites" }, walletSender)).toEqual([
+    {
+      origin: "http://localhost:8888",
+      url: "http://localhost:8888/swaps",
+      privateWindow: false,
+      enabled: false,
+      standard: false,
+    },
+  ]);
+  const toggle = {
+    type: "moksha-set-site",
+    origin: "http://localhost:8888",
+    privateWindow: false,
+    enabled: true,
+  };
+  await f.send(toggle, {
+    id: "moksha",
+    url: "http://localhost:8888",
+    tab: { id: 1 },
+  });
+  expect(f.session["moksha-site:normal:http://localhost:8888"]).not.toBe(true);
+  await f.send(toggle, walletSender);
+  await f.connect("http://localhost:8888/swaps");
+  expect(f.api.windows.create).toHaveBeenCalledTimes(1);
+});
+
+it("can disable even a standard site and closes only its connections", async () => {
+  const f = fixture(["https://demo-mainnet.eigenwallet.org"]);
+  await f.connect("https://demo-mainnet.eigenwallet.org");
+  await f.send(
+    {
+      type: "moksha-set-site",
+      origin: "https://demo-mainnet.eigenwallet.org",
+      privateWindow: false,
+      enabled: false,
+    },
+    walletSender,
+  );
+  expect(f.api.tabs.sendMessage).toHaveBeenCalledWith(3, {
+    type: "moksha-close-sites",
+    origin: "https://demo-mainnet.eigenwallet.org",
+    privateWindow: false,
+  });
+  await expect(
+    f.connect("https://demo-mainnet.eigenwallet.org"),
+  ).rejects.toThrow("disabled");
+  expect(f.api.windows.create).not.toHaveBeenCalled();
+  await f.send(
+    {
+      type: "moksha-set-site",
+      origin: "https://demo-mainnet.eigenwallet.org",
+      privateWindow: false,
+      enabled: true,
+    },
+    walletSender,
+  );
+  await f.connect("https://demo-mainnet.eigenwallet.org");
+});
+
+it("resumes a pending approval after the event page was suspended", async () => {
+  const f = fixture();
+  expect(await f.connect("http://localhost:8888")).toEqual({
+    pending: true,
+    state: "permission_pending",
+  });
+  const { id } = f.prompt();
+  f.restart();
+  expect(await f.decide("inspect")).toEqual({
+    origin: "http://localhost:8888",
+  });
+  await f.decide("allow");
+  expect(f.session["moksha-site-pending"]).toBeUndefined();
+  expect(f.api.tabs.sendMessage).toHaveBeenCalledWith(
+    1,
+    {
+      type: "moksha-site-access-result",
+      session: "document-session",
+      allowed: true,
+    },
+    { frameId: 0 },
+  );
+  await f.connect("http://localhost:8888");
+  expect(f.openWallet).toHaveBeenCalledOnce();
+  await expect(
+    f.send(
+      { type: "moksha-site-decision", id, action: "allow" },
+      f.prompt().sender,
+    ),
+  ).rejects.toThrow("expired");
+});
+
+it("rejects expired approvals and allows a fresh request", async () => {
+  const f = fixture();
+  await f.connect("http://localhost:8888");
+  const now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now + 120_001);
+  try {
+    f.restart();
+    await expect(f.decide("allow")).rejects.toThrow("expired");
+    expect(f.openWallet).not.toHaveBeenCalled();
+    expect(await f.connect("http://localhost:8889")).toEqual({
+      pending: true,
+      state: "permission_pending",
+    });
+    expect(await f.decide("inspect")).toEqual({
+      origin: "http://localhost:8889",
+    });
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it("handles closing a pending warning after background suspension", async () => {
+  const f = fixture();
+  await f.connect("http://localhost:8888");
+  f.restart();
+  f.closePrompt();
+  await vi.waitFor(() =>
+    expect(f.session["moksha-site-pending"]).toBeUndefined(),
+  );
+  expect(f.openWallet).not.toHaveBeenCalled();
+  expect(await f.connect("http://localhost:8889")).toEqual({
+    pending: true,
+    state: "permission_pending",
+  });
+});
+
+it("opens only one warning for simultaneous unknown-site requests", async () => {
+  const f = fixture();
+  const results = await Promise.allSettled([
+    f.connect("http://localhost:8890"),
+    f.connect("http://localhost:8891"),
+  ]);
+  expect(
+    results.filter((result) => result.status === "fulfilled"),
+  ).toHaveLength(1);
+  expect(f.api.windows.create).toHaveBeenCalledOnce();
+});
+
+it("revokes live connections even if a pending request's tab has closed", async () => {
+  const f = fixture();
+  await f.connect("http://localhost:8888");
+  f.api.tabs.sendMessage.mockImplementation(async (id) => {
+    if (id === 1) throw new Error("Receiving end does not exist");
+    return { ready: true };
+  });
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    await expect(
+      f.send(
+        {
+          type: "moksha-set-site",
+          origin: "http://localhost:8888",
+          privateWindow: false,
+          enabled: false,
+        },
+        walletSender,
+      ),
+    ).resolves.toEqual({ ok: true });
+    expect(logged).toHaveBeenCalledWith(
+      expect.objectContaining({ message: "Receiving end does not exist" }),
+    );
+  } finally {
+    logged.mockRestore();
+  }
+  expect(f.api.tabs.sendMessage).toHaveBeenCalledWith(3, {
+    type: "moksha-close-sites",
+    origin: "http://localhost:8888",
+    privateWindow: false,
+  });
+});
+
+it("commits an approved permission when its requesting document has gone", async () => {
+  const f = fixture();
+  await f.connect("http://localhost:8888");
+  f.api.tabs.sendMessage.mockRejectedValue(
+    new Error("Receiving end does not exist"),
+  );
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    await expect(f.decide("allow")).resolves.toEqual({ ok: true });
+    expect(f.session["moksha-site:normal:http://localhost:8888"]).toBe(true);
+    expect(f.session["moksha-site-pending"]).toBeUndefined();
+    expect(logged).toHaveBeenCalledOnce();
+  } finally {
+    logged.mockRestore();
+  }
+});
+
+it("keeps one warning and notifies the reloaded document after approval", async () => {
+  const f = fixture();
+  await f.connect("http://localhost:8888/swaps");
+  f.restart();
+  await expect(
+    f.connect(
+      "http://localhost:8888/swaps",
+      {},
+      {
+        session: "reloaded-document",
+      },
+    ),
+  ).resolves.toEqual({ pending: true, state: "permission_pending" });
+  expect(f.api.windows.create).toHaveBeenCalledOnce();
+  await f.decide("allow");
+  expect(f.api.tabs.sendMessage).toHaveBeenCalledWith(
+    1,
+    {
+      type: "moksha-site-access-result",
+      session: "reloaded-document",
+      allowed: true,
+    },
+    { frameId: 0 },
+  );
+});
+
+it.each([
+  ["http://localhost:8892/swaps", { tab: { id: 1 } }],
+  ["http://localhost:8888/swaps", { tab: { id: 2 } }],
+])(
+  "does not replace a pending warning with a different document scope: %s",
+  async (url, sender) => {
+    const f = fixture();
+    await f.connect("http://localhost:8888/swaps");
+    await expect(
+      f.connect(url, sender, { session: "other-document" }),
+    ).rejects.toThrow("Another website is waiting");
+    await f.decide("allow");
+    expect(f.api.tabs.sendMessage).toHaveBeenCalledWith(
+      1,
+      {
+        type: "moksha-site-access-result",
+        session: "document-session",
+        allowed: true,
+      },
+      { frameId: 0 },
+    );
+  },
+);
+
+it("probes permission and wallet availability without opening anything", async () => {
+  const f = fixture(["https://demo-mainnet.eigenwallet.org"]);
+  const probe = (url: string) => f.connect(url, {}, { probe: true });
+  expect(await probe("http://localhost:8888")).toEqual({
+    state: "permission_required",
+  });
+  expect(f.api.windows.create).not.toHaveBeenCalled();
+  f.api.tabs.query.mockResolvedValueOnce([]);
+  expect(await probe("https://demo-mainnet.eigenwallet.org")).toEqual({
+    state: "wallet_closed",
+  });
+  expect(f.openWallet).not.toHaveBeenCalled();
+  await probe("https://demo-mainnet.eigenwallet.org");
+  expect(f.api.tabs.sendMessage).toHaveBeenCalledWith(
+    3,
+    expect.objectContaining({ type: "moksha-attach-site" }),
+  );
+  expect(f.openWallet).not.toHaveBeenCalled();
+});
+it("lets a disabled site open management without granting access to the wallet", async () => {
+  const f = fixture();
+  const sender = {
+    id: "moksha",
+    frameId: 0,
+    url: "http://localhost:8893/swap",
+    tab: { id: 1 },
+  };
+  await f.send({ type: "moksha-open-wallet" }, sender);
+  expect(f.openWallet).toHaveBeenCalledOnce();
+  expect(f.session["moksha-site-seen:normal:http://localhost:8893"]).toEqual({
+    origin: "http://localhost:8893",
+    url: "http://localhost:8893/swap",
+    privateWindow: false,
+  });
+  expect(f.session["moksha-site:normal:http://localhost:8893"]).toBeUndefined();
+  expect(await f.connect(sender.url, {}, { probe: true })).toEqual({
+    state: "permission_required",
+  });
+  expect(f.api.tabs.sendMessage).not.toHaveBeenCalled();
+});
+
+it("connects to the owning wallet even when a blocked duplicate is the first tab", async () => {
+  const f = fixture(["https://demo-mainnet.eigenwallet.org"]);
+  f.session["moksha-wallet-owner"] = {
+    tabId: 8,
+    session: "private-owner-token",
+  };
+  f.api.tabs.query.mockResolvedValue([{ id: 3 }, { id: 8 }]);
+  await f.connect("https://demo-mainnet.eigenwallet.org", {}, { probe: true });
+  expect(f.api.tabs.sendMessage).toHaveBeenCalledWith(
+    8,
+    expect.objectContaining({ type: "moksha-attach-site" }),
+  );
+  expect(f.api.tabs.sendMessage).not.toHaveBeenCalledWith(3, expect.anything());
+  f.api.tabs.query.mockResolvedValue([{ id: 3 }]);
+  expect(
+    await f.connect(
+      "https://demo-mainnet.eigenwallet.org",
+      {},
+      { probe: true },
+    ),
+  ).toEqual({
+    state: "wallet_closed",
+  });
+});
+
+it("orders revocation after attach dispatch without waiting for the attach reply", async () => {
+  const f = fixture(["https://demo-mainnet.eigenwallet.org"]);
+  const get = f.api.storage.session.get;
+  let reads = 0;
+  let release!: () => void;
+  vi.spyOn(f.api.storage.session, "get").mockImplementation(async (key) => {
+    const value = await get(key);
+    if (key === null && ++reads === 2)
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+    return value;
+  });
+  let finishAttach!: () => void;
+  f.api.tabs.sendMessage.mockImplementation(async (_id, message) => {
+    if ((message as { type: string }).type === "moksha-attach-site")
+      await new Promise<void>((resolve) => {
+        finishAttach = resolve;
+      });
+    return { ready: true };
+  });
+  const connection = f.connect(
+    "https://demo-mainnet.eigenwallet.org",
+    {},
+    { probe: true },
+  );
+  await vi.waitFor(() => expect(release).toBeDefined());
+  const revoke = f.send(
+    {
+      type: "moksha-set-site",
+      origin: "https://demo-mainnet.eigenwallet.org",
+      privateWindow: false,
+      enabled: false,
+    },
+    { id: "moksha", url: "moz-extension://wallet/index.html", tab: { id: 3 } },
+  );
+  release();
+  await revoke;
+  const messages = f.api.tabs.sendMessage.mock.calls.map(
+    ([, message]) => (message as { type: string }).type,
+  );
+  expect(messages.indexOf("moksha-attach-site")).toBeLessThan(
+    messages.indexOf("moksha-close-sites"),
+  );
+  finishAttach();
+  await connection;
+});

@@ -1,4 +1,5 @@
-import { createSlice, PayloadAction } from "@reduxjs/toolkit";
+import { deploymentMaker } from "./siteMaker";
+import { createSelector, createSlice, PayloadAction } from "@reduxjs/toolkit";
 import defaultMoneroNodes from "../../default-monero-nodes.json";
 import {
   type BidQuote,
@@ -43,7 +44,6 @@ import {
 } from "./swapTutorial";
 
 export interface NetworkEndpoints {
-  maker: string;
   esploraUrl: string;
   moneroNode: string;
   moneroAddress: string;
@@ -85,7 +85,9 @@ export interface BrowserTakerState {
   pastSwaps: PastSwap[];
   pastSwapsStatus: EngineQueryStatus;
   pastSwapsNextOffset: number | undefined;
-  wallet: WalletReady | null;
+  extensionDetected: boolean;
+  walletSetupComplete: boolean;
+  wallet: (Omit<WalletReady, "mnemonic"> & { mnemonic?: string }) | null;
   bitcoin: BitcoinWalletStatus | null;
   lastKnownBalance: { address: string; sats: number } | null;
   swapTutorial: SwapTutorialRecord;
@@ -108,7 +110,9 @@ export interface BrowserTakerState {
 }
 
 export type CaptchaRequest =
-  { type: "idle" } | { type: "pending" } | { type: "failed"; error: string };
+  | { type: "idle" }
+  | { type: "pending" }
+  | { type: "failed"; error: string };
 
 export interface BrowserCaptchaChallenge extends CaptchaChallenge {
   received_at_ms: number;
@@ -140,70 +144,14 @@ function bitcoinLockEstimateStatuses(): Record<
 
 export const MEMORY_SAMPLES = 100;
 
-export interface KnownMaker {
-  label: string;
-  address: string;
-  addresses?: string[];
-  quoteUrl?: string;
+export function makerQuoteUrl(network: BitcoinNetwork): string | undefined {
+  return deploymentMaker(network).quoteUrl;
 }
 
-export function makerQuoteUrl(
-  network: BitcoinNetwork,
-  selectedAddress: string,
-): string | undefined {
-  return KNOWN_MAKERS[network].find(
-    (maker) => maker.address === selectedAddress,
-  )?.quoteUrl;
+export function makerDialAddresses(network: BitcoinNetwork): string[] {
+  const maker = deploymentMaker(network);
+  return maker.addresses ?? [maker.address];
 }
-
-export function makerDialAddresses(
-  network: BitcoinNetwork,
-  selectedAddress: string,
-): string[] {
-  const known = KNOWN_MAKERS[network].find(
-    (maker) => maker.address === selectedAddress,
-  );
-  return known?.addresses ?? [selectedAddress];
-}
-
-export const KNOWN_MAKERS: Record<BitcoinNetwork, KnownMaker[]> = {
-  [BitcoinNetwork.Mainnet]: [
-    {
-      label: "MyExchange",
-      address:
-        "/dns4/p2p.myexchange.cash/tcp/443/x-parity-wss/%2Fcaptcha-protected/p2p/12D3KooWGxRNSCR5bfpoBARLJJRqpqzYeFZdrP8mmrsEZwEQy4nV",
-      quoteUrl: "https://p2p.myexchange.cash/quote",
-    },
-    {
-      label: "0xHaha",
-      address:
-        "/dns4/swap.0xhaha.com/tcp/443/wss/p2p/12D3KooWR7p9R73VEBRPYtWa17Nvm95unfSbSjZPZ9oZJm8ui7v4",
-    },
-    {
-      label: "MikaSwap",
-      address:
-        "/dns4/relay.mikaswap.com/tcp/443/wss/p2p/12D3KooWJPgHZHL7v4GWvNkv5SuGA9ToBiACwetFrmtLPJysiZF5",
-    },
-    {
-      label: "xmr.pub",
-      address:
-        "/dns4/swap.xmr.pub/tcp/443/wss/p2p/12D3KooWDKas8eZDQVKhCuPRHoinmkwPbq4y7Bo4uZwDiWVHVou4",
-    },
-    {
-      label: "WhaleSwap",
-      address:
-        "/dns4/whaleswap.club/tcp/443/wss/p2p/12D3KooWNTqfRudnVnTrScS5urcoq5gGbjKfJWXTWzymW4FpfPkL",
-    },
-  ],
-  [BitcoinNetwork.Testnet]: [
-    {
-      label: "eigenwallet testnet ASB",
-      address:
-        "/dns4/hermes.eigenwallet.org/tcp/443/x-parity-wss/%2Fcaptcha-protected/p2p/12D3KooWGAWDhDe68B89EScNMAR8XNzVSt8uMMWn8pwse6T2U68K",
-      quoteUrl: "https://hermes.eigenwallet.org/quote",
-    },
-  ],
-};
 
 const initialState: BrowserTakerState = {
   network:
@@ -212,9 +160,6 @@ const initialState: BrowserTakerState = {
       : BitcoinNetwork.Testnet,
   endpoints: {
     [BitcoinNetwork.Mainnet]: {
-      maker:
-        import.meta.env.VITE_MAKER_ADDRESS ??
-        KNOWN_MAKERS[BitcoinNetwork.Mainnet][0].address,
       esploraUrl: [
         "https://blockstream.info/api",
         "https://mempool.space/api",
@@ -226,9 +171,6 @@ const initialState: BrowserTakerState = {
       moneroAddress: "",
     },
     [BitcoinNetwork.Testnet]: {
-      maker:
-        import.meta.env.VITE_MAKER_ADDRESS ??
-        KNOWN_MAKERS[BitcoinNetwork.Testnet][0].address,
       esploraUrl: [
         "https://blockstream.info/testnet/api",
         "https://mempool.space/testnet/api",
@@ -266,6 +208,8 @@ const initialState: BrowserTakerState = {
   pastSwaps: [],
   pastSwapsStatus: idleEngineQuery(),
   pastSwapsNextOffset: 0,
+  extensionDetected: false,
+  walletSetupComplete: false,
   wallet: null,
   bitcoin: null,
   lastKnownBalance: null,
@@ -294,11 +238,17 @@ export const PERSISTED_BROWSER_TAKER_FIELDS = [
   "moneroLockConfirmations",
 ] as const satisfies readonly (keyof BrowserTakerState)[];
 
-export function selectEndpoints(state: {
-  browserTaker: BrowserTakerState;
-}): NetworkEndpoints {
-  return state.browserTaker.endpoints[state.browserTaker.network];
-}
+export const selectEndpoints = createSelector(
+  [
+    (state: { browserTaker: BrowserTakerState }) =>
+      state.browserTaker.endpoints[state.browserTaker.network],
+    (state: { browserTaker: BrowserTakerState }) => state.browserTaker.network,
+  ],
+  (endpoints, network) => ({
+    ...endpoints,
+    maker: deploymentMaker(network).address,
+  }),
+);
 
 export function selectSyncServers(state: {
   browserTaker: BrowserTakerState;
@@ -310,29 +260,15 @@ const browserTakerSlice = createSlice({
   name: "browserTaker",
   initialState,
   reducers: {
-    setMaker(slice, action: PayloadAction<string>) {
-      if (slice.endpoints[slice.network].maker === action.payload) {
-        return;
-      }
-
-      slice.endpoints[slice.network].maker = action.payload;
-      slice.makerSubscription = null;
-      slice.captchaChallenges = [];
-      slice.captchaAvailable = false;
-      slice.captchaRequest = { type: "idle" };
-      slice.captchaError = null;
+    extensionDetected(slice) {
+      slice.extensionDetected = true;
+    },
+    walletSetupConfirmationDismissed(slice) {
+      slice.walletSetupComplete = false;
     },
     resetSettings(slice) {
       const defaults = initialState.endpoints[slice.network];
       const endpoints = slice.endpoints[slice.network];
-      if (endpoints.maker !== defaults.maker) {
-        slice.makerSubscription = null;
-        slice.captchaChallenges = [];
-        slice.captchaAvailable = false;
-        slice.captchaRequest = { type: "idle" };
-        slice.captchaError = null;
-      }
-      endpoints.maker = defaults.maker;
       endpoints.esploraUrl = defaults.esploraUrl;
       endpoints.moneroNode = defaults.moneroNode;
       slice.syncServers[slice.network] =
@@ -539,13 +475,15 @@ const browserTakerSlice = createSlice({
       slice.captchaChallenges = slice.captchaChallenges.filter(
         (challenge) => challenge.request_id !== action.payload.request_id,
       );
-      if (action.payload.error == null) {
-        slice.captchaAvailable = false;
-      }
-      if (finished != null && !finished.required) {
+      if (finished == null || action.payload.resolution.type === "Cancelled") {
         return;
       }
-      slice.captchaError = action.payload.error ?? null;
+      if (action.payload.resolution.type === "Verified") {
+        slice.captchaAvailable = false;
+        slice.captchaError = null;
+        return;
+      }
+      slice.captchaError = action.payload.resolution.content;
     },
     resumableSwapsReceived(slice, action: PayloadAction<ResumableSwap[]>) {
       slice.resumableSwaps = action.payload;
@@ -616,7 +554,10 @@ const browserTakerSlice = createSlice({
       slice.pastSwapsNextOffset = 0;
       slice.pastSwapsStatus = idleEngineQuery();
     },
-    walletReady(slice, action: PayloadAction<WalletReady>) {
+    walletReady(
+      slice,
+      action: PayloadAction<NonNullable<BrowserTakerState["wallet"]>>,
+    ) {
       slice.wallet = action.payload;
       slice.bitcoin = null;
       slice.walletSetup = null;
@@ -711,7 +652,7 @@ const browserTakerSlice = createSlice({
       slice,
       action: PayloadAction<{ maker: string; peer_id: string }>,
     ) {
-      const selectedMaker = slice.endpoints[slice.network].maker.trim();
+      const selectedMaker = deploymentMaker(slice.network).address;
       if (selectedMaker !== action.payload.maker) {
         return;
       }
@@ -839,6 +780,14 @@ const browserTakerSlice = createSlice({
         action.payload,
       );
     },
+    extensionReconnected(slice) {
+      slice.makerSubscription = null;
+      slice.bitcoinLockEstimates = {};
+      slice.bitcoinLockEstimateStatus = bitcoinLockEstimateStatuses();
+      slice.selectedBitcoinLockAmount = null;
+      slice.captchaChallenges = [];
+      slice.captchaError = null;
+    },
     engineQueriesStopped(slice, action: PayloadAction<string>) {
       slice.resumableSwapsStatus = failedEngineQuery(action.payload);
       slice.pastSwapsStatus = failedEngineQuery(action.payload);
@@ -856,6 +805,8 @@ const browserTakerSlice = createSlice({
       action: PayloadAction<WalletOperationStarted>,
     ) {
       const { operation } = action.payload;
+      if (operation === WalletOperationKind.Setup)
+        slice.walletSetupComplete = false;
       slice.activeWalletOperation = operation;
       delete slice.walletOperations[operation];
       if (operation === WalletOperationKind.Sync) {
@@ -893,6 +844,8 @@ const browserTakerSlice = createSlice({
         return;
       }
       slice.walletSetupError = null;
+      slice.walletSetupComplete =
+        outcome.type === "Completed" && slice.wallet !== null;
     },
     engineLoadChanged(slice, action: PayloadAction<EngineLoad>) {
       slice.load = action.payload;
@@ -913,7 +866,9 @@ const browserTakerSlice = createSlice({
 });
 
 export const {
-  setMaker,
+  extensionDetected,
+  extensionReconnected,
+  walletSetupConfirmationDismissed,
   resetSettings,
   setEsploraUrl,
   setSyncServers,

@@ -38,7 +38,7 @@ export const SWAP_TUTORIAL_STEPS: readonly SwapTutorialStep[] = [
   {
     target: "wallet",
     title: "Wallet",
-    text: "Your Bitcoin in this browser. The swap pays from this balance.",
+    text: "The extension holds your Bitcoin. Swaps use this balance.",
   },
   {
     target: "amount",

@@ -3,8 +3,8 @@ compile_error!("moksha-engine only supports wasm32-unknown-unknown");
 
 use getrandom_02 as _;
 
-mod btc_wallet;
 mod backup;
+mod btc_wallet;
 mod cache;
 mod channel;
 mod database;
@@ -15,6 +15,7 @@ mod document;
 mod document_keys;
 mod engine;
 mod esplora;
+mod extension_storage;
 mod http_quote;
 mod log;
 mod monero_rpc;
@@ -27,6 +28,8 @@ mod storage;
 mod swap;
 mod swap_drivers;
 mod sync;
+#[cfg(test)]
+mod test_storage;
 #[cfg(test)]
 mod tests;
 mod tracing_bridge;
@@ -41,6 +44,8 @@ pub use monero_rpc::DEFAULT_MAINNET_NODES;
 
 #[wasm_bindgen]
 pub fn start() -> Result<(), JsValue> {
+    extension_storage::require_bridge()
+        .map_err(|error| JsValue::from_str(&format!("{error:#}")))?;
     console_error_panic_hook::set_once();
     tracing_bridge::install(WorkerEmitter)
         .map_err(|e| JsValue::from_str(&format!("Could not install the log bridge: {e:#}")))?;

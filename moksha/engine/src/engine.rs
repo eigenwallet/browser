@@ -2,9 +2,9 @@ use crate::channel::{
     BitcoinLockAmountEstimate, Command, CommandRequest, Emitter, EngineEvent, SeedPhrase,
     WalletOperationKind,
 };
-use anyhow::{Context, Result, bail};
-use futures::StreamExt;
+use anyhow::{bail, Context, Result};
 use futures::channel::mpsc;
+use futures::StreamExt;
 use std::cell::RefCell;
 
 const QUEUE_DEPTH: usize = 32;

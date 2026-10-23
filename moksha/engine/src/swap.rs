@@ -1,13 +1,13 @@
 use crate::channel::{
-    Emitter, EngineEvent, MakerMultiaddr, MoneroNodeUrl, SwapStartStep, await_swap_start_approval,
-    emit_swap_start_step,
+    await_swap_start_approval, emit_swap_start_step, Emitter, EngineEvent, MakerMultiaddr,
+    MoneroNodeUrl, SwapStartStep,
 };
 use crate::database::AutomergeDatabase;
 use crate::monero_wallet::BrowserMoneroWallet;
 use crate::swap_drivers::{DriverCancellation, DriverExit, DriverRetryControl, SwapDriverHandle};
 use crate::transport::{self, MakerAddress};
 use crate::{btc_wallet, wallet};
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{bail, ensure, Context, Result};
 use futures::channel::{mpsc, oneshot};
 use futures::future::LocalBoxFuture;
 use futures::{FutureExt, StreamExt};
@@ -15,8 +15,8 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::future::Future;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 use swap_bob::{Behaviour, DisabledProtocols, EventLoop, EventLoopHandle, SwapProgressEmitter};
 use swap_core::bitcoin::TxLock;
@@ -602,8 +602,11 @@ where
         Ok(())
     };
 
+    let document = crate::storage::active_wallet()?;
     let outcome = until_cancelled(swap_id, cancellation, emitter, retrying).await;
+    let persisted = document.wait_for_writes().await;
     releases.release(swap_id).await;
+    persisted.context("Failed to settle swap document writes")?;
     outcome
 }
 
@@ -670,6 +673,8 @@ pub async fn start(
     let releases = SwapHandleRelease::default();
     releases.install(session.handle.clone(), swap_id)?;
 
+    let document = crate::storage::active_wallet()?;
+
     let outcome = until_cancelled(swap_id, cancellation, emitter, async move {
         let mut swap = session
             .handle
@@ -697,8 +702,10 @@ pub async fn start(
         .await
     })
     .await;
+    let persisted = document.wait_for_writes().await;
     releases.release(swap_id).await;
     drop(cancellation_guard);
+    persisted.context("Failed to settle swap document writes")?;
 
     outcome.map(|_| ())
 }
@@ -1129,13 +1136,11 @@ async fn drive(
 
 pub async fn fetch_quote(
     maker_addr: &MakerMultiaddr,
-    emitter: &(
-         impl Emitter
-         + swap_bob::EventLoopEmitter
-         + swap_bob::progress::SwapProgressEmitter
-         + Clone
-         + 'static
-     ),
+    emitter: &(impl Emitter
+          + swap_bob::EventLoopEmitter
+          + swap_bob::progress::SwapProgressEmitter
+          + Clone
+          + 'static),
 ) -> Result<()> {
     let (mut session, maker) = connect(
         std::slice::from_ref(maker_addr),

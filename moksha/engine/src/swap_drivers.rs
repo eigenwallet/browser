@@ -1,13 +1,13 @@
 use crate::channel::{
-    Emitter, EngineEvent, SwapDriverKind, SwapDriverPhase, SwapDriverSnapshot,
-    SwapDriverTransition, SwapDriverTransitionKind, SwapStartStep, emit_swap_start_step,
+    emit_swap_start_step, Emitter, EngineEvent, SwapDriverKind, SwapDriverPhase,
+    SwapDriverSnapshot, SwapDriverTransition, SwapDriverTransitionKind, SwapStartStep,
 };
-use anyhow::{Context, Result, bail};
+use anyhow::{bail, Context, Result};
 use futures::{
-    Future, FutureExt, StreamExt,
     channel::{mpsc, oneshot},
     future::LocalBoxFuture,
     stream::FuturesUnordered,
+    Future, FutureExt, StreamExt,
 };
 use std::{
     collections::HashMap,
@@ -828,16 +828,12 @@ mod tests {
             assert_eq!(first.swap_id, first_id);
             assert_eq!(second.swap_id, second_id);
             assert_eq!(snapshot.len(), 2);
-            assert!(
-                snapshot
-                    .iter()
-                    .any(|entry| entry.swap_id == first.swap_id.to_string())
-            );
-            assert!(
-                snapshot
-                    .iter()
-                    .any(|entry| entry.swap_id == second.swap_id.to_string())
-            );
+            assert!(snapshot
+                .iter()
+                .any(|entry| entry.swap_id == first.swap_id.to_string()));
+            assert!(snapshot
+                .iter()
+                .any(|entry| entry.swap_id == second.swap_id.to_string()));
         });
     }
 
@@ -958,6 +954,15 @@ mod tests {
                 SwapDriverPhase::Running
             );
 
+            assert!(
+                handle
+                    .resume(first.swap_id, |_, _| pending())
+                    .await
+                    .is_err(),
+                "a stopping driver must retain its slot until persistence settles"
+            );
+            assert!(handle.begin_wallet_replacement().await.is_err());
+
             finish_first
                 .send(())
                 .expect("the stopping driver should be released");
@@ -993,13 +998,11 @@ mod tests {
             })
             .await;
 
-            assert!(
-                handle
-                    .snapshot()
-                    .await
-                    .expect("the snapshot should arrive")
-                    .is_empty()
-            );
+            assert!(handle
+                .snapshot()
+                .await
+                .expect("the snapshot should arrive")
+                .is_empty());
         });
     }
 

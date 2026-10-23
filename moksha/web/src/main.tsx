@@ -1,6 +1,6 @@
 import { Box, Button, CssBaseline, Typography } from "@mui/material";
 import { ErrorOutlineRounded, WarningAmberRounded } from "@mui/icons-material";
-import { useState, type ReactNode } from "react";
+import { type ReactNode } from "react";
 import { StyledEngineProvider, ThemeProvider } from "@mui/material/styles";
 import { createRoot } from "react-dom/client";
 import { Provider } from "react-redux";
@@ -12,16 +12,11 @@ import {
 import { setTheme, useAppDispatch, useSettings } from "gui-shared/store";
 import { browserThemes as themes } from "./theme";
 import { store } from "./store";
-import { claimSingleTab, type TabOwnership } from "./singleTab";
+import { WalletAlreadyOpen } from "./extensionStorage";
+import DesktopOnly, { isMobileDevice } from "./DesktopOnly";
 import "@fontsource/roboto";
 import "@fontsource/roboto/500.css";
 import "@fontsource/roboto/700.css";
-
-if (import.meta.env.VITE_AGENT_BRIDGE === "1") {
-  if (new URLSearchParams(location.search).has("agent")) {
-    import(/* @vite-ignore */ new URL("agent-bridge.js", document.baseURI).href);
-  }
-}
 
 function Shell({ children }: { children: React.ReactNode }) {
   return (
@@ -190,58 +185,6 @@ function AnotherTabHasIt() {
   );
 }
 
-function BrowserCannotRun({
-  error,
-  secure,
-}: {
-  error: unknown;
-  secure: boolean;
-}) {
-  const [copied, setCopied] = useState(false);
-  const message = error instanceof Error ? error.message : String(error);
-  if (!secure) {
-    return (
-      <BlockedPage
-        severity="error"
-        title="Open this page with https"
-        text="The page address starts with http://. The wallet runs only on an https:// address."
-        action={
-          <Button
-            variant="contained"
-            size="large"
-            href={location.href.replace(/^http:/, "https:")}
-          >
-            Open with https
-          </Button>
-        }
-      />
-    );
-  }
-
-  return (
-    <BlockedPage
-      severity="error"
-      title="This browser cannot run the wallet"
-      text="Open this page in a current version of Firefox, Chrome or Safari."
-      action={
-        <Button
-          variant="contained"
-          size="large"
-          onClick={() =>
-            void navigator.clipboard.writeText(location.href).then(() => {
-              setCopied(true);
-              setTimeout(() => setCopied(false), 2000);
-            })
-          }
-        >
-          {copied ? "Copied" : "Copy page link"}
-        </Button>
-      }
-      details={message}
-    />
-  );
-}
-
 function StartupFailure({ error }: { error: unknown }) {
   return (
     <BlockedPage
@@ -262,60 +205,53 @@ function StartupFailure({ error }: { error: unknown }) {
   );
 }
 
-const container = document.getElementById("root");
-const root = createRoot(container!);
+export async function startApplication() {
+  const container = document.getElementById("root");
+  const root = createRoot(container!);
 
-let ownership: TabOwnership | null = null;
-try {
-  ownership = await claimSingleTab();
-} catch (error) {
-  root.render(
-    <Provider store={store}>
-      <Shell>
-        <BrowserCannotRun error={error} secure={window.isSecureContext} />
-      </Shell>
-    </Provider>,
-  );
-}
-
-if (ownership == null) {
-} else if (!ownership.held) {
-  root.render(
-    <Provider store={store}>
-      <Shell>
-        <AnotherTabHasIt />
-      </Shell>
-    </Provider>,
-  );
-} else {
-  try {
-    const [{ configureHost, FeedbackAvailability }, { browserHost }, page] =
-      await Promise.all([
-      import("gui-shared/host"),
-      import("./host"),
-      import("./BrowserTakerPage"),
-      ]);
-
-    configureHost(browserHost);
-
-    const BrowserTakerPage = page.default;
-
+  const mobile = isMobileDevice(navigator);
+  if (mobile) {
     root.render(
       <Provider store={store}>
         <Shell>
-          <FeedbackAvailability available={false}>
-            <BrowserTakerPage />
-          </FeedbackAvailability>
+          <DesktopOnly />
         </Shell>
       </Provider>,
     );
-  } catch (error) {
-    root.render(
-      <Provider store={store}>
-        <Shell>
-          <StartupFailure error={error} />
-        </Shell>
-      </Provider>,
-    );
+  } else {
+    try {
+      const [{ configureHost, FeedbackAvailability }, { browserHost }, page] =
+        await Promise.all([
+          import("gui-shared/host"),
+          import("./host"),
+          import("./BrowserTakerPage"),
+        ]);
+
+      configureHost(browserHost);
+
+      const BrowserTakerPage = page.default;
+
+      root.render(
+        <Provider store={store}>
+          <Shell>
+            <FeedbackAvailability available={false}>
+              <BrowserTakerPage />
+            </FeedbackAvailability>
+          </Shell>
+        </Provider>,
+      );
+    } catch (error) {
+      root.render(
+        <Provider store={store}>
+          <Shell>
+            {error instanceof WalletAlreadyOpen ? (
+              <AnotherTabHasIt />
+            ) : (
+              <StartupFailure error={error} />
+            )}
+          </Shell>
+        </Provider>,
+      );
+    }
   }
 }

@@ -191,7 +191,7 @@ pub(crate) async fn restore_before_wallet_open(
     let actor = crate::seeds::actor_id().await?;
     let document = crate::storage::open_wallet_document(network, &fingerprint, actor).await?;
     document.validate_merge(&backup.changes)?;
-    commit(&journal, archive)?;
+    commit(&journal, archive).await?;
     apply(&journal, &document, &backup).await?;
     Ok(backup.mnemonic)
 }
@@ -211,7 +211,7 @@ async fn recover(journal: &crate::log::File) -> Result<()> {
     crate::wallet::ensure_not_initialized()?;
     let Some(archive) = committed_archive(&bytes)? else {
         journal.truncate(0)?;
-        return journal.flush();
+        return journal.flush().await;
     };
     let backup = decode_and_validate_zip(archive)?;
     let fingerprint = crate::wallet::fingerprint(&backup.mnemonic);
@@ -254,7 +254,7 @@ fn committed_archive(bytes: &[u8]) -> Result<Option<&[u8]>> {
     Ok(Some(archive))
 }
 
-fn commit(journal: &crate::log::File, archive: &[u8]) -> Result<()> {
+async fn commit(journal: &crate::log::File, archive: &[u8]) -> Result<()> {
     let mut staged = Vec::new();
     staged.extend_from_slice(&(archive.len() as u64).to_le_bytes());
     staged.extend_from_slice(&Sha256::digest(archive));
@@ -263,12 +263,12 @@ fn commit(journal: &crate::log::File, archive: &[u8]) -> Result<()> {
         journal.append(0, &staged)? == staged.len(),
         "Incomplete restore journal write"
     );
-    journal.flush()?;
+    journal.flush().await?;
     anyhow::ensure!(
         journal.append(staged.len(), COMMITTED)? == COMMITTED.len(),
         "Incomplete restore commit write"
     );
-    journal.flush()
+    journal.flush().await
 }
 
 async fn apply(
@@ -276,16 +276,16 @@ async fn apply(
     document: &crate::document::Document,
     backup: &WalletBackup,
 ) -> Result<()> {
-    document.receive_missing_changes(&backup.changes)?;
+    document.receive_missing_changes(&backup.changes).await?;
     crate::seeds::remember(backup.metadata.network, &backup.mnemonic).await?;
     journal.truncate(0)?;
-    journal.flush()
+    journal.flush().await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use automerge::{ActorId, ROOT, ReadDoc, transaction::Transactable};
+    use automerge::{transaction::Transactable, ActorId, ReadDoc, ROOT};
     use wasm_bindgen_test::wasm_bindgen_test;
 
     #[wasm_bindgen_test]
@@ -500,7 +500,7 @@ mod tests {
         use super::*;
 
         #[wasm_bindgen_test]
-        #[ignore = "requires dedicated browser worker OPFS"]
+        #[ignore = "requires browser storage fixture"]
         async fn restore_merges_idempotently_and_recovers_every_commit_boundary() {
             let original = backup();
             let archive = encode_zip(&original).unwrap();
@@ -508,11 +508,9 @@ mod tests {
             let network = original.metadata.network;
             let actor = crate::seeds::actor_id().await.unwrap();
             assert_ne!(actor, original.changes[0].actor_id().clone());
-            assert!(
-                restore_before_wallet_open(&archive, Network::Bitcoin)
-                    .await
-                    .is_err()
-            );
+            assert!(restore_before_wallet_open(&archive, Network::Bitcoin)
+                .await
+                .is_err());
             assert!(crate::seeds::open(network, &fingerprint).await.is_err());
 
             let document =
@@ -524,6 +522,7 @@ mod tests {
                     doc.put(ROOT, address_key(9003), true)?;
                     Ok(())
                 })
+                .await
                 .unwrap();
             crate::seeds::remember(network, &original.mnemonic)
                 .await
@@ -556,6 +555,7 @@ mod tests {
                     doc.put(ROOT, address_key(9004), true)?;
                     Ok(())
                 })
+                .await
                 .unwrap();
             drop(document);
             let (filename, exported) = export_zip(network, &fingerprint).await.unwrap();
@@ -578,13 +578,14 @@ mod tests {
                 let archive = encode_zip(&original).unwrap();
                 let fingerprint = crate::wallet::fingerprint(&original.mnemonic);
                 let journal = crate::log::File::open(JOURNAL).await.unwrap();
-                commit(&journal, &archive).unwrap();
+                commit(&journal, &archive).await.unwrap();
                 let document =
                     crate::storage::open_wallet_document(network, &fingerprint, actor.clone())
                         .await
                         .unwrap();
                 document
                     .receive_missing_changes(&original.changes[..cut.min(2)])
+                    .await
                     .unwrap();
                 if cut == 3 {
                     crate::seeds::remember(network, &original.mnemonic)
@@ -606,29 +607,25 @@ mod tests {
                 assert_eq!(document.log_records().unwrap().len(), 2);
                 document.validate_merge(&[]).unwrap();
                 drop(document);
-                assert!(
-                    crate::log::File::open(JOURNAL)
-                        .await
-                        .unwrap()
-                        .read_all()
-                        .unwrap()
-                        .is_empty()
-                );
-            }
-
-            let journal = crate::log::File::open(JOURNAL).await.unwrap();
-            journal.append(0, &[1, 2, 3]).unwrap();
-            journal.flush().unwrap();
-            drop(journal);
-            recover_interrupted_restore().await.unwrap();
-            assert!(
-                crate::log::File::open(JOURNAL)
+                assert!(crate::log::File::open(JOURNAL)
                     .await
                     .unwrap()
                     .read_all()
                     .unwrap()
-                    .is_empty()
-            );
+                    .is_empty());
+            }
+
+            let journal = crate::log::File::open(JOURNAL).await.unwrap();
+            journal.append(0, &[1, 2, 3]).unwrap();
+            journal.flush().await.unwrap();
+            drop(journal);
+            recover_interrupted_restore().await.unwrap();
+            assert!(crate::log::File::open(JOURNAL)
+                .await
+                .unwrap()
+                .read_all()
+                .unwrap()
+                .is_empty());
         }
     }
 }

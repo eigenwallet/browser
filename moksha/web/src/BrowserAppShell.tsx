@@ -23,20 +23,21 @@ import { swapTutorialAnchor } from "./swapTutorial";
 
 export type AppPage = "swap" | "wallet" | "settings" | "diagnostics";
 
-export function appPageFromHash(hash: string): AppPage {
+export function appPageFromHash(hash: string, walletControls = true): AppPage {
   switch (hash) {
     case "#wallet":
       return "wallet";
     case "#settings":
-      return "settings";
+      return walletControls ? "settings" : "swap";
     case "#diagnostics":
-      return "diagnostics";
+      return walletControls ? "diagnostics" : "swap";
     default:
       return "swap";
   }
 }
 
 interface BrowserAppShellProps {
+  walletControls?: boolean;
   walletReady: boolean;
   balance: ReactNode;
   connectionStatus: string;
@@ -44,6 +45,7 @@ interface BrowserAppShellProps {
   connectionColor: "default" | "success" | "warning" | "error";
   connectionDetail?: string | null;
   headerNotice?: ReactNode;
+  walletConnection?: ReactNode;
   notices: ReactNode;
   walletPanel: ReactNode;
   settingsPanel: ReactNode;
@@ -52,6 +54,7 @@ interface BrowserAppShellProps {
 }
 
 export default function BrowserAppShell({
+  walletControls = true,
   walletReady,
   balance,
   connectionStatus,
@@ -59,6 +62,7 @@ export default function BrowserAppShell({
   connectionColor,
   connectionDetail = null,
   headerNotice = null,
+  walletConnection = null,
   notices,
   walletPanel,
   settingsPanel,
@@ -69,7 +73,7 @@ export default function BrowserAppShell({
   const [page, setPage] = useState<AppPage>(() =>
     typeof window === "undefined"
       ? "swap"
-      : appPageFromHash(window.location.hash),
+      : appPageFromHash(window.location.hash, walletControls),
   );
   const previousPageRef = useRef(page);
   const walletWasReadyRef = useRef(false);
@@ -94,12 +98,12 @@ export default function BrowserAppShell({
 
   useEffect(() => {
     const handleHashChange = () => {
-      setPage(appPageFromHash(window.location.hash));
+      setPage(appPageFromHash(window.location.hash, walletControls));
     };
     handleHashChange();
     window.addEventListener("hashchange", handleHashChange);
     return () => window.removeEventListener("hashchange", handleHashChange);
-  }, []);
+  }, [walletControls]);
 
   useEffect(() => {
     if (previousPageRef.current === page) return;
@@ -200,7 +204,12 @@ export default function BrowserAppShell({
   };
   const activePage = page === "swap" ? null : pages[page];
   const backTo: AppPage = page === "diagnostics" ? "settings" : "swap";
-  const backLabel = backTo === "settings" ? "Back to settings" : "Back to swap";
+  const backLabel =
+    backTo === "settings"
+      ? "Back to settings"
+      : import.meta.env.VITE_FIREFOX_EXTENSION === true
+        ? "Back to home"
+        : "Back to swap";
 
   return (
     <Box
@@ -238,6 +247,8 @@ export default function BrowserAppShell({
             mx: "auto",
             display: "flex",
             alignItems: "center",
+            flexWrap: "wrap",
+            py: 1,
             gap: { xs: 0.75, sm: 1 },
             minWidth: 0,
             "& .MuiIconButton-root": {
@@ -276,6 +287,8 @@ export default function BrowserAppShell({
             </Box>
           )}
           <Box sx={{ mr: "auto" }} />
+          {headerNotice}
+          {walletConnection}
 
           <Button
             {...swapTutorialAnchor("wallet")}
@@ -311,20 +324,20 @@ export default function BrowserAppShell({
             </Box>
           </Button>
 
-          <Tooltip title="Settings">
-            <IconButton
-              data-testid="app-settings-open"
-              aria-label="Open settings"
-              href="#settings"
-              onClick={(event) => navigate(event, "settings")}
-            >
-              <SettingsOutlined />
-            </IconButton>
-          </Tooltip>
+          {walletControls && (
+            <Tooltip title="Settings">
+              <IconButton
+                data-testid="app-settings-open"
+                aria-label="Open settings"
+                href="#settings"
+                onClick={(event) => navigate(event, "settings")}
+              >
+                <SettingsOutlined />
+              </IconButton>
+            </Tooltip>
+          )}
         </Box>
       </Paper>
-
-      {headerNotice}
 
       <Box
         component="main"

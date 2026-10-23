@@ -43,6 +43,7 @@ impl ChangeLog {
             file.truncate(parsed.valid_len)
                 .context("Failed to truncate the torn Automerge log tail")?;
             file.flush()
+                .await
                 .context("Failed to flush the repaired Automerge log")?;
         }
 
@@ -58,7 +59,7 @@ impl ChangeLog {
         &self.records
     }
 
-    pub(crate) fn append(&mut self, record: Record) -> Result<i64> {
+    pub(crate) async fn append(&mut self, record: Record) -> Result<i64> {
         if self.poisoned {
             bail!("This Automerge log handle is poisoned by an earlier failed append");
         }
@@ -69,24 +70,21 @@ impl ChangeLog {
             .length
             .checked_add(frame.len())
             .context("The Automerge log length overflowed")?;
-        let outcome = self
+        self.poisoned = true;
+        let written = self
             .file
             .append(self.length, &frame)
-            .context("Failed to append an Automerge log record")
-            .and_then(|written| {
-                anyhow::ensure!(
-                    written == frame.len(),
-                    "The Automerge log wrote {written} of {} bytes",
-                    frame.len()
-                );
-                self.file
-                    .flush()
-                    .context("Failed to flush an Automerge log record")
-            });
-        if let Err(error) = outcome {
-            self.poisoned = true;
-            return Err(error);
-        }
+            .context("Failed to append an Automerge log record")?;
+        anyhow::ensure!(
+            written == frame.len(),
+            "The Automerge log wrote {written} of {} bytes",
+            frame.len()
+        );
+        self.file
+            .flush()
+            .await
+            .context("Failed to flush an Automerge log record")?;
+        self.poisoned = false;
 
         self.length = new_length;
         self.records.push(StoredRecord { id, record });
@@ -276,103 +274,80 @@ fn read_i64(bytes: &[u8], start: usize) -> Result<i64> {
 }
 
 pub(crate) struct File {
-    handle: web_sys::FileSystemSyncAccessHandle,
+    key: String,
+    bytes: std::cell::RefCell<Vec<u8>>,
+    closed: std::cell::Cell<bool>,
+}
+
+thread_local! {
+    static OPEN_EXTENSION_FILES: std::cell::RefCell<std::collections::HashSet<String>> = Default::default();
 }
 
 impl File {
     pub(crate) async fn open(name: &str) -> Result<Self> {
-        use wasm_bindgen::JsCast;
-        use wasm_bindgen_futures::JsFuture;
-
-        let scope = js_sys::global()
-            .dyn_into::<web_sys::WorkerGlobalScope>()
-            .map_err(|_| anyhow::anyhow!("The engine is not running in a Worker"))?;
-        let directory = JsFuture::from(scope.navigator().storage().get_directory())
-            .await
-            .map_err(js_error)
-            .context("Failed to open the origin private filesystem")?
-            .dyn_into::<web_sys::FileSystemDirectoryHandle>()
-            .map_err(|_| anyhow::anyhow!("OPFS did not return a directory handle"))?;
-        let options = web_sys::FileSystemGetFileOptions::new();
-        options.set_create(true);
-        let file = JsFuture::from(directory.get_file_handle_with_options(name, &options))
-            .await
-            .map_err(js_error)
-            .with_context(|| format!("Failed to open the OPFS file {name}"))?
-            .dyn_into::<web_sys::FileSystemFileHandle>()
-            .map_err(|_| anyhow::anyhow!("OPFS did not return a file handle for {name}"))?;
-        let handle = JsFuture::from(file.create_sync_access_handle())
-            .await
-            .map_err(js_error)
-            .with_context(|| format!("Failed to lock the OPFS file {name}"))?
-            .dyn_into::<web_sys::FileSystemSyncAccessHandle>()
-            .map_err(|_| anyhow::anyhow!("OPFS did not return a synchronous handle for {name}"))?;
-
-        Ok(Self { handle })
+        let key = format!("file:{name}");
+        anyhow::ensure!(
+            OPEN_EXTENSION_FILES.with(|files| files.borrow_mut().insert(key.clone())),
+            "The extension file {name} is already open"
+        );
+        let file = Self {
+            key,
+            bytes: Default::default(),
+            closed: std::cell::Cell::new(false),
+        };
+        if let Some(bytes) =
+            crate::extension_storage::get::<serde_bytes::ByteBuf>(&file.key).await?
+        {
+            *file.bytes.borrow_mut() = bytes.into_vec();
+        }
+        Ok(file)
     }
 
     pub(crate) fn read_all(&self) -> Result<Vec<u8>> {
-        let size = usize_from_f64(self.handle.get_size().map_err(js_error)?, "file size")?;
-        let mut bytes = vec![0_u8; size];
-        let options = web_sys::FileSystemReadWriteOptions::new();
-        options.set_at(0.0);
-        let read = usize_from_f64(
-            self.handle
-                .read_with_u8_array_and_options(&mut bytes, &options)
-                .map_err(js_error)?,
-            "read byte count",
-        )?;
-        anyhow::ensure!(read == size, "OPFS read {read} of {size} bytes");
-        Ok(bytes)
+        self.ensure_open()?;
+        Ok(self.bytes.borrow().clone())
     }
 
     pub(crate) fn append(&self, offset: usize, bytes: &[u8]) -> Result<usize> {
-        let options = web_sys::FileSystemReadWriteOptions::new();
-        options.set_at(offset as f64);
-        usize_from_f64(
-            self.handle
-                .write_with_u8_array_and_options(bytes, &options)
-                .map_err(js_error)?,
-            "write byte count",
-        )
+        self.ensure_open()?;
+        let end = offset
+            .checked_add(bytes.len())
+            .context("Extension file size overflow")?;
+        let mut buffer = self.bytes.borrow_mut();
+        if end > buffer.len() {
+            buffer.resize(end, 0);
+        }
+        buffer[offset..end].copy_from_slice(bytes);
+        Ok(bytes.len())
     }
 
     pub(crate) fn truncate(&self, length: usize) -> Result<()> {
-        self.handle
-            .truncate_with_f64(length as f64)
-            .map_err(js_error)
+        self.ensure_open()?;
+        self.bytes.borrow_mut().resize(length, 0);
+        Ok(())
     }
 
-    pub(crate) fn flush(&self) -> Result<()> {
-        self.handle.flush().map_err(js_error)
+    pub(crate) async fn flush(&self) -> Result<()> {
+        self.ensure_open()?;
+        let bytes = self.bytes.borrow().clone();
+        crate::extension_storage::put(&self.key, serde_bytes::Bytes::new(&bytes)).await
+    }
+
+    fn ensure_open(&self) -> Result<()> {
+        anyhow::ensure!(!self.closed.get(), "The extension file is closed");
+        Ok(())
     }
 
     #[cfg(test)]
     fn close(&self) {
-        self.handle.close();
+        self.closed.set(true);
     }
 }
 
 impl Drop for File {
     fn drop(&mut self) {
-        self.handle.close();
+        OPEN_EXTENSION_FILES.with(|files| files.borrow_mut().remove(&self.key));
     }
-}
-
-fn usize_from_f64(value: f64, what: &str) -> Result<usize> {
-    anyhow::ensure!(
-        value.is_finite() && value >= 0.0 && value.fract() == 0.0,
-        "Invalid {what}: {value}"
-    );
-    anyhow::ensure!(
-        value <= usize::MAX as f64,
-        "{what} does not fit in memory: {value}"
-    );
-    Ok(value as usize)
-}
-
-fn js_error(error: wasm_bindgen::JsValue) -> anyhow::Error {
-    anyhow::anyhow!("{error:?}")
 }
 
 #[cfg(test)]
@@ -392,14 +367,15 @@ mod browser_tests {
     }
 
     #[wasm_bindgen_test::wasm_bindgen_test]
-    #[ignore = "requires dedicated browser worker OPFS"]
+    #[ignore = "requires browser storage fixture"]
     async fn records_survive_reopening() {
         let name = name();
         let mut log = ChangeLog::open(&name).await.expect("open log");
-        log.append(change(1)).expect("append change");
+        log.append(change(1)).await.expect("append change");
         log.append(Record::SkippedBlob { blob_id: [7; 32] })
+            .await
             .expect("append skipped blob");
-        log.append(Record::Baseline).expect("append baseline");
+        log.append(Record::Baseline).await.expect("append baseline");
         drop(log);
 
         let log = ChangeLog::open(&name).await.expect("reopen log");
@@ -413,11 +389,11 @@ mod browser_tests {
     }
 
     #[wasm_bindgen_test::wasm_bindgen_test]
-    #[ignore = "requires dedicated browser worker OPFS"]
+    #[ignore = "requires browser storage fixture"]
     async fn a_torn_final_record_is_truncated() {
         let name = name();
         let mut log = ChangeLog::open(&name).await.expect("open log");
-        log.append(change(1)).expect("append complete record");
+        log.append(change(1)).await.expect("append complete record");
         let complete = log.bytes().len();
         assert_eq!(
             log.file
@@ -425,7 +401,7 @@ mod browser_tests {
                 .expect("write torn tail"),
             3
         );
-        log.file.flush().expect("flush torn tail");
+        log.file.flush().await.expect("flush torn tail");
         drop(log);
 
         let log = ChangeLog::open(&name).await.expect("repair torn tail");
@@ -434,12 +410,12 @@ mod browser_tests {
     }
 
     #[wasm_bindgen_test::wasm_bindgen_test]
-    #[ignore = "requires dedicated browser worker OPFS"]
+    #[ignore = "requires browser storage fixture"]
     async fn corruption_before_a_valid_record_is_refused() {
         let name = name();
         let mut log = ChangeLog::open(&name).await.expect("open log");
-        log.append(change(1)).expect("append first record");
-        let second = log.append(change(2)).expect("append second record") as usize;
+        log.append(change(1)).await.expect("append first record");
+        let second = log.append(change(2)).await.expect("append second record") as usize;
         let corrupt = [log.bytes()[HEADER_LEN] ^ 1];
         assert_eq!(
             log.file
@@ -447,7 +423,7 @@ mod browser_tests {
                 .expect("corrupt first record"),
             1
         );
-        log.file.flush().expect("flush corrupted record");
+        log.file.flush().await.expect("flush corrupted record");
         assert!(second > HEADER_LEN);
         drop(log);
 
@@ -455,31 +431,31 @@ mod browser_tests {
     }
 
     #[wasm_bindgen_test::wasm_bindgen_test]
-    #[ignore = "requires dedicated browser worker OPFS"]
+    #[ignore = "requires browser storage fixture"]
     async fn corrupt_length_before_a_valid_record_is_refused() {
         let name = name();
         let mut log = ChangeLog::open(&name).await.expect("open log");
-        log.append(change(1)).expect("append first record");
-        log.append(change(2)).expect("append second record");
+        log.append(change(1)).await.expect("append first record");
+        log.append(change(2)).await.expect("append second record");
         assert_eq!(
             log.file
                 .append(0, &u32::MAX.to_le_bytes())
                 .expect("corrupt first record length"),
             4
         );
-        log.file.flush().expect("flush corrupted length");
+        log.file.flush().await.expect("flush corrupted length");
         drop(log);
 
         assert!(ChangeLog::open(&name).await.is_err());
     }
 
     #[wasm_bindgen_test::wasm_bindgen_test]
-    #[ignore = "requires dedicated browser worker OPFS"]
+    #[ignore = "requires browser storage fixture"]
     async fn an_append_failure_poisons_the_handle() {
         let mut log = ChangeLog::open(&name()).await.expect("open log");
         log.close_for_test();
-        assert!(log.append(change(1)).is_err());
-        assert!(log.append(change(2)).is_err());
+        assert!(log.append(change(1)).await.is_err());
+        assert!(log.append(change(2)).await.is_err());
         assert!(log.records().is_empty());
     }
 }
@@ -489,8 +465,8 @@ mod browser_tests_contract {
     use super::*;
 
     #[wasm_bindgen_test::wasm_bindgen_test]
-    #[ignore = "requires dedicated browser worker OPFS"]
-    async fn opfs_contract() {
+    #[ignore = "requires browser storage fixture"]
+    async fn extension_storage_contract() {
         fn change(value: u8) -> Record {
             Record::Change(ChangeRecord {
                 created_at_ms: 10,
@@ -500,24 +476,34 @@ mod browser_tests_contract {
         }
 
         fn name(case: &str) -> String {
-            format!("opfs-contract-{case}-{}", uuid::Uuid::new_v4())
+            format!("extension-storage-contract-{case}-{}", uuid::Uuid::new_v4())
         }
 
         let append_name = name("append");
-        let mut log = ChangeLog::open(&append_name).await.expect("open OPFS log");
-        log.append(change(1)).expect("append first OPFS record");
+        let mut log = ChangeLog::open(&append_name)
+            .await
+            .expect("open extension storage log");
+        log.append(change(1))
+            .await
+            .expect("append first extension storage record");
         let first_len = log.bytes().len();
         drop(log);
         let mut log = ChangeLog::open(&append_name)
             .await
-            .expect("reload OPFS log");
-        log.append(change(2)).expect("append second OPFS record");
+            .expect("reload extension storage log");
+        log.append(change(2))
+            .await
+            .expect("append second extension storage record");
         assert_eq!(log.records().len(), 2);
         assert!(log.bytes().len() > first_len);
 
         let torn_name = name("torn");
-        let mut log = ChangeLog::open(&torn_name).await.expect("open OPFS log");
-        log.append(change(1)).expect("append complete OPFS record");
+        let mut log = ChangeLog::open(&torn_name)
+            .await
+            .expect("open extension storage log");
+        log.append(change(1))
+            .await
+            .expect("append complete extension storage record");
         let complete = log.bytes().len();
         assert_eq!(
             log.file
@@ -525,33 +511,43 @@ mod browser_tests_contract {
                 .expect("write torn tail"),
             3
         );
+        log.file.flush().await.expect("flush torn tail");
         drop(log);
         let log = ChangeLog::open(&torn_name)
             .await
-            .expect("repair torn OPFS tail");
+            .expect("repair torn extension storage tail");
         assert_eq!(log.records().len(), 1);
         assert_eq!(log.bytes().len(), complete);
 
         let corrupt_name = name("corrupt");
-        let mut log = ChangeLog::open(&corrupt_name).await.expect("open OPFS log");
-        log.append(change(1)).expect("append first OPFS record");
-        log.append(change(2)).expect("append second OPFS record");
+        let mut log = ChangeLog::open(&corrupt_name)
+            .await
+            .expect("open extension storage log");
+        log.append(change(1))
+            .await
+            .expect("append first extension storage record");
+        log.append(change(2))
+            .await
+            .expect("append second extension storage record");
         let corrupt = [log.bytes()[HEADER_LEN] ^ 1];
         assert_eq!(
             log.file
                 .append(HEADER_LEN, &corrupt)
-                .expect("corrupt first OPFS record"),
+                .expect("corrupt first extension storage record"),
             1
         );
-        log.file.flush().expect("flush OPFS corruption");
+        log.file
+            .flush()
+            .await
+            .expect("flush extension storage corruption");
         drop(log);
         assert!(ChangeLog::open(&corrupt_name).await.is_err());
 
         let mut log = ChangeLog::open(&name("poison"))
             .await
-            .expect("open OPFS log");
+            .expect("open extension storage log");
         log.close_for_test();
-        assert!(log.append(change(1)).is_err());
-        assert!(log.append(change(2)).is_err());
+        assert!(log.append(change(1)).await.is_err());
+        assert!(log.append(change(2)).await.is_err());
     }
 }

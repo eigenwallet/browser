@@ -1,7 +1,7 @@
 use crate::channel::Emitter;
 use crate::esplora::{self, EsploraError};
 use crate::wallet::{self, with_wallet};
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{anyhow, bail, Context, Result};
 use bdk_esplora::esplora_client;
 use bdk_wallet::bitcoin::{
     Address, Amount, FeeRate, Network, Psbt, ScriptBuf, Transaction, Txid, Weight,
@@ -9,8 +9,8 @@ use bdk_wallet::bitcoin::{
 use bdk_wallet::{Balance, KeychainKind};
 use bitcoin_wallet::primitives::{Confirmed, ScriptStatus, Subscription, Watchable};
 use bitcoin_wallet::{
-    BitcoinWallet, SubscriptionBackend, bitcoin_address, dummy_drain, estimate_fee,
-    max_giveable_from, weight_of_send_to,
+    bitcoin_address, dummy_drain, estimate_fee, max_giveable_from, weight_of_send_to,
+    BitcoinWallet, SubscriptionBackend,
 };
 use send_wrapper::SendWrapper;
 use std::cell::RefCell;

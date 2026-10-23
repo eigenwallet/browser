@@ -3,6 +3,7 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  unlinkSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -24,6 +25,7 @@ const code = [
 it("ships named executable Wasm with a matching external DWARF file", async () => {
   const directory = mkdtempSync(path.join(tmpdir(), "moksha-debug-"));
   const file = path.join(directory, "engine.wasm");
+  const symbols = path.join(directory, "website");
   try {
     const original = Buffer.from([
       ...code,
@@ -36,6 +38,7 @@ it("ships named executable Wasm with a matching external DWARF file", async () =
       "tsx",
       fileURLToPath(script),
       file,
+      symbols,
     ]);
     const packaged = readFileSync(file);
     const module = await WebAssembly.compile(packaged);
@@ -50,6 +53,8 @@ it("ships named executable Wasm with a matching external DWARF file", async () =
     );
     expect(debugFile).toBeDefined();
     expect(readFileSync(path.join(directory, debugFile!))).toEqual(original);
+    expect(readFileSync(path.join(symbols, debugFile!))).toEqual(original);
+    unlinkSync(path.join(symbols, debugFile!));
     const reference = new Uint8Array(
       WebAssembly.Module.customSections(module, "external_debug_info")[0],
     );
@@ -59,8 +64,10 @@ it("ships named executable Wasm with a matching external DWARF file", async () =
       "tsx",
       fileURLToPath(script),
       file,
+      symbols,
     ]);
     expect(readFileSync(file)).toEqual(packaged);
+    expect(readFileSync(path.join(symbols, debugFile!))).toEqual(original);
   } finally {
     rmSync(directory, { recursive: true });
   }

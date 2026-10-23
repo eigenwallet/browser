@@ -50,6 +50,7 @@ export default function SwapDetailsDialog({
         maxWidth="sm"
         aria-labelledby={`swap-details-title-${swapId}`}
         data-testid={`swap-details-dialog-${swapId}`}
+        data-dialog-purpose="details"
       >
         <DialogTitle id={`swap-details-title-${swapId}`}>
           Swap details

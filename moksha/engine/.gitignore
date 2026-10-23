@@ -1,7 +1,5 @@
 /www/*
 !/www/worker.js
-!/www/agent-bridge.js
 /www-mainnet/
-/www-agent/
 
 /target

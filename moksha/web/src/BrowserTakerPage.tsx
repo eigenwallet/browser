@@ -1,3 +1,12 @@
+import useAddressValidation from "./useAddressValidation";
+import { useSyncExternalStore } from "react";
+import {
+  extensionConnectionSnapshot,
+  subscribeExtensionConnection,
+} from "./extensionConnection";
+import ExtensionHome from "./ExtensionHome";
+import WalletSetupWizard from "./WalletSetupWizard";
+import WalletSetupConfirmation from "./WalletSetupConfirmation";
 import { CrashStorageWarning } from "./EngineCrashesPanel";
 import InfoOutlinedIcon from "@mui/icons-material/InfoOutlined";
 import SyncIcon from "@mui/icons-material/Sync";
@@ -76,7 +85,6 @@ import {
   makerDialAddresses,
   makerQuoteUrl,
   setBitcoinAmountInput,
-  walletSetupFailed,
 } from "./browserTakerSlice";
 import {
   selectAnySwapDriverLive,
@@ -137,7 +145,6 @@ import {
   swapCardHidesSetup,
   swapSetupVisibility,
 } from "./swapSetupVisibility";
-import WalletSetupWizard from "./WalletSetupWizard";
 import {
   walletIsSyncing,
   WalletOperationFailures,
@@ -145,7 +152,7 @@ import {
 import BrowserAppShell from "./BrowserAppShell";
 import BrowserDiagnosticsPanel from "./BrowserDiagnosticsPanel";
 import BrowserSettingsPanel from "./BrowserSettingsPanel";
-import HcaptchaChallenge, { HcaptchaFailure } from "./HcaptchaChallenge";
+import CaptchaDialogs from "./CaptchaDialogs";
 import CaptchaOffer from "./CaptchaOffer";
 import ExpandableErrorDetails from "./ExpandableErrorDetails";
 import EngineLoadPage from "./EngineLoadPage";
@@ -159,7 +166,13 @@ import { swapTutorialAnchor, type SwapTutorialTarget } from "./swapTutorial";
 import SwapDetailsDialog from "./SwapDetailsDialog";
 import SwapSetupFailureDialog from "./SwapSetupFailureDialog";
 import SwapLogsDialog from "./SwapLogsDialog";
-import PersistentStorageNotice from "./PersistentStorageNotice";
+import { openExtensionWallet, usesExtension } from "./extensionTransport";
+import {
+  ExtensionAction,
+  ExtensionConnectPage,
+  ExtensionNotice,
+} from "./ExtensionNotice";
+import WebsiteControlDialog from "./WebsiteControlDialog";
 
 const FAUCET_URL = "https://testnet-services.invalid/faucet";
 
@@ -182,13 +195,14 @@ function setupWallet(
 }
 
 export default function BrowserTakerPage() {
+  const extensionConnection = useSyncExternalStore(
+    subscribeExtensionConnection,
+    extensionConnectionSnapshot,
+    extensionConnectionSnapshot,
+  );
   const engine = useEngine();
   const dispatch = useAppDispatch();
-  const { esploraUrl, maker } = useBrowserSelector(selectEndpoints);
-  const syncServers = useBrowserSelector(selectSyncServers);
-  const moneroLockConfirmations = useBrowserSelector(
-    (state) => state.browserTaker.moneroLockConfirmations,
-  );
+  const { maker } = useBrowserSelector(selectEndpoints);
   const network = useBrowserSelector((state) => state.browserTaker.network);
   const makerSubscription = useBrowserSelector(
     (state) => state.browserTaker.makerSubscription,
@@ -203,42 +217,12 @@ export default function BrowserTakerPage() {
     dispatch(moneroNodeSuggestionsLoaded(defaultMoneroNodes));
   }, [dispatch]);
 
-  const setupStarted = useRef(false);
-
   useEffect(() => {
     if (
-      setupStarted.current ||
-      engine.load.phase !== "ready" ||
-      engine.died != null ||
-      engine.wallet != null ||
-      endpointUrls(esploraUrl).length === 0
-    ) {
+      import.meta.env.VITE_FIREFOX_EXTENSION === true ||
+      (usesExtension && extensionConnection.state !== "connected")
+    )
       return;
-    }
-
-    setupStarted.current = true;
-    sendCommand(
-      setupWallet(esploraUrl, syncServers, network, moneroLockConfirmations),
-    ).catch((error: unknown) => {
-      console.warn("Wallet setup failed", error);
-      dispatch(
-        walletSetupFailed(
-          error instanceof Error ? error.message : String(error),
-        ),
-      );
-    });
-  }, [
-    engine.load.phase,
-    engine.died,
-    engine.wallet,
-    esploraUrl,
-    syncServers,
-    network,
-    moneroLockConfirmations,
-    dispatch,
-  ]);
-
-  useEffect(() => {
     const selectedMaker = maker.trim();
     if (
       selectedMaker === "" ||
@@ -261,8 +245,8 @@ export default function BrowserTakerPage() {
     const request = sendCommand({
       cmd: "subscribe_maker",
       args: {
-        maker: makerDialAddresses(network, selectedMaker),
-        quote_url: makerQuoteUrl(network, selectedMaker),
+        maker: makerDialAddresses(network),
+        quote_url: makerQuoteUrl(network),
       },
     });
     dispatch(
@@ -304,19 +288,31 @@ export default function BrowserTakerPage() {
     maker,
     network,
     makerSubscription?.maker,
+    extensionConnection.state,
   ]);
 
   const connection = makerConnectionPresentation(offerView);
 
+  if (usesExtension && extensionConnection.state !== "connected")
+    return <ExtensionConnectPage died={engine.died} />;
   if (engine.load.phase !== "ready") {
+    if (usesExtension) return <ExtensionConnectPage died={engine.died} />;
     return <EngineLoadPage load={engine.load} died={engine.died} />;
   }
 
   return (
     <>
-      <WalletSetupWizard />
-      <SwapBackupNotice />
+      <CaptchaDialogs />
+      {import.meta.env.VITE_FIREFOX_EXTENSION === true && (
+        <WebsiteControlDialog />
+      )}
+      {import.meta.env.VITE_FIREFOX_EXTENSION === true && (
+        <WalletSetupConfirmation />
+      )}
+
+      {!usesExtension && <SwapBackupNotice />}
       <BrowserAppShell
+        walletControls={!usesExtension}
         walletReady={engine.wallet != null}
         balance={<BitcoinBalance engine={engine} variant="inherit" />}
         connectionStatus={connection.connection}
@@ -324,6 +320,7 @@ export default function BrowserTakerPage() {
         connectionColor={connection.color}
         connectionDetail={connection.detail}
         headerNotice={<OpenSwapsNotice />}
+        walletConnection={<ExtensionNotice />}
         notices={
           <Box
             sx={{
@@ -336,15 +333,35 @@ export default function BrowserTakerPage() {
               "&:empty": { display: "none" },
             }}
           >
-            <PersistentStorageNotice />
-            <EngineDeathPane engine={engine} />
+            {usesExtension && engine.wallet === null && (
+              <ExtensionAction>
+                Create or open your wallet in the extension to start swapping.
+              </ExtensionAction>
+            )}
+            {!usesExtension && <EngineDeathPane engine={engine} />}
             <WalletSetupFailurePane />
             <WalletOperationFailurePane />
           </Box>
         }
         walletPanel={<WalletPage engine={engine} />}
-        settingsPanel={<BrowserSettingsPanel />}
-        diagnosticsPanel={<BrowserDiagnosticsPanel />}
+        settingsPanel={
+          usesExtension ? (
+            <ExtensionAction>
+              Manage wallet and network settings in the extension.
+            </ExtensionAction>
+          ) : (
+            <BrowserSettingsPanel />
+          )
+        }
+        diagnosticsPanel={
+          usesExtension ? (
+            <ExtensionAction>
+              Detailed logs and diagnostics are available in the extension.
+            </ExtensionAction>
+          ) : (
+            <BrowserDiagnosticsPanel />
+          )
+        }
       >
         <Box
           data-testid="swap-workspace"
@@ -355,7 +372,22 @@ export default function BrowserTakerPage() {
             flexDirection: "column",
           }}
         >
-          <SwapPage engine={engine} />
+          {import.meta.env.VITE_FIREFOX_EXTENSION === true ? (
+            <ExtensionHome
+              setup={
+                <WalletSetupWizard
+                  idle={
+                    engine.wallet === null ? (
+                      <WalletSetupButton engine={engine} />
+                    ) : null
+                  }
+                />
+              }
+              swaps={<ExtensionActivity engine={engine} />}
+            />
+          ) : usesExtension && engine.wallet === null ? null : (
+            <SwapPage engine={engine} />
+          )}
         </Box>
       </BrowserAppShell>
     </>
@@ -460,7 +492,7 @@ function WalletPage({ engine }: { engine: EngineState }) {
             recover the wallet if this browser loses its data.
           </Typography>
         </Box>
-        {engine.wallet == null ? (
+        {engine.wallet?.mnemonic == null ? (
           <Empty>wallet not ready</Empty>
         ) : (
           <ActionableMonospaceTextBox
@@ -504,7 +536,9 @@ function WalletPage({ engine }: { engine: EngineState }) {
       <Button
         variant="text"
         disabled={engine.wallet == null}
-        onClick={() => setView("recovery")}
+        onClick={() =>
+          usesExtension ? openExtensionWallet() : setView("recovery")
+        }
         data-testid="wallet-recovery-open"
         startIcon={<SecretChip icon={<KeyOutlined fontSize="small" />} />}
         endIcon={<ChevronRightIcon />}
@@ -520,6 +554,10 @@ function WalletPage({ engine }: { engine: EngineState }) {
         contextRequirement={false}
         disabled={engine.wallet == null}
         onInvoke={async () => {
+          if (usesExtension) {
+            openExtensionWallet();
+            return;
+          }
           if (engine.wallet == null) throw new Error("Open a wallet first");
           await downloadWalletBackup(network, engine.wallet.fingerprint);
         }}
@@ -638,13 +676,73 @@ type SwapSetupState = {
   revealed: boolean;
 };
 
+function WalletSetupButton({ engine }: { engine: EngineState }) {
+  const { esploraUrl } = useBrowserSelector(selectEndpoints);
+  const syncServers = useBrowserSelector(selectSyncServers);
+  const network = useBrowserSelector((state) => state.browserTaker.network);
+  const confirmations = useBrowserSelector(
+    (state) => state.browserTaker.moneroLockConfirmations,
+  );
+  return (
+    <Box sx={{ p: { xs: 2.5, sm: 3.5 }, display: "grid", gap: 2 }}>
+      <Typography component="h2" variant="h5" fontWeight={700}>
+        Set up your swap wallet
+      </Typography>
+      <Typography color="text.secondary">
+        Create a new wallet or restore one you already have. Your recovery
+        phrase stays here, away from swap sites.
+      </Typography>
+      <EngineButton
+        engine={engine}
+        testId="wallet-setup"
+        command={() =>
+          setupWallet(esploraUrl, syncServers, network, confirmations)
+        }
+      >
+        Set up wallet
+      </EngineButton>
+      <Typography variant="caption" color="text.secondary">
+        Have a pen ready to write down your recovery phrase.
+      </Typography>
+    </Box>
+  );
+}
+
+function ExtensionActivity({ engine }: { engine: EngineState }) {
+  const flows = useBrowserSelector((state) => state.browserSwaps.startFlows);
+  const preRun = Object.values(flows).filter(
+    (flow) => flow.request.step.type !== "Run",
+  );
+  return (
+    <Box sx={{ display: "grid", gap: 3 }}>
+      {preRun.map((flow) => (
+        <SwapContentBox
+          key={flow.swap_id}
+          minHeight="auto"
+          maxWidth="32rem"
+          fillAvailableHeight={false}
+        >
+          <SwapStartPane
+            view={{
+              type:
+                flow.request.step.type === "Approve" ? "approving" : "starting",
+              flow,
+            }}
+          />
+        </SwapContentBox>
+      ))}
+      <SwapCards engine={engine} ref={null} />
+    </Box>
+  );
+}
+
 function SwapPage({ engine }: { engine: EngineState }) {
+  const { maker } = useBrowserSelector(selectEndpoints);
   const dispatch = useAppDispatch();
   const [startError, setStartError] = useState<string | null>(null);
   const requestedEstimatesRef = useRef<
     Partial<Record<BitcoinLockEstimatePurpose, string>>
   >({});
-  const { maker } = useBrowserSelector(selectEndpoints);
   const offerView = useBrowserSelector(selectMakerOfferView);
   const captchaChallenge = useBrowserSelector(
     (state) =>
@@ -662,8 +760,6 @@ function SwapPage({ engine }: { engine: EngineState }) {
     offerView.type === "starting" || offerView.type === "approving"
       ? offerView
       : null;
-  const makerSelectionRequired =
-    offerView.type === "idle" && engine.wallet != null && maker.trim() === "";
   const swaps = useBrowserSelector((state) => state.browserSwaps);
   const depositTarget = useBrowserSelector(
     (state) => state.browserTaker.bitcoinDepositTarget,
@@ -746,25 +842,14 @@ function SwapPage({ engine }: { engine: EngineState }) {
     offeredGeneration,
   });
   const captchaPane =
-    captchaChallenge != null && maker.trim() !== "" ? (
-      <HcaptchaChallenge
-        key={captchaChallenge.request_id}
-        challenge={captchaChallenge}
-      />
-    ) : captchaError != null && maker.trim() !== "" ? (
-      <HcaptchaFailure
-        error={captchaError}
-        retryDisabled={makerSubscription?.type === "requested"}
-        onRetry={() => dispatch(makerSubscriptionRetryRequested())}
-      />
+    captchaChallenge != null || captchaError != null ? (
+      <Typography color="text.secondary">
+        Complete the maker verification in the dialog.
+      </Typography>
     ) : null;
   const setupBox =
     setupVisibility !== "widget" ? null : (
-      <SwapContentBox
-        minHeight={makerSelectionRequired ? "auto" : undefined}
-        maxWidth="32rem"
-        fillAvailableHeight={false}
-      >
+      <SwapContentBox maxWidth="32rem" fillAvailableHeight={false}>
         {offerView.type === "quoted" &&
         engine.wallet != null &&
         captchaChallenge == null &&
@@ -838,18 +923,6 @@ function SwapPage({ engine }: { engine: EngineState }) {
                     onRetry={() => dispatch(makerSubscriptionRetryRequested())}
                   />
                 </Box>
-              ) : makerSelectionRequired ? (
-                <Alert
-                  severity="info"
-                  action={
-                    <Button color="inherit" size="small" href="#settings">
-                      Open settings
-                    </Button>
-                  }
-                >
-                  <AlertTitle>Choose a maker</AlertTitle>
-                  Select a maker in Settings to request a swap quote.
-                </Alert>
               ) : null
             }
           >
@@ -1336,14 +1409,23 @@ function SwapSetupWidgetView({ live }: { live: LiveSwapSetupView | null }) {
   const [validationAnchor, setValidationAnchor] = useState<HTMLElement | null>(
     null,
   );
-  const [moneroAddressValid, setMoneroAddressValid] = useState<boolean | null>(
-    null,
+  const moneroValidation = useAddressValidation(
+    live?.engine.run,
+    "validate_monero_address",
+    live?.moneroAddress ?? "",
+    live?.network,
   );
-  const [moneroAddressValidating, setMoneroAddressValidating] = useState(false);
-  const [bitcoinRefundAddressValid, setBitcoinRefundAddressValid] =
-    useState(true);
-  const [bitcoinRefundAddressValidating, setBitcoinRefundAddressValidating] =
-    useState(false);
+  const refundValidation = useAddressValidation(
+    live?.engine.run,
+    "validate_bitcoin_address",
+    live?.bitcoinRefundAddress ?? "",
+    live?.network,
+  );
+  const moneroAddressValid = moneroValidation.valid;
+  const moneroAddressValidating = moneroValidation.pending;
+  const bitcoinRefundAddressValid =
+    live?.bitcoinRefundAddress.trim() === "" || refundValidation.valid === true;
+  const bitcoinRefundAddressValidating = refundValidation.pending;
   const [refundInfoOpen, setRefundInfoOpen] = useState(false);
   const amountMissing = highlightMissing && live != null && !live.amountIsValid;
   const moneroAddressMissing =
@@ -1366,78 +1448,16 @@ function SwapSetupWidgetView({ live }: { live: LiveSwapSetupView | null }) {
         : live.moneroAddress.trim() === ""
           ? "Enter the Monero address you want to receive your XMR at."
           : moneroAddressInvalid
-            ? "Enter a valid Monero receiving address."
-            : !bitcoinRefundAddressValid
-              ? "Enter a valid Bitcoin refund address, or leave it empty to use this wallet."
-              : (live.amountValidationError ??
-                live.amountEstimateError ??
-                "Please wait for the amount and address checks to finish, then try again.");
-
-  useEffect(() => {
-    const address = live?.moneroAddress.trim() ?? "";
-    if (live == null || address === "") {
-      setMoneroAddressValid(null);
-      setMoneroAddressValidating(false);
-      return;
-    }
-
-    let current = true;
-    setMoneroAddressValidating(true);
-    live.engine
-      .run({
-        cmd: "validate_monero_address",
-        args: { address, network: live.network },
-      })
-      .then(() => {
-        if (current) {
-          setMoneroAddressValid(true);
-          setMoneroAddressValidating(false);
-        }
-      })
-      .catch(() => {
-        if (current) {
-          setMoneroAddressValid(false);
-          setMoneroAddressValidating(false);
-        }
-      });
-
-    return () => {
-      current = false;
-    };
-  }, [live?.engine, live?.moneroAddress, live?.network]);
-
-  useEffect(() => {
-    const address = live?.bitcoinRefundAddress.trim() ?? "";
-    if (live == null || address === "") {
-      setBitcoinRefundAddressValid(true);
-      setBitcoinRefundAddressValidating(false);
-      return;
-    }
-
-    let current = true;
-    setBitcoinRefundAddressValidating(true);
-    live.engine
-      .run({
-        cmd: "validate_bitcoin_address",
-        args: { address, network: live.network },
-      })
-      .then(() => {
-        if (current) {
-          setBitcoinRefundAddressValid(true);
-          setBitcoinRefundAddressValidating(false);
-        }
-      })
-      .catch(() => {
-        if (current) {
-          setBitcoinRefundAddressValid(false);
-          setBitcoinRefundAddressValidating(false);
-        }
-      });
-
-    return () => {
-      current = false;
-    };
-  }, [live?.bitcoinRefundAddress, live?.engine, live?.network]);
+            ? moneroValidation.error
+            : refundValidation.valid === false
+              ? refundValidation.error
+              : (live.amountEstimateError ??
+                live.amountValidationError ??
+                (moneroAddressValidating || bitcoinRefundAddressValidating
+                  ? "Checking the receiving and refund addresses…"
+                  : live.walletStatus == null
+                    ? "Waiting for the Bitcoin wallet balance…"
+                    : "Estimating the Bitcoin network fee…"));
 
   if (live?.depositView != null) {
     return (
@@ -1641,12 +1661,8 @@ function SwapSetupWidgetView({ live }: { live: LiveSwapSetupView | null }) {
             placeholder="Bitcoin refund address (optional)"
             value={live?.bitcoinRefundAddress ?? ""}
             disabled={live == null}
-            error={!bitcoinRefundAddressValid}
-            helperText={
-              bitcoinRefundAddressValid
-                ? undefined
-                : "Enter a valid Bitcoin refund address"
-            }
+            error={refundValidation.valid === false}
+            helperText={refundValidation.error ?? undefined}
             onChange={
               live == null
                 ? undefined
@@ -1701,7 +1717,7 @@ function SwapSetupWidgetView({ live }: { live: LiveSwapSetupView | null }) {
             command={() => startSwapCommand(live)}
             onError={live.setStartError}
           >
-            Swap BTC for XMR
+            {usesExtension ? "Review in wallet" : "Review swap"}
           </EngineButton>
         )}
       </Box>
@@ -1729,7 +1745,7 @@ function startSwapCommand(live: LiveSwapSetupView): Command {
   return {
     cmd: "start_swap",
     args: {
-      maker: makerDialAddresses(live.network, live.maker.trim()),
+      maker: makerDialAddresses(live.network),
       monero_nodes: endpointUrls(live.moneroNode),
       btc_sats: live.amountEstimate.lock_sats,
       monero_receive_address: live.moneroAddress.trim(),
@@ -2495,7 +2511,7 @@ function BrowserSwapCard({
         }
         headerAction={
           <>
-            <SwapLogsDialog swapId={swapId} />
+            {!usesExtension && <SwapLogsDialog swapId={swapId} />}
             <SwapPlaybackButton
               engine={engine}
               swapId={swapId}

@@ -1,16 +1,29 @@
+import { sourceCommit } from "./build-commit";
 import react from "@vitejs/plugin-react";
 import fs from "fs";
 import path from "path";
 import { defineConfig, Plugin } from "vite";
 import topLevelAwait from "vite-plugin-top-level-await";
 import tsconfigPaths from "vite-tsconfig-paths";
+import { firefoxExtension } from "./firefox-extension";
 
-const OUT_DIR = path.resolve(
+const ENGINE_DIR = path.resolve(
   __dirname,
   process.env.VITE_NETWORK === "mainnet"
     ? "../engine/www-mainnet"
     : "../engine/www",
 );
+const BUILD_COMMIT = sourceCommit();
+const isFirefox = process.env.MOKSHA_BUILD_TARGET === "firefox";
+const OUT_DIR = isFirefox
+  ? path.resolve(
+      __dirname,
+      `../../target/moksha-firefox${process.env.VITE_NETWORK === "mainnet" ? "-mainnet" : ""}`,
+    )
+  : path.resolve(
+      __dirname,
+      `../../target/moksha-site${process.env.VITE_NETWORK === "mainnet" ? "-mainnet" : ""}`,
+    );
 const ASSETS_DIR = "assets";
 
 const MOKSHA_VERSION: string = JSON.parse(
@@ -58,55 +71,42 @@ function pruneExpiredAssets(): Plugin {
   };
 }
 
-function serveEngineArtifacts(): Plugin {
-  const MIME_TYPES: Record<string, string> = {
-    "/worker.js": "text/javascript",
-    "/moksha_engine.js": "text/javascript",
-    "/moksha_engine_bg.wasm": "application/wasm",
-  };
-
-  const base = process.env.VITE_BASE ?? "/";
-  const hasBasePrefix = base.startsWith("/") && base !== "/";
-
-  return {
-    name: "serve-engine-artifacts",
-    apply: "serve",
-    configureServer(server) {
-      server.middlewares.use((req, res, next) => {
-        const { pathname } = new URL(req.url ?? "/", "http://localhost");
-        const relative =
-          hasBasePrefix && pathname.startsWith(base)
-            ? `/${pathname.slice(base.length)}`
-            : pathname;
-        const mimeType = /^\/moksha_engine_bg\.[a-f0-9]{16}\.debug\.wasm$/.test(
-          relative,
-        )
-          ? "application/wasm"
-          : MIME_TYPES[relative];
-        if (mimeType === undefined) return next();
-
-        const file = path.join(OUT_DIR, relative);
-        if (!fs.existsSync(file)) {
-          res.statusCode = 503;
-          res.end(`${file} is missing — run \`just moksha-engine\` first.`);
-          return;
-        }
-
-        res.setHeader("Content-Type", mimeType);
-        res.setHeader("Cache-Control", "no-store");
-        fs.createReadStream(file).pipe(res);
-      });
-    },
-  };
-}
-
 export default defineConfig({
   root: __dirname,
-  base: process.env.VITE_BASE ?? "./",
+  base: isFirefox ? "./" : (process.env.VITE_BASE ?? "./"),
   define: {
+    "import.meta.env.VITE_GIT_COMMIT": JSON.stringify(BUILD_COMMIT),
+    "import.meta.env.VITE_FIREFOX_EXTENSION": JSON.stringify(isFirefox),
     "import.meta.env.VITE_MOKSHA_VERSION": JSON.stringify(MOKSHA_VERSION),
   },
   plugins: [
+    {
+      name: "canonical-directory-url",
+      transformIndexHtml: {
+        order: "pre",
+        handler(html) {
+          if (isFirefox) return html;
+          return html.replace(
+            '<script src="./canonical-url.js"></script>',
+            `<script>${fs.readFileSync(path.resolve(__dirname, "public/canonical-url.js"), "utf8")}</script>`,
+          );
+        },
+      },
+    },
+    {
+      name: "source-build-info",
+      apply: "build",
+      generateBundle() {
+        this.emitFile({
+          type: "asset",
+          fileName: "build-info.json",
+          source: JSON.stringify({
+            commit: BUILD_COMMIT,
+            version: MOKSHA_VERSION,
+          }),
+        });
+      },
+    },
     react({
       babel: {
         plugins: ["babel-plugin-react-compiler"],
@@ -115,8 +115,7 @@ export default defineConfig({
     tsconfigPaths({ root: __dirname }),
     topLevelAwait(),
     requireSyncServerUrls(),
-    pruneExpiredAssets(),
-    serveEngineArtifacts(),
+    ...(isFirefox ? [firefoxExtension(ENGINE_DIR)] : [pruneExpiredAssets()]),
   ],
   server: {
     port: 1423,
@@ -127,8 +126,16 @@ export default defineConfig({
       .filter(Boolean),
   },
   build: {
+    rollupOptions: {
+      input: isFirefox
+        ? path.resolve(__dirname, "index.html")
+        : {
+            index: path.resolve(__dirname, "index.html"),
+            captcha: path.resolve(__dirname, "captcha.html"),
+          },
+    },
     outDir: OUT_DIR,
-    emptyOutDir: false,
+    emptyOutDir: isFirefox,
     assetsDir: ASSETS_DIR,
   },
 });

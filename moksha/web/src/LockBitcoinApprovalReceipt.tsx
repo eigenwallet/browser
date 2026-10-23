@@ -1,3 +1,4 @@
+import useFocusedApproval, { approvalIsFocused } from "./useFocusedApproval";
 import CheckIcon from "@mui/icons-material/Check";
 import SavingsOutlined from "@mui/icons-material/SavingsOutlined";
 import ScheduleOutlined from "@mui/icons-material/ScheduleOutlined";
@@ -22,6 +23,8 @@ import {
 } from "gui-shared/components";
 import type { PendingLockBitcoinApprovalRequest } from "gui-shared/models";
 import { useEffect, useRef, type ReactNode } from "react";
+import { usesExtension } from "./extensionTransport";
+import { ExtensionAction } from "./ExtensionNotice";
 
 export default function LockBitcoinApprovalReceipt({
   request,
@@ -29,6 +32,7 @@ export default function LockBitcoinApprovalReceipt({
   request: PendingLockBitcoinApprovalRequest;
 }) {
   const { expiration, timeLeft } = useOfferCountdown(request);
+  const reviewed = useFocusedApproval(request.request_id);
   const details = request.request.content;
   const { guaranteedRefundPercent, depositPercent, hasDeposit } =
     lockBitcoinApprovalTerms(details, null);
@@ -107,10 +111,18 @@ export default function LockBitcoinApprovalReceipt({
         <ReceiptRow label="Total from your wallet" strong>
           <span data-testid="lock-bitcoin-total">
             <SatsAmount
-              amount={details.btc_lock_amount + details.btc_network_fee}
+              amount={
+                details.btc_lock_amount +
+                details.btc_network_fee
+              }
             />
           </span>
         </ReceiptRow>
+      </Box>
+
+      <Box sx={{ overflowWrap: "anywhere" }}>
+        <Typography variant="body2" fontWeight={700}>Monero receiving addresses</Typography>
+        {pools.map((pool) => <Typography key={pool.address} variant="body2" sx={{ fontFamily: "monospace" }}>{pool.address} ({pool.percentage * 100}%)</Typography>)}
       </Box>
 
       <Box>
@@ -225,7 +237,7 @@ export default function LockBitcoinApprovalReceipt({
           icon={<ScheduleOutlined fontSize="small" />}
           title="The swap takes 30 to 60 minutes"
         >
-          Keep this browser tab open until the swap is complete.
+          Keep the wallet tab open until the swap is complete.
         </NoteRow>
       </Box>
 
@@ -249,7 +261,7 @@ export default function LockBitcoinApprovalReceipt({
           "& .MuiButton-root": { width: "100%", minHeight: 52 },
         }}
       >
-        <PromiseInvokeButton
+        {usesExtension ? <ExtensionAction>Verify these terms and approve or reject the swap in the extension.</ExtensionAction> : <><PromiseInvokeButton
           data-testid="lock-bitcoin-deny"
           variant="outlined"
           onInvoke={() => resolveLockBitcoinApproval(request.request_id, false)}
@@ -261,13 +273,20 @@ export default function LockBitcoinApprovalReceipt({
         <PromiseInvokeButton
           data-testid="lock-bitcoin-confirm"
           variant="contained"
-          onInvoke={() => resolveLockBitcoinApproval(request.request_id, true)}
+          disabled={!reviewed}
+          onInvoke={() => {
+            if (!reviewed || !approvalIsFocused()) {
+              throw new Error("Review the offer in the focused wallet tab before approving.");
+            }
+            return resolveLockBitcoinApproval(request.request_id, true);
+          }}
           contextRequirement={false}
           displayErrorSnackbar
           endIcon={<CheckIcon />}
         >
           Start swap
         </PromiseInvokeButton>
+        </>}
       </Box>
     </Box>
   );

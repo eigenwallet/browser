@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Allow website — Eigenwallet</title>
+    <link rel="stylesheet" href="site-permission.css" />
+  </head>
+  <body>
+    <main>
+      <p class="eyebrow">Eigenwallet · Website access</p>
+      <h1>This is not a standard swap site</h1>
+      <p class="origin" id="origin">Loading the website address…</p>
+      <p class="warning">Only continue if you trust this exact address.</p>
+      <p>
+        This site can see your wallet balance, addresses and swap history, and
+        request swaps. A dishonest site can misrepresent offers or ask you to
+        use an attacker’s receiving address.
+      </p>
+      <p>
+        Your recovery phrase and backups stay in the extension. Always verify
+        the receiving address and final terms in the extension before approving
+        a swap.
+      </p>
+      <label
+        ><input type="checkbox" id="understood" /> I understand and want to use
+        this site for this browser session.</label
+      >
+      <p id="error" role="alert"></p>
+      <div class="actions">
+        <button id="deny">Do not connect</button
+        ><button id="allow" disabled>Allow this site</button>
+      </div>
+    </main>
+    <script src="site-permission.js"></script>
+  </body>
+</html>

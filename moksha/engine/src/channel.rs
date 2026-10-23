@@ -1,5 +1,5 @@
 use crate::seeds::RememberedWallet;
-use anyhow::{Context as _, Result, anyhow, bail, ensure};
+use anyhow::{anyhow, bail, ensure, Context as _, Result};
 use core::time::Duration;
 use futures::channel::oneshot;
 use libp2p::Multiaddr;
@@ -15,8 +15,8 @@ use swap_bob::progress::{
 use swap_p2p::protocols::quote::BidQuote;
 use typeshare::typeshare;
 use uuid::Uuid;
-use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
+use wasm_bindgen::JsCast;
 use web_sys::DedicatedWorkerGlobalScope;
 
 #[typeshare]
@@ -66,7 +66,9 @@ pub enum Command {
         #[serde(default)]
         quote_url: Option<String>,
     },
-    SolveCaptcha { maker: Vec<MakerMultiaddr> },
+    SolveCaptcha {
+        maker: Vec<MakerMultiaddr>,
+    },
     StartSwap {
         maker: Vec<MakerMultiaddr>,
         monero_nodes: Vec<MoneroNodeUrl>,
@@ -81,21 +83,31 @@ pub enum Command {
         response: SwapStartResponse,
     },
     ListResumableSwaps,
-    ListPastSwaps { limit: u32, offset: u32 },
+    ListPastSwaps {
+        limit: u32,
+        offset: u32,
+    },
     ResumeSwap {
         swap_id: String,
         monero_nodes: Vec<MoneroNodeUrl>,
     },
-    ResumeAllSwaps { monero_nodes: Vec<MoneroNodeUrl> },
+    ResumeAllSwaps {
+        monero_nodes: Vec<MoneroNodeUrl>,
+    },
     ListSwapDrivers,
-    ResolveApproval { request_id: String, accept: bool },
+    ResolveApproval {
+        request_id: String,
+        accept: bool,
+    },
     CancelSwap {
         swap_id: String,
         disable_auto_resume: bool,
     },
     MemoryUsage,
     SyncSummary,
-    GetSeedPhrase { query_id: String },
+    GetSeedPhrase {
+        query_id: String,
+    },
     ExportWalletBackup {
         query_id: String,
         network: BitcoinNetwork,
@@ -793,7 +805,16 @@ pub struct CaptchaChallenge {
 #[derive(Debug, Clone, Serialize)]
 pub struct CaptchaFinished {
     pub request_id: String,
-    pub error: Option<String>,
+    pub resolution: CaptchaResolution,
+}
+
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "type", content = "content")]
+pub enum CaptchaResolution {
+    Verified,
+    Failed(String),
+    Cancelled,
 }
 
 #[typeshare]
@@ -1087,14 +1108,14 @@ mod channel_tests {
         assert_eq!(
             serde_json::to_value(EngineEvent::CaptchaFinished(CaptchaFinished {
                 request_id: "captcha-request".to_owned(),
-                error: None,
+                resolution: super::CaptchaResolution::Verified,
             }))
             .expect("the CAPTCHA result should serialize"),
             serde_json::json!({
                 "channelName": "CaptchaFinished",
                 "event": {
                     "request_id": "captcha-request",
-                    "error": null
+                    "resolution": { "type": "Verified" }
                 }
             })
         );
@@ -1265,13 +1286,11 @@ mod channel_tests {
         assert_eq!(request.request_id, "0ed86fc4-7ca7-4595-bbe7-e439641f5c8d");
         assert_eq!(swap_id, "6c03d324-9666-4747-b8da-5aaea21c6df7");
         assert!(disable_auto_resume);
-        assert!(
-            serde_json::from_value::<CommandRequest>(serde_json::json!({
-                "request_id": "0ed86fc4-7ca7-4595-bbe7-e439641f5c8d",
-                "command": { "cmd": "cancel_swap", "args": {} },
-            }))
-            .is_err()
-        );
+        assert!(serde_json::from_value::<CommandRequest>(serde_json::json!({
+            "request_id": "0ed86fc4-7ca7-4595-bbe7-e439641f5c8d",
+            "command": { "cmd": "cancel_swap", "args": {} },
+        }))
+        .is_err());
     }
 
     #[wasm_bindgen_test::wasm_bindgen_test]
@@ -1818,11 +1837,13 @@ mod channel_tests {
         assert_eq!(rows[6]["local"]["content"]["received_remotely"], true);
         assert_eq!(rows[6]["replicas"]["missing_targets"], 1);
         assert_eq!(
-            summary["event"]["content"]["servers"][0]["health"]["content"]["failure"]["reason"]["type"],
+            summary["event"]["content"]["servers"][0]["health"]["content"]["failure"]["reason"]
+                ["type"],
             "Timeout"
         );
         assert_eq!(
-            summary["event"]["content"]["servers"][1]["health"]["content"]["failure"]["reason"]["type"],
+            summary["event"]["content"]["servers"][1]["health"]["content"]["failure"]["reason"]
+                ["type"],
             "Integrity"
         );
 
@@ -1883,7 +1904,8 @@ mod channel_tests {
             }),
         );
         assert_eq!(
-            serde_json::to_value(quote).expect("the quote event should serialize")["event"]["peer_id"],
+            serde_json::to_value(quote).expect("the quote event should serialize")["event"]
+                ["peer_id"],
             "maker-peer",
         );
         assert_eq!(
@@ -2072,14 +2094,18 @@ pub(crate) async fn await_captcha_response<E: Emitter>(
         .context("The CAPTCHA challenge was dropped")
 }
 
-pub(crate) fn finish_captcha<E: Emitter>(emitter: &E, request_id: &str, error: Option<String>) {
+pub(crate) fn finish_captcha<E: Emitter>(
+    emitter: &E,
+    request_id: &str,
+    resolution: CaptchaResolution,
+) {
     if !PENDING_CAPTCHAS.with(|pending| pending.finish(request_id)) {
         return;
     }
 
     emitter.emit(EngineEvent::CaptchaFinished(CaptchaFinished {
         request_id: request_id.to_owned(),
-        error,
+        resolution,
     }));
 }
 

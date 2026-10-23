@@ -1,4 +1,8 @@
-import { BitcoinNetwork, type CommandRequest } from "gui-shared/models";
+import {
+  BitcoinNetwork,
+  BitcoinLockEstimatePurpose,
+  type CommandRequest,
+} from "gui-shared/models";
 import {
   afterEach,
   beforeEach,
@@ -8,6 +12,14 @@ import {
   vi,
   type MockInstance,
 } from "vitest";
+
+vi.mock("./extensionTransport", () => ({ usesExtension: false }));
+vi.mock("./extensionStorage", () => ({
+  extensionStorageBridge: async () => () => undefined,
+}));
+vi.mock("./extensionEngineHost", () => ({
+  installExtensionEngineHost: vi.fn(),
+}));
 
 const crashRecord = vi.hoisted(() => vi.fn());
 vi.mock("./engineCrashes", () => ({ browserCrashes: { record: crashRecord } }));
@@ -143,7 +155,10 @@ describe("CAPTCHA handshake", () => {
     worker.onmessage?.({
       data: JSON.stringify({
         channelName: "CaptchaFinished",
-        event: { request_id: "captcha-request" },
+        event: {
+          request_id: "captcha-request",
+          resolution: { type: "Verified" },
+        },
       }),
     } as MessageEvent<string>);
     const completed = vi.fn();
@@ -206,7 +221,10 @@ describe("wallet backup query", () => {
   it("returns the archive after success without retaining it in Redux", async () => {
     const { engine, worker, store } = await loadEngine();
     const before = store.getState();
-    const result = engine.exportWalletBackup(BitcoinNetwork.Mainnet, "wallet-id");
+    const result = engine.exportWalletBackup(
+      BitcoinNetwork.Mainnet,
+      "wallet-id",
+    );
     const request = worker.postMessage.mock.calls.at(-1)?.[0];
     if (request?.command.cmd !== "export_wallet_backup") {
       throw new Error("the backup query was not posted");
@@ -231,11 +249,16 @@ describe("wallet backup query", () => {
   it("rejects a failed export or a success with no archive", async () => {
     const { engine, worker } = await loadEngine();
     for (const error of ["Storage unavailable", null]) {
-      const result = engine.exportWalletBackup(BitcoinNetwork.Mainnet, "wallet-id");
+      const result = engine.exportWalletBackup(
+        BitcoinNetwork.Mainnet,
+        "wallet-id",
+      );
       const request = worker.postMessage.mock.calls.at(-1)?.[0];
       if (request == null) throw new Error("no request");
       completeCommand(worker, request, error);
-      await expect(result).rejects.toThrow(error ?? "without returning an archive");
+      await expect(result).rejects.toThrow(
+        error ?? "without returning an archive",
+      );
     }
   });
 });
@@ -478,5 +501,78 @@ describe("past swap history", () => {
     await settle();
     expect(store.getState().browserTaker.pastSwapsStatus.type).toBe("ready");
     expect(worker.postMessage.mock.calls.at(-1)![0]).toBe(retry);
+  });
+});
+
+describe("amount estimate queue", () => {
+  it("keeps only the latest amount waiting behind a slow estimate", async () => {
+    const { engine, store, worker } = await loadEngine();
+    for (let entered_sats = 100000; entered_sats < 100040; entered_sats++) {
+      engine.requestBitcoinLockEstimate(BitcoinLockEstimatePurpose.Entered, {
+        type: "Entered",
+        content: { entered_sats },
+      });
+    }
+    const estimates = () =>
+      worker.postMessage.mock.calls
+        .map(([r]) => r)
+        .filter((r) => r.command.cmd === "estimate_bitcoin_lock");
+    expect(estimates()).toHaveLength(1);
+    completeCommand(worker, estimates()[0], "An obsolete estimate failed");
+    await settle();
+    expect(estimates()).toHaveLength(2);
+    const latest = estimates()[1];
+    if (latest.command.cmd !== "estimate_bitcoin_lock")
+      throw new Error("Expected estimate");
+    expect(latest.command.args.input).toEqual({
+      type: "Entered",
+      content: { entered_sats: 100039 },
+    });
+    expect(
+      store.getState().browserTaker.bitcoinLockEstimateStatus[
+        BitcoinLockEstimatePurpose.Entered
+      ].type,
+    ).toBe("pending");
+    worker.onmessage?.({
+      data: JSON.stringify({
+        channelName: "BitcoinLockAmountEstimate",
+        event: {
+          query_id: latest.command.args.query_id,
+          purpose: BitcoinLockEstimatePurpose.Entered,
+          entered_sats: 100039,
+          lock_sats: 99039,
+          fee_sats: 1000,
+        },
+      }),
+    } as MessageEvent<string>);
+    completeCommand(worker, latest, null);
+    await settle();
+    expect(
+      store.getState().browserTaker.bitcoinLockEstimates[
+        BitcoinLockEstimatePurpose.Entered
+      ]?.entered_sats,
+    ).toBe(100039);
+    expect(estimates()).toHaveLength(2);
+  });
+
+  it("does not send a waiting estimate after the wallet resets its query state", async () => {
+    const { engine, store, worker } = await loadEngine();
+    const { engineQueriesStopped } = await import("./browserTakerSlice");
+    engine.requestBitcoinLockEstimate(BitcoinLockEstimatePurpose.Entered, {
+      type: "Entered",
+      content: { entered_sats: 100000 },
+    });
+    engine.requestBitcoinLockEstimate(BitcoinLockEstimatePurpose.Entered, {
+      type: "Entered",
+      content: { entered_sats: 200000 },
+    });
+    const estimates = () =>
+      worker.postMessage.mock.calls
+        .map(([r]) => r)
+        .filter((r) => r.command.cmd === "estimate_bitcoin_lock");
+    store.dispatch(engineQueriesStopped("The wallet stopped"));
+    completeCommand(worker, estimates()[0], "The wallet stopped");
+    await settle();
+    expect(estimates()).toHaveLength(1);
   });
 });

@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, anyhow, ensure};
+use anyhow::{anyhow, ensure, Context, Result};
 use libp2p::PeerId;
 use serde::Deserialize;
 use std::time::Duration;

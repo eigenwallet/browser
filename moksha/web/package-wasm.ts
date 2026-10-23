@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync, existsSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, copyFileSync, mkdirSync } from "node:fs";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import process from "node:process";
@@ -6,7 +6,7 @@ import { Buffer } from "node:buffer";
 
 const file = process.argv[2];
 if (file === undefined)
-  throw new Error("Usage: node package-wasm.ts <engine.wasm>");
+  throw new Error("Usage: node package-wasm.ts <engine.wasm> [symbols-directory]");
 const bytes = readFileSync(file);
 const module = new WebAssembly.Module(bytes);
 if (WebAssembly.Module.customSections(module, "name").length !== 1) {
@@ -58,6 +58,7 @@ while (offset < bytes.length) {
     kept.push(bytes.subarray(start, end));
   offset = end;
 }
+let debugFile: string;
 if (!dwarf) {
   if (
     external === null ||
@@ -67,13 +68,21 @@ if (!dwarf) {
       "Release Wasm is missing DWARF; build with debug line tables and wasm-bindgen --keep-debug",
     );
   }
+  debugFile = external;
 } else {
   const hash = createHash("sha256").update(bytes).digest("hex").slice(0, 16);
   const name = `${path.basename(file, ".wasm")}.${hash}.debug.wasm`;
+  debugFile = name;
   writeFileSync(path.join(path.dirname(file), name), bytes);
   const section = Buffer.concat([string("external_debug_info"), string(name)]);
   kept.push(Buffer.from([0]), u32(section.length), section);
   const output = Buffer.concat(kept);
   new WebAssembly.Module(output);
   writeFileSync(file, output);
+}
+
+const symbolsDirectory = process.argv[3];
+if (symbolsDirectory !== undefined) {
+  mkdirSync(symbolsDirectory, { recursive: true });
+  copyFileSync(path.join(path.dirname(file), debugFile), path.join(symbolsDirectory, debugFile));
 }

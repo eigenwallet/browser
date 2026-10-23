@@ -28,5 +28,5 @@
       "gui-shared/utils": ["../../../src-gui-shared/src/utils.ts"]
     }
   },
-  "include": ["src", "package-wasm.ts"]
+  "include": ["src", "package-wasm.ts", "firefox-extension.ts"]
 }

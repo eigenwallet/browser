@@ -7,7 +7,6 @@ target-check/
 Dockerfile
 
 moksha/engine/www*/*
-!moksha/engine/www/agent-bridge.js
 !moksha/engine/www/worker.js
 
 # IDE files

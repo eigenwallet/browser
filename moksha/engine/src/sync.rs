@@ -1161,7 +1161,11 @@ impl<E: Emitter, T: SyncTransport> SyncActor<E, T> {
         Ok(None)
     }
 
-    fn handle_completion(&mut self, completion: NetworkCompletion, now: Instant) -> Result<()> {
+    async fn handle_completion(
+        &mut self,
+        completion: NetworkCompletion,
+        now: Instant,
+    ) -> Result<()> {
         match completion.request {
             NetworkRequest::List { server_id, .. } => {
                 self.server_mut(server_id)?.listing = false;
@@ -1211,7 +1215,7 @@ impl<E: Emitter, T: SyncTransport> SyncActor<E, T> {
                 }
                 match completion.result {
                     Ok(NetworkOutput::Download(encrypted)) => {
-                        self.finish_download(server_id, blob_id, encrypted)?
+                        self.finish_download(server_id, blob_id, encrypted).await?
                     }
                     Ok(_) => bail!("A download request completed with the wrong response type"),
                     Err(error) => {
@@ -1293,7 +1297,7 @@ impl<E: Emitter, T: SyncTransport> SyncActor<E, T> {
         Ok(())
     }
 
-    fn finish_download(
+    async fn finish_download(
         &mut self,
         server_id: ServerId,
         blob_id: BlobId,
@@ -1319,7 +1323,7 @@ impl<E: Emitter, T: SyncTransport> SyncActor<E, T> {
         let change = match decode_download(&self.settings.key, blob_id, &encrypted)? {
             DownloadedBlob::Change(change) => change,
             DownloadedBlob::AddressedElsewhere => {
-                self.document.skip(blob_id)?;
+                self.document.skip(blob_id).await?;
                 self.refresh_inventory()?;
                 tracing::warn!(
                     target: "moksha_engine",
@@ -1331,6 +1335,7 @@ impl<E: Emitter, T: SyncTransport> SyncActor<E, T> {
         };
         self.document
             .receive(change)
+            .await
             .context("Could not apply a downloaded Automerge change")?;
         self.refresh_inventory()
     }
@@ -1520,7 +1525,7 @@ impl<E: Emitter, T: SyncTransport> SyncActor<E, T> {
             let Some(completion) = pending.next().await else {
                 break;
             };
-            self.handle_completion(completion, Instant::now())?;
+            self.handle_completion(completion, Instant::now()).await?;
         }
         self.cycle_active = false;
         Ok(())
@@ -1604,7 +1609,7 @@ impl<E: Emitter, T: SyncTransport> SyncActor<E, T> {
                 }
                 ActorEvent::Message(None) => return,
                 ActorEvent::Network(Some(completion)) => {
-                    if let Err(error) = self.handle_completion(completion, Instant::now()) {
+                    if let Err(error) = self.handle_completion(completion, Instant::now()).await {
                         self.fail_local("Could not reconcile synchronized wallet changes", error);
                         pending.clear();
                     }
@@ -2098,6 +2103,7 @@ mod tests {
                     .put(ROOT, "replacement", "change")
                     .map_err(Into::into)
             })
+            .await
             .expect("write replacement wallet change");
         let new_inventory = inventory(
             &new_document.log_records().expect("read replacement log"),
@@ -2143,6 +2149,7 @@ mod tests {
             .expect("open test document");
         document
             .change(|document| document.put(ROOT, "local", "change").map_err(Into::into))
+            .await
             .expect("write local change");
         let local = inventory(&document.log_records().expect("read local log"), &key)
             .expect("build local inventory");
@@ -2211,6 +2218,7 @@ mod tests {
             .expect("open test document");
         document
             .change(|document| document.put(ROOT, "local", "change").map_err(Into::into))
+            .await
             .expect("write local change");
         let local = inventory(&document.log_records().expect("read local log"), &key)
             .expect("build local inventory");
@@ -3086,55 +3094,55 @@ mod tests {
         use super::*;
 
         #[wasm_bindgen_test::wasm_bindgen_test]
-        #[ignore = "requires dedicated browser worker OPFS"]
+        #[ignore = "requires browser storage fixture"]
         async fn a_retry_tick_only_relists_the_server_that_is_due() {
             assert_a_retry_tick_only_relists_the_server_that_is_due().await;
         }
 
         #[wasm_bindgen_test::wasm_bindgen_test]
-        #[ignore = "requires dedicated browser worker OPFS"]
+        #[ignore = "requires browser storage fixture"]
         async fn shutdown_drops_concurrent_network_requests() {
             assert_shutdown_drops_concurrent_network_requests().await;
         }
 
         #[wasm_bindgen_test::wasm_bindgen_test]
-        #[ignore = "requires dedicated browser worker OPFS"]
+        #[ignore = "requires browser storage fixture"]
         async fn wallet_replacement_drops_old_requests_before_new_servers_run() {
             assert_wallet_replacement_drops_old_requests_before_new_servers_run().await;
         }
 
         #[wasm_bindgen_test::wasm_bindgen_test]
-        #[ignore = "requires dedicated browser worker OPFS"]
+        #[ignore = "requires browser storage fixture"]
         async fn the_actor_keeps_a_healthy_server_moving_while_another_is_down() {
             assert_the_actor_keeps_a_healthy_server_moving_while_another_is_down().await;
         }
 
         #[wasm_bindgen_test::wasm_bindgen_test]
-        #[ignore = "requires dedicated browser worker OPFS"]
+        #[ignore = "requires browser storage fixture"]
         async fn a_rejected_upload_is_not_retried_as_a_transient_outage() {
             assert_a_rejected_upload_is_not_retried_as_a_transient_outage().await;
         }
 
         #[wasm_bindgen_test::wasm_bindgen_test]
-        #[ignore = "requires dedicated browser worker OPFS"]
+        #[ignore = "requires browser storage fixture"]
         async fn the_actor_fails_over_one_download_and_fans_it_out() {
             assert_the_actor_fails_over_one_download_and_fans_it_out().await;
         }
 
         #[wasm_bindgen_test::wasm_bindgen_test]
-        #[ignore = "requires dedicated browser worker OPFS"]
+        #[ignore = "requires browser storage fixture"]
         async fn a_repeated_list_fetch_contradiction_makes_only_that_server_untrusted() {
             assert_a_repeated_list_fetch_contradiction_makes_only_that_server_untrusted().await;
         }
 
         #[wasm_bindgen_test::wasm_bindgen_test]
-        #[ignore = "requires dedicated browser worker OPFS"]
+        #[ignore = "requires browser storage fixture"]
         async fn a_wrong_body_is_source_specific_and_never_becomes_a_global_skip() {
             assert_a_wrong_body_is_source_specific_and_never_becomes_a_global_skip().await;
         }
 
         #[wasm_bindgen_test::wasm_bindgen_test]
-        #[ignore = "requires dedicated browser worker OPFS"]
+        #[ignore = "requires browser storage fixture"]
         async fn the_actor_bounds_global_and_per_server_requests() {
             assert_the_actor_bounds_global_and_per_server_requests().await;
         }
@@ -3146,7 +3154,7 @@ mod browser_tests_contract {
     use super::*;
 
     #[wasm_bindgen_test::wasm_bindgen_test]
-    #[ignore = "requires dedicated browser worker OPFS"]
+    #[ignore = "requires browser storage fixture"]
     async fn persisted_sync_contract() {
         use automerge::{transaction::Transactable, ActorId, AutoCommit, ROOT};
 
@@ -3174,6 +3182,7 @@ mod browser_tests_contract {
             .expect("open synchronized document");
         document
             .change(|document| document.put(ROOT, "local", "change").map_err(Into::into))
+            .await
             .expect("write local change");
         let local_inventory = inventory(&document.log_records().expect("read sync log"), &testnet)
             .expect("inventory local change");
@@ -3236,9 +3245,11 @@ mod browser_tests_contract {
         if decrypt(&testnet, &other_network).is_err() {
             document
                 .skip(skipped_blob_id)
+                .await
                 .expect("record other-network skip");
             document
                 .skip(skipped_blob_id)
+                .await
                 .expect("repeat other-network skip idempotently");
         }
         let skipped_inventory =

@@ -1,3 +1,4 @@
+import { deploymentMaker } from "./siteMaker";
 import { renderToStaticMarkup } from "react-dom/server";
 import { configureStore } from "@reduxjs/toolkit";
 import { Provider } from "react-redux";
@@ -32,7 +33,7 @@ describe("BrowserSettingsPanel", () => {
     expect(markup).not.toContain('data-testid="maker-addr"');
     expect(markup).not.toContain('data-testid="maker-relay-routes"');
     expect(markup).not.toContain(
-      store.getState().browserTaker.endpoints[store.getState().browserTaker.network].maker,
+      deploymentMaker(store.getState().browserTaker.network).address,
     );
   });
 });

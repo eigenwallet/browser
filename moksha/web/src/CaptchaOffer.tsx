@@ -5,8 +5,6 @@ import {
   Box,
   Button,
   CircularProgress,
-  Dialog,
-  DialogContent,
   Paper,
   Snackbar,
   Typography,
@@ -19,7 +17,6 @@ import {
   selectEndpoints,
 } from "./browserTakerSlice";
 import { solveCaptcha } from "./engine";
-import HcaptchaChallenge from "./HcaptchaChallenge";
 import { useBrowserSelector } from "./store";
 
 export default function CaptchaOffer() {
@@ -43,13 +40,12 @@ export default function CaptchaOffer() {
 
   const request = () => {
     dispatch(captchaRequested());
-    solveCaptcha(makerDialAddresses(network, maker.trim())).catch(
-      (failure: unknown) =>
-        dispatch(
-          captchaRequestSettled(
-            failure instanceof Error ? failure.message : String(failure),
-          ),
+    solveCaptcha(makerDialAddresses(network)).catch((failure: unknown) =>
+      dispatch(
+        captchaRequestSettled(
+          failure instanceof Error ? failure.message : String(failure),
         ),
+      ),
     );
   };
 
@@ -128,13 +124,6 @@ export default function CaptchaOffer() {
           </Button>
         </Paper>
       </Snackbar>
-      <Dialog open={optional != null} maxWidth="xs" fullWidth>
-        <DialogContent>
-          {optional == null ? null : (
-            <HcaptchaChallenge key={optional.request_id} challenge={optional} />
-          )}
-        </DialogContent>
-      </Dialog>
     </>
   );
 }

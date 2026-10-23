@@ -1,10 +1,10 @@
 import { Box, Typography } from "@mui/material";
-import type { KnownMaker } from "./browserTakerSlice";
+import type { SiteMaker } from "./siteMaker";
 
 export default function MakerRouteList({
   maker,
 }: {
-  maker: KnownMaker | undefined;
+  maker: SiteMaker | undefined;
 }) {
   if (maker?.addresses == null) return null;
 

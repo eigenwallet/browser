@@ -1,0 +1,12 @@
+export const localhostNames = ["localhost", "127.0.0.1", "[::1]"];
+
+export function siteAllowed(origin, origins, development) {
+  const url = new URL(origin);
+  if (url.origin !== origin) return false;
+  if (origins.includes(origin)) return true;
+  return (
+    development === true &&
+    ["http:", "https:"].includes(url.protocol) &&
+    localhostNames.includes(url.hostname)
+  );
+}

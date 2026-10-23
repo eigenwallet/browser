@@ -3,11 +3,11 @@
   "private": true,
   "version": "0.8.0",
   "type": "module",
-  "//": "The browser taker's page. Builds into `moksha/engine/www`, next to the wasm-bindgen output and `worker.js` it is served with.",
+  "//": "The swap website builds into target/moksha-site. The Firefox target packages the wallet engine separately.",
   "scripts": {
     "build": "vite build",
     "dev": "vite",
-    "eslint": "eslint src package-wasm.ts",
+    "eslint": "eslint src package-wasm.ts firefox-extension.ts firefox public",
     "preview": "vite preview",
     "test": "vitest run",
     "tsc": "tsc --noEmit",

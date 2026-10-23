@@ -141,7 +141,7 @@ try {
   postMessage(JSON.stringify({ engineWasmHash: await engineWasmHash(bytes) }));
   postLoad({ phase: "starting" });
   await init({ module_or_path: compilationResponse });
-  start(new URL(import.meta.url).searchParams.get("sync") ?? "");
+  start();
 } catch (err) {
   die(err);
   throw err;

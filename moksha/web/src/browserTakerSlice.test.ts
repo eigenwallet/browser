@@ -1,3 +1,4 @@
+import { deploymentMaker } from "./siteMaker";
 import {
   BitcoinLockEstimatePurpose,
   BitcoinNetwork,
@@ -14,7 +15,6 @@ import { describe, expect, it } from "vitest";
 import defaultMoneroNodes from "../../default-monero-nodes.json";
 import browserTakerReducer, {
   PERSISTED_BROWSER_TAKER_FIELDS,
-  KNOWN_MAKERS,
   bitcoinDepositLeft,
   bitcoinDepositTargeted,
   bitcoinLockEstimateReceived,
@@ -42,7 +42,6 @@ import browserTakerReducer, {
   resumableSwapsRequested,
   resumableSwapsSucceeded,
   resetSettings,
-  setMaker,
   syncSummaryReceived,
   setSyncServers,
   swapTutorialFinished,
@@ -51,6 +50,7 @@ import browserTakerReducer, {
   walletOperationStarted,
   walletOperationFinished,
   walletReady,
+  walletSetupConfirmationDismissed,
   walletSetupStepReceived,
 } from "./browserTakerSlice";
 import browserSwapsReducer from "./browserSwapsSlice";
@@ -77,84 +77,33 @@ describe("browserTakerReducer storage decisions", () => {
     );
   });
 
-  it("dials the deployed testnet maker through its CAPTCHA guard", () => {
-    const makers = KNOWN_MAKERS[BitcoinNetwork.Testnet];
-    const addresses = makerDialAddresses(
-      BitcoinNetwork.Testnet,
-      makers[0].address,
-    );
-
-    expect(makers).toHaveLength(1);
-    expect(addresses).toEqual([makers[0].address]);
-    expect(makers[0].address).toBe(
-      "/dns4/hermes.eigenwallet.org/tcp/443/x-parity-wss/%2Fcaptcha-protected/p2p/12D3KooWGAWDhDe68B89EScNMAR8XNzVSt8uMMWn8pwse6T2U68K",
-    );
+  it("uses only the deployment maker's routes", () => {
+    for (const network of [BitcoinNetwork.Mainnet, BitcoinNetwork.Testnet]) {
+      const state = browserTakerReducer(undefined, { type: "init" });
+      expect(state.endpoints[network]).not.toHaveProperty("maker");
+      expect(makerDialAddresses(network)).toEqual([
+        deploymentMaker(network).address,
+      ]);
+    }
   });
 
-  it("offers the mainnet WebSocket makers with MyExchange as the default", () => {
-    expect(KNOWN_MAKERS[BitcoinNetwork.Mainnet]).toEqual([
-      {
-        label: "MyExchange",
-        address:
-          "/dns4/p2p.myexchange.cash/tcp/443/x-parity-wss/%2Fcaptcha-protected/p2p/12D3KooWGxRNSCR5bfpoBARLJJRqpqzYeFZdrP8mmrsEZwEQy4nV",
-        quoteUrl: "https://p2p.myexchange.cash/quote",
-      },
-      {
-        label: "0xHaha",
-        address:
-          "/dns4/swap.0xhaha.com/tcp/443/wss/p2p/12D3KooWR7p9R73VEBRPYtWa17Nvm95unfSbSjZPZ9oZJm8ui7v4",
-      },
-      {
-        label: "MikaSwap",
-        address:
-          "/dns4/relay.mikaswap.com/tcp/443/wss/p2p/12D3KooWJPgHZHL7v4GWvNkv5SuGA9ToBiACwetFrmtLPJysiZF5",
-      },
-      {
-        label: "xmr.pub",
-        address:
-          "/dns4/swap.xmr.pub/tcp/443/wss/p2p/12D3KooWDKas8eZDQVKhCuPRHoinmkwPbq4y7Bo4uZwDiWVHVou4",
-      },
-      {
-        label: "WhaleSwap",
-        address:
-          "/dns4/whaleswap.club/tcp/443/wss/p2p/12D3KooWNTqfRudnVnTrScS5urcoq5gGbjKfJWXTWzymW4FpfPkL",
-      },
-    ]);
-
-    const state = browserTakerReducer(undefined, { type: "initial" });
-    expect(state.endpoints[BitcoinNetwork.Mainnet].maker).toBe(
-      KNOWN_MAKERS[BitcoinNetwork.Mainnet][0].address,
-    );
-  });
-
-  it("dials a custom maker address on its own", () => {
-    expect(
-      makerDialAddresses(
-        BitcoinNetwork.Testnet,
-        "/dns4/custom.example/tcp/443/wss/p2p/custom",
-      ),
-    ).toEqual(["/dns4/custom.example/tcp/443/wss/p2p/custom"]);
-  });
-
-  it("keeps CAPTCHA state when an HTTP quote arrives", () => {
+  it("keeps an active CAPTCHA open when an HTTP offer arrives", () => {
     let state = readyWalletState();
-    const maker = state.endpoints[state.network].maker.trim();
     state = browserTakerReducer(
       state,
-      makerSubscribed({ maker, peer_id: "maker-peer" }),
-    );
-    state = browserTakerReducer(state, captchaAvailableReceived("maker-peer"));
-    state = browserTakerReducer(
-      state,
-      captchaChallengeReceived({
-        request_id: "required",
-        site_key: "site-key",
-        timeout_secs: 120,
-        required: true,
-        received_at_ms: 1_000,
+      makerSubscribed({
+        maker: deploymentMaker(state.network).address,
+        peer_id: "maker-peer",
       }),
     );
-
+    const challenge = {
+      request_id: "still-solving",
+      site_key: "site-key",
+      timeout_secs: 120,
+      required: true,
+      received_at_ms: 1_000,
+    };
+    state = browserTakerReducer(state, captchaChallengeReceived(challenge));
     state = browserTakerReducer(
       state,
       makerQuoteReceived({
@@ -167,17 +116,46 @@ describe("browserTakerReducer storage decisions", () => {
         },
       }),
     );
-
-    expect(state.captchaAvailable).toBe(true);
-    expect(state.captchaChallenges).toHaveLength(1);
+    expect(state.captchaChallenges).toEqual([challenge]);
+    state = browserTakerReducer(
+      state,
+      captchaFinished({
+        request_id: challenge.request_id,
+        resolution: {
+          type: "Failed",
+          content: "hCaptcha rejected the response",
+        },
+      }),
+    );
+    expect(state.captchaError).toBe("hCaptcha rejected the response");
   });
 
-  it("shows a required CAPTCHA failure while the maker has a quote", () => {
+  it("finishes verified and cancelled parallel CAPTCHA dials independently", () => {
     let state = readyWalletState();
-    const maker = state.endpoints[state.network].maker.trim();
+    const maker = deploymentMaker(state.network).address;
     state = browserTakerReducer(
       state,
       makerSubscribed({ maker, peer_id: "maker-peer" }),
+    );
+    state = browserTakerReducer(
+      state,
+      captchaChallengeReceived({
+        request_id: "relay-1",
+        site_key: "site-key",
+        timeout_secs: 120,
+        required: true,
+        received_at_ms: 1_000,
+      }),
+    );
+    state = browserTakerReducer(
+      state,
+      captchaChallengeReceived({
+        request_id: "relay-2",
+        site_key: "site-key",
+        timeout_secs: 120,
+        required: true,
+        received_at_ms: 2_000,
+      }),
     );
     state = browserTakerReducer(
       state,
@@ -191,24 +169,53 @@ describe("browserTakerReducer storage decisions", () => {
         },
       }),
     );
+    expect(state.captchaChallenges).toHaveLength(2);
     state = browserTakerReducer(
       state,
-      captchaChallengeReceived({
-        request_id: "required",
-        site_key: "site-key",
-        timeout_secs: 120,
-        required: true,
-        received_at_ms: 1_000,
+      captchaFinished({
+        request_id: "relay-1",
+        resolution: { type: "Verified" },
+      }),
+    );
+    state = browserTakerReducer(
+      state,
+      captchaFinished({
+        request_id: "relay-2",
+        resolution: { type: "Cancelled" },
       }),
     );
 
+    expect(state.captchaChallenges).toEqual([]);
+    expect(state.captchaError).toBeNull();
+  });
+
+  it("does not let a late cancellation erase another CAPTCHA failure", () => {
+    let state = readyWalletState();
+    const challenge = {
+      request_id: "required-captcha",
+      site_key: "site-key",
+      timeout_secs: 120,
+      required: true,
+      received_at_ms: 1_000,
+    };
+    state = browserTakerReducer(state, captchaChallengeReceived(challenge));
     state = browserTakerReducer(
       state,
-      captchaFinished({ request_id: "required", error: "lease rejected" }),
+      captchaFinished({
+        request_id: challenge.request_id,
+        resolution: { type: "Failed", content: "verification failed" },
+      }),
     );
-
-    expect(state.captchaError).toBe("lease rejected");
+    state = browserTakerReducer(
+      state,
+      captchaFinished({
+        request_id: challenge.request_id,
+        resolution: { type: "Cancelled" },
+      }),
+    );
+    expect(state.captchaError).toBe("verification failed");
   });
+
   it("queues concurrent CAPTCHA challenges and finishes only the addressed one", () => {
     let state = browserTakerReducer(
       undefined,
@@ -232,7 +239,10 @@ describe("browserTakerReducer storage decisions", () => {
     );
     state = browserTakerReducer(
       state,
-      captchaFinished({ request_id: "captcha-1", error: "rejected" }),
+      captchaFinished({
+        request_id: "captcha-1",
+        resolution: { type: "Failed", content: "rejected" },
+      }),
     );
 
     expect(state.captchaChallenges.map(({ request_id }) => request_id)).toEqual(
@@ -256,7 +266,7 @@ describe("browserTakerReducer storage decisions", () => {
       state,
       captchaFinished({
         request_id: "failed-captcha",
-        error: "verification failed",
+        resolution: { type: "Failed", content: "verification failed" },
       }),
     );
     state = browserTakerReducer(
@@ -284,45 +294,23 @@ describe("browserTakerReducer storage decisions", () => {
 
   it("clears a CAPTCHA failure and maker subscription for an immediate retry", () => {
     let state = readyWalletState();
-    const maker = state.endpoints[state.network].maker.trim();
+    const maker = deploymentMaker(state.network).address;
     state = browserTakerReducer(
       state,
       makerSubscribed({ maker, peer_id: "maker-peer" }),
     );
     state = browserTakerReducer(
       state,
-      captchaFinished({ request_id: "captcha", error: "connection closed" }),
+      captchaFinished({
+        request_id: "captcha",
+        resolution: { type: "Failed", content: "connection closed" },
+      }),
     );
 
     state = browserTakerReducer(state, makerSubscriptionRetryRequested());
 
     expect(state.captchaError).toBeNull();
     expect(state.makerSubscription).toBeNull();
-  });
-
-  it("clears the previous maker's CAPTCHA state when the maker changes", () => {
-    let state = readyWalletState();
-    const maker = state.endpoints[state.network].maker.trim();
-    state = browserTakerReducer(
-      state,
-      makerSubscribed({ maker, peer_id: "maker-peer" }),
-    );
-    state = browserTakerReducer(
-      state,
-      captchaChallengeReceived({
-        request_id: "captcha",
-        site_key: "site-key",
-        timeout_secs: 120,
-        required: true,
-        received_at_ms: 1_000,
-      }),
-    );
-
-    state = browserTakerReducer(state, setMaker(""));
-
-    expect(state.makerSubscription).toBeNull();
-    expect(state.captchaChallenges).toEqual([]);
-    expect(state.captchaError).toBeNull();
   });
 
   it("ignores a Bitcoin fee estimate superseded by a newer query", () => {
@@ -395,7 +383,6 @@ describe("browserTakerReducer storage decisions", () => {
         ...initial.endpoints,
         [network]: {
           ...initial.endpoints[network],
-          maker: "custom maker",
           esploraUrl: "https://custom.example/bitcoin",
           moneroNode: "https://custom.example/monero",
           moneroAddress: "keep payout address",
@@ -426,7 +413,7 @@ describe("browserTakerReducer storage decisions", () => {
     expect(reset.moneroLockConfirmations).toBe(initial.moneroLockConfirmations);
     expect(reset.bitcoinAmountInput).toBe("0.123");
     expect(reset.wallet).toBe(customized.wallet);
-    expect(reset.captchaError).toBeNull();
+    expect(reset.captchaError).toBe(customized.captchaError);
     expect(browserTakerReducer(reset, resetSettings())).toEqual(reset);
   });
 
@@ -746,6 +733,7 @@ describe("browserTakerReducer storage decisions", () => {
 
     expect(state.walletSetupInProgress).toBe(false);
     expect(state.activeWalletOperation).toBe(WalletOperationKind.Setup);
+    expect(state.walletSetupComplete).toBe(false);
 
     state = browserTakerReducer(
       state,
@@ -757,6 +745,9 @@ describe("browserTakerReducer storage decisions", () => {
 
     expect(state.walletSetupInProgress).toBe(false);
     expect(state.activeWalletOperation).toBeNull();
+    expect(state.walletSetupComplete).toBe(true);
+    state = browserTakerReducer(state, walletSetupConfirmationDismissed());
+    expect(state.walletSetupComplete).toBe(false);
   });
 
   it("treats a post-open setup failure as a retryable synchronization failure", () => {
@@ -768,6 +759,7 @@ describe("browserTakerReducer storage decisions", () => {
       }),
     );
     expect(state.walletSetupError).toBeNull();
+    expect(state.walletSetupComplete).toBe(false);
     expect(state.walletOperations[WalletOperationKind.Setup]).toEqual({
       type: "Failed",
       content: { error: "Chain scan failed" },
@@ -805,7 +797,7 @@ function pastSwap(swapId: string, finishedAt: number): PastSwap {
 describe("maker subscription state", () => {
   it("offers a CAPTCHA only for the subscribed maker", () => {
     let state = readyWalletState();
-    const maker = state.endpoints[state.network].maker.trim();
+    const maker = deploymentMaker(state.network).address;
     state = browserTakerReducer(
       state,
       makerSubscribed({ maker, peer_id: "maker-peer" }),
@@ -820,7 +812,7 @@ describe("maker subscription state", () => {
 
   it("clears the CAPTCHA offer when the subscribed maker connects", () => {
     let state = readyWalletState();
-    const maker = state.endpoints[state.network].maker.trim();
+    const maker = deploymentMaker(state.network).address;
     state = browserTakerReducer(
       state,
       makerSubscribed({ maker, peer_id: "maker-peer" }),
@@ -828,7 +820,10 @@ describe("maker subscription state", () => {
     state = browserTakerReducer(state, captchaAvailableReceived("maker-peer"));
     state = browserTakerReducer(
       state,
-      captchaFinished({ request_id: "required", error: "lease rejected" }),
+      captchaFinished({
+        request_id: "required",
+        resolution: { type: "Failed", content: "lease rejected" },
+      }),
     );
 
     state = browserTakerReducer(
@@ -845,7 +840,7 @@ describe("maker subscription state", () => {
 
   it("settles an optional CAPTCHA request from the engine result", () => {
     let state = readyWalletState();
-    const maker = state.endpoints[state.network].maker.trim();
+    const maker = deploymentMaker(state.network).address;
     state = browserTakerReducer(
       state,
       makerSubscribed({ maker, peer_id: "maker-peer" }),
@@ -897,7 +892,7 @@ describe("maker subscription state", () => {
 
   it("ignores stale failures and detects a completion without a peer event", () => {
     let state = readyWalletState();
-    const maker = state.endpoints[state.network].maker.trim();
+    const maker = deploymentMaker(state.network).address;
     state = browserTakerReducer(
       state,
       makerSubscriptionRequested({ maker, request_id: "new" }),
@@ -935,7 +930,7 @@ describe("maker subscription state", () => {
     let state = readyWalletState();
     expect(selectMakerOfferView(rootState(state))).toEqual({ type: "idle" });
 
-    const maker = state.endpoints[state.network].maker.trim();
+    const maker = deploymentMaker(state.network).address;
     state = browserTakerReducer(
       state,
       makerSubscribed({ maker, peer_id: "maker-peer" }),
@@ -951,7 +946,7 @@ describe("maker subscription state", () => {
 
   it("includes the scheduler-provided deadline for a disconnected maker", () => {
     let state = readyWalletState();
-    const maker = state.endpoints[state.network].maker.trim();
+    const maker = deploymentMaker(state.network).address;
     state = browserTakerReducer(
       state,
       makerSubscribed({ maker, peer_id: "maker-peer" }),

@@ -153,13 +153,7 @@ moksha-mainnet:
 		moksha/web/build-release.sh
 
 moksha-mainnet-serve: moksha-mainnet
-	python3 moksha/engine/dev/serve.py 8093 moksha/engine/www-mainnet
-
-moksha-engine-agent:
-	cd moksha/engine && env -u CC -u CXX cargo build --release --target wasm32-unknown-unknown
-	cd moksha/engine && wasm-bindgen --keep-debug --target web --no-typescript --out-dir www \
-		../../target/wasm32-unknown-unknown/release/moksha_engine.wasm
-	cd moksha/web && VITE_AGENT_BRIDGE=1 yarn build
+	python3 moksha/engine/dev/serve.py 8093 target/moksha-site-mainnet
 
 moksha-engine-container output="target/moksha-engine-container":
 	test ! -e "{{ output }}"
@@ -170,19 +164,12 @@ moksha-engine-reproducible:
 	moksha/engine/dev/verify-reproducible-build.sh
 
 moksha-engine-serve: moksha-engine
-	python3 -m http.server -d moksha/engine/www 8090 --bind 127.0.0.1
+	python3 moksha/engine/dev/serve.py 8090 target/moksha-site
 
 moksha-web-dev:
-	cd moksha/engine && env -u CC -u CXX cargo build --release --target wasm32-unknown-unknown
-	cd moksha/engine && wasm-bindgen --keep-debug --target web --no-typescript --out-dir www \
-		../../target/wasm32-unknown-unknown/release/moksha_engine.wasm
 	cd moksha/web && yarn dev
 
 moksha-web-dev-mainnet:
-	cd moksha/engine && env -u CC -u CXX cargo build --release --target wasm32-unknown-unknown
-	cd moksha/engine && wasm-bindgen --keep-debug --target web --no-typescript --out-dir www-mainnet \
-		../../target/wasm32-unknown-unknown/release/moksha_engine.wasm
-	cp moksha/engine/www/worker.js moksha/engine/www-mainnet/worker.js
 	cd moksha/web && VITE_NETWORK=mainnet yarn dev
 
 gui:

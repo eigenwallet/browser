@@ -6,6 +6,7 @@ import {
   Dialog,
   DialogActions,
   DialogContent,
+  DialogContentText,
   DialogTitle,
   IconButton,
   List,
@@ -18,6 +19,7 @@ import { useMemo, useState } from "react";
 import { resumeSwap } from "./engine";
 import { selectOpenSwaps } from "./openSwaps";
 import { useBrowserSelector } from "./store";
+import { usesExtension } from "./extensionTransport";
 
 export default function OpenSwapsNotice() {
   const drivers = useBrowserSelector((state) => state.browserSwaps.drivers);
@@ -51,68 +53,28 @@ export default function OpenSwapsNotice() {
     return null;
   }
 
-  const stopped = openSwaps.filter((swap) => !swap.running);
-  const label =
-    stopped.length === 0
-      ? "Swap running. Keep this tab open."
-      : stopped.length === 1
-        ? "1 swap is stopped"
-        : `${stopped.length} swaps are stopped`;
 
   return (
     <>
-      <Box
+      <Button
+        aria-label="View unfinished swaps"
         data-testid="open-swaps-notice"
         sx={{
-          bgcolor: stopped.length > 0 ? "#ffc043" : "background.paper",
-          color: stopped.length > 0 ? "#000000" : "text.primary",
-          borderBottom: stopped.length > 0 ? 0 : 1,
-          borderColor: "divider",
-          px: { xs: 1.5, sm: 2.5 },
+          minWidth: 0,
+          minHeight: 40,
+          px: 1.5,
+          borderRadius: 999,
+          bgcolor: "action.hover",
+          color: "text.primary",
+          whiteSpace: "nowrap",
+          "& .MuiButton-startIcon": { color: "primary.main" },
+          "&:hover": { bgcolor: "action.selected" },
         }}
       >
-        <Box
-          sx={{
-            display: "flex",
-            alignItems: "center",
-            gap: 1.5,
-            minHeight: 56,
-            maxWidth: "60rem",
-            mx: "auto",
-          }}
-        >
-          <ButtonBase
-            onClick={() => setOpen(true)}
-            sx={{
-              flex: 1,
-              justifyContent: "flex-start",
-              minHeight: 48,
-              textAlign: "left",
-              font: "inherit",
-            }}
-          >
-            <Typography component="span" fontWeight={700}>
-              {label}
-            </Typography>
-          </ButtonBase>
-          {stopped.length > 0 && (
-            <Button
-              variant="contained"
-              data-testid="open-swaps-resume"
-              disabled={resuming}
-              onClick={() => void resume(stopped.map((swap) => swap.swapId))}
-              sx={{
-                minHeight: 40,
-                bgcolor: "#000000",
-                color: "#ffffff",
-                "@media (hover: hover)": { "&:hover": { bgcolor: "#282828" } },
-              }}
-            >
-              {stopped.length === 1 ? "Resume" : "Resume all"}
-            </Button>
-          )}
-        </Box>
-      </Box>
+        <Typography component="span" variant="body2" fontWeight={700}>
+          {openSwaps.length} {openSwaps.length === 1 ? "swap" : "swaps"}
+        </Typography>
+      </Button>
       <Dialog
         open={open}
         onClose={() => setOpen(false)}
@@ -133,6 +95,7 @@ export default function OpenSwapsNotice() {
           </IconButton>
         </DialogTitle>
         <DialogContent dividers>
+          <DialogContentText>{usesExtension ? "Swaps run in the extension. You can close this website." : "Keep this extension tab open until your swaps finish."}</DialogContentText>
           <List disablePadding>
             {openSwaps.map((swap) => (
               <ListItem
