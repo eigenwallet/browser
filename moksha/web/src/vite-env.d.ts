@@ -3,8 +3,9 @@
 interface ImportMetaEnv {
   readonly VITE_GIT_COMMIT: string;
   readonly VITE_SITE_MAKER?: string;
+  readonly VITE_SITE_URL: string;
   readonly VITE_FIREFOX_EXTENSION: boolean;
-  readonly VITE_CAPTCHA_FRAME_URL?: string;
+  readonly VITE_EXTENSION_DEVELOPMENT: boolean;
   readonly VITE_MAINNET_SYNC_SERVER_URLS?: string;
   readonly VITE_TESTNET_SYNC_SERVER_URLS?: string;
   readonly VITE_MAKER_ADDRESS?: string;

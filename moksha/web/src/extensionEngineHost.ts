@@ -128,7 +128,7 @@ export function installExtensionEngineHost({
         if (closed) return;
         if (message.type === "ready" && !connected) {
           connected = true;
-          disconnectWebsite = websiteConnected(origin);
+          disconnectWebsite = websiteConnected(origin, privateWindow);
           captchaSite.connect();
           clearTimeout(timeout);
           publish();

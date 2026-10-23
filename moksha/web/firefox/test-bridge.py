@@ -105,7 +105,7 @@ def run(browser, site, extension, screenshots, network, permissions_only=False, 
     browser.screenshot(screenshots / "unknown-site-warning.png")
     browser.script("document.querySelector('#deny').click()")
     browser.select(website_tab)
-    wait_for(lambda: browser.script("return document.body.innerText.includes('Website access was not approved')"))
+    wait_for(lambda: browser.script("return bridgeMessages.some(m=>m.type==='status'&&m.state==='permission_required')"))
     assert browser.find_tab("/index.html") is None, "Denying access opened a wallet"
 
     browser.select(website_tab)
@@ -130,7 +130,7 @@ def run(browser, site, extension, screenshots, network, permissions_only=False, 
     browser.select(wallet_tab)
     wait_for(lambda: browser.script("return !!document.querySelector('[data-testid=browser-app]')"))
     wait_for(lambda: browser.script("return !!document.querySelector('[data-testid=extension-home]')"))
-    assert browser.script("return !document.querySelector('[data-testid=extension-diagram]')"), "Wallet setup entry must hide the diagram"
+    assert browser.script("return !document.querySelector('[data-testid=extension-dashboard]')"), "Wallet setup entry must hide the diagram"
     assert browser.script("return !document.querySelector('[data-testid=swap-start]')"), "Extension homepage allows starting a swap"
     browser.screenshot(screenshots / "extension-home.png")
 
@@ -173,7 +173,7 @@ def run(browser, site, extension, screenshots, network, permissions_only=False, 
     browser.script("document.querySelector('[data-testid=wallet-setup]').click()")
     wait_for(lambda: browser.script("return !!document.querySelector('[data-testid=wallet-setup-widget] [data-testid=setup-screen-backup]')"))
     assert browser.script("return !document.querySelector('[role=dialog]')"), "Wallet setup escaped the homepage widget"
-    assert browser.script("return !document.querySelector('[data-testid=extension-diagram]')"), "Setup prompt did not hide the introduction"
+    assert browser.script("return !document.querySelector('[data-testid=extension-dashboard]')"), "Setup prompt did not hide the introduction"
     assert browser.script("return !document.body.innerText.includes('Your wallet runs here')")
     browser.script("document.querySelector('[data-testid=setup-backup-import]').click()")
     wait_for(lambda: browser.script("return !!document.querySelector('[data-testid=setup-screen-choices]')"))
@@ -189,32 +189,32 @@ def run(browser, site, extension, screenshots, network, permissions_only=False, 
     wait_for(lambda: browser.script("return !!document.querySelector('[data-testid=setup-backup-continue]')"))
     browser.script("document.querySelector('[data-testid=setup-screen-backup] input[type=checkbox]').click();document.querySelector('[data-testid=setup-backup-continue]').click()")
     wait_for(lambda: browser.script("return !!document.querySelector('[data-testid=wallet-setup-confirmation]')"), 180)
-    assert browser.script("return !document.querySelector('[data-testid=extension-diagram]')"), "Confirmation must hide the diagram"
+    assert browser.script("return !document.querySelector('[data-testid=extension-dashboard]')"), "Confirmation must hide the diagram"
     time.sleep(0.4)
     browser.screenshot(screenshots / "wallet-ready-confirmation.png")
     browser.script("document.querySelector('[data-testid=wallet-setup-confirmation] button').click()")
-    assert browser.script("return new Promise(resolve=>requestAnimationFrame(()=>{const diagram=document.querySelector('[data-testid=extension-diagram]');const modal=document.querySelector('[role=dialog][aria-modal=true]');resolve(!modal||!diagram||getComputedStyle(diagram).display==='none')}))"), "Diagram appeared behind a closing modal"
+    assert browser.script("return new Promise(resolve=>requestAnimationFrame(()=>{const diagram=document.querySelector('[data-testid=extension-dashboard]');const modal=document.querySelector('[role=dialog][aria-modal=true]');resolve(!modal||!diagram||getComputedStyle(diagram).display==='none')}))"), "Diagram appeared behind a closing modal"
     wait_for(lambda: browser.script("return !document.querySelector('[data-testid=wallet-setup-confirmation]')"))
-    wait_for(lambda: browser.script("return !!document.querySelector('[data-testid=extension-diagram]')"))
-    assert browser.script("return Array.from(document.querySelectorAll('[data-testid=extension-diagram] a')).some(a=>a.href===arguments[0]&&a.textContent.includes('Open site'))", site)
-    assert browser.script("return document.querySelectorAll('input[aria-label='+JSON.stringify(arguments[0])+']').length===1 && !!document.querySelector('[data-testid=extension-diagram] input[aria-label='+JSON.stringify(arguments[0])+']')", label)
+    wait_for(lambda: browser.script("return !!document.querySelector('[data-testid=extension-dashboard]')"))
+    assert browser.script("return Array.from(document.querySelectorAll('[data-testid=extension-dashboard] button')).some(b=>b.textContent.includes('Return to swap site'))")
+    assert browser.script("return !document.querySelector('[data-testid=extension-dashboard] input[type=checkbox]') && !!document.querySelector('[data-testid=extension-dashboard] a[href=\"#settings\"]')")
     try:
-        wait_for(lambda: browser.script("return getComputedStyle(document.querySelector('[data-testid=extension-diagram]')).display!=='none'"))
+        wait_for(lambda: browser.script("return getComputedStyle(document.querySelector('[data-testid=extension-dashboard]')).display!=='none'"))
     except AssertionError:
         print("Remaining modal diagnostics:", browser.script("return Array.from(document.querySelectorAll('[role=dialog][aria-modal=true]')).map(e=>({label:e.getAttribute('aria-label'),labelledby:e.getAttribute('aria-labelledby'),visible:!!e.getClientRects().length,heading:e.querySelector('h1,h2,h3')?.textContent}))"), flush=True)
         raise
     browser.screenshot(screenshots / "extension-ready-home.png")
     browser.select(wallet_tab)
-    browser.script("location.hash=''")
+    browser.script("location.hash='settings'")
     sites_tab = wallet_tab
     label = 'Enable ' + site.rstrip('/')
     wait_for(lambda: browser.script("return !!document.querySelector('input[aria-label='+JSON.stringify(arguments[0])+']')", label))
     assert browser.script("return document.querySelector('input[aria-label='+JSON.stringify(arguments[0])+']').checked", label)
     browser.script("document.querySelector('input[aria-label='+JSON.stringify(arguments[0])+']').click()", label)
     browser.select(new_tab)
-    wait_for(lambda: browser.script("return document.body.innerText.includes('connection closed')"))
+    wait_for(lambda: browser.script("return bridgeMessages.some(m=>m.type==='disconnected')"))
     browser.request("POST", "/refresh", {})
-    wait_for(lambda: browser.script("return document.body.innerText.includes('Website access is disabled')"))
+    wait_for(lambda: browser.script("return document.body.innerText.includes('Open your extension')"))
     assert browser.find_tab("site-permission.html") is None
     browser.select(sites_tab)
     wait_for(lambda: browser.script("return !document.querySelector('input[aria-label='+JSON.stringify(arguments[0])+']').checked", label))
@@ -227,11 +227,13 @@ def run(browser, site, extension, screenshots, network, permissions_only=False, 
     assert browser.find_tab("site-permission.html") is None
     browser.select(wallet_tab)
     browser.script("location.hash=''")
-    print("PASS: homepage site permission revocation and re-enabling", flush=True)
+    print("PASS: settings site permission revocation and re-enabling", flush=True)
     print("PASS: wallet setup, confirmation, integrated site controls and prompt hiding", flush=True)
-    browser.script("window.requestPulseCount=0;const icon=document.querySelector('[data-testid=request-activity]');const animate=icon.animate.bind(icon);icon.animate=(...args)=>{window.requestPulseCount++;return animate(...args)}")
+    wait_for(lambda: browser.script("return !!document.querySelector('[data-testid=request-activity]')"))
+    browser.script("window.requestPulseCount=0;const wire=document.querySelector('[data-testid=request-activity]');new MutationObserver(()=>{if(wire.childElementCount>0)window.requestPulseCount++}).observe(wire,{childList:true,subtree:true,attributes:true})")
     browser.select(new_tab)
     wait_for(lambda: browser.script("return !!document.querySelector('[data-testid=swap-sats]')"), 120)
+    browser.script("const skip=[...document.querySelectorAll('button')].find(b=>b.textContent==='Skip');if(skip)skip.click()")
     browser.script("const input=document.querySelector('[data-testid=swap-sats]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'0.0012');input.dispatchEvent(new Event('input',{bubbles:true}))")
     def estimated():
         return browser.script("return bridgeMessages.some(m=>m.type==='event'&&typeof m.data==='string'&&JSON.parse(m.data).channelName==='BitcoinLockAmountEstimate'&&JSON.parse(m.data).event.entered_sats===120000)")
@@ -247,7 +249,7 @@ def run(browser, site, extension, screenshots, network, permissions_only=False, 
     for sats in range(130000, 130040):
         browser.script("const input=document.querySelector('[data-testid=swap-sats]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,arguments[0]);input.dispatchEvent(new Event('input',{bubbles:true}))", f"{sats / 100000000:.8f}")
     wait_for(lambda: browser.script("return bridgeMessages.some(m=>m.type==='event'&&typeof m.data==='string'&&JSON.parse(m.data).channelName==='BitcoinLockAmountEstimate'&&JSON.parse(m.data).event.entered_sats===130039)"), 90)
-    assert browser.script("return document.querySelector('[data-testid=swap-sats]').value==='0.00130039' && !document.body.innerText.includes('connection closed')"), "Rapid amount edits disconnected the website or changed the input"
+    assert browser.script("return document.querySelector('[data-testid=swap-sats]').value==='0.00130039' && !bridgeMessages.some(m=>m.type==='disconnected')"), "Rapid amount edits disconnected the website or changed the input"
     print("PASS: 40 rapid amount edits settle on the newest estimate without disconnecting", flush=True)
     browser.select(wallet_tab)
     wait_for(lambda: browser.script("return window.requestPulseCount>0"))
@@ -262,14 +264,14 @@ def run(browser, site, extension, screenshots, network, permissions_only=False, 
     })
     browser.select(wallet_tab)
     wait_for(lambda: browser.script("return document.body.innerText.includes('Resume this swap?')"))
-    assert browser.script("return !document.querySelector('[data-testid=extension-diagram]') && !document.body.innerText.includes('Your wallet, connected to swap sites')")
+    assert browser.script("return !document.querySelector('[data-testid=extension-dashboard]') && !document.body.innerText.includes('Your wallet, connected to swap sites')")
     time.sleep(0.4)
     browser.screenshot(screenshots / "website-request-review.png")
     browser.script("Array.from(document.querySelectorAll('[role=dialog] button')).find(b=>b.textContent==='Decline').click()")
-    wait_for(lambda: browser.script("return !!document.querySelector('[data-testid=extension-diagram]')"))
+    wait_for(lambda: browser.script("return !!document.querySelector('[data-testid=extension-dashboard]')"))
     assert browser.script("return !document.body.innerText.includes('Your wallet, connected to swap sites')"), "Help popover reopened with a detached anchor"
     browser.select(new_tab)
-    wait_for(lambda: browser.script("return bridgeMessages.some(m=>m.type==='rejected'&&m.id==='help-popover-review'&&m.error.includes('declined'))"))
+    wait_for(lambda: browser.script("return bridgeMessages.some(m=>m.type==='rejected'&&m.id==='help-popover-review'&&m.error===arguments[0])", "The operation failed. Open the extension's logs for details."))
     if captcha:
         browser.select(new_tab)
         browser.request("POST", "/refresh", {})
@@ -278,13 +280,13 @@ def run(browser, site, extension, screenshots, network, permissions_only=False, 
         browser.script("document.querySelector('[data-testid=captcha-offer] button').click()")
         browser.select(wallet_tab)
         wait_for(lambda: browser.script("return !!document.querySelector('[data-testid=captcha-dialog]')"), 60)
-        assert browser.script("return !document.querySelector('[data-testid=extension-diagram]')"), "CAPTCHA did not hide the diagram"
+        assert browser.script("return !document.querySelector('[data-testid=extension-dashboard]')"), "CAPTCHA did not hide the diagram"
         browser.screenshot(screenshots / "captcha-prompt.png")
         time.sleep(60)
-        assert browser.script("return !!document.querySelector('[data-testid=captcha-dialog]') && !document.querySelector('[data-testid=extension-diagram]')"), "Price refresh dismissed an active CAPTCHA"
+        assert browser.script("return !!document.querySelector('[data-testid=captcha-dialog]') && !document.querySelector('[data-testid=extension-dashboard]')"), "Price refresh dismissed an active CAPTCHA"
         browser.screenshot(screenshots / "captcha-after-price-refresh.png")
         browser.script("Array.from(document.querySelectorAll('[data-testid=captcha-dialog] button')).find(b=>b.textContent==='Cancel connection').click()")
-        wait_for(lambda: browser.script("return !document.querySelector('[data-testid=captcha-dialog]') && !!document.querySelector('[data-testid=extension-diagram]')"), 60)
+        wait_for(lambda: browser.script("return !document.querySelector('[data-testid=captcha-dialog]') && !!document.querySelector('[data-testid=extension-dashboard]')"), 60)
         assert browser.script("return !document.body.innerText.includes('The engine stopped')")
         print("PASS: real optional CAPTCHA survives a price refresh, hides the diagram and cancels cleanly; no token submitted", flush=True)
     print("PASS: bundled download, unsigned installation instructions, unknown-site warning, denial, session grant, wallet homepage, site links, idle background suspension, no website worker, privileged-command rejection, reconnect, single wallet tab, site disable and re-enable, website review hides diagram and resets help")

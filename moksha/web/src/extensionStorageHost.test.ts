@@ -118,7 +118,7 @@ it("authenticates wallet subpages while refusing sites, helpers, other extension
   expect(await f.raw(message, sender)).toEqual({ ok: true, value: null });
   for (const altered of [
     { url: "https://swap.example/index.html#diagnostics" },
-    { url: "moz-extension://test/captcha.html" },
+    { url: "moz-extension://test/other.html" },
     { url: "moz-extension://test/index.html?other=page" },
     { id: "other-extension" },
     { tab: undefined },

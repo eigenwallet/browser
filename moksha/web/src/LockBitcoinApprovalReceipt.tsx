@@ -8,6 +8,7 @@ import {
   Alert,
   AlertTitle,
   Box,
+  Button,
   Divider,
   Link,
   Typography,
@@ -23,8 +24,7 @@ import {
 } from "gui-shared/components";
 import type { PendingLockBitcoinApprovalRequest } from "gui-shared/models";
 import { useEffect, useRef, type ReactNode } from "react";
-import { usesExtension } from "./extensionTransport";
-import { ExtensionAction } from "./ExtensionNotice";
+import { usesExtension, openExtensionWallet } from "./extensionTransport";
 
 export default function LockBitcoinApprovalReceipt({
   request,
@@ -111,18 +111,25 @@ export default function LockBitcoinApprovalReceipt({
         <ReceiptRow label="Total from your wallet" strong>
           <span data-testid="lock-bitcoin-total">
             <SatsAmount
-              amount={
-                details.btc_lock_amount +
-                details.btc_network_fee
-              }
+              amount={details.btc_lock_amount + details.btc_network_fee}
             />
           </span>
         </ReceiptRow>
       </Box>
 
       <Box sx={{ overflowWrap: "anywhere" }}>
-        <Typography variant="body2" fontWeight={700}>Monero receiving addresses</Typography>
-        {pools.map((pool) => <Typography key={pool.address} variant="body2" sx={{ fontFamily: "monospace" }}>{pool.address} ({pool.percentage * 100}%)</Typography>)}
+        <Typography variant="body2" fontWeight={700}>
+          Monero receiving addresses
+        </Typography>
+        {pools.map((pool) => (
+          <Typography
+            key={pool.address}
+            variant="body2"
+            sx={{ fontFamily: "monospace" }}
+          >
+            {pool.address} ({pool.percentage * 100}%)
+          </Typography>
+        ))}
       </Box>
 
       <Box>
@@ -261,32 +268,52 @@ export default function LockBitcoinApprovalReceipt({
           "& .MuiButton-root": { width: "100%", minHeight: 52 },
         }}
       >
-        {usesExtension ? <ExtensionAction>Verify these terms and approve or reject the swap in the extension.</ExtensionAction> : <><PromiseInvokeButton
-          data-testid="lock-bitcoin-deny"
-          variant="outlined"
-          onInvoke={() => resolveLockBitcoinApproval(request.request_id, false)}
-          contextRequirement={false}
-          displayErrorSnackbar
-        >
-          Cancel
-        </PromiseInvokeButton>
-        <PromiseInvokeButton
-          data-testid="lock-bitcoin-confirm"
-          variant="contained"
-          disabled={!reviewed}
-          onInvoke={() => {
-            if (!reviewed || !approvalIsFocused()) {
-              throw new Error("Review the offer in the focused wallet tab before approving.");
-            }
-            return resolveLockBitcoinApproval(request.request_id, true);
-          }}
-          contextRequirement={false}
-          displayErrorSnackbar
-          endIcon={<CheckIcon />}
-        >
-          Start swap
-        </PromiseInvokeButton>
-        </>}
+        {usesExtension ? (
+          <Button
+            variant="contained"
+            data-testid="accept-offer-in-extension"
+            onClick={openExtensionWallet}
+            sx={{
+              bgcolor: "#fff",
+              color: "#161616",
+              "&:hover": { bgcolor: "#eee" },
+            }}
+          >
+            Accept offer in extension
+          </Button>
+        ) : (
+          <>
+            <PromiseInvokeButton
+              data-testid="lock-bitcoin-deny"
+              variant="outlined"
+              onInvoke={() =>
+                resolveLockBitcoinApproval(request.request_id, false)
+              }
+              contextRequirement={false}
+              displayErrorSnackbar
+            >
+              Cancel
+            </PromiseInvokeButton>
+            <PromiseInvokeButton
+              data-testid="lock-bitcoin-confirm"
+              variant="contained"
+              disabled={!reviewed}
+              onInvoke={() => {
+                if (!reviewed || !approvalIsFocused()) {
+                  throw new Error(
+                    "Review the offer in the focused wallet tab before approving.",
+                  );
+                }
+                return resolveLockBitcoinApproval(request.request_id, true);
+              }}
+              contextRequirement={false}
+              displayErrorSnackbar
+              endIcon={<CheckIcon />}
+            >
+              Start swap
+            </PromiseInvokeButton>
+          </>
+        )}
       </Box>
     </Box>
   );

@@ -5,24 +5,29 @@ import { expect, it, vi } from "vitest";
 import RequestActivity from "./RequestActivity";
 import { websiteRequestReceived } from "./extensionActivity";
 
-it("animates only real requests for ten seconds after the latest request", async () => {
-  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+it("stays quiet until a routed request and extends activity through ten seconds after the newest request", async () => {
   vi.useFakeTimers();
-  const container = document.createElement("div");
-  const root = createRoot(container);
-  const packets = () => container.querySelectorAll('[aria-hidden="true"]');
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const element = document.createElement("div");
+  const root = createRoot(element);
   try {
     await act(async () => root.render(<RequestActivity />));
-    expect(packets()).toHaveLength(0);
+    const wire = element.querySelector('[data-testid="request-activity"]')!;
+    expect(wire.getAttribute("aria-label")).toBe(
+      "Connection between the site and extension",
+    );
     await act(async () => websiteRequestReceived());
-    expect(packets()).toHaveLength(12);
-    await act(async () => vi.advanceTimersByTime(9_000));
-    expect(packets()).toHaveLength(12);
+    expect(wire.querySelectorAll("[aria-hidden=true]")).toHaveLength(12);
+    expect(wire.getAttribute("aria-label")).toContain("Requests moving");
+    await act(async () => vi.advanceTimersByTime(8_000));
     await act(async () => websiteRequestReceived());
-    await act(async () => vi.advanceTimersByTime(9_999));
-    expect(packets()).toHaveLength(12);
-    await act(async () => vi.advanceTimersByTime(1));
-    expect(packets()).toHaveLength(0);
+    await act(async () => vi.advanceTimersByTime(9_900));
+    expect(wire.getAttribute("aria-label")).toContain("Requests moving");
+    await act(async () => vi.advanceTimersByTime(100));
+    expect(wire.querySelectorAll("[aria-hidden=true]")).toHaveLength(0);
+    expect(wire.getAttribute("aria-label")).toBe(
+      "Connection between the site and extension",
+    );
   } finally {
     await act(async () => root.unmount());
     vi.useRealTimers();

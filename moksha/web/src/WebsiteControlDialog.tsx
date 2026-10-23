@@ -11,12 +11,7 @@ import {
   Typography,
 } from "@mui/material";
 import { SatsAmount } from "gui-shared/components";
-import {
-  useEffect,
-  useState,
-  useSyncExternalStore,
-  type ReactNode,
-} from "react";
+import { useSyncExternalStore, type ReactNode } from "react";
 import {
   subscribeWebsiteControl,
   websiteControlSnapshot,
@@ -33,9 +28,23 @@ export default function WebsiteControlDialog() {
     <Dialog
       open
       onClose={() => request.answer(false)}
-      maxWidth="sm"
+      maxWidth="md"
       fullWidth
-      slotProps={{ paper: { sx: { borderRadius: 4 } } }}
+      slotProps={{
+        paper: {
+          sx: {
+            borderRadius: 6,
+            p: { xs: 1, sm: 2.5 },
+            display: "grid",
+            gridTemplateColumns: {
+              xs: "minmax(0, 1fr)",
+              md: "minmax(0, 1.65fr) minmax(0, 1fr)",
+            },
+            gap: 2,
+            alignItems: "start",
+          },
+        },
+      }}
     >
       <WebsiteControlReview request={request} />
     </Dialog>
@@ -51,7 +60,12 @@ export function WebsiteControlReview({ request }: { request: WebsiteControl }) {
       <DialogTitle
         component="h2"
         variant="h5"
-        sx={{ fontWeight: 700, pb: 1, overflowWrap: "anywhere" }}
+        sx={{
+          fontWeight: 700,
+          pb: 1,
+          overflowWrap: "anywhere",
+          gridColumn: "1 / -1",
+        }}
       >
         {start
           ? `${new URL(origin).host} wants to request an offer from the maker`
@@ -60,7 +74,15 @@ export function WebsiteControlReview({ request }: { request: WebsiteControl }) {
             : "Resume this swap?"}
       </DialogTitle>
       <DialogContent
-        sx={{ display: "flex", flexDirection: "column", gap: 2.5 }}
+        sx={{
+          display: "flex",
+          flexDirection: "column",
+          gap: 2.5,
+          border: "1px solid",
+          borderColor: "divider",
+          borderRadius: 4,
+          p: 3,
+        }}
       >
         <Box
           data-testid="website-control-origin"
@@ -163,25 +185,25 @@ export function WebsiteControlReview({ request }: { request: WebsiteControl }) {
       </DialogContent>
       <DialogActions
         sx={{
-          px: 3,
-          pb: 3,
-          pt: 1,
-          gap: 1,
+          p: 3,
+          gap: 1.5,
+          border: "1px solid",
+          borderColor: "divider",
+          borderRadius: 4,
+          flexDirection: "column",
+          alignItems: "stretch",
           "& .MuiButton-root": { minHeight: 52, m: 0 },
         }}
       >
         <Button
-          data-testid="website-control-decline"
-          variant="outlined"
-          sx={{ flex: 1 }}
-          onClick={() => answer(false)}
-        >
-          {start ? "Cancel" : "Decline"}
-        </Button>
-        <Button
           data-testid="website-control-accept"
           variant="contained"
-          sx={{ flex: 2 }}
+          sx={{
+            flex: 2,
+            bgcolor: "text.primary",
+            color: "background.default",
+            "&:hover": { bgcolor: "text.secondary" },
+          }}
           disabled={!reviewed}
           onClick={() => {
             if (reviewed && approvalIsFocused()) {
@@ -190,6 +212,14 @@ export function WebsiteControlReview({ request }: { request: WebsiteControl }) {
           }}
         >
           {start ? "Get final offer" : "Continue"}
+        </Button>
+        <Button
+          data-testid="website-control-decline"
+          variant="outlined"
+          sx={{ flex: 1 }}
+          onClick={() => answer(false)}
+        >
+          {start ? "Cancel" : "Decline"}
         </Button>
       </DialogActions>
     </>

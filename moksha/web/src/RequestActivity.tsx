@@ -37,9 +37,9 @@ export default function RequestActivity() {
       sx={{
         alignSelf: "center",
         position: "relative",
-        flex: "1 0 64px",
-        maxWidth: 160,
-        height: 32,
+        flex: "0 0 60px",
+        width: 60,
+        height: 24,
         overflow: "hidden",
         color: "primary.main",
         "--packet-end-x": "calc(100cqw - 8px)",
@@ -63,20 +63,6 @@ export default function RequestActivity() {
             opacity: 0,
           },
         },
-        "@container extension-home (max-width: 640px)": {
-          flex: "0 0 80px",
-          width: 32,
-          height: 80,
-          "--packet-end-x": "0px",
-          "--packet-end-y": "calc(100cqh - 8px)",
-          "&::before": {
-            left: "50%",
-            right: "auto",
-            top: 0,
-            width: "1px",
-            height: "100%",
-          },
-        },
       }}
     >
       {packets.map((packet, index) => (
@@ -93,12 +79,6 @@ export default function RequestActivity() {
             bgcolor: "currentColor",
             opacity: 0,
             animation: `request-packet ${packet.duration}s linear ${packet.delay}s infinite ${packet.reverse ? "reverse" : "normal"}`,
-            "@container extension-home (max-width: 640px)": {
-              left: "calc(50% - 3px)",
-              top: 0,
-              width: 6,
-              height: 8,
-            },
             "@media (prefers-reduced-motion: reduce)": { animation: "none" },
           }}
         />

@@ -364,6 +364,7 @@ describe("browserTakerReducer storage decisions", () => {
       "lastKnownBalance",
       "swapTutorial",
       "moneroLockConfirmations",
+      "preferredSwapSite",
     ]);
   });
 

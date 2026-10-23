@@ -1,7 +1,10 @@
-const connections = new Set<{ origin: string }>();
+type ConnectedWebsite = { origin: string; privateWindow: boolean };
+const connections = new Set<ConnectedWebsite>();
 const listeners = new Set<() => void>();
 let origins: readonly string[] = [];
+let sites: readonly ConnectedWebsite[] = [];
 export const connectedWebsiteSnapshot = () => origins;
+export const connectedSiteSnapshot = () => sites;
 export function subscribeConnectedWebsites(listener: () => void) {
   listeners.add(listener);
   return () => {
@@ -9,11 +12,19 @@ export function subscribeConnectedWebsites(listener: () => void) {
   };
 }
 function publish() {
-  origins = [...new Set([...connections].map((site) => site.origin))].sort();
+  sites = [
+    ...new Map(
+      [...connections].map((site) => [
+        `${site.privateWindow}:${site.origin}`,
+        site,
+      ]),
+    ).values(),
+  ];
+  origins = [...new Set(sites.map((site) => site.origin))].sort();
   for (const listener of listeners) listener();
 }
-export function websiteConnected(origin: string) {
-  const connection = { origin };
+export function websiteConnected(origin: string, privateWindow: boolean) {
+  const connection = { origin, privateWindow };
   connections.add(connection);
   publish();
   return () => {

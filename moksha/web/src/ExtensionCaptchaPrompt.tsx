@@ -1,0 +1,89 @@
+import { Alert, Box, Button, Typography } from "@mui/material";
+import { OpenInNew } from "@mui/icons-material";
+import { useState, useSyncExternalStore } from "react";
+import { CircularProgressWithSubtitle } from "gui-shared/components";
+import { extensionCaptchas } from "./connectedCaptcha";
+import { extensionApi } from "./extensionApi";
+import {
+  connectedWebsiteSnapshot,
+  subscribeConnectedWebsites,
+} from "./extensionConnections";
+
+export default function ExtensionCaptchaPrompt({
+  requestId,
+}: {
+  requestId: string;
+}) {
+  const requests = useSyncExternalStore(
+    extensionCaptchas.subscribe,
+    extensionCaptchas.snapshot,
+    extensionCaptchas.snapshot,
+  );
+  const connected = useSyncExternalStore(
+    subscribeConnectedWebsites,
+    connectedWebsiteSnapshot,
+    connectedWebsiteSnapshot,
+  );
+  const [opening, setOpening] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const request = requests.get(requestId);
+  if (!request) return null;
+
+  const origins =
+    connected.length === 0
+      ? [new URL(import.meta.env.VITE_SITE_URL).origin]
+      : connected;
+  const open = async (origin: string) => {
+    setOpening(true);
+    setError(null);
+    try {
+      await extensionApi().runtime.sendMessage({
+        type: "moksha-open-site",
+        origin,
+      });
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : String(failure));
+    } finally {
+      setOpening(false);
+    }
+  };
+  return (
+    <Box data-testid="captcha-dialog" sx={{ display: "grid", gap: 2 }}>
+      <Box data-testid="extension-captcha-prompt">
+        <Typography component="h2" variant="h6">
+          The maker needs a CAPTCHA
+        </Typography>
+        <Typography color="text.secondary" sx={{ mt: 1 }}>
+          Complete it on the swap website.
+        </Typography>
+      </Box>
+      {request.submitted ? (
+        <CircularProgressWithSubtitle description="Waiting for the maker…" />
+      ) : (
+        origins.map((origin) => (
+          <Button
+            key={origin}
+            variant="contained"
+            endIcon={<OpenInNew />}
+            disabled={opening}
+            onClick={() => void open(origin)}
+          >
+            {origins.length === 1
+              ? "Open website"
+              : `Open ${new URL(origin).hostname}`}
+          </Button>
+        ))
+      )}
+      {error !== null && <Alert severity="error">{error}</Alert>}
+      {request.error !== null && (
+        <Alert severity="error">{request.error}</Alert>
+      )}
+      <Button
+        disabled={request.submitted}
+        onClick={() => void extensionCaptchas.submit(requestId)}
+      >
+        Cancel connection
+      </Button>
+    </Box>
+  );
+}

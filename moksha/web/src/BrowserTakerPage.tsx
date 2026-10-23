@@ -5,6 +5,8 @@ import {
   subscribeExtensionConnection,
 } from "./extensionConnection";
 import ExtensionHome from "./ExtensionHome";
+import ExtensionConnectionStatus from "./ExtensionConnectionStatus";
+import ExtensionSiteSettings from "./ExtensionSiteSettings";
 import WalletSetupWizard from "./WalletSetupWizard";
 import WalletSetupConfirmation from "./WalletSetupConfirmation";
 import { CrashStorageWarning } from "./EngineCrashesPanel";
@@ -321,6 +323,11 @@ export default function BrowserTakerPage() {
         connectionDetail={connection.detail}
         headerNotice={<OpenSwapsNotice />}
         walletConnection={<ExtensionNotice />}
+        belowHeader={
+          import.meta.env.VITE_FIREFOX_EXTENSION === true ? (
+            <ExtensionConnectionStatus />
+          ) : null
+        }
         notices={
           <Box
             sx={{
@@ -350,7 +357,12 @@ export default function BrowserTakerPage() {
               Manage wallet and network settings in the extension.
             </ExtensionAction>
           ) : (
-            <BrowserSettingsPanel />
+            <>
+              {import.meta.env.VITE_FIREFOX_EXTENSION === true && (
+                <ExtensionSiteSettings />
+              )}
+              <BrowserSettingsPanel />
+            </>
           )
         }
         diagnosticsPanel={
@@ -374,6 +386,7 @@ export default function BrowserTakerPage() {
         >
           {import.meta.env.VITE_FIREFOX_EXTENSION === true ? (
             <ExtensionHome
+              balance={<BitcoinBalance engine={engine} variant="inherit" />}
               setup={
                 <WalletSetupWizard
                   idle={
@@ -719,7 +732,7 @@ function ExtensionActivity({ engine }: { engine: EngineState }) {
         <SwapContentBox
           key={flow.swap_id}
           minHeight="auto"
-          maxWidth="32rem"
+          maxWidth="42rem"
           fillAvailableHeight={false}
         >
           <SwapStartPane

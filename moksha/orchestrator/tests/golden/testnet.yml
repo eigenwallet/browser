@@ -24,9 +24,10 @@ services:
         VITE_NETWORK: testnet
         VITE_GIT_COMMIT: 0123456789abcdef0123456789abcdef01234567
         VITE_MAKER_ADDRESS: '/dns4/asb.example.org/tcp/443/wss/p2p/12D3KooWGAWDhDe68B89EScNMAR8XNzVSt8uMMWn8pwse6T2U68K'
-        VITE_CAPTCHA_FRAME_URL: 'https://demo.example.org/captcha.html'
         VITE_SITE_URL: 'https://demo.example.org/'
         VITE_TESTNET_SYNC_SERVER_URLS: "https://sync.example.net/sync"
+      secrets:
+        - github_token
     restart: unless-stopped
     logging: *default-logging
     read_only: true
@@ -79,3 +80,5 @@ volumes:
 secrets:
   cloudflare-tunnel-token:
     file: ./secrets/cloudflare-tunnel-token
+  github_token:
+    environment: GITHUB_TOKEN

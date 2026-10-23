@@ -3,17 +3,18 @@ import { copyFileSync, readFileSync } from "node:fs";
 import path from "node:path";
 import type { Plugin } from "vite";
 import packageJson from "./package.json";
-import { captchaFrameUrl } from "./src/captchaFrame";
 import standardOrigins from "./firefox/default-origins.json";
+import defaultEsploraUrls from "../default-esplora-urls.json";
+import defaultMoneroNodes from "../default-monero-nodes.json";
 // @ts-expect-error Shared with the scripts packaged directly by Firefox.
 import { localhostNames, siteAllowed } from "./firefox/site-policy.js";
 
 export function firefoxExtension(engineDirectory: string): Plugin {
   let outputDirectory: string;
   let siteUrl: URL;
-  let captchaSource: string;
   let development: boolean;
   let siteMatches: string[];
+  let nodeMatches: string[];
   return {
     name: "firefox-extension",
     apply: "build",
@@ -30,6 +31,29 @@ export function firefoxExtension(engineDirectory: string): Plugin {
             `https://${host}/*`,
           ]),
         );
+      const network =
+        process.env.VITE_NETWORK === "mainnet" ? "mainnet" : "testnet";
+      const syncServers =
+        (network === "mainnet"
+          ? config.env.VITE_MAINNET_SYNC_SERVER_URLS
+          : config.env.VITE_TESTNET_SYNC_SERVER_URLS
+        )
+          ?.split("\n")
+          .map((url: string) => url.trim())
+          .filter((url: string) => url !== "") ?? [];
+      nodeMatches = [
+        ...new Set(
+          [
+            ...defaultEsploraUrls.mainnet,
+            ...defaultEsploraUrls.testnet,
+            ...defaultMoneroNodes,
+            ...syncServers,
+          ].map((url) => {
+            const { protocol, hostname } = new URL(url);
+            return `${protocol}//${hostname}/*`;
+          }),
+        ),
+      ].filter((match) => !siteMatches.includes(match));
       outputDirectory = path.resolve(config.root, config.build.outDir);
       if (!config.env.VITE_SITE_URL)
         throw new Error(
@@ -49,16 +73,6 @@ export function firefoxExtension(engineDirectory: string): Plugin {
       if (!siteAllowed(siteUrl.origin, standardOrigins, development))
         throw new Error(
           "VITE_SITE_URL is outside this extension's allowed sites",
-        );
-      const captchaUrl = captchaFrameUrl(
-        config.env.VITE_CAPTCHA_FRAME_URL,
-        "validation",
-        "validation",
-      );
-      captchaSource = captchaUrl.origin + captchaUrl.pathname;
-      if (!siteAllowed(captchaUrl.origin, standardOrigins, development))
-        throw new Error(
-          "VITE_CAPTCHA_FRAME_URL is outside this extension's allowed sites",
         );
     },
     generateBundle() {
@@ -107,11 +121,14 @@ export function firefoxExtension(engineDirectory: string): Plugin {
                 },
               },
             },
-            action: { default_title: "Open Eigenwallet", default_icon: "icon.svg" },
+            action: {
+              default_title: "Open Eigenwallet",
+              default_icon: "icon.svg",
+            },
             icons: { "48": "icon.svg", "96": "icon.svg" },
             background: { scripts: ["background.js"], type: "module" },
             permissions: ["storage", "unlimitedStorage", "scripting"],
-            host_permissions: siteMatches,
+            host_permissions: [...siteMatches, ...nodeMatches],
             content_scripts: [
               {
                 matches: siteMatches,
@@ -121,7 +138,7 @@ export function firefoxExtension(engineDirectory: string): Plugin {
               },
             ],
             content_security_policy: {
-              extension_pages: `default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob:; connect-src 'self' https: http: wss: ws:; frame-src ${captchaSource}; object-src 'none'; base-uri 'self'`,
+              extension_pages: `default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob:; connect-src 'self' https: http: wss: ws:; object-src 'none'; base-uri 'self'`,
             },
           },
           null,

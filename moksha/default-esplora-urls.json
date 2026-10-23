@@ -1,0 +1,16 @@
+{
+  "mainnet": [
+    "https://blockstream.info/api",
+    "https://mempool.space/api",
+    "https://mempool.ninja/api",
+    "https://mempool.va1.mempool.space/api",
+    "https://mempool.tk7.mempool.space/api"
+  ],
+  "testnet": [
+    "https://blockstream.info/testnet/api",
+    "https://mempool.space/testnet/api",
+    "https://mempool.ninja/testnet/api",
+    "https://mempool.va1.mempool.space/testnet/api",
+    "https://mempool.tk7.mempool.space/testnet/api"
+  ]
+}

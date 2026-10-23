@@ -1,6 +1,7 @@
 import { deploymentMaker } from "./siteMaker";
 import { createSelector, createSlice, PayloadAction } from "@reduxjs/toolkit";
 import defaultMoneroNodes from "../../default-monero-nodes.json";
+import defaultEsploraUrls from "../../default-esplora-urls.json";
 import {
   type BidQuote,
   type BitcoinLockAmountEstimate,
@@ -61,6 +62,7 @@ export interface BrowserTakerState {
   endpoints: Record<BitcoinNetwork, NetworkEndpoints>;
   syncServers: Record<BitcoinNetwork, string>;
   moneroLockConfirmations: MoneroLockConfirmations;
+  preferredSwapSite: string | null;
   endpointProbes: Record<string, EndpointProbe>;
   bitcoinAmountInput: string;
   selectedBitcoinLockAmount: BitcoinLockAmountEstimate | null;
@@ -110,9 +112,7 @@ export interface BrowserTakerState {
 }
 
 export type CaptchaRequest =
-  | { type: "idle" }
-  | { type: "pending" }
-  | { type: "failed"; error: string };
+  { type: "idle" } | { type: "pending" } | { type: "failed"; error: string };
 
 export interface BrowserCaptchaChallenge extends CaptchaChallenge {
   received_at_ms: number;
@@ -160,24 +160,12 @@ const initialState: BrowserTakerState = {
       : BitcoinNetwork.Testnet,
   endpoints: {
     [BitcoinNetwork.Mainnet]: {
-      esploraUrl: [
-        "https://blockstream.info/api",
-        "https://mempool.space/api",
-        "https://mempool.ninja/api",
-        "https://mempool.va1.mempool.space/api",
-        "https://mempool.tk7.mempool.space/api",
-      ].join("\n"),
+      esploraUrl: defaultEsploraUrls.mainnet.join("\n"),
       moneroNode: defaultMoneroNodes.join("\n"),
       moneroAddress: "",
     },
     [BitcoinNetwork.Testnet]: {
-      esploraUrl: [
-        "https://blockstream.info/testnet/api",
-        "https://mempool.space/testnet/api",
-        "https://mempool.ninja/testnet/api",
-        "https://mempool.va1.mempool.space/testnet/api",
-        "https://mempool.tk7.mempool.space/testnet/api",
-      ].join("\n"),
+      esploraUrl: defaultEsploraUrls.testnet.join("\n"),
       moneroNode: "https://testnet-services.invalid/monero",
       moneroAddress:
         "56cVMbRA3y2bKQ8YsKetfxe1Jz4KK5oARc3djhuujd8LXXZ4obbokjaDxEMKH7DpApMb1Zu4NMBPA3iy7Wa1JpwMD6BKsFq",
@@ -190,6 +178,7 @@ const initialState: BrowserTakerState = {
       import.meta.env.VITE_TESTNET_SYNC_SERVER_URLS?.trim() ?? "",
   },
   moneroLockConfirmations: 5,
+  preferredSwapSite: null,
   endpointProbes: {},
   bitcoinAmountInput: "",
   selectedBitcoinLockAmount: null,
@@ -236,6 +225,7 @@ export const PERSISTED_BROWSER_TAKER_FIELDS = [
   "lastKnownBalance",
   "swapTutorial",
   "moneroLockConfirmations",
+  "preferredSwapSite",
 ] as const satisfies readonly (keyof BrowserTakerState)[];
 
 export const selectEndpoints = createSelector(
@@ -265,6 +255,9 @@ const browserTakerSlice = createSlice({
     },
     walletSetupConfirmationDismissed(slice) {
       slice.walletSetupComplete = false;
+    },
+    setPreferredSwapSite(slice, action: PayloadAction<string>) {
+      slice.preferredSwapSite = action.payload;
     },
     resetSettings(slice) {
       const defaults = initialState.endpoints[slice.network];
@@ -870,6 +863,7 @@ export const {
   extensionReconnected,
   walletSetupConfirmationDismissed,
   resetSettings,
+  setPreferredSwapSite,
   setEsploraUrl,
   setSyncServers,
   setMoneroLockConfirmations,

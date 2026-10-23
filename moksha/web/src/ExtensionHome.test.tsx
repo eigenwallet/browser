@@ -15,17 +15,20 @@ import browserTakerReducer, {
 } from "./browserTakerSlice";
 import browserSwapsReducer from "./browserSwapsSlice";
 import ExtensionHome from "./ExtensionHome";
+import { websiteConnected } from "./extensionConnections";
+import { setPreferredSwapSite } from "./browserTakerSlice";
+vi.stubEnv("VITE_SITE_URL", "https://demo-mainnet.eigenwallet.org/");
 
 vi.mock("./store", async () => ({
   useBrowserSelector: (await import("react-redux")).useSelector,
 }));
-vi.mock("./ConnectedSites", () => ({ default: () => <div>Swap sites</div> }));
 
 let container: HTMLDivElement;
 let root: Root;
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubEnv("VITE_SITE_URL", "https://demo-mainnet.eigenwallet.org/");
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
     new DOMRect(20, 20, 300, 60),
   );
@@ -61,7 +64,7 @@ it.each(["wallet operation", "modal"])(
     );
     const page = (modal = false) => (
       <Provider store={store}>
-        <ExtensionHome swaps={null} setup={null} />
+        <ExtensionHome balance={<span>0 BTC</span>} swaps={null} setup={null} />
         {modal && (
           <Dialog open>
             <DialogTitle>Review request</DialogTitle>
@@ -89,7 +92,7 @@ it.each(["wallet operation", "modal"])(
         );
     });
     expect(
-      container.querySelector('[data-testid="extension-diagram"]'),
+      container.querySelector('[data-testid="extension-dashboard"]'),
     ).toBeNull();
     expect(document.body.textContent).not.toContain(
       "Your wallet, connected to swap sites",
@@ -107,7 +110,7 @@ it.each(["wallet operation", "modal"])(
       store.dispatch(walletSetupConfirmationDismissed());
     });
     expect(
-      container.querySelector('[data-testid="extension-diagram"]'),
+      container.querySelector('[data-testid="extension-dashboard"]'),
     ).not.toBeNull();
     expect(document.body.textContent).not.toContain(
       "Your wallet, connected to swap sites",
@@ -144,7 +147,7 @@ it("keeps site controls visible during background wallet sync", async () => {
   await act(async () =>
     root.render(
       <Provider store={store}>
-        <ExtensionHome swaps={null} setup={null} />
+        <ExtensionHome balance={<span>0 BTC</span>} swaps={null} setup={null} />
       </Provider>,
     ),
   );
@@ -154,9 +157,9 @@ it("keeps site controls visible during background wallet sync", async () => {
     ),
   );
   expect(
-    container.querySelector('[data-testid="extension-diagram"]'),
+    container.querySelector('[data-testid="extension-dashboard"]'),
   ).not.toBeNull();
-  expect(container.textContent).toContain("Swap sites");
+  expect(container.textContent).toContain("Start new swap");
 });
 
 it("keeps the connection diagram behind the read-only swap details dialog", async () => {
@@ -179,6 +182,7 @@ it("keeps the connection diagram behind the read-only swap details dialog", asyn
     root.render(
       <Provider store={store}>
         <ExtensionHome
+          balance={<span>0 BTC</span>}
           setup={null}
           swaps={
             <SwapDetailsDialog
@@ -208,6 +212,63 @@ it("keeps the connection diagram behind the read-only swap details dialog", asyn
     document.querySelector('[data-testid="swap-details-dialog-details"]'),
   ).not.toBeNull();
   expect(
-    container.querySelector('[data-testid="extension-diagram"]'),
+    container.querySelector('[data-testid="extension-dashboard"]'),
   ).not.toBeNull();
+});
+
+it("opens the configured site, then returns to an actual connected site without a home-page picker", async () => {
+  const store = configureStore({
+    reducer: {
+      browserTaker: browserTakerReducer,
+      browserSwaps: browserSwapsReducer,
+      rpc: () => ({ state: { approvalRequests: {} } }),
+    },
+  });
+  store.dispatch(
+    walletReady({
+      fingerprint: "test",
+      address: "test",
+      network: "testnet",
+      peer_id: "test",
+    }),
+  );
+  store.dispatch(setPreferredSwapSite("https://atomic.orangefren.com"));
+  const sendMessage = vi.fn(async () => ({ ok: true }));
+  vi.stubGlobal("browser", { runtime: { sendMessage } });
+  await act(async () =>
+    root.render(
+      <Provider store={store}>
+        <ExtensionHome balance={<span>0 BTC</span>} setup={null} swaps={null} />
+      </Provider>,
+    ),
+  );
+  const button = () =>
+    [...container.querySelectorAll("button")].find((b) =>
+      /Start new swap|Return to swap site/.test(b.textContent ?? ""),
+    )!;
+  expect(container.textContent).not.toContain("Choose another site");
+  expect(container.querySelector('a[href="#settings"]')).not.toBeNull();
+  await act(async () => button().click());
+  expect(sendMessage).toHaveBeenLastCalledWith({
+    type: "moksha-open-site",
+    origin: "https://atomic.orangefren.com",
+  });
+  let disconnect: () => void = () => {};
+  await act(async () => {
+    disconnect = websiteConnected(
+      "https://demo-mainnet.eigenwallet.org",
+      false,
+    );
+  });
+  try {
+    expect(button().textContent).toContain("Return to swap site");
+    await act(async () => button().click());
+    expect(sendMessage).toHaveBeenLastCalledWith({
+      type: "moksha-open-site",
+      origin: "https://demo-mainnet.eigenwallet.org",
+    });
+  } finally {
+    await act(async () => disconnect());
+  }
+  expect(button().textContent).toContain("Start new swap");
 });

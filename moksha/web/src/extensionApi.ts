@@ -37,6 +37,11 @@ export function extensionApi() {
             set(values: Record<string, unknown>): Promise<void>;
             remove(key: string): Promise<void>;
           };
+          session: {
+            get(key: string | string[]): Promise<Record<string, unknown>>;
+            set(values: Record<string, unknown>): Promise<void>;
+            remove(key: string | string[]): Promise<void>;
+          };
           onChanged: {
             addListener(
               listener: (changes: unknown, area: string) => void,
@@ -46,6 +51,7 @@ export function extensionApi() {
             ): void;
           };
         };
+        extension: { inIncognitoContext: boolean };
         tabs: {
           create(options: {
             url: string;

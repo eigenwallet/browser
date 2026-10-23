@@ -9,8 +9,8 @@ import browserTakerReducer, {
 } from "./browserTakerSlice";
 import browserSwapsReducer from "./browserSwapsSlice";
 import ExtensionHome from "./ExtensionHome";
+vi.stubEnv("VITE_SITE_URL", "https://demo-mainnet.eigenwallet.org/");
 import { ExtensionConnectPage } from "./ExtensionNotice";
-import { ExtensionCaptcha } from "./ExtensionCaptcha";
 import WalletSetupWizard from "./WalletSetupWizard";
 vi.mock("./engine", () => ({ resolveSetup: vi.fn() }));
 vi.mock("./store", async () => ({
@@ -45,11 +45,17 @@ function render(node: React.ReactNode, prompting = false, ready = true) {
 }
 it("explains the extension and links sites instead of offering a new swap form", () => {
   const html = render(
-    <ExtensionHome swaps={null} setup={<button>Set up wallet</button>} />,
+    <ExtensionHome
+      balance={<span>0 BTC</span>}
+      swaps={null}
+      setup={<button>Set up wallet</button>}
+    />,
   );
-  expect(html).toContain("Browser Extension");
+  expect(html).toContain("Open settings");
+  expect(html).not.toContain("Choose another site");
   expect(html).toContain("How the extension works");
-  expect(html).toContain("No sites have requested access yet.");
+  expect(html).toContain("Start new swap");
+  expect(html).not.toContain("No sites have requested access yet.");
   expect(html).not.toContain("Your wallet extension");
   expect(html).not.toContain("Another swap site");
   expect(html).not.toContain("Swap sites communicate with this extension");
@@ -70,25 +76,6 @@ it("provides the matching unsigned package and installation instructions before 
   expect(html).not.toContain("Swap offer");
   expect(html).not.toContain("MyExchange");
 });
-it("embeds only the configured CAPTCHA helper", () => {
-  vi.stubEnv("VITE_CAPTCHA_FRAME_URL", "https://captcha.example/captcha.html");
-  const html = render(
-    <ExtensionCaptcha
-      challenge={{
-        request_id: "request",
-        site_key: "key",
-        timeout_secs: 120,
-        required: true,
-      }}
-      onToken={() => {}}
-    />,
-  );
-  expect(html).toContain("<iframe");
-  expect(html).toContain("https://captcha.example/captcha.html#");
-  expect(html).not.toContain("Open CAPTCHA");
-  vi.unstubAllEnvs();
-});
-
 it("keeps the wallet setup entry inside a homepage widget", () => {
   const html = render(
     <WalletSetupWizard idle={<button>Set up wallet</button>} />,
@@ -103,20 +90,64 @@ it.each([false, true])(
   "hides the diagram during wallet prompts (wallet ready: %s)",
   (ready) => {
     const html = render(
-      <ExtensionHome swaps={null} setup={<span>Wallet setup here</span>} />,
+      <ExtensionHome
+        balance={<span>0 BTC</span>}
+        swaps={null}
+        setup={<span>Wallet setup here</span>}
+      />,
       true,
       ready,
     );
-    expect(html).not.toContain('data-testid="extension-diagram"');
+    expect(html).not.toContain('data-testid="extension-dashboard"');
     expect(html).toContain("Wallet setup here");
   },
 );
 it("hides the diagram before wallet setup starts", () => {
   const html = render(
-    <ExtensionHome swaps={null} setup={<span>Set up wallet</span>} />,
+    <ExtensionHome
+      balance={<span>0 BTC</span>}
+      swaps={null}
+      setup={<span>Set up wallet</span>}
+    />,
     false,
     false,
   );
-  expect(html).not.toContain('data-testid="extension-diagram"');
+  expect(html).not.toContain('data-testid="extension-dashboard"');
   expect(html).toContain("Set up wallet");
+});
+
+it("uses the matching unsigned package for a local mainnet development build", () => {
+  vi.stubEnv("VITE_NETWORK", "mainnet");
+  vi.stubEnv("VITE_EXTENSION_DEVELOPMENT", "true");
+  try {
+    const store = configureStore({
+      reducer: {
+        browserTaker: browserTakerReducer,
+        browserSwaps: browserSwapsReducer,
+        rpc: () => ({ state: { approvalRequests: {} } }),
+      },
+    });
+    const initial = store.getState();
+    const mainnet = configureStore({
+      reducer: () => ({
+        ...initial,
+        browserTaker: { ...initial.browserTaker, network: "mainnet" },
+      }),
+    });
+    const html = renderToStaticMarkup(
+      <Provider store={mainnet}>
+        <ExtensionConnectPage died={null} />
+      </Provider>,
+    );
+    expect(html).toContain(
+      `moksha-mainnet-${packageJson.version}-unsigned.xpi`,
+    );
+    expect(html).not.toContain(
+      `eigenwallet-mainnet-${packageJson.version}.xpi`,
+    );
+    expect(html).toContain("Load Temporary Add-on");
+  } finally {
+    vi.unstubAllEnvs();
+    vi.stubEnv("VITE_SITE_URL", "https://demo-mainnet.eigenwallet.org/");
+  }
 });

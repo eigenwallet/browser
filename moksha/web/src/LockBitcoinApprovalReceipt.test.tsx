@@ -45,7 +45,11 @@ vi.mock("gui-shared/components", async (importOriginal) => {
   };
 });
 
-vi.mock("./extensionTransport", () => ({ usesExtension: false }));
+const host = vi.hoisted(() => ({
+  usesExtension: false,
+  openExtensionWallet: vi.fn(),
+}));
+vi.mock("./extensionTransport", () => host);
 
 function offer(
   overrides: Partial<PendingLockBitcoinApprovalRequest["request"]["content"]>,
@@ -163,5 +167,33 @@ it("does not approve final spending until the offer has been focused for a secon
     focus.mockRestore();
     vi.unstubAllGlobals();
     vi.useRealTimers();
+  }
+});
+
+it("opens the extension from the white offer button without approving on the website", async () => {
+  host.usesExtension = true;
+  const originalScroll = HTMLElement.prototype.scrollIntoView;
+  HTMLElement.prototype.scrollIntoView = vi.fn();
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.mocked(resolveLockBitcoinApproval).mockClear();
+  try {
+    await act(async () =>
+      root.render(<LockBitcoinApprovalReceipt request={offer({})} />),
+    );
+    const button = container.querySelector<HTMLButtonElement>(
+      '[data-testid="accept-offer-in-extension"]',
+    )!;
+    expect(button.textContent).toBe("Accept offer in extension");
+    expect(container.textContent).not.toContain("Verify these terms");
+    await act(async () => button.click());
+    expect(host.openExtensionWallet).toHaveBeenCalledOnce();
+    expect(resolveLockBitcoinApproval).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+    host.usesExtension = false;
+    HTMLElement.prototype.scrollIntoView = originalScroll;
+    vi.unstubAllGlobals();
   }
 });

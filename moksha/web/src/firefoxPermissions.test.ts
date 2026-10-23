@@ -7,12 +7,24 @@ import { siteAllowed } from "../firefox/site-policy.js";
 
 afterEach(() => vi.unstubAllEnvs());
 
-function build(site = origins[0], captcha = `${origins[0]}/captcha.html`) {
+const nodeMatches = [
+  "https://blockstream.info/*",
+  "https://mempool.space/*",
+  "https://mempool.ninja/*",
+  "https://mempool.va1.mempool.space/*",
+  "https://mempool.tk7.mempool.space/*",
+  "https://xmr-node.cakewallet.com/*",
+  "https://ravfx.its-a-node.org/*",
+  "https://ravfx2.its-a-node.org/*",
+  "https://xmr.cryptostorm.is/*",
+];
+
+function build(site = origins[0], env: Record<string, string> = {}) {
   const plugin = firefoxExtension("/unused-engine");
   (plugin.configResolved as (config: ResolvedConfig) => void)({
     root: "/tmp/moksha-permissions-test",
     build: { outDir: "extension" },
-    env: { VITE_SITE_URL: site, VITE_CAPTCHA_FRAME_URL: captcha },
+    env: { VITE_SITE_URL: site, ...env },
   } as unknown as ResolvedConfig);
   const files = new Map<string, string>();
   (
@@ -26,7 +38,7 @@ function build(site = origins[0], captcha = `${origins[0]}/captcha.html`) {
   return { manifest: JSON.parse(files.get("manifest.json")!), files };
 }
 
-it("ships only the two HTTPS site permissions, even for a test-network release", () => {
+it("runs the content script only on the two HTTPS sites, even for a test-network release", () => {
   vi.stubEnv("MOKSHA_EXTENSION_DEV", undefined);
   vi.stubEnv("VITE_NETWORK", "testnet");
   const { manifest, files } = build();
@@ -34,13 +46,16 @@ it("ships only the two HTTPS site permissions, even for a test-network release",
     "https://demo-mainnet.eigenwallet.org/*",
     "https://atomic.orangefren.com/*",
   ];
-  expect(manifest.host_permissions).toEqual(matches);
+  expect(manifest.host_permissions).toEqual([...matches, ...nodeMatches]);
   expect(manifest.content_scripts[0].matches).toEqual(matches);
   expect(files.get("site-config.js")).toContain(
     "export const development = false;",
   );
   expect(files.get("site-config.js")).not.toContain("localhost");
   expect(files.has("site-policy.js")).toBe(true);
+  expect(manifest.content_security_policy.extension_pages).not.toContain(
+    "frame-src",
+  );
 });
 
 it.each([
@@ -50,17 +65,11 @@ it.each([
 ])("does not expand release permissions from the deployment URL %s", (site) => {
   vi.stubEnv("MOKSHA_EXTENSION_DEV", undefined);
   expect(() => build(site)).toThrow("VITE_SITE_URL is outside");
-  expect(() => build(origins[0], `${site}/captcha.html`)).toThrow(
-    "VITE_CAPTCHA_FRAME_URL is outside",
-  );
 });
 
 it("explicit development builds include loopback hosts without opening arbitrary sites", () => {
   vi.stubEnv("MOKSHA_EXTENSION_DEV", "1");
-  const { manifest } = build(
-    "http://localhost:5173",
-    "http://127.0.0.1:5173/captcha.html",
-  );
+  const { manifest } = build("http://localhost:5173");
   expect(manifest.host_permissions).toEqual([
     ...origins.map((origin) => `${origin}/*`),
     "http://localhost/*",
@@ -69,8 +78,26 @@ it("explicit development builds include loopback hosts without opening arbitrary
     "https://127.0.0.1/*",
     "http://[::1]/*",
     "https://[::1]/*",
+    ...nodeMatches,
   ]);
   expect(() => build("https://other.example")).toThrow("outside");
+});
+
+it("grants host access to this build's sync servers on any port, once", () => {
+  vi.stubEnv("MOKSHA_EXTENSION_DEV", undefined);
+  vi.stubEnv("VITE_NETWORK", "mainnet");
+  const { manifest } = build(origins[0], {
+    VITE_MAINNET_SYNC_SERVER_URLS:
+      "https://sync.example.net:8443/sync\nhttps://demo-mainnet.eigenwallet.org/sync",
+  });
+  expect(manifest.host_permissions).toEqual([
+    ...origins.map((origin) => `${origin}/*`),
+    ...nodeMatches,
+    "https://sync.example.net/*",
+  ]);
+  expect(manifest.content_scripts[0].matches).toEqual(
+    origins.map((origin) => `${origin}/*`),
+  );
 });
 
 it("rejects an ambiguous development flag", () => {

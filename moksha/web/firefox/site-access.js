@@ -72,6 +72,37 @@ export function installSiteAccess(
           Number(a.privateWindow) - Number(b.privateWindow),
       );
   }
+  async function openSite(origin, sender) {
+    if (
+      typeof origin !== "string" ||
+      !siteAllowed(origin, standardOrigins, development)
+    )
+      throw new Error("This build does not allow opening this website");
+    const all = await api.storage.session.get(null);
+    const tabs = await api.tabs.query({});
+    const tab = tabs.find(
+      (tab) =>
+        tab.url &&
+        new URL(tab.url).origin === origin &&
+        granted(all, origin, tab.incognito === true),
+    );
+    if (tab) {
+      await api.tabs.update(tab.id, { active: true });
+      await api.windows.update(tab.windowId, { focused: true });
+      return { ok: true };
+    }
+    const privateWindow = sender.tab.incognito === true;
+    if (!granted(all, origin, privateWindow))
+      throw new Error("Enable this website in the extension Settings first");
+    const site = (await listSites()).find(
+      (entry) =>
+        entry.origin === origin && entry.privateWindow === privateWindow,
+    );
+    const url = site ? site.url : origin;
+    await api.tabs.create({ url, windowId: sender.tab.windowId, active: true });
+    await api.windows.update(sender.tab.windowId, { focused: true });
+    return { ok: true };
+  }
   async function closeConnections(sender, filter = {}) {
     const tabs = fromWallet(sender)
       ? [sender.tab]
@@ -170,7 +201,7 @@ export function installSiteAccess(
       ] === true
     )
       throw new Error(
-        "Website access is disabled. Enable it on the extension homepage.",
+        "Website access is disabled. Enable it in the extension Settings.",
       );
     const previous = (await api.storage.session.get(pendingKey))[pendingKey];
     if (previous && previous.expires > Date.now()) {
@@ -286,6 +317,8 @@ export function installSiteAccess(
   }
 
   api.runtime.onMessage.addListener((message, sender) => {
+    if (message?.type === "moksha-open-site" && fromWallet(sender))
+      return openSite(message.origin, sender);
     if (message?.type === "moksha-list-sites" && fromManager(sender))
       return listSites();
     if (message?.type === "moksha-set-site" && fromManager(sender))

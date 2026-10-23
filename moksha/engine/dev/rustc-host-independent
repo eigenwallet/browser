@@ -1,0 +1,40 @@
+#!/bin/sh
+set -eu
+rustc=$1
+shift
+
+case " $* " in
+*" --target wasm32-unknown-unknown "*) ;;
+*) exec "$rustc" "$@" ;;
+esac
+
+key="${CARGO_PKG_NAME:-} ${CARGO_PKG_VERSION:-}"
+prev=
+for arg in "$@"; do
+    case "$prev" in
+    --crate-name | --cfg | --crate-type | --edition) key="$key $prev=$arg" ;;
+    esac
+    prev=$arg
+done
+metadata=$(printf '%s' "$key" | sha256sum | cut -c1-16)
+
+first=1
+prev=
+for arg in "$@"; do
+    if [ "$first" = 1 ]; then
+        set --
+        first=0
+    fi
+    case "$prev $arg" in
+    "-C metadata="*) arg="metadata=$metadata" ;;
+    esac
+    case "$arg" in
+    -Cmetadata=*) arg="-Cmetadata=$metadata" ;;
+    esac
+    set -- "$@" "$arg"
+    prev=$arg
+done
+if [ -n "${OUT_DIR:-}" ]; then
+    set -- "$@" "--remap-path-prefix=$OUT_DIR=/cargo-out/${CARGO_PKG_NAME:-crate}"
+fi
+exec "$rustc" "$@"

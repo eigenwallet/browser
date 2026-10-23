@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { installExtensionEngineHost } from "./extensionEngineHost";
 import { extensionSnapshot, PRIVATE_ENGINE_ERROR } from "./extensionProtocol";
+import { extensionCaptchas } from "./connectedCaptcha";
 import { websiteControlSnapshot } from "./websiteControl";
 import type { ExtensionMessage, ExtensionPort } from "./extensionApi";
 import browserTakerReducer from "./browserTakerSlice";
@@ -372,6 +373,83 @@ it("omits a private-window origin from retained error reports", async () => {
   });
   await vi.waitFor(() =>
     expect(f.reportFailure).toHaveBeenCalledWith(null, expect.any(Error)),
+  );
+  site.close();
+});
+
+it("delivers an existing CAPTCHA to a late website, accepts its answer, and dismisses it on settlement", async () => {
+  const f = fixture();
+  f.state.browserTaker = {
+    ...f.state.browserTaker,
+    captchaChallenges: [
+      {
+        request_id: "late",
+        site_key: "key",
+        timeout_secs: 120,
+        required: true,
+        received_at_ms: Date.now(),
+      },
+    ],
+  };
+  f.publish();
+  const site = f.attach();
+  const message = site.messages.find(
+    (value) => (value as { type: string }).type === "captcha",
+  ) as { request: { nonce: string } };
+  expect(message.request).toMatchObject({
+    requestId: "late",
+    siteKey: "key",
+    submitted: false,
+  });
+  site.receive({
+    type: "captcha-result",
+    result: {
+      nonce: message.request.nonce,
+      kind: "token",
+      token: "website-token",
+    },
+  });
+  await vi.waitFor(() =>
+    expect(f.execute).toHaveBeenCalledWith({
+      cmd: "resolve_captcha",
+      args: { request_id: "late", token: "website-token" },
+    }),
+  );
+  expect(extensionCaptchas.snapshot().get("late")?.submitted).toBe(true);
+  f.state.browserTaker = { ...f.state.browserTaker, captchaChallenges: [] };
+  f.publish();
+  expect(site.messages).toContainEqual({
+    type: "captcha-dismiss",
+    nonce: message.request.nonce,
+  });
+  expect(extensionCaptchas.snapshot().has("late")).toBe(false);
+  site.close();
+});
+it("shares extension cancellation with a website connected after the CAPTCHA started", async () => {
+  const f = fixture();
+  f.state.browserTaker = {
+    ...f.state.browserTaker,
+    captchaChallenges: [
+      {
+        request_id: "cancel",
+        site_key: "key",
+        timeout_secs: 120,
+        required: true,
+        received_at_ms: Date.now(),
+      },
+    ],
+  };
+  f.publish();
+  const site = f.attach();
+  await extensionCaptchas.submit("cancel");
+  expect(f.execute).toHaveBeenCalledWith({
+    cmd: "resolve_captcha",
+    args: { request_id: "cancel", token: undefined },
+  });
+  f.state.browserTaker = { ...f.state.browserTaker, captchaChallenges: [] };
+  f.publish();
+  expect(site.messages).toContainEqual(
+    expect.objectContaining({ type: "captcha-dismiss" }),
   );
   site.close();
 });

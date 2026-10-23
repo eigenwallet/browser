@@ -19,7 +19,6 @@ import {
 } from "react";
 import { type BrowserCaptchaChallenge } from "./browserTakerSlice";
 import { usesExtension } from "./extensionTransport";
-import { extensionCaptchas } from "./connectedCaptcha";
 import {
   answerWebsiteCaptcha,
   subscribeWebsiteCaptcha,
@@ -33,7 +32,7 @@ import {
   renderHcaptcha,
   hcaptchaAutoRetryDelayMs,
 } from "./hcaptchaApi";
-import { ExtensionCaptcha } from "./ExtensionCaptcha";
+import ExtensionCaptchaPrompt from "./ExtensionCaptchaPrompt";
 export {
   loadHcaptcha,
   renderHcaptcha,
@@ -275,7 +274,7 @@ export default function HcaptchaChallenge({
   challenge: BrowserCaptchaChallenge;
 }) {
   if (usesExtension) return <WebsiteHcaptchaChallenge challenge={challenge} />;
-  return <ExtensionHcaptchaChallenge challenge={challenge} />;
+  return <ExtensionCaptchaPrompt requestId={challenge.request_id} />;
 }
 
 function WebsiteHcaptchaChallenge({
@@ -303,37 +302,6 @@ function WebsiteHcaptchaChallenge({
       error={request.error}
       onCancel={() => submit()}
       widget={<HcaptchaWidget challenge={challenge} onToken={submit} />}
-    />
-  );
-}
-
-function ExtensionHcaptchaChallenge({
-  challenge,
-}: {
-  challenge: BrowserCaptchaChallenge;
-}) {
-  const requests = useSyncExternalStore(
-    extensionCaptchas.subscribe,
-    extensionCaptchas.snapshot,
-    extensionCaptchas.snapshot,
-  );
-  const request = requests.get(challenge.request_id);
-  const submit = useCallback(
-    (token?: string) => {
-      void extensionCaptchas.submit(challenge.request_id, token);
-    },
-    [challenge.request_id],
-  );
-  if (!request)
-    return (
-      <CircularProgressWithSubtitle description="Preparing the challenge…" />
-    );
-  return (
-    <HcaptchaChallengeView
-      submitting={request.submitted}
-      error={request.error}
-      onCancel={() => submit()}
-      widget={<ExtensionCaptcha challenge={challenge} onToken={submit} />}
     />
   );
 }

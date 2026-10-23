@@ -77,6 +77,9 @@ export default defineConfig({
   define: {
     "import.meta.env.VITE_GIT_COMMIT": JSON.stringify(BUILD_COMMIT),
     "import.meta.env.VITE_FIREFOX_EXTENSION": JSON.stringify(isFirefox),
+    "import.meta.env.VITE_EXTENSION_DEVELOPMENT": JSON.stringify(
+      process.env.MOKSHA_EXTENSION_DEV === "1",
+    ),
     "import.meta.env.VITE_MOKSHA_VERSION": JSON.stringify(MOKSHA_VERSION),
   },
   plugins: [
@@ -127,12 +130,7 @@ export default defineConfig({
   },
   build: {
     rollupOptions: {
-      input: isFirefox
-        ? path.resolve(__dirname, "index.html")
-        : {
-            index: path.resolve(__dirname, "index.html"),
-            captcha: path.resolve(__dirname, "captcha.html"),
-          },
+      input: path.resolve(__dirname, "index.html"),
     },
     outDir: OUT_DIR,
     emptyOutDir: isFirefox,

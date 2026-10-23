@@ -1,6 +1,7 @@
 import type { TauriLogEvent } from "gui-shared/models";
 import { getLinesOfString } from "gui-shared/utils";
-import { indexedDbLogArchive } from "./logArchive";
+import { indexedDbLogArchive, sessionLogArchive } from "./logArchive";
+import { extensionApi } from "./extensionApi";
 
 export const RETAINED_LINES = 10_000;
 
@@ -127,4 +128,9 @@ function asError(error: unknown): Error {
   return error instanceof Error ? error : new Error(String(error));
 }
 
-export const browserLogs = createLogStore(indexedDbLogArchive());
+export const browserLogs = createLogStore(
+  import.meta.env.VITE_FIREFOX_EXTENSION === true &&
+    extensionApi().extension.inIncognitoContext
+    ? sessionLogArchive()
+    : indexedDbLogArchive(),
+);

@@ -46,6 +46,7 @@ interface BrowserAppShellProps {
   connectionDetail?: string | null;
   headerNotice?: ReactNode;
   walletConnection?: ReactNode;
+  belowHeader?: ReactNode;
   notices: ReactNode;
   walletPanel: ReactNode;
   settingsPanel: ReactNode;
@@ -63,6 +64,7 @@ export default function BrowserAppShell({
   connectionDetail = null,
   headerNotice = null,
   walletConnection = null,
+  belowHeader = null,
   notices,
   walletPanel,
   settingsPanel,
@@ -232,7 +234,7 @@ export default function BrowserAppShell({
           flexShrink: 0,
           minWidth: 0,
           minHeight: 64,
-          px: { xs: 1.5, sm: 2.5 },
+          px: { xs: 1.5, sm: 3, lg: 4 },
           display: "flex",
           alignItems: "center",
           borderBottom: "1px solid",
@@ -243,7 +245,8 @@ export default function BrowserAppShell({
         <Box
           sx={{
             width: "100%",
-            maxWidth: "60rem",
+            maxWidth:
+              import.meta.env.VITE_FIREFOX_EXTENSION === true ? 1080 : "60rem",
             mx: "auto",
             display: "flex",
             alignItems: "center",
@@ -338,6 +341,7 @@ export default function BrowserAppShell({
           )}
         </Box>
       </Paper>
+      {belowHeader}
 
       <Box
         component="main"
@@ -365,7 +369,8 @@ export default function BrowserAppShell({
         <Box
           sx={{
             width: "100%",
-            maxWidth: "60rem",
+            maxWidth:
+              import.meta.env.VITE_FIREFOX_EXTENSION === true ? 1080 : "60rem",
             minHeight: "100%",
             mx: "auto",
             display: "flex",

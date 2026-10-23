@@ -36,12 +36,21 @@ function fixture(standardOrigins: string[] = [], development = true) {
       },
     },
     tabs: {
-      query: vi.fn(async () => [{ id: 3 }]),
+      query: vi.fn(
+        async (
+          _query: object,
+        ): Promise<
+          { id: number; windowId: number; url?: string; incognito?: boolean }[]
+        > => [{ id: 3, windowId: 7 }],
+      ),
+      update: vi.fn(async (_id: number, _options: object) => ({})),
+      create: vi.fn(async (_options: object) => ({})),
       sendMessage: vi.fn(async (_id: number, _message: object) => ({
         ready: true,
       })),
     },
     windows: {
+      update: vi.fn(async (_id: number, _options: object) => ({})),
       create: vi.fn(async (_options: { url: string }) => ({ id: 7 })),
       onRemoved: {
         addListener: (fn: (id: number) => void) => removed.add(fn),
@@ -220,7 +229,7 @@ it("rejects subframes and senders outside the extension", () => {
 const walletSender = {
   id: "moksha",
   url: "moz-extension://wallet/index.html",
-  tab: { id: 3 },
+  tab: { id: 3, windowId: 7 },
 };
 it.each([
   "https://evil.example",
@@ -564,14 +573,17 @@ it("connects to the owning wallet even when a blocked duplicate is the first tab
     tabId: 8,
     session: "private-owner-token",
   };
-  f.api.tabs.query.mockResolvedValue([{ id: 3 }, { id: 8 }]);
+  f.api.tabs.query.mockResolvedValue([
+    { id: 3, windowId: 7 },
+    { id: 8, windowId: 7 },
+  ]);
   await f.connect("https://demo-mainnet.eigenwallet.org", {}, { probe: true });
   expect(f.api.tabs.sendMessage).toHaveBeenCalledWith(
     8,
     expect.objectContaining({ type: "moksha-attach-site" }),
   );
   expect(f.api.tabs.sendMessage).not.toHaveBeenCalledWith(3, expect.anything());
-  f.api.tabs.query.mockResolvedValue([{ id: 3 }]);
+  f.api.tabs.query.mockResolvedValue([{ id: 3, windowId: 7 }]);
   expect(
     await f.connect(
       "https://demo-mainnet.eigenwallet.org",
@@ -629,4 +641,77 @@ it("orders revocation after attach dispatch without waiting for the attach reply
   );
   finishAttach();
   await connection;
+});
+
+it("focuses an existing website tab without opening a duplicate", async () => {
+  const f = fixture(["https://swap.test"]);
+  f.api.tabs.query.mockResolvedValue([
+    { id: 3, windowId: 7, url: "https://swap.test/offer" },
+  ]);
+  await f.send(
+    { type: "moksha-open-site", origin: "https://swap.test" },
+    walletSender,
+  );
+  expect(f.api.tabs.query).toHaveBeenCalledWith({});
+  expect(f.api.tabs.update).toHaveBeenCalledWith(3, { active: true });
+  expect(f.api.windows.update).toHaveBeenCalledWith(7, { focused: true });
+  expect(f.api.tabs.create).not.toHaveBeenCalled();
+});
+it("opens a missing known site in the wallet window and refuses arbitrary origins", async () => {
+  const f = fixture(["https://swap.test"]);
+  f.api.tabs.query.mockResolvedValue([]);
+  await f.send(
+    { type: "moksha-open-site", origin: "https://swap.test" },
+    walletSender,
+  );
+  expect(f.api.tabs.create).toHaveBeenCalledWith({
+    url: "https://swap.test",
+    windowId: 7,
+    active: true,
+  });
+  await expect(
+    f.send(
+      { type: "moksha-open-site", origin: "https://evil.test" },
+      walletSender,
+    ),
+  ).rejects.toThrow("does not allow");
+  await f.send(
+    { type: "moksha-open-site", origin: "https://swap.test" },
+    { ...walletSender, url: "https://swap.test" },
+  );
+  expect(f.api.tabs.create).toHaveBeenCalledOnce();
+});
+
+it("opens only an enabled copy of the site across normal and private windows", async () => {
+  const f = fixture(["https://swap.test"]);
+  f.session["moksha-site-disabled:normal:https://swap.test"] = true;
+  f.api.tabs.query.mockResolvedValue([
+    { id: 1, windowId: 7, url: "https://swap.test/", incognito: false },
+    { id: 2, windowId: 8, url: "https://swap.test/", incognito: true },
+  ]);
+  await f.send(
+    { type: "moksha-open-site", origin: "https://swap.test" },
+    walletSender,
+  );
+  expect(f.api.tabs.update).toHaveBeenCalledWith(2, { active: true });
+  expect(f.api.windows.update).toHaveBeenCalledWith(8, { focused: true });
+  f.api.tabs.query.mockResolvedValue([]);
+  await expect(
+    f.send(
+      { type: "moksha-open-site", origin: "https://swap.test" },
+      walletSender,
+    ),
+  ).rejects.toThrow("Enable this website");
+  expect(f.api.tabs.create).not.toHaveBeenCalled();
+});
+it("matches localhost origins including the port without a URL match pattern", async () => {
+  const f = fixture();
+  const origin = "http://localhost:5173";
+  f.session["moksha-site:normal:" + origin] = true;
+  f.api.tabs.query.mockResolvedValue([
+    { id: 1, windowId: 7, url: "http://localhost:5174/" },
+    { id: 2, windowId: 7, url: origin + "/offer" },
+  ]);
+  await f.send({ type: "moksha-open-site", origin }, walletSender);
+  expect(f.api.tabs.update).toHaveBeenCalledWith(2, { active: true });
 });
