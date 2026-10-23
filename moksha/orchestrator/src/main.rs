@@ -8,14 +8,14 @@ use moksha_orchestrator::compose::{
     WEB_PORT, render, render_promtail,
 };
 use moksha_orchestrator::config::Config;
-use moksha_orchestrator::images::COMMIT;
+use moksha_orchestrator::images::{COMMIT, VERSION};
 #[cfg(test)]
 use tempfile as _;
 
 const CONFIG_TEMPLATE: &str = include_str!("../config.example.toml");
 
 #[derive(Parser)]
-#[command(name = "moksha-orchestrator", version = COMMIT)]
+#[command(name = "moksha-orchestrator", version = VERSION)]
 struct Cli {
     #[command(subcommand)]
     command: Command,

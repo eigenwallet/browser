@@ -13,6 +13,10 @@ const OUT_DIR = path.resolve(
 );
 const ASSETS_DIR = "assets";
 
+const MOKSHA_VERSION: string = JSON.parse(
+  fs.readFileSync(path.resolve(__dirname, "package.json"), "utf8"),
+).version;
+
 function requireSyncServerUrls(): Plugin {
   return {
     name: "require-sync-server-urls",
@@ -99,6 +103,9 @@ function serveEngineArtifacts(): Plugin {
 export default defineConfig({
   root: __dirname,
   base: process.env.VITE_BASE ?? "./",
+  define: {
+    "import.meta.env.VITE_MOKSHA_VERSION": JSON.stringify(MOKSHA_VERSION),
+  },
   plugins: [
     react({
       babel: {

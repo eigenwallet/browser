@@ -2,7 +2,7 @@ name: Build and release Moksha orchestrator
 
 on:
   schedule:
-    - cron: '0 * * * *'
+    - cron: '0 12 * * *'
   workflow_dispatch:
 
 permissions:
@@ -68,7 +68,7 @@ jobs:
         if: steps.release.outputs.published != 'true'
         run: |
           binary="target/$TARGET/release/moksha-orchestrator"
-          test "$("$binary" --version)" = "moksha-orchestrator $COMMIT"
+          test "$("$binary" --version)" = "moksha-orchestrator $(python3 moksha/release.py check) ($COMMIT)"
           "$binary" --help
           mkdir dist
           archive="moksha-orchestrator-$TARGET.tar.gz"

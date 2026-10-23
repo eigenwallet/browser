@@ -1,0 +1,49 @@
+name: "Draft Moksha release"
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "The new Moksha version in X.Y.Z format."
+        required: true
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  draft:
+    runs-on: ubuntu-22.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ inputs.version }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: master
+
+      - name: Set the version and move the Unreleased section
+        run: python3 moksha/release.py prepare "$VERSION"
+
+      - name: Commit and push the release branch
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "moksha-release/$VERSION"
+          git add moksha/CHANGELOG.md moksha/web/package.json \
+            moksha/engine/Cargo.toml moksha/engine/Cargo.lock \
+            moksha/orchestrator/Cargo.toml moksha/sync-server/Cargo.toml Cargo.lock
+          git commit --message "Prepare Moksha release $VERSION"
+          git push origin "moksha-release/$VERSION"
+
+      - name: Open the release PR
+        run: |
+          python3 moksha/release.py notes "$VERSION" > "$RUNNER_TEMP/notes.md"
+          gh pr create \
+            --base master \
+            --head "moksha-release/$VERSION" \
+            --title "Moksha release $VERSION" \
+            --body-file "$RUNNER_TEMP/notes.md"

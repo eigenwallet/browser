@@ -1,7 +1,7 @@
 {
   "name": "moksha-web",
   "private": true,
-  "version": "0.7.0",
+  "version": "0.8.0",
   "type": "module",
   "//": "The browser taker's page. Builds into `moksha/engine/www`, next to the wasm-bindgen output and `worker.js` it is served with.",
   "scripts": {

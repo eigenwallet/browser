@@ -67,6 +67,13 @@ export default function BrowserDiagnosticsPanel() {
         <LogPane />
       </Box>
       <EngineCrashesPanel />
+      <Typography
+        variant="caption"
+        color="text.secondary"
+        data-testid="moksha-version"
+      >
+        Version {import.meta.env.VITE_MOKSHA_VERSION}
+      </Typography>
     </Box>
   );
 }

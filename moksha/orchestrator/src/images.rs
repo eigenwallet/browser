@@ -1,5 +1,7 @@
 pub const COMMIT: &str = env!("VERGEN_GIT_SHA");
 
+pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("VERGEN_GIT_SHA"), ")");
+
 pub const CLOUDFLARED_IMAGE: &str = "cloudflare/cloudflared@sha256:6b599ca3e974349ead3286d178da61d291961182ec3fe9c505e1dd02c8ac31b0";
 
 pub const PROMTAIL_IMAGE: &str =
