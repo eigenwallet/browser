@@ -50,8 +50,10 @@ import browserTakerReducer, {
   walletOperationStarted,
   walletOperationFinished,
   walletReady,
-  walletSetupConfirmationDismissed,
   walletSetupStepReceived,
+  activeWalletCleared,
+  activeWalletMissing,
+  setupWalletCommand,
 } from "./browserTakerSlice";
 import browserSwapsReducer from "./browserSwapsSlice";
 import { SWAP_TUTORIAL_POSTPONE_MS } from "./swapTutorial";
@@ -365,6 +367,7 @@ describe("browserTakerReducer storage decisions", () => {
       "swapTutorial",
       "moneroLockConfirmations",
       "preferredSwapSite",
+      "activeWallet",
     ]);
   });
 
@@ -664,6 +667,52 @@ describe("browserTakerReducer storage decisions", () => {
     expect(state.syncSummaryStatus).toEqual({ type: "idle" });
   });
 
+  it("names a wallet in setup only when the background page reopens one", () => {
+    const manual = setupWalletCommand(
+      "https://esplora.test",
+      "",
+      BitcoinNetwork.Testnet,
+      5,
+      null,
+    );
+    expect(
+      manual.cmd === "setup_wallet" && "remembered_wallet" in manual.args,
+    ).toBe(false);
+    expect(
+      setupWalletCommand(
+        "https://esplora.test",
+        "",
+        BitcoinNetwork.Testnet,
+        5,
+        "fingerprint",
+      ),
+    ).toMatchObject({ args: { remembered_wallet: "fingerprint" } });
+  });
+
+  it("selects the wallet that opened, and forgets it only when told", () => {
+    let state = browserTakerReducer(
+      undefined,
+      walletReady({
+        mnemonic: "seed",
+        fingerprint: "opened",
+        address: "address",
+        network: "testnet",
+        peer_id: "peer",
+      }),
+    );
+    expect(state.activeWallet).toBe("opened");
+    state = browserTakerReducer(state, resetSettings());
+    expect(state.activeWallet).toBe("opened");
+    state = browserTakerReducer(state, activeWalletCleared());
+    expect(state.activeWallet).toBeNull();
+    state = browserTakerReducer(
+      { ...state, activeWallet: "gone" },
+      activeWalletMissing("The wallet is no longer stored"),
+    );
+    expect(state.activeWallet).toBeNull();
+    expect(state.walletSetupError).toBe("The wallet is no longer stored");
+  });
+
   it("keeps the deposit page open through a wallet sync but leaves it on a new amount", () => {
     let state = browserTakerReducer(undefined, bitcoinDepositTargeted(50_000));
     expect(state.bitcoinDepositTarget).toBe(50_000);
@@ -734,7 +783,6 @@ describe("browserTakerReducer storage decisions", () => {
 
     expect(state.walletSetupInProgress).toBe(false);
     expect(state.activeWalletOperation).toBe(WalletOperationKind.Setup);
-    expect(state.walletSetupComplete).toBe(false);
 
     state = browserTakerReducer(
       state,
@@ -746,9 +794,6 @@ describe("browserTakerReducer storage decisions", () => {
 
     expect(state.walletSetupInProgress).toBe(false);
     expect(state.activeWalletOperation).toBeNull();
-    expect(state.walletSetupComplete).toBe(true);
-    state = browserTakerReducer(state, walletSetupConfirmationDismissed());
-    expect(state.walletSetupComplete).toBe(false);
   });
 
   it("treats a post-open setup failure as a retryable synchronization failure", () => {
@@ -760,7 +805,6 @@ describe("browserTakerReducer storage decisions", () => {
       }),
     );
     expect(state.walletSetupError).toBeNull();
-    expect(state.walletSetupComplete).toBe(false);
     expect(state.walletOperations[WalletOperationKind.Setup]).toEqual({
       type: "Failed",
       content: { error: "Chain scan failed" },

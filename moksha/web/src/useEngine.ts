@@ -1,6 +1,7 @@
 import { type Command } from "gui-shared/models";
+import { useState } from "react";
 import { useBrowserSelector } from "./store";
-import { sendCommand } from "./engine";
+import { reloadEngine, sendCommand } from "./engine";
 import type { BrowserTakerState } from "./browserTakerSlice";
 
 export interface EngineState
@@ -27,5 +28,18 @@ export function useEngine(): EngineState {
     load,
     died,
     run: sendCommand,
+  };
+}
+
+export function useReloadEngine() {
+  const [error, setError] = useState<string | null>(null);
+  return {
+    error,
+    reload: () => {
+      setError(null);
+      reloadEngine().catch((failure: unknown) =>
+        setError(failure instanceof Error ? failure.message : String(failure)),
+      );
+    },
   };
 }

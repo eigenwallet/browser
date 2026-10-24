@@ -1,3 +1,4 @@
+import { createRequire } from "node:module";
 import { sourceCommit } from "./build-commit";
 import { copyFileSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -9,15 +10,31 @@ import defaultMoneroNodes from "../default-monero-nodes.json";
 // @ts-expect-error Shared with the scripts packaged directly by Firefox.
 import { localhostNames, siteAllowed } from "./firefox/site-policy.js";
 
+const SITE_CONFIG = "virtual:moksha-site-config";
+
 export function firefoxExtension(engineDirectory: string): Plugin {
   let outputDirectory: string;
   let siteUrl: URL;
   let development: boolean;
   let siteMatches: string[];
   let nodeMatches: string[];
+  const siteConfig = () => ({
+    network: process.env.VITE_NETWORK === "mainnet" ? "mainnet" : "testnet",
+    development,
+    siteMatches,
+    standardOrigins,
+    defaultSites: [{ origin: siteUrl.origin, url: siteUrl.href }],
+  });
   return {
     name: "firefox-extension",
     apply: "build",
+    resolveId(id) {
+      return id === SITE_CONFIG ? `\0${SITE_CONFIG}` : null;
+    },
+    load(id) {
+      if (id !== `\0${SITE_CONFIG}`) return null;
+      return `export default ${JSON.stringify(siteConfig())};`;
+    },
     configResolved(config) {
       const developmentFlag = process.env.MOKSHA_EXTENSION_DEV;
       if (developmentFlag !== undefined && developmentFlag !== "1")
@@ -90,11 +107,6 @@ export function firefoxExtension(engineDirectory: string): Plugin {
       }
       this.emitFile({
         type: "asset",
-        fileName: "site-config.js",
-        source: `export const network = ${JSON.stringify(mainnet ? "mainnet" : "testnet")};\nexport const development = ${JSON.stringify(development)};\nexport const siteMatches = ${JSON.stringify(siteMatches)};\nexport const standardOrigins = ${JSON.stringify(standardOrigins)};\nexport const defaultSites = ${JSON.stringify([{ origin: siteUrl.origin, url: siteUrl.href }])};\n`,
-      });
-      this.emitFile({
-        type: "asset",
         fileName: "content.js",
         source: readFileSync(
           path.resolve(__dirname, "firefox/content.js"),
@@ -108,7 +120,7 @@ export function firefoxExtension(engineDirectory: string): Plugin {
         fileName: "manifest.json",
         source: JSON.stringify(
           {
-            manifest_version: 3,
+            manifest_version: 2,
             name: `Eigenwallet${mainnet ? "" : " Testnet"}`,
             version: packageJson.version,
             description: "Eigenwallet's Bitcoin–Monero atomic swap wallet.",
@@ -121,14 +133,20 @@ export function firefoxExtension(engineDirectory: string): Plugin {
                 },
               },
             },
-            action: {
+            browser_action: {
               default_title: "Open Eigenwallet",
               default_icon: "icon.svg",
             },
             icons: { "48": "icon.svg", "96": "icon.svg" },
-            background: { scripts: ["background.js"], type: "module" },
-            permissions: ["storage", "unlimitedStorage", "scripting"],
-            host_permissions: [...siteMatches, ...nodeMatches],
+            background: { page: "background.html", persistent: true },
+            incognito: "spanning",
+            permissions: [
+              "storage",
+              "unlimitedStorage",
+              "scripting",
+              ...siteMatches,
+              ...nodeMatches,
+            ],
             content_scripts: [
               {
                 matches: siteMatches,
@@ -137,19 +155,28 @@ export function firefoxExtension(engineDirectory: string): Plugin {
                 all_frames: false,
               },
             ],
-            content_security_policy: {
-              extension_pages: `default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob:; connect-src 'self' https: http: wss: ws:; object-src 'none'; base-uri 'self'`,
-            },
+            content_security_policy: `default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob:; connect-src 'self' https: http: wss: ws:; object-src 'none'; base-uri 'self'`,
           },
           null,
           2,
         ),
       });
+      const require = createRequire(import.meta.url);
+      for (const [fileName, weight] of [
+        ["permission-regular.woff2", 400],
+        ["permission-bold.woff2", 700],
+      ] as const) {
+        this.emitFile({
+          type: "asset",
+          fileName,
+          source: readFileSync(
+            require.resolve(
+              `@fontsource/roboto/files/roboto-latin-${weight}-normal.woff2`,
+            ),
+          ),
+        });
+      }
       for (const [fileName, source] of [
-        ["background.js", "firefox/background.js"],
-        ["storage.js", "firefox/storage.js"],
-        ["site-access.js", "firefox/site-access.js"],
-        ["site-policy.js", "firefox/site-policy.js"],
         ["site-permission.html", "firefox/site-permission.html"],
         ["site-permission.js", "firefox/site-permission.js"],
         ["site-permission.css", "firefox/site-permission.css"],

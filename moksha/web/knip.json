@@ -1,6 +1,11 @@
 {
   "$schema": "https://unpkg.com/knip@5/schema.json",
-  "entry": ["src/main.tsx", "index.html"],
+  "entry": [
+    "src/main.tsx",
+    "index.html",
+    "src/background.ts",
+    "background.html"
+  ],
   "project": ["src/**/*.{ts,tsx,js,jsx}"],
   "ignoreExportsUsedInFile": true,
   "tags": ["-lintignore"]

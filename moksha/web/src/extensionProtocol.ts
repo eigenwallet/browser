@@ -228,8 +228,6 @@ export function websiteCommand(input: unknown, moneroNodes: string[]): Command {
         },
       };
     default:
-      throw new Error(
-        "This action is only available in the extension wallet tab",
-      );
+      throw new Error("This action is only available in the extension");
   }
 }

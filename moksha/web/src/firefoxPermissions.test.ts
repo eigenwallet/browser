@@ -35,27 +35,60 @@ function build(site = origins[0], env: Record<string, string> = {}) {
     emitFile: ({ fileName, source }: { fileName: string; source: string }) =>
       files.set(fileName, source),
   });
-  return { manifest: JSON.parse(files.get("manifest.json")!), files };
+  const manifest = JSON.parse(files.get("manifest.json")!);
+  const config = (plugin.load as (id: string) => string)(
+    "\0virtual:moksha-site-config",
+  );
+  return {
+    manifest,
+    files,
+    config: JSON.parse(config.replace(/^export default |;$/g, "")),
+    hosts: (manifest.permissions as string[]).filter((entry) =>
+      entry.includes("://"),
+    ),
+  };
 }
 
 it("runs the content script only on the two HTTPS sites, even for a test-network release", () => {
   vi.stubEnv("MOKSHA_EXTENSION_DEV", undefined);
   vi.stubEnv("VITE_NETWORK", "testnet");
-  const { manifest, files } = build();
+  const { manifest, files, config, hosts } = build();
   const matches = [
     "https://demo-mainnet.eigenwallet.org/*",
     "https://atomic.orangefren.com/*",
   ];
-  expect(manifest.host_permissions).toEqual([...matches, ...nodeMatches]);
+  expect(hosts).toEqual([...matches, ...nodeMatches]);
+  expect(manifest.permissions).toEqual([
+    "storage",
+    "unlimitedStorage",
+    "scripting",
+    ...hosts,
+  ]);
   expect(manifest.content_scripts[0].matches).toEqual(matches);
-  expect(files.get("site-config.js")).toContain(
-    "export const development = false;",
+  expect(config).toMatchObject({ development: false, network: "testnet" });
+  expect(JSON.stringify(config)).not.toContain("localhost");
+  expect(files.has("site-config.js")).toBe(false);
+  expect(files.has("background.js")).toBe(false);
+  expect(manifest.content_security_policy).not.toContain("frame-src");
+});
+
+it("runs the wallet in one persistent background page shared by private windows", () => {
+  vi.stubEnv("MOKSHA_EXTENSION_DEV", undefined);
+  const { manifest, config } = build();
+  expect(manifest.manifest_version).toBe(2);
+  expect(manifest.background).toEqual({
+    page: "background.html",
+    persistent: true,
+  });
+  expect(manifest.incognito).toBe("spanning");
+  expect(manifest.browser_action.default_title).toBe("Open Eigenwallet");
+  expect(manifest.browser_specific_settings.gecko.id).toMatch(
+    /^moksha(-testnet)?@eigenwallet\.org$/,
   );
-  expect(files.get("site-config.js")).not.toContain("localhost");
-  expect(files.has("site-policy.js")).toBe(true);
-  expect(manifest.content_security_policy.extension_pages).not.toContain(
-    "frame-src",
-  );
+  expect(config.standardOrigins).toEqual(origins);
+  expect(config.defaultSites).toEqual([
+    { origin: origins[0], url: `${origins[0]}/` },
+  ]);
 });
 
 it.each([
@@ -69,8 +102,8 @@ it.each([
 
 it("explicit development builds include loopback hosts without opening arbitrary sites", () => {
   vi.stubEnv("MOKSHA_EXTENSION_DEV", "1");
-  const { manifest } = build("http://localhost:5173");
-  expect(manifest.host_permissions).toEqual([
+  const { hosts } = build("http://localhost:5173");
+  expect(hosts).toEqual([
     ...origins.map((origin) => `${origin}/*`),
     "http://localhost/*",
     "https://localhost/*",
@@ -86,11 +119,11 @@ it("explicit development builds include loopback hosts without opening arbitrary
 it("grants host access to this build's sync servers on any port, once", () => {
   vi.stubEnv("MOKSHA_EXTENSION_DEV", undefined);
   vi.stubEnv("VITE_NETWORK", "mainnet");
-  const { manifest } = build(origins[0], {
+  const { manifest, hosts } = build(origins[0], {
     VITE_MAINNET_SYNC_SERVER_URLS:
       "https://sync.example.net:8443/sync\nhttps://demo-mainnet.eigenwallet.org/sync",
   });
-  expect(manifest.host_permissions).toEqual([
+  expect(hosts).toEqual([
     ...origins.map((origin) => `${origin}/*`),
     ...nodeMatches,
     "https://sync.example.net/*",

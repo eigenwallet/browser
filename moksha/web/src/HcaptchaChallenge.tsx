@@ -155,7 +155,7 @@ function HcaptchaWidget({
   ]);
 
   return (
-    <Box sx={{ display: "grid", justifyItems: "center", gap: 2, py: 1 }}>
+    <Box sx={{ display: "grid", justifyItems: "center", gap: 1.5 }}>
       {(!ready || retrying) && error == null ? (
         <CircularProgressWithSubtitle
           description={
@@ -209,20 +209,18 @@ export function HcaptchaChallengeView({
         flexDirection: "column",
         gap: 2,
         width: "100%",
-        maxWidth: "26rem",
-        margin: "0 auto",
       }}
     >
-      <Box data-testid="captcha-heading">
+      <Box data-testid="captcha-heading" sx={{ display: "grid", gap: 0.5 }}>
         <Typography component="h2" variant="h6">
-          Confirm you are human
+          Quick check
         </Typography>
         <Typography
           variant="body2"
           color="text.secondary"
           data-testid="captcha-reason"
         >
-          This maker asks for a CAPTCHA before accepting your connection.
+          Complete this check to connect to the maker.
         </Typography>
       </Box>
       {submitting ? (
@@ -240,9 +238,9 @@ export function HcaptchaChallengeView({
       <Button
         disabled={submitting}
         onClick={onCancel}
-        sx={{ alignSelf: "center" }}
+        sx={{ alignSelf: "flex-end" }}
       >
-        Cancel connection
+        Cancel
       </Button>
     </Box>
   );

@@ -133,7 +133,7 @@ export default function BrowserSettingsPanel() {
             ),
           )
         }
-        helperText="Confirmations on the maker's Monero lock before the swap continues. Applies after a page reload."
+        helperText="Confirmations on the maker's Monero lock before the swap continues. Applies after restarting the wallet engine."
         slotProps={{
           select: {
             inputProps: { "data-testid": "monero-lock-confirmations" },
@@ -157,8 +157,8 @@ export default function BrowserSettingsPanel() {
           display="block"
           sx={{ mt: 1 }}
         >
-          Restores network and swap settings for this network. Reload to apply
-          sync servers and lock confirmations.
+          Restores network and swap settings for this network. Restart the
+          wallet engine to apply sync servers and lock confirmations.
         </Typography>
       </Box>
     </Box>

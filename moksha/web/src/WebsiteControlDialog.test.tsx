@@ -17,7 +17,14 @@ function review(command: WebsiteControl["command"]) {
   const answer = vi.fn();
   const markup = renderToStaticMarkup(
     <WebsiteControlReview
-      request={{ origin: "https://shop.example", command, answer }}
+      request={{
+        id: "review",
+        origin: "https://shop.example",
+        command,
+        answer,
+      }}
+      respond={answer}
+      error={null}
     />,
   );
   return { markup, answer };

@@ -1,29 +1,10 @@
-import { installStorageHost, findWalletTab, OPENING_KEY } from "./storage.js";
 import { installSiteAccess } from "./site-access.js";
-import {
-  standardOrigins,
-  defaultSites,
-  network,
-  development,
-  siteMatches,
-} from "./site-config.js";
-installStorageHost();
-installSiteAccess({
-  standardOrigins,
-  defaultSites,
-  network,
-  development,
-  openWallet: openMoksha,
-});
+
 async function openWalletTab(focus) {
   const url = browser.runtime.getURL("index.html");
-  const tab = await findWalletTab();
-  if (tab === undefined) {
-    const created = await browser.tabs.create({ url, active: focus });
-    await browser.storage.session.set({ [OPENING_KEY]: created.id });
-    return created;
-  }
-  return tab;
+  const [tab] = await browser.tabs.query({ url });
+  if (tab !== undefined) return tab;
+  return browser.tabs.create({ url, active: focus });
 }
 
 let opening = null;
@@ -39,11 +20,8 @@ export async function openMoksha(focus = true) {
   }
   return tab;
 }
-browser.action.onClicked.addListener(() => {
-  void openMoksha().catch(console.error);
-});
 
-async function attachExistingPages() {
+async function attachExistingPages(siteMatches) {
   const tabs = await browser.tabs.query({ url: siteMatches });
   for (const tab of tabs) {
     try {
@@ -59,7 +37,25 @@ async function attachExistingPages() {
     }
   }
 }
-browser.runtime.onInstalled.addListener(() => void attachExistingPages());
-browser.runtime.onStartup.addListener(() => void attachExistingPages());
 
-void attachExistingPages().catch(console.error);
+export function installBackground({
+  standardOrigins,
+  defaultSites,
+  network,
+  development,
+  siteMatches,
+  websites,
+}) {
+  installSiteAccess({
+    standardOrigins,
+    defaultSites,
+    network,
+    development,
+    openWallet: openMoksha,
+    websites,
+  });
+  browser.browserAction.onClicked.addListener(() => {
+    void openMoksha().catch(console.error);
+  });
+  void attachExistingPages(siteMatches).catch(console.error);
+}

@@ -1,5 +1,6 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import {
+  createCrashReplica,
   createCrashStore,
   formatEngineCrash,
   type EngineCrash,
@@ -162,4 +163,36 @@ it("keeps each unsaved report when clearing only frees space for some retries", 
   expect(store.getSnapshot().unsavedReports).toEqual([report]);
   expect(store.getSnapshot().saveError).toContain("quota exceeded");
   expect(createCrashStore(() => disk).getSnapshot().reports).toEqual([newer]);
+});
+
+it("shows a wallet tab the background page's crashes and clears them there", () => {
+  const replica = createCrashReplica();
+  const listener = vi.fn();
+  replica.subscribe(listener);
+  expect(() => replica.clear()).toThrow("not connected");
+  const clear = vi.fn();
+  replica.connect(clear);
+  const snapshot = {
+    reports: [
+      {
+        id: "crash",
+        occurredAt: "2026-10-24T00:00:00Z",
+        network: "testnet",
+        wasmHash: null,
+        expectedWasmHash: null,
+        userAgent: "Firefox",
+        detail: "panicked",
+      },
+    ],
+    historyError: null,
+    saveError: "Could not save a crash.",
+    unsavedReports: [],
+  };
+  replica.received(snapshot);
+  replica.received(structuredClone(snapshot));
+  expect(listener).toHaveBeenCalledOnce();
+  expect(replica.getSnapshot()).toEqual(snapshot);
+  replica.clear();
+  expect(clear).toHaveBeenCalledOnce();
+  expect(() => replica.record()).toThrow("background page");
 });

@@ -63,13 +63,22 @@ export default function CaptchaDialogs() {
       open={open}
       disableEscapeKeyDown
       disableEnforceFocus
-      maxWidth="sm"
+      maxWidth={false}
       fullWidth
       aria-label={
         challenge ? "Maker verification" : "Maker verification failed"
       }
       data-testid="maker-captcha-modal"
-      slotProps={{ paper: { sx: { borderRadius: 4 } } }}
+      slotProps={{
+        paper: {
+          sx: {
+            borderRadius: 4,
+            maxWidth: 360,
+            width: { xs: "calc(100% - 16px)", sm: "calc(100% - 64px)" },
+            m: { xs: 1, sm: 4 },
+          },
+        },
+      }}
     >
       <DialogContent sx={{ p: { xs: 2, sm: 3 } }}>
         {challenge ? (

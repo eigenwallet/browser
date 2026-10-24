@@ -79,6 +79,15 @@ export function createCaptchaRegistry() {
       )
         publish(next);
     },
+    received(
+      statuses: readonly CaptchaStatus[],
+      answer: NonNullable<typeof resolve>,
+    ) {
+      resolve = answer;
+      if (JSON.stringify(statuses) === JSON.stringify([...state.values()]))
+        return;
+      publish(new Map(statuses.map((status) => [status.requestId, status])));
+    },
     createClient(send: (message: unknown) => void, onDisconnect: () => void) {
       const delivered = new Map<string, WebsiteCaptchaRequest>();
       let unsubscribe: (() => void) | null = null;

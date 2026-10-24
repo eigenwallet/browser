@@ -1,4 +1,5 @@
 import useFocusedApproval, { approvalIsFocused } from "./useFocusedApproval";
+import { alpha } from "@mui/material/styles";
 import PublicOutlined from "@mui/icons-material/PublicOutlined";
 import {
   Alert,
@@ -11,7 +12,7 @@ import {
   Typography,
 } from "@mui/material";
 import { SatsAmount } from "gui-shared/components";
-import { useSyncExternalStore, type ReactNode } from "react";
+import { useState, useSyncExternalStore, type ReactNode } from "react";
 import {
   subscribeWebsiteControl,
   websiteControlSnapshot,
@@ -23,36 +24,55 @@ export default function WebsiteControlDialog() {
     subscribeWebsiteControl,
     websiteControlSnapshot,
   );
+  const [failure, setFailure] = useState<{ id: string; error: string } | null>(
+    null,
+  );
   if (request === null) return null;
+  const respond = (allow: boolean) => {
+    setFailure(null);
+    request.answer(allow).catch((error: unknown) =>
+      setFailure({
+        id: request.id,
+        error: error instanceof Error ? error.message : String(error),
+      }),
+    );
+  };
   return (
     <Dialog
       open
-      onClose={() => request.answer(false)}
-      maxWidth="md"
+      onClose={() => respond(false)}
+      maxWidth="sm"
       fullWidth
       slotProps={{
         paper: {
           sx: {
-            borderRadius: 6,
-            p: { xs: 1, sm: 2.5 },
-            display: "grid",
-            gridTemplateColumns: {
-              xs: "minmax(0, 1fr)",
-              md: "minmax(0, 1.65fr) minmax(0, 1fr)",
-            },
-            gap: 2,
-            alignItems: "start",
+            maxWidth: 520,
+            borderRadius: 4,
+            borderTop: "3px solid",
+            borderColor: "primary.main",
           },
         },
       }}
     >
-      <WebsiteControlReview request={request} />
+      <WebsiteControlReview
+        request={request}
+        respond={respond}
+        error={failure?.id === request.id ? failure.error : null}
+      />
     </Dialog>
   );
 }
 
-export function WebsiteControlReview({ request }: { request: WebsiteControl }) {
-  const { command, origin, answer } = request;
+export function WebsiteControlReview({
+  request,
+  respond,
+  error,
+}: {
+  request: WebsiteControl;
+  respond: (allow: boolean) => void;
+  error: string | null;
+}) {
+  const { command, origin } = request;
   const start = command.cmd === "start_swap";
   const reviewed = useFocusedApproval(request);
   return (
@@ -62,9 +82,10 @@ export function WebsiteControlReview({ request }: { request: WebsiteControl }) {
         variant="h5"
         sx={{
           fontWeight: 700,
-          pb: 1,
+          px: 3,
+          pt: 2.5,
+          pb: 2,
           overflowWrap: "anywhere",
-          gridColumn: "1 / -1",
         }}
       >
         {start
@@ -77,11 +98,9 @@ export function WebsiteControlReview({ request }: { request: WebsiteControl }) {
         sx={{
           display: "flex",
           flexDirection: "column",
-          gap: 2.5,
-          border: "1px solid",
-          borderColor: "divider",
-          borderRadius: 4,
-          p: 3,
+          gap: 2,
+          px: 3,
+          pb: 3,
         }}
       >
         <Box
@@ -89,13 +108,13 @@ export function WebsiteControlReview({ request }: { request: WebsiteControl }) {
           sx={{
             p: 2,
             borderRadius: 3,
-            bgcolor: "action.hover",
+            bgcolor: (theme) => alpha(theme.palette.primary.main, 0.1),
             display: "grid",
             gridTemplateColumns: "24px minmax(0, 1fr)",
             columnGap: 1.5,
           }}
         >
-          <Box sx={{ pt: 0.25, display: "flex" }}>
+          <Box sx={{ pt: 0.25, display: "flex", color: "primary.main" }}>
             <PublicOutlined fontSize="small" />
           </Box>
           <Box>
@@ -182,44 +201,42 @@ export function WebsiteControlReview({ request }: { request: WebsiteControl }) {
             )}
           </>
         )}
+        {error !== null && <Alert severity="error">{error}</Alert>}
       </DialogContent>
       <DialogActions
         sx={{
-          p: 3,
+          px: 3,
+          py: 2,
           gap: 1.5,
-          border: "1px solid",
+          borderTop: "1px solid",
           borderColor: "divider",
-          borderRadius: 4,
-          flexDirection: "column",
-          alignItems: "stretch",
-          "& .MuiButton-root": { minHeight: 52, m: 0 },
+          "& .MuiButton-root": { minHeight: 44, m: 0, flex: 1 },
         }}
       >
+        <Button
+          data-testid="website-control-decline"
+          variant="outlined"
+          color="inherit"
+          onClick={() => respond(false)}
+        >
+          {start ? "Cancel" : "Decline"}
+        </Button>
         <Button
           data-testid="website-control-accept"
           variant="contained"
           sx={{
-            flex: 2,
-            bgcolor: "text.primary",
-            color: "background.default",
-            "&:hover": { bgcolor: "text.secondary" },
+            bgcolor: "primary.main",
+            color: "#000",
+            "&:hover": { bgcolor: "primary.light" },
           }}
           disabled={!reviewed}
           onClick={() => {
             if (reviewed && approvalIsFocused()) {
-              answer(true);
+              respond(true);
             }
           }}
         >
           {start ? "Get final offer" : "Continue"}
-        </Button>
-        <Button
-          data-testid="website-control-decline"
-          variant="outlined"
-          sx={{ flex: 1 }}
-          onClick={() => answer(false)}
-        >
-          {start ? "Cancel" : "Decline"}
         </Button>
       </DialogActions>
     </>

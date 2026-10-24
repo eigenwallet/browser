@@ -244,7 +244,8 @@ export default function LockBitcoinApprovalReceipt({
           icon={<ScheduleOutlined fontSize="small" />}
           title="The swap takes 30 to 60 minutes"
         >
-          Keep the wallet tab open until the swap is complete.
+          Keep Firefox running until the swap is complete. You can close the
+          wallet tab and the website.
         </NoteRow>
       </Box>
 

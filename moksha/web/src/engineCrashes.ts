@@ -1,3 +1,5 @@
+import { extensionRole } from "./extensionRole";
+
 export interface EngineCrash {
   id: string;
   occurredAt: string;
@@ -9,7 +11,7 @@ export interface EngineCrash {
 }
 
 const PREFIX = "moksha-engine-crash:";
-interface CrashSnapshot {
+export interface CrashSnapshot {
   reports: EngineCrash[];
   historyError: string | null;
   saveError: string | null;
@@ -124,7 +126,46 @@ function saveFailure(failure: unknown): string {
   return `Could not save a crash. Copy unsaved reports before reloading: ${String(failure)}`;
 }
 
-export const browserCrashes = createCrashStore(() => window.localStorage);
+export function createCrashReplica() {
+  const listeners = new Set<() => void>();
+  let snapshot: CrashSnapshot = {
+    reports: [],
+    historyError: null,
+    saveError: null,
+    unsavedReports: [],
+  };
+  let clearOwner: (() => void) | null = null;
+  return {
+    getSnapshot: () => snapshot,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    clear() {
+      if (clearOwner === null)
+        throw new Error("This wallet tab is not connected to the extension");
+      clearOwner();
+    },
+    record(): never {
+      throw new Error("Only the extension's background page records crashes");
+    },
+    connect(clear: () => void) {
+      clearOwner = clear;
+    },
+    received(next: CrashSnapshot) {
+      if (JSON.stringify(next) === JSON.stringify(snapshot)) return;
+      snapshot = next;
+      for (const listener of listeners) listener();
+    },
+  };
+}
+
+export const crashReplica =
+  extensionRole === "ui" ? createCrashReplica() : null;
+export const browserCrashes =
+  crashReplica ?? createCrashStore(() => window.localStorage);
 
 export function formatEngineCrash(report: EngineCrash): string {
   return `Engine crash ${report.id}\nTime: ${report.occurredAt}\nNetwork: ${report.network}\nLoaded Wasm: ${report.wasmHash ?? "not loaded"}\nExpected Wasm: ${report.expectedWasmHash ?? "not specified"}\nBrowser: ${report.userAgent}\n\n${report.detail}`;

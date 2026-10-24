@@ -15,3 +15,14 @@ interface ImportMetaEnv {
 interface ImportMeta {
   readonly env: ImportMetaEnv;
 }
+
+declare module "virtual:moksha-site-config" {
+  const config: {
+    network: "mainnet" | "testnet";
+    development: boolean;
+    siteMatches: string[];
+    standardOrigins: string[];
+    defaultSites: { origin: string; url: string }[];
+  };
+  export default config;
+}

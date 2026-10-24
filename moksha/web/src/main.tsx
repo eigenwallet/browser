@@ -12,8 +12,7 @@ import {
 import { setTheme, useAppDispatch, useSettings } from "gui-shared/store";
 import { browserThemes as themes } from "./theme";
 import { store } from "./store";
-import { WalletAlreadyOpen } from "./extensionStorage";
-import DesktopOnly, { isMobileDevice } from "./DesktopOnly";
+import BrowserRequired, { browserRequirement } from "./BrowserRequired";
 import "@fontsource/roboto";
 import "@fontsource/roboto/500.css";
 import "@fontsource/roboto/700.css";
@@ -165,26 +164,6 @@ function InvalidTheme({ theme }: { theme: unknown }) {
   );
 }
 
-function AnotherTabHasIt() {
-  return (
-    <BlockedPage
-      severity="warning"
-      title="The wallet is open in another tab"
-      text="Only one tab can use the wallet. Close the other tab, then reload this tab."
-      action={
-        <Button
-          variant="contained"
-          size="large"
-          data-testid="app-second-tab-reload"
-          onClick={() => location.reload()}
-        >
-          Reload
-        </Button>
-      }
-    />
-  );
-}
-
 function StartupFailure({ error }: { error: unknown }) {
   return (
     <BlockedPage
@@ -209,12 +188,12 @@ export async function startApplication() {
   const container = document.getElementById("root");
   const root = createRoot(container!);
 
-  const mobile = isMobileDevice(navigator);
-  if (mobile) {
+  const requirement = browserRequirement(navigator);
+  if (requirement) {
     root.render(
       <Provider store={store}>
         <Shell>
-          <DesktopOnly />
+          <BrowserRequired reason={requirement} />
         </Shell>
       </Provider>,
     );
@@ -244,11 +223,7 @@ export async function startApplication() {
       root.render(
         <Provider store={store}>
           <Shell>
-            {error instanceof WalletAlreadyOpen ? (
-              <AnotherTabHasIt />
-            ) : (
-              <StartupFailure error={error} />
-            )}
+            <StartupFailure error={error} />
           </Shell>
         </Provider>,
       );

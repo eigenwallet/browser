@@ -11,13 +11,19 @@ import { approveWebsiteControl } from "./websiteControl";
 import { websiteRequestReceived } from "./extensionActivity";
 import { websiteConnected } from "./extensionConnections";
 
-export function installExtensionEngineHost({
+export interface SiteFilter {
+  origin?: string;
+  privateWindow?: boolean;
+}
+
+export function createExtensionEngineHost({
   worker,
   snapshot,
   subscribe,
   execute,
   moneroNodes,
   reportFailure,
+  focusWallet,
 }: {
   worker: Worker;
   snapshot: () => ExtensionSnapshot;
@@ -25,6 +31,7 @@ export function installExtensionEngineHost({
   execute: (command: Command) => Promise<void>;
   moneroNodes: () => string[];
   reportFailure: (origin: string | null, error: unknown) => void;
+  focusWallet: () => Promise<unknown>;
 }) {
   const api = extensionApi();
   const syncCaptchas = () =>
@@ -39,14 +46,6 @@ export function installExtensionEngineHost({
     () => void,
     { origin: string; privateWindow: boolean }
   >();
-  const fromBackground = (sender: {
-    id?: string;
-    url?: string;
-    tab?: unknown;
-  }) =>
-    sender.id === api.runtime.id &&
-    sender.tab === undefined &&
-    sender.url?.startsWith(api.runtime.getURL("")) === true;
 
   function attach(message: ExtensionMessage): Promise<{ ready: true }> {
     const { origin, network, session, tabId } = message;
@@ -174,7 +173,7 @@ export function installExtensionEngineHost({
                 origin,
                 command,
                 lifetime.signal,
-                () => api.runtime.sendMessage({ type: "moksha-focus-wallet" }),
+                focusWallet,
               );
             }
             await execute(command);
@@ -201,22 +200,15 @@ export function installExtensionEngineHost({
     });
   }
 
-  api.runtime.onMessage.addListener((message, sender) => {
-    if (!fromBackground(sender)) return undefined;
-    if (message?.type === "moksha-host-ready")
-      return Promise.resolve({ ready: true });
-    if (message?.type === "moksha-attach-site") return attach(message);
-    if (message?.type === "moksha-close-sites") {
-      for (const [close, site] of clients) {
-        if (
-          message.origin === undefined ||
-          (message.origin === site.origin &&
-            message.privateWindow === site.privateWindow)
-        )
-          close();
-      }
-      return Promise.resolve({ ok: true });
+  function closeSites({ origin, privateWindow }: SiteFilter = {}) {
+    for (const [close, site] of clients) {
+      if (
+        origin === undefined ||
+        (origin === site.origin && privateWindow === site.privateWindow)
+      )
+        close();
     }
-    return undefined;
-  });
+  }
+
+  return { attach, closeSites };
 }

@@ -75,6 +75,9 @@ export function extensionApi() {
           id: string;
           getURL(path: string): string;
           sendMessage(message: unknown): Promise<unknown>;
+          connect(options: { name: string }): ExtensionPort & {
+            error?: { message?: string } | null;
+          };
           onMessage: {
             removeListener(
               listener: (

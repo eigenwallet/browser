@@ -1,4 +1,3 @@
-import { findWalletTab } from "./storage.js";
 import { siteAllowed } from "./site-policy.js";
 
 export function siteOrigin(sender, extensionId, origins, development) {
@@ -17,7 +16,14 @@ export function siteOrigin(sender, extensionId, origins, development) {
 }
 
 export function installSiteAccess(
-  { standardOrigins, defaultSites = [], network, openWallet, development },
+  {
+    standardOrigins,
+    defaultSites = [],
+    network,
+    openWallet,
+    development,
+    websites,
+  },
   api = browser,
 ) {
   const pendingKey = "moksha-site-pending";
@@ -41,8 +47,7 @@ export function installSiteAccess(
   const granted = (all, origin, privateWindow) =>
     siteAllowed(origin, standardOrigins, development) &&
     all[disabledKey(origin, privateWindow)] !== true &&
-    (standardOrigins.includes(origin) ||
-      all[grantKey(origin, privateWindow)] === true);
+    all[grantKey(origin, privateWindow)] === true;
   async function listSites() {
     const all = await api.storage.session.get(null);
     const sites = new Map(
@@ -79,12 +84,14 @@ export function installSiteAccess(
     )
       throw new Error("This build does not allow opening this website");
     const all = await api.storage.session.get(null);
+    const openable = (privateWindow) =>
+      all[disabledKey(origin, privateWindow)] !== true;
     const tabs = await api.tabs.query({});
     const tab = tabs.find(
       (tab) =>
         tab.url &&
         new URL(tab.url).origin === origin &&
-        granted(all, origin, tab.incognito === true),
+        openable(tab.incognito === true),
     );
     if (tab) {
       await api.tabs.update(tab.id, { active: true });
@@ -92,7 +99,7 @@ export function installSiteAccess(
       return { ok: true };
     }
     const privateWindow = sender.tab.incognito === true;
-    if (!granted(all, origin, privateWindow))
+    if (!openable(privateWindow))
       throw new Error("Enable this website in the extension Settings first");
     const site = (await listSites()).find(
       (entry) =>
@@ -103,17 +110,10 @@ export function installSiteAccess(
     await api.windows.update(sender.tab.windowId, { focused: true });
     return { ok: true };
   }
-  async function closeConnections(sender, filter = {}) {
-    const tabs = fromWallet(sender)
-      ? [sender.tab]
-      : await api.tabs.query({ url: walletPage });
-    for (const tab of tabs)
-      await api.tabs.sendMessage(tab.id, {
-        type: "moksha-close-sites",
-        ...filter,
-      });
+  async function closeConnections(filter = {}) {
+    (await websites).closeSites(filter);
   }
-  async function setSite(message, sender) {
+  async function setSite(message) {
     const { origin, privateWindow, enabled } = message;
     if (
       typeof origin !== "string" ||
@@ -140,7 +140,7 @@ export function installSiteAccess(
         privateWindow,
       },
     });
-    if (!enabled) await closeConnections(sender, { origin, privateWindow });
+    if (!enabled) await closeConnections({ origin, privateWindow });
     const pending = (await api.storage.session.get(pendingKey))[pendingKey];
     if (pending?.origin === origin && pending.privateWindow === privateWindow)
       await finishPending(pending, enabled);
@@ -278,33 +278,12 @@ export function installSiteAccess(
     ) {
       return { pending: true, state: "permission_pending" };
     }
-    const tab =
-      message.probe === true
-        ? await findWalletTab(api)
-        : await openWallet(false);
-    if (!tab) return { state: "wallet_closed" };
-    const deadline = Date.now() + 120_000;
-    while (true) {
-      try {
-        const ready = await api.tabs.sendMessage(tab.id, {
-          type: "moksha-host-ready",
-        });
-        if (ready?.ready === true) break;
-      } catch {
-      }
-      if (message.probe === true) return { state: "connecting" };
-      if (Date.now() >= deadline)
-        throw new Error(
-          "The wallet tab did not start. Open the extension to inspect the error.",
-        );
-      await new Promise((resolve) => setTimeout(resolve, 250));
-    }
+    const host = await websites;
     const { attached } = await updatePermissions(async () => {
       if (!(await isGranted(origin, sender)))
         throw new Error("Website access was revoked");
       return {
-        attached: api.tabs.sendMessage(tab.id, {
-          type: "moksha-attach-site",
+        attached: host.attach({
           origin,
           network,
           session: message.session,
@@ -343,9 +322,6 @@ export function installSiteAccess(
         await openWallet();
       })();
     }
-    if (message?.type === "moksha-focus-wallet" && fromWallet(sender)) {
-      return openWallet().then(() => ({ ok: true }));
-    }
     if (message?.type === "moksha-disconnect-sites" && fromManager(sender)) {
       return updatePermissions(async () => {
         const all = await api.storage.session.get(null);
@@ -361,7 +337,7 @@ export function installSiteAccess(
             ]),
           ),
         );
-        await closeConnections(sender);
+        await closeConnections();
         const pending = (await api.storage.session.get(pendingKey))[pendingKey];
         if (pending) await finishPending(pending, false);
         return { ok: true };
@@ -385,7 +361,11 @@ export function installSiteAccess(
         throw new Error(
           "This connection request has expired. Reconnect from the website.",
         );
-      if (message.action === "inspect") return { origin: pending.origin };
+      if (message.action === "inspect")
+        return {
+          origin: pending.origin,
+          standard: standardOrigins.includes(pending.origin),
+        };
       if (message.action !== "allow" && message.action !== "deny")
         throw new Error("Invalid connection decision");
       await finishPending(pending, message.action === "allow");

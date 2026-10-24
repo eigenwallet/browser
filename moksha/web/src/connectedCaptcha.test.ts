@@ -130,3 +130,24 @@ it("keeps private engine failures out of CAPTCHA website messages", async () => 
   expect(JSON.stringify(site.messages)).not.toContain("provider-token");
   expect(site.request().submitted).toBe(false);
 });
+
+it("shows a wallet tab the owner's challenges and sends its cancellation there", async () => {
+  const replica = createCaptchaRegistry();
+  const listener = vi.fn();
+  replica.subscribe(listener);
+  const cancel = vi.fn(async () => {});
+  const status = {
+    requestId: "challenge",
+    siteKey: "site",
+    submitted: false,
+    error: null,
+  };
+  replica.received([status], cancel);
+  replica.received([{ ...status }], cancel);
+  expect(listener).toHaveBeenCalledOnce();
+  expect(replica.snapshot().get("challenge")).toEqual(status);
+  await replica.submit("challenge");
+  expect(cancel).toHaveBeenCalledWith("challenge", undefined);
+  replica.received([], cancel);
+  expect(replica.snapshot().size).toBe(0);
+});

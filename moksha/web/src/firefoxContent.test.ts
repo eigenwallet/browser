@@ -93,7 +93,7 @@ async function bridgeFixture() {
   let receiveExtension!: (message: unknown, sender: unknown) => unknown;
   type Port = {
     name: string;
-    sender: { id: string; url: string };
+    sender: { id: string; url: string; tab?: { id: number } };
     onMessage: { addListener: (fn: (message: BridgeMessage) => void) => void };
     onDisconnect: { addListener: (fn: () => void) => void };
     postMessage: ReturnType<typeof vi.fn>;
@@ -141,12 +141,17 @@ async function bridgeFixture() {
         ...extra,
       },
     });
-  const attach = () => {
+  const attach = (
+    sender: Port["sender"] = {
+      id: "moksha",
+      url: "moz-extension://wallet/background.html",
+    },
+  ) => {
     let receive!: (message: BridgeMessage) => void;
     let disconnect!: () => void;
     const port: Port = {
       name: "moksha-wallet",
-      sender: { id: "moksha", url: "moz-extension://wallet/index.html" },
+      sender,
       onMessage: {
         addListener: (fn) => {
           receive = fn;
@@ -161,7 +166,7 @@ async function bridgeFixture() {
       disconnect: vi.fn(),
     };
     connectPort(port);
-    receive({
+    receive?.({
       type: "attach",
       origin: "https://site.test",
       network: "__MOKSHA_NETWORK__",
@@ -296,3 +301,39 @@ it("requires user activation before a site can focus the extension", async () =>
     type: "moksha-open-wallet",
   });
 });
+
+it.each([
+  [
+    "a wallet tab",
+    { id: "moksha", url: "moz-extension://wallet/index.html", tab: { id: 4 } },
+  ],
+  [
+    "background.html opened in a tab",
+    {
+      id: "moksha",
+      url: "moz-extension://wallet/background.html",
+      tab: { id: 4 },
+    },
+  ],
+  [
+    "another extension page",
+    { id: "moksha", url: "moz-extension://wallet/site-permission.html" },
+  ],
+])(
+  "accepts the wallet connection only from the background page, not %s",
+  async (_name, sender) => {
+    const f = await bridgeFixture();
+    f.page("connect");
+    await Promise.resolve();
+    const channel = f.attach(sender);
+    expect(channel.port.postMessage).not.toHaveBeenCalled();
+    f.page("command", "current", {
+      id: "estimate",
+      command: { cmd: "sync_wallet" },
+    });
+    expect(f.window.postMessage).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: "rejected", id: "estimate" }),
+      "https://site.test",
+    );
+  },
+);

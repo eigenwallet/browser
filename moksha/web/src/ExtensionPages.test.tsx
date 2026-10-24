@@ -53,8 +53,9 @@ it("explains the extension and links sites instead of offering a new swap form",
   );
   expect(html).toContain("Open settings");
   expect(html).not.toContain("Choose another site");
-  expect(html).toContain("How the extension works");
-  expect(html).toContain("Start new swap");
+  expect(html).not.toContain("How the extension works");
+  expect(html).not.toContain(">Start new swap<");
+  expect(html).not.toContain("Ready to swap");
   expect(html).not.toContain("No sites have requested access yet.");
   expect(html).not.toContain("Your wallet extension");
   expect(html).not.toContain("Another swap site");
@@ -65,14 +66,11 @@ it("provides the matching unsigned package and installation instructions before 
   const html = render(<ExtensionConnectPage died={null} />);
   expect(html).toContain("Download extension");
   expect(html).toContain(`moksha-testnet-${packageJson.version}-unsigned.xpi`);
-  expect(html).toContain("about:debugging#/runtime/this-firefox");
-  expect(html).toContain("Load Temporary Add-on");
-  expect(html).toContain("Install permanently");
-  expect(html).toContain("xpinstall.signatures.required");
+  expect(html).toContain("Install Eigenwallet extension");
+  expect(html).toContain("Firefox Developer Edition");
+  expect(html).toContain("extension-install-wizard");
   expect(html).toContain('alt="Eigenwallet"');
   expect(html).not.toContain("Unsigned development");
-  expect(html).toContain("about:addons");
-  expect(html).toContain("Tor Browser or private windows");
   expect(html).not.toContain("Swap offer");
   expect(html).not.toContain("MyExchange");
 });
@@ -145,8 +143,7 @@ it("uses the matching unsigned package for a local mainnet development build", (
     expect(html).not.toContain(
       `eigenwallet-mainnet-${packageJson.version}.xpi`,
     );
-    expect(html).toContain("Load Temporary Add-on");
-  } finally {
+    } finally {
     vi.unstubAllEnvs();
     vi.stubEnv("VITE_SITE_URL", "https://demo-mainnet.eigenwallet.org/");
   }

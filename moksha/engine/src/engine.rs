@@ -88,6 +88,7 @@ async fn run<
                 sync_servers,
                 network,
                 monero_double_spend_safe_confirmations,
+                remembered_wallet,
             } => {
                 async {
                     let replacement = swap_drivers
@@ -102,6 +103,7 @@ async fn run<
                                 sync_servers,
                                 network.into(),
                                 monero_double_spend_safe_confirmations,
+                                remembered_wallet,
                                 replacement,
                                 &operation_emitter,
                             )

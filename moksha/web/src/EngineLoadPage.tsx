@@ -8,9 +8,13 @@ type PendingEngineLoad = Exclude<EngineLoad, { phase: "ready" }>;
 export default function EngineLoadPage({
   load,
   died,
+  onReload,
+  reloadError,
 }: {
   load: PendingEngineLoad;
   died: EngineDeath | null;
+  onReload: () => void;
+  reloadError: string | null;
 }) {
   const progress = engineLoadProgress(load);
 
@@ -87,16 +91,21 @@ export default function EngineLoadPage({
             data-testid="engine-died"
             sx={{ mt: 3 }}
             action={
-              <Button
-                color="inherit"
-                size="small"
-                onClick={() => location.reload()}
-              >
+              <Button color="inherit" size="small" onClick={onReload}>
                 Reload
               </Button>
             }
           >
             {died.reason}
+          </Alert>
+        )}
+        {died != null && reloadError != null && (
+          <Alert
+            severity="error"
+            sx={{ mt: 2 }}
+            data-testid="engine-reload-failed"
+          >
+            {reloadError}
           </Alert>
         )}
         {died != null && (

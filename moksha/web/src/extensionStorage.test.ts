@@ -1,53 +1,85 @@
-import { afterEach, expect, it, vi } from "vitest";
-import { extensionStorageBridge, WalletAlreadyOpen } from "./extensionStorage";
+import { expect, it, vi } from "vitest";
+import { extensionStorageBridge } from "./extensionStorage";
 
-afterEach(() => vi.unstubAllGlobals());
+function fixture() {
+  const data: Record<string, unknown> = {};
+  const area = {
+    get: vi.fn(async (key: string) =>
+      Object.hasOwn(data, key) ? { [key]: data[key] } : {},
+    ),
+    set: vi.fn(async (values: Record<string, unknown>) => {
+      Object.assign(data, structuredClone(values));
+    }),
+    remove: vi.fn(async (key: string) => {
+      delete data[key];
+    }),
+  };
+  const worker = new EventTarget() as Worker;
+  const responses: { id: number; response: Record<string, unknown> }[] = [];
+  worker.postMessage = (message: {
+    storageResponse: (typeof responses)[number];
+  }) => responses.push(message.storageResponse);
+  extensionStorageBridge(area)(worker);
+  let nextId = 0;
+  const send = (operation: string, extra: Record<string, unknown> = {}) => {
+    const id = ++nextId;
+    worker.dispatchEvent(
+      new MessageEvent("message", {
+        data: {
+          storageRequest: { id, operation, key: "file:wallet", ...extra },
+        },
+      }),
+    );
+    return vi.waitFor(() => {
+      const found = responses.find((response) => response.id === id);
+      if (found === undefined) throw new Error("no response yet");
+      return found.response;
+    });
+  };
+  return { area, data, send };
+}
 
-it("distinguishes an occupied wallet from a storage failure before creating a worker", async () => {
-  const sendMessage = vi.fn();
-  vi.stubGlobal("browser", { runtime: { sendMessage } });
-  sendMessage.mockResolvedValueOnce({
-    ok: false,
-    code: "wallet_already_open",
-    error: "The wallet is open in another tab",
-  });
-  await expect(extensionStorageBridge()).rejects.toBeInstanceOf(
-    WalletAlreadyOpen,
+it("acknowledges writes only after local storage resolves, and propagates failures", async () => {
+  const { area, data, send } = fixture();
+  let finish!: () => void;
+  area.set.mockImplementationOnce(
+    (values) =>
+      new Promise<void>((resolve) => {
+        finish = () => {
+          Object.assign(data, values);
+          resolve();
+        };
+      }),
   );
-  sendMessage.mockResolvedValueOnce({
+  const write = send("set", { value: [1, 2] });
+  await vi.waitFor(() => expect(area.set).toHaveBeenCalled());
+  const read = send("get");
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  expect(area.get).not.toHaveBeenCalled();
+  finish();
+  expect(await write).toEqual({ ok: true, value: null });
+  expect(await read).toEqual({ ok: true, value: [1, 2] });
+  area.set.mockRejectedValueOnce(new Error("disk full"));
+  expect(await send("set", { value: [3] })).toEqual({
     ok: false,
-    error: "Storage is unavailable",
+    error: "Error: disk full",
   });
-  await expect(extensionStorageBridge()).rejects.toThrow(
-    "Storage is unavailable",
-  );
-  expect(
-    sendMessage.mock.calls.every(([request]) => request.operation === "claim"),
-  ).toBe(true);
+  expect(await send("set", { value: [4] })).toEqual({ ok: true, value: null });
 });
 
-it("claims once and keeps the same owner session for worker storage requests", async () => {
-  const sendMessage = vi.fn().mockResolvedValue({ ok: true, value: null });
-  vi.stubGlobal("browser", { runtime: { sendMessage } });
-  const attach = await extensionStorageBridge();
-  const listeners = new EventTarget();
-  const postMessage = vi.fn();
-  attach({
-    addEventListener: listeners.addEventListener.bind(listeners),
-    postMessage,
-  } as unknown as Worker);
-  listeners.dispatchEvent(
-    new MessageEvent("message", {
-      data: { storageRequest: { id: 1, operation: "get", key: "file:wallet" } },
-    }),
-  );
-  await vi.waitFor(() =>
-    expect(postMessage).toHaveBeenCalledWith({
-      storageResponse: { id: 1, response: { ok: true, value: null } },
-    }),
-  );
-  expect(sendMessage.mock.calls[1][0]).toMatchObject({
-    operation: "get",
-    session: sendMessage.mock.calls[0][0].session,
+it("keeps wallet entries under their own prefix and rejects other keys", async () => {
+  const { data, send } = fixture();
+  await send("set", { value: [42] });
+  expect(data).toEqual({ "moksha:file:wallet": [42] });
+  expect(await send("get")).toEqual({ ok: true, value: [42] });
+  expect(await send("get", { key: "settings:persist:x" })).toEqual({
+    ok: false,
+    error: "Error: Invalid wallet storage key",
   });
+  expect(await send("rename")).toEqual({
+    ok: false,
+    error: "Error: Unknown wallet storage operation",
+  });
+  await send("remove");
+  expect(await send("get")).toEqual({ ok: true, value: null });
 });

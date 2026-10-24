@@ -15,6 +15,7 @@ it("requires a full focused second for each approval, including after tab switch
   const root = createRoot(container);
   const answer = vi.fn();
   const request: WebsiteControl = {
+    id: "first",
     origin: "https://site.test",
     command: {
       cmd: "cancel_swap",
@@ -28,7 +29,13 @@ it("requires a full focused second for each approval, including after tab switch
     )!;
   try {
     await act(async () =>
-      root.render(<WebsiteControlReview request={request} />),
+      root.render(
+        <WebsiteControlReview
+          request={request}
+          respond={request.answer}
+          error={null}
+        />,
+      ),
     );
     await act(async () => accept().click());
     expect(answer).not.toHaveBeenCalled();
@@ -47,8 +54,16 @@ it("requires a full focused second for each approval, including after tab switch
     await act(async () => accept().click());
     expect(answer).toHaveBeenCalledTimes(1);
     expect(answer).toHaveBeenCalledWith(true);
-    const next = { ...request, answer: vi.fn() };
-    await act(async () => root.render(<WebsiteControlReview request={next} />));
+    const next = { ...request, id: "second", answer: vi.fn() };
+    await act(async () =>
+      root.render(
+        <WebsiteControlReview
+          request={next}
+          respond={next.answer}
+          error={null}
+        />,
+      ),
+    );
     expect(accept().disabled).toBe(true);
     await act(async () =>
       container

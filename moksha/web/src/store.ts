@@ -1,4 +1,9 @@
-import { combineReducers, configureStore } from "@reduxjs/toolkit";
+import {
+  combineReducers,
+  configureStore,
+  type Middleware,
+  type UnknownAction,
+} from "@reduxjs/toolkit";
 import {
   p2pReducer,
   ratesReducer,
@@ -18,20 +23,45 @@ import browserTakerReducer, {
   PERSISTED_BROWSER_TAKER_FIELDS,
 } from "./browserTakerSlice";
 import { extensionSnapshotReceived } from "./extensionProtocol";
+import { extensionRole } from "./extensionRole";
+import { WALLET_UI_LOCAL, walletUiStateReceived } from "./walletUiProtocol";
 
-const settingsStorage = import.meta.env.VITE_FIREFOX_EXTENSION === true
-  ? await loadExtensionSettingsStorage([
-      "persist:moksha-browser-taker-v3",
-      "persist:moksha-shared-settings",
-      "persist:moksha-browser-swap-view-v1",
-    ])
-  : localStorage;
+const settingsStorage =
+  extensionRole === "ui"
+    ? {
+        getItem: refuseStorage,
+        setItem: refuseStorage,
+        removeItem: refuseStorage,
+      }
+    : import.meta.env.VITE_FIREFOX_EXTENSION === true
+      ? await loadExtensionSettingsStorage([
+          "persist:moksha-browser-taker-v3",
+          "persist:moksha-shared-settings",
+          "persist:moksha-browser-swap-view-v1",
+        ])
+      : localStorage;
+
+function refuseStorage(): never {
+  throw new Error("Only the extension's background page saves settings");
+}
+
+type SettingsWrite = { value: string; done: Promise<void> };
+const latestWrites = new Map<string, SettingsWrite>();
+const trackedStorage = {
+  getItem: (key: string) => settingsStorage.getItem(key),
+  setItem: (key: string, value: string) => {
+    const done = Promise.resolve(settingsStorage.setItem(key, value));
+    latestWrites.set(key, { value, done });
+    return done;
+  },
+  removeItem: (key: string) => settingsStorage.removeItem(key),
+};
 
 const persistedBrowserTakerReducer = persistReducer(
   {
     key: "moksha-browser-taker-v3",
     version: 3,
-    storage: settingsStorage,
+    storage: trackedStorage,
     whitelist: [...PERSISTED_BROWSER_TAKER_FIELDS],
   },
   browserTakerReducer,
@@ -40,7 +70,7 @@ const persistedBrowserTakerReducer = persistReducer(
 const persistedSettingsReducer = persistReducer(
   {
     key: "moksha-shared-settings",
-    storage: settingsStorage,
+    storage: trackedStorage,
     whitelist: ["theme"],
   },
   settingsReducer,
@@ -49,7 +79,7 @@ const persistedSettingsReducer = persistReducer(
 const persistedBrowserSwapsReducer = persistReducer(
   {
     key: "moksha-browser-swap-view-v1",
-    storage: settingsStorage,
+    storage: trackedStorage,
     whitelist: [...PERSISTED_BROWSER_SWAPS_FIELDS],
   },
   browserSwapsReducer,
@@ -73,11 +103,74 @@ function mergeSnapshot<T extends object>(state: T, snapshot: Partial<T>): T {
   return next;
 }
 
+type CombinedState = ReturnType<typeof combinedReducer>;
+
+let forwardToOwner: ((action: UnknownAction) => void) | null = null;
+
+export function setWalletUiForwarding(
+  forward: (action: UnknownAction) => void,
+) {
+  forwardToOwner = forward;
+}
+
+const walletUiForwarding: Middleware = () => (next) => (action) => {
+  if (
+    extensionRole === "ui" &&
+    isPlainAction(action) &&
+    !walletUiStateReceived.match(action) &&
+    (action.meta as Record<string, unknown> | undefined)?.[WALLET_UI_LOCAL] !==
+      true
+  ) {
+    if (forwardToOwner === null)
+      throw new Error("This wallet tab is not connected to the extension");
+    forwardToOwner(action);
+  }
+  return next(action);
+};
+
+function isPlainAction(
+  action: unknown,
+): action is UnknownAction & { meta?: unknown } {
+  return (
+    typeof action === "object" &&
+    action !== null &&
+    typeof (action as { type?: unknown }).type === "string"
+  );
+}
+
+function replaceStable(
+  current: Record<string, unknown>,
+  incoming: Record<string, unknown>,
+): Record<string, unknown> {
+  const next: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(incoming)) {
+    next[key] =
+      JSON.stringify(current[key]) === JSON.stringify(value)
+        ? current[key]
+        : value;
+  }
+  return next;
+}
+
 export const store = configureStore({
   reducer: (
-    state: ReturnType<typeof combinedReducer> | undefined,
+    state: CombinedState | undefined,
     action: Parameters<typeof combinedReducer>[1],
   ) => {
+    if (walletUiStateReceived.match(action)) {
+      const current = combinedReducer(state, action);
+      const next = { ...current };
+      for (const [key, slice] of Object.entries(action.payload)) {
+        const name = key as keyof CombinedState;
+        if (!Object.hasOwn(current, name))
+          throw new Error(`The extension sent unknown state ${key}`);
+        (next as Record<string, unknown>)[name] = replaceStable(
+          current[name] as unknown as Record<string, unknown>,
+          slice as Record<string, unknown>,
+        );
+      }
+      return next;
+    }
     const next = combinedReducer(state, action);
     if (!extensionSnapshotReceived.match(action)) return next;
     const bitcoin = action.payload.browserTaker.bitcoin;
@@ -108,10 +201,48 @@ export const store = configureStore({
     };
   },
   middleware: (getDefaultMiddleware) =>
-    getDefaultMiddleware({ serializableCheck: false }),
+    getDefaultMiddleware({ serializableCheck: false }).concat(
+      walletUiForwarding,
+    ),
 });
 
-export const persistor = persistStore(store);
+export const persistor =
+  extensionRole === null || extensionRole === "owner"
+    ? persistStore(store)
+    : null;
+
+export async function saveSettings(): Promise<void> {
+  if (persistor === null)
+    throw new Error("Only the extension's background page saves settings");
+  await persistor.flush();
+  await Promise.all([...latestWrites.keys()].map(saveCurrent));
+}
+
+async function saveCurrent(key: string): Promise<void> {
+  const write = latestWrites.get(key)!;
+  try {
+    await write.done;
+  } catch {
+    if (latestWrites.get(key) !== write) return saveCurrent(key);
+    await trackedStorage.setItem(key, write.value);
+  }
+}
+
+export const storeHydrated = new Promise<void>((resolve) => {
+  if (persistor === null) {
+    resolve();
+    return;
+  }
+  const check = () => {
+    if (!persistor.getState().bootstrapped) return false;
+    resolve();
+    return true;
+  };
+  if (check()) return;
+  const unsubscribe = persistor.subscribe(() => {
+    if (check()) unsubscribe();
+  });
+});
 
 registerAppStore(store);
 

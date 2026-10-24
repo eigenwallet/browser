@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { installExtensionEngineHost } from "./extensionEngineHost";
+import { createExtensionEngineHost } from "./extensionEngineHost";
 import { extensionSnapshot, PRIVATE_ENGINE_ERROR } from "./extensionProtocol";
 import { extensionCaptchas } from "./connectedCaptcha";
 import { websiteControlSnapshot } from "./websiteControl";
@@ -9,10 +9,6 @@ import browserSwapsReducer from "./browserSwapsSlice";
 import { subscribeWebsiteRequests } from "./extensionActivity";
 
 function fixture() {
-  let receiveHost!: (
-    message: ExtensionMessage,
-    sender: NonNullable<ExtensionPort["sender"]>,
-  ) => unknown;
   let nextPort: ExtensionPort;
   const subscribers = new Set<() => void>();
   const state = {
@@ -24,23 +20,23 @@ function fixture() {
   const execute = vi.fn(async () => undefined);
   const reportFailure = vi.fn();
   const focus = vi.fn(async () => ({ ok: true }));
+  const onMessage = { addListener: vi.fn() };
+  const connect = vi.fn(
+    (_tabId: number, _options: { name: string; frameId: number }) => nextPort,
+  );
   vi.stubGlobal("browser", {
-    tabs: { connect: () => nextPort },
+    tabs: { connect },
     runtime: {
       id: "moksha",
       getURL: (path: string) => `moz-extension://wallet/${path}`,
-      sendMessage: focus,
-      onMessage: {
-        addListener: (listener: typeof receiveHost) => {
-          receiveHost = listener;
-        },
-      },
+      onMessage,
     },
   });
-  installExtensionEngineHost({
+  const host = createExtensionEngineHost({
     worker: worker as Worker,
     execute,
     reportFailure,
+    focusWallet: focus,
     snapshot: () => extensionSnapshot(state),
     subscribe: (fn) => {
       subscribers.add(fn);
@@ -50,19 +46,12 @@ function fixture() {
     },
     moneroNodes: () => ["https://configured-node.test"],
   });
-  const attach = (
-    sender: ExtensionPort["sender"] = {
-      id: "moksha",
-      url: "moz-extension://wallet/_generated_background_page.html",
-    },
-    privateWindow = false,
-  ) => {
+  const attach = (privateWindow = false, origin = "https://orange.test") => {
     const messages: unknown[] = [];
     let receive: ((message: ExtensionMessage) => void) | undefined;
     let close: (() => void) | undefined;
     const port: ExtensionPort = {
-      name: "moksha-host",
-      sender,
+      name: "moksha-wallet",
       postMessage: (message) => messages.push(message),
       disconnect: vi.fn(),
       onMessage: {
@@ -77,17 +66,13 @@ function fixture() {
       },
     };
     nextPort = port;
-    const attached = receiveHost(
-      {
-        type: "moksha-attach-site",
-        origin: "https://orange.test",
-        network: "testnet",
-        session: "session",
-        tabId: 1,
-        privateWindow,
-      },
-      sender!,
-    );
+    const attached = host.attach({
+      origin,
+      network: "testnet",
+      session: "session",
+      tabId: 1,
+      privateWindow,
+    });
     void Promise.resolve(attached).catch(() => undefined);
     receive?.({ type: "ready" });
     messages.splice(0, 1);
@@ -113,11 +98,14 @@ function fixture() {
     subscribers,
     focus,
     reportFailure,
+    host,
+    onMessage,
+    connect,
   };
 }
 
 afterEach(() => {
-  websiteControlSnapshot()?.answer(false);
+  void websiteControlSnapshot()?.answer(false);
   vi.unstubAllGlobals();
 });
 
@@ -153,20 +141,33 @@ it("signals activity only for real authorized website requests", async () => {
   }
 });
 
-it("rejects a content script trying to impersonate the authorized background connection", () => {
+it("offers no runtime message a content script could use to attach itself", () => {
   const f = fixture();
-  const site = f.attach({
-    id: "moksha",
-    url: "https://orange.test",
-    tab: { id: 9 },
+  expect(f.onMessage.addListener).not.toHaveBeenCalled();
+  f.attach();
+  expect(f.connect).toHaveBeenCalledWith(1, {
+    name: "moksha-wallet",
+    frameId: 0,
   });
-  site.receive({
+});
+
+it("closes only the revoked site's connections, without a wallet tab", async () => {
+  const f = fixture();
+  const orange = f.attach();
+  f.attach(true);
+  f.attach(false, "https://other.test");
+  expect(f.subscribers.size).toBe(4);
+  f.host.closeSites({ origin: "https://orange.test", privateWindow: false });
+  expect(f.subscribers.size).toBe(3);
+  orange.receive({
     type: "command",
-    id: "forged",
+    id: "late",
     command: { cmd: "sync_wallet" },
   });
-  expect(site.messages).toEqual([]);
+  await Promise.resolve();
   expect(f.execute).not.toHaveBeenCalled();
+  f.host.closeSites();
+  expect(f.subscribers.size).toBe(1);
 });
 
 it("keeps command completions private to the requesting tab", async () => {
@@ -252,7 +253,8 @@ it("requires extension-owned review before a website can suspend a swap", async 
   await vi.waitFor(() =>
     expect(websiteControlSnapshot()?.origin).toBe("https://orange.test"),
   );
-  websiteControlSnapshot()!.answer(true);
+  expect(f.focus).toHaveBeenCalledOnce();
+  await websiteControlSnapshot()!.answer(true);
   await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
   expect(site.messages).toContainEqual({
     type: "done",
@@ -297,7 +299,7 @@ it("focuses only an accepted review and ignores an answer from an old dialog", a
     ),
   );
   expect(f.focus).toHaveBeenCalledOnce();
-  oldReview.answer(false);
+  await oldReview.answer(false);
   await vi.waitFor(() =>
     expect(site.messages).toContainEqual(
       expect.objectContaining({ type: "rejected", id: "first" }),
@@ -306,7 +308,7 @@ it("focuses only an accepted review and ignores an answer from an old dialog", a
   request("third");
   const current = websiteControlSnapshot();
   expect(current).not.toBeNull();
-  oldReview.answer(true);
+  await expect(oldReview.answer(true)).rejects.toThrow("no longer waiting");
   expect(websiteControlSnapshot()).toBe(current);
   expect(f.execute).not.toHaveBeenCalled();
   site.close();
@@ -365,7 +367,7 @@ it("does not send a private command failure to the requesting website", async ()
 
 it("omits a private-window origin from retained error reports", async () => {
   const f = fixture();
-  const site = f.attach(undefined, true);
+  const site = f.attach(true);
   site.receive({
     type: "command",
     id: "private-window-error",

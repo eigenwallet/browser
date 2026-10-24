@@ -1,4 +1,4 @@
-type ConnectedWebsite = { origin: string; privateWindow: boolean };
+export type ConnectedWebsite = { origin: string; privateWindow: boolean };
 const connections = new Set<ConnectedWebsite>();
 const listeners = new Set<() => void>();
 let origins: readonly string[] = [];
@@ -31,4 +31,11 @@ export function websiteConnected(origin: string, privateWindow: boolean) {
     connections.delete(connection);
     publish();
   };
+}
+
+export function connectedSitesReceived(next: readonly ConnectedWebsite[]) {
+  if (JSON.stringify(next) === JSON.stringify(sites)) return;
+  sites = next;
+  origins = [...new Set(sites.map((site) => site.origin))].sort();
+  for (const listener of listeners) listener();
 }

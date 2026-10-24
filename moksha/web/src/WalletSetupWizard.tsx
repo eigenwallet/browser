@@ -180,7 +180,8 @@ function WalletSetupProgress() {
               Preparing wallet data
             </Typography>
             <Typography color="text.secondary" lineHeight={1.55}>
-              Keep this tab open. No funds are moving and no swap is starting.
+              This continues in the extension if you close the tab. No funds are
+              moving and no swap is starting.
             </Typography>
           </Box>
         </Paper>
@@ -469,7 +470,9 @@ function ChooseSeed({
             testId="setup-restore-backup"
             pending={pending || walletIsOpen}
             note={
-              walletIsOpen ? "Reload the page to restore a backup" : undefined
+              walletIsOpen
+                ? "Close the wallet in Settings to restore a backup"
+                : undefined
             }
             onClick={() =>
               onAnswer({ type: "Route", content: WalletSetupRoute.Backup })

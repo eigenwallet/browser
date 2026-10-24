@@ -6,7 +6,6 @@ import {
 import {
   Box,
   Button,
-  Divider,
   Paper,
   Popover,
   Typography,
@@ -21,6 +20,7 @@ import {
 import type { EngineDeath } from "./engine";
 import { useBrowserSelector } from "./store";
 import packageJson from "../package.json";
+import ExtensionInstallWizard from "./ExtensionInstallWizard";
 
 export function ExtensionAction({
   children = "Review and confirm in your wallet.",
@@ -102,7 +102,7 @@ export function ExtensionNotice() {
             {died
               ? "Open your wallet to check its status, then reconnect this page."
               : wallet
-                ? "The swap runs in the extension, and you approve it there. Once the swap has started, you can close this website, but keep the extension wallet tab open until the swap is complete."
+                ? "The swap runs in the extension, and you approve it there. Once the swap has started, you can close this website and the wallet tab. Keep Firefox running until the swap is complete."
                 : "Open the extension to create or restore your wallet. This page will update automatically."}
           </Typography>
           <Button variant="contained" onClick={openExtensionWallet}>
@@ -126,12 +126,12 @@ export function ExtensionConnectPage(_props: { died: EngineDeath | null }) {
   const detected = !["checking", "unavailable"].includes(connection.state);
   const copy = {
     checking: [
-      "Install the wallet extension",
-      "The extension keeps your keys and runs swaps. If it is already installed, enable it in Firefox; this page connects automatically.",
+      "Install Eigenwallet extension",
+      null,
     ],
     unavailable: [
-      "Wallet extension unavailable",
-      "Install or enable Eigenwallet in Firefox. For Tor Browser or private windows, allow it to run in private windows. This page reconnects automatically.",
+      "Install Eigenwallet extension",
+      null,
     ],
     permission_required: [
       "Open your extension",
@@ -143,16 +143,16 @@ export function ExtensionConnectPage(_props: { died: EngineDeath | null }) {
     ],
     wallet_closed: [
       "The wallet extension isn’t running",
-      "Open the extension’s wallet tab to continue. Swaps run inside the extension; this page reconnects automatically when it is ready.",
+      "The extension’s wallet is restarting or was disabled. Swaps run inside the extension; this page reconnects automatically when it is ready.",
     ],
     connecting: [
       "Connecting to your extension",
-      "The wallet tab is starting. Finish any wallet setup there; this page updates automatically.",
+      "The extension’s wallet is starting. Finish any wallet setup in the extension; this page updates automatically.",
     ],
     connected: ["Extension connected", "Loading your wallet’s latest state…"],
     update_required: [
       "Update the wallet extension",
-      "This website and your extension use different builds. Swaps are blocked. Download and install this extension, then reopen its wallet tab.",
+      "This website and your extension use different builds. Swaps are blocked. Download and install this extension, then reload this page.",
     ],
     engine_stopped: [
       "The extension needs attention",
@@ -184,126 +184,21 @@ export function ExtensionConnectPage(_props: { died: EngineDeath | null }) {
         <Typography variant="h5" component="h1">
           {copy[0]}
         </Typography>
-        <Typography color="text.secondary">{copy[1]}</Typography>
-        {(!detected || connection.state === "update_required") &&
-          (signedFile !== null ? (
-            <SignedInstall file={signedFile} />
-          ) : (
-            <>
-              <Button
-                variant="contained"
-                component="a"
-                href={`./${fileName}`}
-                download={fileName}
-                size="large"
-              >
-                Download extension
-              </Button>
-              <Divider />
-              <Typography fontWeight={700}>Install for this session</Typography>
-              <Box
-                component="ol"
-                sx={{ pl: 2.5, m: 0, display: "grid", gap: 1 }}
-              >
-                <li>
-                  Open{" "}
-                  <Box component="code" sx={{ overflowWrap: "anywhere" }}>
-                    about:debugging#/runtime/this-firefox
-                  </Box>{" "}
-                  in Firefox's address bar.
-                </li>
-                <li>
-                  Select <strong>Load Temporary Add-on…</strong>.
-                </li>
-                <li>
-                  Choose the downloaded <strong>.xpi</strong> file.
-                </li>
-                <li>
-                  For Tor Browser or private windows, open{" "}
-                  <code>about:addons</code>, select <strong>Eigenwallet</strong>
-                  , and set <strong>Run in Private Windows</strong> to{" "}
-                  <strong>Allow</strong>.
-                </li>
-                <li>
-                  Return here. The page detects the extension automatically.
-                </li>
-              </Box>
-              <Box
-                component="details"
-                sx={{ "& summary": { cursor: "pointer", fontWeight: 700 } }}
-              >
-                <summary>Install permanently</summary>
-                <Typography variant="body2" sx={{ mt: 1 }}>
-                  Use Firefox Developer Edition, Nightly, or ESR:
-                </Typography>
-                <Box component="ol" sx={{ pl: 2.5, display: "grid", gap: 1 }}>
-                  <li>
-                    Open <code>about:config</code> and set{" "}
-                    <code>xpinstall.signatures.required</code> to{" "}
-                    <code>false</code>. This allows unsigned add-ons.
-                  </li>
-                  <li>
-                    Open <code>about:addons</code> → the gear menu →{" "}
-                    <strong>Install Add-on From File…</strong>, then choose the
-                    downloaded XPI.
-                  </li>
-                </Box>
-                <Typography variant="body2" color="text.secondary">
-                  This installation survives restarts. Standard Firefox requires
-                  a signed release for permanent installation.{" "}
-                  <a
-                    href="https://support.mozilla.org/en-US/kb/add-on-signing-in-firefox"
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    Mozilla’s instructions
-                  </a>
-                </Typography>
-              </Box>
-            </>
-          ))}
+        {copy[1] && <Typography color="text.secondary">{copy[1]}</Typography>}
+        {(!detected || connection.state === "update_required") && (
+          <ExtensionInstallWizard file={signedFile ?? fileName} signed={signedFile !== null} />
+        )}
         {connection.detail && (
           <Typography role="alert" color="error.main" variant="body2">
             {connection.detail}
           </Typography>
         )}
-        <Box sx={{ display: "flex", gap: 1 }}>
-          {detected ? (
-            <Button variant="contained" onClick={openExtensionWallet}>
-              Open extension
-            </Button>
-          ) : (
-            <Button variant="outlined" onClick={reconnectExtension}>
-              Check connection
-            </Button>
-          )}
-        </Box>
+        {detected && connection.state !== "update_required" && (
+          <Button variant="contained" onClick={openExtensionWallet}>
+            Open extension
+          </Button>
+        )}
       </Paper>
     </Box>
-  );
-}
-
-function SignedInstall({ file }: { file: string }) {
-  return (
-    <>
-      <Button variant="contained" component="a" href={`./${file}`} size="large">
-        Install extension
-      </Button>
-      <Box component="ol" sx={{ pl: 2.5, m: 0, display: "grid", gap: 1 }}>
-        <li>
-          Firefox asks whether this site may install an add-on. Choose{" "}
-          <strong>Continue to Installation</strong>.
-        </li>
-        <li>
-          Check the listed permissions and choose <strong>Add</strong>.
-        </li>
-        <li>
-          For Tor Browser or private windows, open <code>about:addons</code>,
-          select <strong>Eigenwallet</strong>, and set{" "}
-          <strong>Run in Private Windows</strong> to <strong>Allow</strong>.
-        </li>
-        <li>Return here. The page detects the extension automatically.</li>
-      </Box>
-    </>
   );
 }

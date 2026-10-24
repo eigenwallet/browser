@@ -12,6 +12,8 @@ describe("EngineLoadPage", () => {
           total: 12 * 1024 * 1024,
         }}
         died={null}
+        onReload={() => {}}
+        reloadError={null}
       />,
     );
 
@@ -37,10 +39,13 @@ describe("EngineLoadPage", () => {
       <EngineLoadPage
         load={{ phase: "starting" }}
         died={{ reason: "Wasm instantiation failed" }}
+        onReload={() => {}}
+        reloadError="The extension's background page did not answer"
       />,
     );
 
     expect(markup).toContain("The engine stopped");
+    expect(markup).toContain("background page did not answer");
     expect(markup).toContain("Wasm instantiation failed");
     expect(markup).toContain("Reload");
     expect(markup).toContain("Engine crashes");

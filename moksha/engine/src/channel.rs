@@ -37,6 +37,7 @@ pub enum Command {
         network: BitcoinNetwork,
         #[typeshare(serialized_as = "number")]
         monero_double_spend_safe_confirmations: u64,
+        remembered_wallet: Option<String>,
     },
     ResolveSetup {
         request_id: String,
@@ -1244,6 +1245,23 @@ mod channel_tests {
             ]
         );
         assert!(serde_json::from_value::<Command>(setup(serde_json::json!([]))).is_ok());
+        let Ok(Command::SetupWallet {
+            remembered_wallet: None,
+            ..
+        }) = serde_json::from_value::<Command>(setup(serde_json::json!([])))
+        else {
+            panic!("setup without a remembered wallet should name none")
+        };
+        let mut reopen = setup(serde_json::json!([]));
+        reopen["args"]["remembered_wallet"] = serde_json::json!("fingerprint");
+        let Ok(Command::SetupWallet {
+            remembered_wallet: Some(id),
+            ..
+        }) = serde_json::from_value::<Command>(reopen)
+        else {
+            panic!("a reopen should name its remembered wallet")
+        };
+        assert_eq!(id, "fingerprint");
 
         for invalid in [
             serde_json::json!(["ftp://example.com"]),

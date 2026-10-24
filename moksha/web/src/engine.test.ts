@@ -13,16 +13,20 @@ import {
   type MockInstance,
 } from "vitest";
 
-vi.mock("./extensionTransport", () => ({ usesExtension: false }));
-vi.mock("./extensionStorage", () => ({
-  extensionStorageBridge: async () => () => undefined,
+vi.mock("./extensionRole", () => ({ extensionRole: "owner" }));
+vi.mock("./extensionTransport", () => ({
+  usesExtension: false,
+  ExtensionTransport: class {},
 }));
-vi.mock("./extensionEngineHost", () => ({
-  installExtensionEngineHost: vi.fn(),
+vi.mock("./extensionStorage", () => ({
+  extensionStorageBridge: () => () => undefined,
 }));
 
 const crashRecord = vi.hoisted(() => vi.fn());
-vi.mock("./engineCrashes", () => ({ browserCrashes: { record: crashRecord } }));
+vi.mock("./engineCrashes", () => ({
+  browserCrashes: { record: crashRecord },
+  crashReplica: null,
+}));
 
 class FakeWorker {
   static latest: FakeWorker | null = null;
@@ -57,6 +61,19 @@ beforeEach(() => {
       appendChild: () => undefined,
       style: {},
     }),
+  });
+  const session: Record<string, unknown> = {};
+  vi.stubGlobal("browser", {
+    storage: {
+      session: {
+        get: async (key: string) =>
+          key in session ? { [key]: session[key] } : {},
+        set: async (values: Record<string, unknown>) => {
+          Object.assign(session, values);
+        },
+        remove: async () => undefined,
+      },
+    },
   });
   warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
 });

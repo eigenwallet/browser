@@ -95,7 +95,7 @@ export default function OpenSwapsNotice() {
           </IconButton>
         </DialogTitle>
         <DialogContent dividers>
-          <DialogContentText>{usesExtension ? "Swaps run in the extension. You can close this website." : "Keep this extension tab open until your swaps finish."}</DialogContentText>
+          <DialogContentText>{usesExtension ? "Swaps run in the extension. You can close this website." : "These swaps run in the extension's background. Keep Firefox running until they finish; you can close this tab."}</DialogContentText>
           <List disablePadding>
             {openSwaps.map((swap) => (
               <ListItem

@@ -1,4 +1,4 @@
-import { DesktopWindowsOutlined } from "@mui/icons-material";
+import { DesktopWindowsOutlined, ExtensionOutlined } from "@mui/icons-material";
 import { Box, Typography } from "@mui/material";
 
 export function isMobileDevice(
@@ -10,11 +10,20 @@ export function isMobileDevice(
   );
 }
 
-export default function DesktopOnly() {
+export function browserRequirement(
+  device: Pick<Navigator, "userAgent" | "maxTouchPoints">,
+): "mobile" | "firefox" | null {
+  if (isMobileDevice(device)) return "mobile";
+  if (!/Firefox\/\d+/i.test(device.userAgent)) return "firefox";
+  return null;
+}
+
+export default function BrowserRequired({ reason }: { reason: "mobile" | "firefox" }) {
+  const mobile = reason === "mobile";
   return (
     <Box
       component="main"
-      data-testid="desktop-only"
+      data-testid={mobile ? "desktop-only" : "firefox-only"}
       sx={{ minHeight: "100dvh", display: "grid", placeItems: "center", p: 3 }}
     >
       <Box sx={{ maxWidth: 400, textAlign: "center" }}>
@@ -31,14 +40,15 @@ export default function DesktopOnly() {
             color: "primary.main",
           }}
         >
-          <DesktopWindowsOutlined sx={{ fontSize: 40 }} />
+          {mobile ? <DesktopWindowsOutlined sx={{ fontSize: 40 }} /> : <ExtensionOutlined sx={{ fontSize: 40 }} />}
         </Box>
         <Typography component="h1" variant="h4" sx={{ mb: 2 }}>
-          Switch to a desktop computer
+          {mobile ? "Use Firefox on a desktop computer" : "Open this page in Firefox"}
         </Typography>
         <Typography color="text.secondary" lineHeight={1.7}>
-          Swaps are currently available on desktop only. Open this page in
-          Firefox on a desktop or laptop to continue.
+          {mobile
+            ? "Open this page in Firefox on a desktop or laptop."
+            : "This site needs the Eigenwallet Firefox extension."}
         </Typography>
       </Box>
     </Box>

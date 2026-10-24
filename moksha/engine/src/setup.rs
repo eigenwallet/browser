@@ -20,13 +20,14 @@ pub async fn run<E>(
     sync_servers: SyncServerUrls,
     network: Network,
     monero_double_spend_safe_confirmations: u64,
+    remembered_wallet: Option<String>,
     replacement: crate::swap_drivers::WalletReplacementGuard,
     emitter: &E,
 ) -> Result<()>
 where
     E: Emitter + Clone + 'static,
 {
-    let mut flow = initial_flow(network).await?;
+    let mut flow = initial_flow(network, remembered_wallet.as_deref()).await?;
 
     loop {
         flow = match flow {
@@ -61,14 +62,23 @@ where
     }
 }
 
-async fn initial_flow(network: Network) -> Result<SetupFlow> {
+async fn initial_flow(network: Network, remembered_wallet: Option<&str>) -> Result<SetupFlow> {
     crate::backup::recover_interrupted_restore().await?;
     let wallets = crate::seeds::list(network).await?;
 
-    Ok(initial_flow_transition(&wallets))
+    Ok(initial_flow_transition(&wallets, remembered_wallet))
 }
 
-fn initial_flow_transition(wallets: &[crate::seeds::RememberedWallet]) -> SetupFlow {
+fn initial_flow_transition(
+    wallets: &[crate::seeds::RememberedWallet],
+    remembered_wallet: Option<&str>,
+) -> SetupFlow {
+    if let Some(id) = remembered_wallet {
+        if wallets.iter().any(|wallet| wallet.id == id) {
+            return SetupFlow::OpenWallet(WalletSetupChoice::StoredSeed { id: id.to_owned() });
+        }
+        return SetupFlow::ChooseSeed;
+    }
     if wallets.is_empty() {
         return SetupFlow::OpenWallet(WalletSetupChoice::NewSeed);
     }
@@ -384,7 +394,7 @@ mod tests {
     #[wasm_bindgen_test::wasm_bindgen_test]
     fn setup_start_uses_the_remembered_wallet_chooser_when_available() {
         assert!(matches!(
-            initial_flow_transition(&[]),
+            initial_flow_transition(&[], None),
             SetupFlow::OpenWallet(WalletSetupChoice::NewSeed)
         ));
 
@@ -393,8 +403,34 @@ mod tests {
             created_at_ms: 1.0,
         }];
         assert!(matches!(
-            initial_flow_transition(&wallets),
+            initial_flow_transition(&wallets, None),
             SetupFlow::SeedDetails(WalletSetupRoute::Open, None)
+        ));
+    }
+
+    #[wasm_bindgen_test::wasm_bindgen_test]
+    fn reopening_a_named_wallet_opens_it_or_asks_without_generating_a_seed() {
+        let wallets = [
+            RememberedWallet {
+                id: "other".to_owned(),
+                created_at_ms: 1.0,
+            },
+            RememberedWallet {
+                id: "remembered".to_owned(),
+                created_at_ms: 2.0,
+            },
+        ];
+        assert!(matches!(
+            initial_flow_transition(&wallets, Some("remembered")),
+            SetupFlow::OpenWallet(WalletSetupChoice::StoredSeed { id }) if id == "remembered"
+        ));
+        assert!(matches!(
+            initial_flow_transition(&wallets, Some("forgotten")),
+            SetupFlow::ChooseSeed
+        ));
+        assert!(matches!(
+            initial_flow_transition(&[], Some("forgotten")),
+            SetupFlow::ChooseSeed
         ));
     }
 

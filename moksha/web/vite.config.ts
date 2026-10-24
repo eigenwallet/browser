@@ -130,7 +130,12 @@ export default defineConfig({
   },
   build: {
     rollupOptions: {
-      input: path.resolve(__dirname, "index.html"),
+      input: isFirefox
+        ? {
+            index: path.resolve(__dirname, "index.html"),
+            background: path.resolve(__dirname, "background.html"),
+          }
+        : path.resolve(__dirname, "index.html"),
     },
     outDir: OUT_DIR,
     emptyOutDir: isFirefox,

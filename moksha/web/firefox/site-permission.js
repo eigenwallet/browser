@@ -5,8 +5,11 @@ const error = (cause) => {
   document.getElementById("error").textContent = String(cause);
 };
 send("inspect")
-  .then(({ origin }) => {
+  .then(({ origin, standard }) => {
     document.getElementById("origin").textContent = origin;
+    document.getElementById("warning").textContent = standard
+      ? "This is a standard swap site. Connect only if you opened it yourself."
+      : "This is not a standard swap site. Only connect if you trust it.";
   })
   .catch(error);
 document.getElementById("understood").addEventListener("change", (event) => {

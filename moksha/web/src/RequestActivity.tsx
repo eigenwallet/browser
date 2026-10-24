@@ -2,7 +2,11 @@ import { Box } from "@mui/material";
 import { useEffect, useState } from "react";
 import { subscribeWebsiteRequests } from "./extensionActivity";
 
-export default function RequestActivity() {
+export default function RequestActivity({
+  width = 60,
+}: {
+  width?: number | string;
+}) {
   const [packets, setPackets] = useState<
     { delay: number; duration: number; reverse: boolean }[]
   >([]);
@@ -37,8 +41,8 @@ export default function RequestActivity() {
       sx={{
         alignSelf: "center",
         position: "relative",
-        flex: "0 0 60px",
-        width: 60,
+        flex: "0 0 auto",
+        width,
         height: 24,
         overflow: "hidden",
         color: "primary.main",

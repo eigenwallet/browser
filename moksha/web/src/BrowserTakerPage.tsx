@@ -7,8 +7,10 @@ import {
 import ExtensionHome from "./ExtensionHome";
 import ExtensionConnectionStatus from "./ExtensionConnectionStatus";
 import ExtensionSiteSettings from "./ExtensionSiteSettings";
+import ExtensionEngineControls from "./ExtensionEngineControls";
+import RecoveryModeNotice from "./RecoveryModeNotice";
+import { recoveryModeSnapshot, subscribeRecoveryMode } from "./recoveryMode";
 import WalletSetupWizard from "./WalletSetupWizard";
-import WalletSetupConfirmation from "./WalletSetupConfirmation";
 import { CrashStorageWarning } from "./EngineCrashesPanel";
 import InfoOutlinedIcon from "@mui/icons-material/InfoOutlined";
 import SyncIcon from "@mui/icons-material/Sync";
@@ -87,6 +89,7 @@ import {
   makerDialAddresses,
   makerQuoteUrl,
   setBitcoinAmountInput,
+  setupWalletCommand,
 } from "./browserTakerSlice";
 import {
   selectAnySwapDriverLive,
@@ -99,6 +102,7 @@ import {
 } from "./browserSwapsSlice";
 import {
   cancelSwap,
+  restartInRecovery,
   loadOlderPastSwaps,
   refreshResumableSwaps,
   requestAutoResume,
@@ -124,7 +128,7 @@ import {
 } from "./makerOffer";
 import { useBrowserSelector } from "./store";
 import { EngineQueryFailureAlert, ResumableSwapRows } from "./storageSyncViews";
-import { EngineState, useEngine } from "./useEngine";
+import { EngineState, useEngine, useReloadEngine } from "./useEngine";
 import { useWalletAutoSync } from "./useWalletAutoSync";
 import {
   amountEstimateIsValid,
@@ -179,23 +183,6 @@ import WebsiteControlDialog from "./WebsiteControlDialog";
 const FAUCET_URL = "https://testnet-services.invalid/faucet";
 
 type WalletPageView = "overview" | "recovery";
-function setupWallet(
-  esploraUrl: string,
-  syncServers: string,
-  network: BitcoinNetwork,
-  moneroLockConfirmations: MoneroLockConfirmations,
-): Command {
-  return {
-    cmd: "setup_wallet",
-    args: {
-      esplora_urls: endpointUrls(esploraUrl),
-      sync_servers: endpointUrls(syncServers),
-      network,
-      monero_double_spend_safe_confirmations: moneroLockConfirmations,
-    },
-  };
-}
-
 export default function BrowserTakerPage() {
   const extensionConnection = useSyncExternalStore(
     subscribeExtensionConnection,
@@ -203,6 +190,11 @@ export default function BrowserTakerPage() {
     extensionConnectionSnapshot,
   );
   const engine = useEngine();
+  const restart = useReloadEngine();
+  const recovering = useSyncExternalStore(
+    subscribeRecoveryMode,
+    recoveryModeSnapshot,
+  );
   const dispatch = useAppDispatch();
   const { maker } = useBrowserSelector(selectEndpoints);
   const network = useBrowserSelector((state) => state.browserTaker.network);
@@ -299,7 +291,14 @@ export default function BrowserTakerPage() {
     return <ExtensionConnectPage died={engine.died} />;
   if (engine.load.phase !== "ready") {
     if (usesExtension) return <ExtensionConnectPage died={engine.died} />;
-    return <EngineLoadPage load={engine.load} died={engine.died} />;
+    return (
+      <EngineLoadPage
+        load={engine.load}
+        died={engine.died}
+        onReload={restart.reload}
+        reloadError={restart.error}
+      />
+    );
   }
 
   return (
@@ -307,9 +306,6 @@ export default function BrowserTakerPage() {
       <CaptchaDialogs />
       {import.meta.env.VITE_FIREFOX_EXTENSION === true && (
         <WebsiteControlDialog />
-      )}
-      {import.meta.env.VITE_FIREFOX_EXTENSION === true && (
-        <WalletSetupConfirmation />
       )}
 
       {!usesExtension && <SwapBackupNotice />}
@@ -362,6 +358,9 @@ export default function BrowserTakerPage() {
                 <ExtensionSiteSettings />
               )}
               <BrowserSettingsPanel />
+              {import.meta.env.VITE_FIREFOX_EXTENSION === true && (
+                <ExtensionEngineControls />
+              )}
             </>
           )
         }
@@ -388,13 +387,17 @@ export default function BrowserTakerPage() {
             <ExtensionHome
               balance={<BitcoinBalance engine={engine} variant="inherit" />}
               setup={
-                <WalletSetupWizard
-                  idle={
-                    engine.wallet === null ? (
-                      <WalletSetupButton engine={engine} />
-                    ) : null
-                  }
-                />
+                recovering ? (
+                  <RecoveryModeNotice />
+                ) : (
+                  <WalletSetupWizard
+                    idle={
+                      engine.wallet === null ? (
+                        <WalletSetupButton engine={engine} />
+                      ) : null
+                    }
+                  />
+                )
               }
               swaps={<ExtensionActivity engine={engine} />}
             />
@@ -699,35 +702,44 @@ function WalletSetupButton({ engine }: { engine: EngineState }) {
   return (
     <Box sx={{ p: { xs: 2.5, sm: 3.5 }, display: "grid", gap: 2 }}>
       <Typography component="h2" variant="h5" fontWeight={700}>
-        Set up your swap wallet
+        Set up your wallet
       </Typography>
       <Typography color="text.secondary">
-        Create a new wallet or restore one you already have. Your recovery
-        phrase stays here, away from swap sites.
+        Create a new wallet or restore an existing wallet. Swap sites cannot
+        read your recovery phrase.
       </Typography>
       <EngineButton
         engine={engine}
         testId="wallet-setup"
         command={() =>
-          setupWallet(esploraUrl, syncServers, network, confirmations)
+          setupWalletCommand(
+            esploraUrl,
+            syncServers,
+            network,
+            confirmations,
+            null,
+          )
         }
       >
         Set up wallet
       </EngineButton>
       <Typography variant="caption" color="text.secondary">
-        Have a pen ready to write down your recovery phrase.
+        If you create a new wallet, write your recovery phrase on paper. Keep
+        the paper in a safe place.
       </Typography>
     </Box>
   );
 }
 
-function ExtensionActivity({ engine }: { engine: EngineState }) {
+export function ExtensionActivity({ engine }: { engine: EngineState }) {
   const flows = useBrowserSelector((state) => state.browserSwaps.startFlows);
   const preRun = Object.values(flows).filter(
     (flow) => flow.request.step.type !== "Run",
   );
   return (
     <Box sx={{ display: "grid", gap: 3 }}>
+      <AutoResumeFailure />
+      <SwapDriverRegistryFailure />
       {preRun.map((flow) => (
         <SwapContentBox
           key={flow.swap_id}
@@ -745,6 +757,7 @@ function ExtensionActivity({ engine }: { engine: EngineState }) {
         </SwapContentBox>
       ))}
       <SwapCards engine={engine} ref={null} />
+      <ResumableSwaps engine={engine} />
     </Box>
   );
 }
@@ -3072,6 +3085,16 @@ function LockBitcoinApprovalPane({
 
 function EngineDeathPane({ engine }: { engine: EngineState }) {
   const [ignored, setIgnored] = useState(false);
+  const restart = useReloadEngine();
+  const [recoveryError, setRecoveryError] = useState<string | null>(null);
+  const recover = () => {
+    setRecoveryError(null);
+    restartInRecovery().catch((failure: unknown) =>
+      setRecoveryError(
+        failure instanceof Error ? failure.message : String(failure),
+      ),
+    );
+  };
 
   if (engine.died == null) {
     return null;
@@ -3098,9 +3121,22 @@ function EngineDeathPane({ engine }: { engine: EngineState }) {
           >
             {engine.died.reason}
           </DialogContentText>
+          {restart.error !== null && (
+            <Alert severity="error" sx={{ mt: 2 }}>
+              {restart.error}
+            </Alert>
+          )}
+          {recoveryError !== null && (
+            <Alert severity="error" sx={{ mt: 2 }}>
+              {recoveryError}
+            </Alert>
+          )}
           <DialogContentText sx={{ mt: 2 }}>
             Any swap in progress is no longer being watched, but its state is
-            saved. Reload and resume it by its id to pick it back up.
+            saved. Reload restarts the extension&apos;s wallet engine, which
+            reopens this wallet and resumes its swaps. If it stops again while
+            opening the wallet, start without opening it to read the diagnostics
+            first.
           </DialogContentText>
         </DialogContent>
         <DialogActions>
@@ -3111,10 +3147,19 @@ function EngineDeathPane({ engine }: { engine: EngineState }) {
           >
             Ignore
           </Button>
+          {import.meta.env.VITE_FIREFOX_EXTENSION === true && (
+            <Button
+              variant="outlined"
+              onClick={recover}
+              data-testid="engine-died-recovery"
+            >
+              Start without opening the wallet
+            </Button>
+          )}
           <Button
             variant="contained"
             autoFocus
-            onClick={() => location.reload()}
+            onClick={restart.reload}
             data-testid="engine-died-reload"
           >
             Reload
@@ -3125,11 +3170,7 @@ function EngineDeathPane({ engine }: { engine: EngineState }) {
         severity="error"
         data-testid="engine-died"
         action={
-          <Button
-            color="inherit"
-            size="small"
-            onClick={() => location.reload()}
-          >
+          <Button color="inherit" size="small" onClick={restart.reload}>
             Reload
           </Button>
         }

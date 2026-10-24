@@ -8,6 +8,7 @@ import {
   BitcoinLockEstimatePurpose,
   BitcoinNetwork,
   type BitcoinWalletStatus,
+  type Command,
   type CaptchaChallenge,
   type CaptchaFinished,
   ConnectionStatus,
@@ -35,6 +36,7 @@ import {
   idleEngineQuery,
 } from "./engineQuery";
 import {
+  endpointUrls,
   type EndpointKind,
   type EndpointProbe,
   endpointProbeKey,
@@ -88,8 +90,8 @@ export interface BrowserTakerState {
   pastSwapsStatus: EngineQueryStatus;
   pastSwapsNextOffset: number | undefined;
   extensionDetected: boolean;
-  walletSetupComplete: boolean;
   wallet: (Omit<WalletReady, "mnemonic"> & { mnemonic?: string }) | null;
+  activeWallet: string | null;
   bitcoin: BitcoinWalletStatus | null;
   lastKnownBalance: { address: string; sats: number } | null;
   swapTutorial: SwapTutorialRecord;
@@ -198,8 +200,8 @@ const initialState: BrowserTakerState = {
   pastSwapsStatus: idleEngineQuery(),
   pastSwapsNextOffset: 0,
   extensionDetected: false,
-  walletSetupComplete: false,
   wallet: null,
+  activeWallet: null,
   bitcoin: null,
   lastKnownBalance: null,
   swapTutorial: { status: "pending" },
@@ -226,6 +228,7 @@ export const PERSISTED_BROWSER_TAKER_FIELDS = [
   "swapTutorial",
   "moneroLockConfirmations",
   "preferredSwapSite",
+  "activeWallet",
 ] as const satisfies readonly (keyof BrowserTakerState)[];
 
 export const selectEndpoints = createSelector(
@@ -240,6 +243,27 @@ export const selectEndpoints = createSelector(
   }),
 );
 
+export function setupWalletCommand(
+  esploraUrl: string,
+  syncServers: string,
+  network: BitcoinNetwork,
+  moneroLockConfirmations: MoneroLockConfirmations,
+  rememberedWallet: string | null,
+): Command {
+  return {
+    cmd: "setup_wallet",
+    args: {
+      esplora_urls: endpointUrls(esploraUrl),
+      sync_servers: endpointUrls(syncServers),
+      network,
+      monero_double_spend_safe_confirmations: moneroLockConfirmations,
+      ...(rememberedWallet === null
+        ? {}
+        : { remembered_wallet: rememberedWallet }),
+    },
+  };
+}
+
 export function selectSyncServers(state: {
   browserTaker: BrowserTakerState;
 }): string {
@@ -252,9 +276,6 @@ const browserTakerSlice = createSlice({
   reducers: {
     extensionDetected(slice) {
       slice.extensionDetected = true;
-    },
-    walletSetupConfirmationDismissed(slice) {
-      slice.walletSetupComplete = false;
     },
     setPreferredSwapSite(slice, action: PayloadAction<string>) {
       slice.preferredSwapSite = action.payload;
@@ -552,6 +573,7 @@ const browserTakerSlice = createSlice({
       action: PayloadAction<NonNullable<BrowserTakerState["wallet"]>>,
     ) {
       slice.wallet = action.payload;
+      slice.activeWallet = action.payload.fingerprint;
       slice.bitcoin = null;
       slice.walletSetup = null;
       slice.walletSetupInProgress = false;
@@ -798,8 +820,6 @@ const browserTakerSlice = createSlice({
       action: PayloadAction<WalletOperationStarted>,
     ) {
       const { operation } = action.payload;
-      if (operation === WalletOperationKind.Setup)
-        slice.walletSetupComplete = false;
       slice.activeWalletOperation = operation;
       delete slice.walletOperations[operation];
       if (operation === WalletOperationKind.Sync) {
@@ -837,14 +857,22 @@ const browserTakerSlice = createSlice({
         return;
       }
       slice.walletSetupError = null;
-      slice.walletSetupComplete =
-        outcome.type === "Completed" && slice.wallet !== null;
     },
     engineLoadChanged(slice, action: PayloadAction<EngineLoad>) {
       slice.load = action.payload;
     },
     walletSetupFailed(slice, action: PayloadAction<string>) {
       slice.walletSetupInProgress = false;
+      slice.walletSetupError = action.payload;
+    },
+    activeWalletCleared(slice) {
+      slice.activeWallet = null;
+    },
+    activeWalletKept(slice, action: PayloadAction<string>) {
+      slice.activeWallet = action.payload;
+    },
+    activeWalletMissing(slice, action: PayloadAction<string>) {
+      slice.activeWallet = null;
       slice.walletSetupError = action.payload;
     },
     engineDeathReceived(slice, action: PayloadAction<EngineDeath>) {
@@ -861,7 +889,6 @@ const browserTakerSlice = createSlice({
 export const {
   extensionDetected,
   extensionReconnected,
-  walletSetupConfirmationDismissed,
   resetSettings,
   setPreferredSwapSite,
   setEsploraUrl,
@@ -925,6 +952,9 @@ export const {
   walletOperationFinished,
   engineLoadChanged,
   walletSetupFailed,
+  activeWalletCleared,
+  activeWalletKept,
+  activeWalletMissing,
   engineDeathReceived,
 } = browserTakerSlice.actions;
 

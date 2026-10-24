@@ -191,7 +191,7 @@ describe("hCaptcha widget", () => {
     expect(markup).toContain('data-testid="captcha-heading"');
     expect(markup).toContain('data-testid="captcha-challenge"');
     expect(markup).toContain('data-testid="hcaptcha-widget"');
-    expect(markup).toContain("This maker asks for a CAPTCHA");
+    expect(markup).toContain("Complete this check to connect to the maker.");
     expect(markup).not.toContain('role="dialog"');
     expect(markup).not.toContain("MuiBackdrop");
   });

@@ -11,10 +11,10 @@ import browserTakerReducer, {
   walletReady,
   walletOperationStarted,
   walletOperationFinished,
-  walletSetupConfirmationDismissed,
 } from "./browserTakerSlice";
 import browserSwapsReducer from "./browserSwapsSlice";
 import ExtensionHome from "./ExtensionHome";
+import ExtensionConnectionStatus from "./ExtensionConnectionStatus";
 import { websiteConnected } from "./extensionConnections";
 import { setPreferredSwapSite } from "./browserTakerSlice";
 vi.stubEnv("VITE_SITE_URL", "https://demo-mainnet.eigenwallet.org/");
@@ -64,6 +64,7 @@ it.each(["wallet operation", "modal"])(
     );
     const page = (modal = false) => (
       <Provider store={store}>
+        <ExtensionConnectionStatus />
         <ExtensionHome balance={<span>0 BTC</span>} swaps={null} setup={null} />
         {modal && (
           <Dialog open>
@@ -107,7 +108,6 @@ it.each(["wallet operation", "modal"])(
             outcome: { type: "Completed" },
           }),
         );
-      store.dispatch(walletSetupConfirmationDismissed());
     });
     expect(
       container.querySelector('[data-testid="extension-dashboard"]'),
@@ -147,6 +147,7 @@ it("keeps site controls visible during background wallet sync", async () => {
   await act(async () =>
     root.render(
       <Provider store={store}>
+        <ExtensionConnectionStatus />
         <ExtensionHome balance={<span>0 BTC</span>} swaps={null} setup={null} />
       </Provider>,
     ),
@@ -181,6 +182,7 @@ it("keeps the connection diagram behind the read-only swap details dialog", asyn
   await act(async () =>
     root.render(
       <Provider store={store}>
+        <ExtensionConnectionStatus />
         <ExtensionHome
           balance={<span>0 BTC</span>}
           setup={null}
@@ -238,13 +240,14 @@ it("opens the configured site, then returns to an actual connected site without 
   await act(async () =>
     root.render(
       <Provider store={store}>
+        <ExtensionConnectionStatus />
         <ExtensionHome balance={<span>0 BTC</span>} setup={null} swaps={null} />
       </Provider>,
     ),
   );
   const button = () =>
     [...container.querySelectorAll("button")].find((b) =>
-      /Start new swap|Return to swap site/.test(b.textContent ?? ""),
+      /Start new swap/.test(b.textContent ?? ""),
     )!;
   expect(container.textContent).not.toContain("Choose another site");
   expect(container.querySelector('a[href="#settings"]')).not.toBeNull();
@@ -261,7 +264,12 @@ it("opens the configured site, then returns to an actual connected site without 
     );
   });
   try {
-    expect(button().textContent).toContain("Return to swap site");
+    expect(button().textContent).toContain("Start new swap");
+    expect(
+      container.querySelector('[data-testid="extension-dashboard"]')
+        ?.textContent,
+    ).not.toContain("Start new swap");
+    expect(container.querySelector('[data-testid="extension-connection-notch"]')?.contains(button())).toBe(true);
     await act(async () => button().click());
     expect(sendMessage).toHaveBeenLastCalledWith({
       type: "moksha-open-site",

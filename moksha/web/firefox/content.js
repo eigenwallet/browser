@@ -79,8 +79,8 @@
     if (
       connection.name !== "moksha-wallet" ||
       connection.sender?.id !== browser.runtime.id ||
-      connection.sender.url?.split("#")[0] !==
-        browser.runtime.getURL("index.html")
+      connection.sender.tab !== undefined ||
+      connection.sender.url !== browser.runtime.getURL("background.html")
     )
       return;
     let attached = false;
@@ -100,7 +100,7 @@
           reply({
             type: "status",
             state: "update_required",
-            error: "Update the extension, then reopen its wallet tab.",
+            error: "Update the extension, then reload this page.",
           });
           connection.disconnect();
           return;
