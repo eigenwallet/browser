@@ -7,7 +7,8 @@
   "scripts": {
     "build": "vite build",
     "dev": "vite",
-    "eslint": "eslint src package-wasm.ts firefox-extension.ts firefox public",
+    "dev:firefox": "tsx firefox-dev.ts",
+    "eslint": "npx --no-install eslint src package-wasm.ts build-commit.ts firefox-extension.ts firefox-dev.ts firefox-dev.test.ts firefox public",
     "preview": "vite preview",
     "test": "vitest run",
     "tsc": "tsc --noEmit",
@@ -38,6 +39,7 @@
     "vite": "^5.3.1",
     "vite-plugin-top-level-await": "^1.4.4",
     "vite-tsconfig-paths": "^4.3.2",
-    "vitest": "^2.1.1"
+    "vitest": "^2.1.1",
+    "web-ext": "10.8.0"
   }
 }

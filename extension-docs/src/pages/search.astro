@@ -1,0 +1,76 @@
+---
+import Docs from "../layouts/Docs.astro";
+import { docPath, orderedDocs, withBase } from "../lib/docs";
+
+const query = (Astro.url.searchParams.get("q") ?? "").trim();
+const terms = query.toLowerCase().split(/\s+/).filter((term) => term.length > 1);
+
+function plain(markdown: string): string {
+  return markdown
+    .replace(/<\/?(span|strong|code|em|a|kbd)\b[^>]*>/g, "")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/[#*`>|_[\]]/g, " ")
+    .replace(/\(\/[^)]*\)/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+const results = (await orderedDocs())
+  .map((doc) => {
+    const text = plain(doc.body ?? "");
+    const lower = text.toLowerCase();
+    const title = doc.data.title.toLowerCase();
+    if (!terms.every((term) => lower.includes(term) || title.includes(term))) return null;
+    const score = terms.reduce(
+      (sum, term) => sum + lower.split(term).length - 1 + (title.includes(term) ? 20 : 0),
+      0,
+    );
+    const at = Math.max(0, lower.indexOf(terms[0]));
+    const start = Math.max(0, at - 80);
+    const snippet = (start > 0 ? "…" : "") + text.slice(start, at + 160) + "…";
+    return { doc, score, snippet };
+  })
+  .filter((result) => result !== null)
+  .sort((a, b) => b.score - a.score);
+
+const description = query === "" ? "Type a word in the search field at the top." : `${results.length} ${results.length === 1 ? "page" : "pages"} for “${query}”.`;
+
+function marks(snippet: string): { text: string; match: boolean }[] {
+  if (terms.length === 0) return [{ text: snippet, match: false }];
+  const pattern = new RegExp(`(${terms.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})`, "gi");
+  return snippet
+    .split(pattern)
+    .filter((part) => part !== "")
+    .map((part) => ({ text: part, match: terms.includes(part.toLowerCase()) }));
+}
+---
+
+<Docs
+  page={{
+    title: "Search",
+    description,
+    nav: "Search",
+  }}
+>
+  <p>{description}</p>
+  {
+    terms.length > 0 && results.length === 0 && (
+      <p>No page has all of these words. Use fewer words or a different word.</p>
+    )
+  }
+  <ul class="results">
+    {
+      results.map(({ doc, snippet }) => (
+        <li>
+          <a href={withBase(docPath(doc)) + (terms[0] ? `#:~:text=${encodeURIComponent(terms[0])}` : "")}>
+            <span class="result-title">{doc.data.title}</span>
+            <span class="result-section">{doc.data.section}</span>
+            <span class="result-snippet">
+              {marks(snippet).map((part) => (part.match ? <mark>{part.text}</mark> : part.text))}
+            </span>
+          </a>
+        </li>
+      ))
+    }
+  </ul>
+</Docs>

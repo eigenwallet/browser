@@ -118,48 +118,66 @@ function fixture(standardOrigins: string[] = [], development = true) {
   };
 }
 
-it("asks before connecting even a standard origin, without any wallet tab", async () => {
-  const f = fixture(["https://demo-mainnet.eigenwallet.org"]);
-  expect(await f.connect("https://demo-mainnet.eigenwallet.org/swaps")).toEqual(
-    { pending: true, state: "permission_pending" },
-  );
-  expect(f.websites.attach).not.toHaveBeenCalled();
-  expect(f.api.windows.create).toHaveBeenCalledWith(
-    expect.objectContaining({ type: "popup", incognito: false }),
-  );
-  expect(await f.decide("inspect")).toEqual({
-    origin: "https://demo-mainnet.eigenwallet.org",
-    standard: true,
-  });
-  await f.decide("allow");
-  await f.connect("https://demo-mainnet.eigenwallet.org/swaps");
+it.each([
+  "https://demo-mainnet.eigenwallet.org",
+  "https://atomic.orangefren.com",
+])("enables %s before any settings change or wallet tab", async (origin) => {
+  const f = fixture([origin], false);
+  expect(await f.send({ type: "moksha-list-sites" }, walletSender)).toEqual([
+    { origin, url: origin, privateWindow: false, enabled: true, standard: true },
+  ]);
+  expect(await f.connect(origin + "/swaps")).toEqual({ ready: true });
   expect(f.websites.attach).toHaveBeenCalledWith({
-    origin: "https://demo-mainnet.eigenwallet.org",
+    origin,
     network: "testnet",
     session: "document-session",
     tabId: 1,
     privateWindow: false,
   });
-  expect(f.api.windows.create).toHaveBeenCalledOnce();
+  expect(f.api.windows.create).not.toHaveBeenCalled();
   expect(f.openWallet).not.toHaveBeenCalled();
 });
 
-it("keeps a standard site's permission per window kind and asks privately in private windows", async () => {
+it("enables standard sites privately and keeps explicit disables per window kind", async () => {
   const f = fixture(["https://demo-mainnet.eigenwallet.org"]);
   await f.connect("https://demo-mainnet.eigenwallet.org");
-  await f.decide("allow");
+  await f.send(
+    {
+      type: "moksha-set-site",
+      origin: "https://demo-mainnet.eigenwallet.org",
+      privateWindow: false,
+      enabled: false,
+    },
+    walletSender,
+  );
   const privateTab = { tab: { id: 2, incognito: true } };
   expect(
     await f.connect("https://demo-mainnet.eigenwallet.org", privateTab),
-  ).toEqual({ pending: true, state: "permission_pending" });
-  expect(f.api.windows.create).toHaveBeenLastCalledWith(
-    expect.objectContaining({ incognito: true }),
-  );
-  await f.decide("allow");
-  await f.connect("https://demo-mainnet.eigenwallet.org", privateTab);
+  ).toEqual({ ready: true });
   expect(f.websites.attach).toHaveBeenLastCalledWith(
     expect.objectContaining({ tabId: 2, privateWindow: true }),
   );
+  await expect(f.connect("https://demo-mainnet.eigenwallet.org")).rejects.toThrow(
+    "disabled",
+  );
+  expect(f.api.windows.create).not.toHaveBeenCalled();
+});
+
+it("disconnects standard sites in both window kinds even before their first visit", async () => {
+  const origin = "https://demo-mainnet.eigenwallet.org";
+  const f = fixture([origin]);
+  await f.send({ type: "moksha-disconnect-sites" }, walletSender);
+  f.restart();
+  for (const incognito of [false, true]) {
+    await expect(f.connect(origin, { tab: { id: 1, incognito } })).rejects.toThrow(
+      "disabled",
+    );
+    expect(await f.connect(origin, { tab: { id: 1, incognito } }, { probe: true }))
+      .toEqual({ state: "permission_required" });
+  }
+  expect(f.websites.closeSites).toHaveBeenCalledWith({});
+  expect(f.websites.attach).not.toHaveBeenCalled();
+  expect(f.api.windows.create).not.toHaveBeenCalled();
 });
 
 it("requires an extension-owned decision and ignores an origin claimed by the page", async () => {
@@ -354,8 +372,6 @@ it("lists denied attempts and lets only the extension enable them", async () => 
 it("can disable even a standard site and closes only its connections", async () => {
   const f = fixture(["https://demo-mainnet.eigenwallet.org"]);
   await f.connect("https://demo-mainnet.eigenwallet.org");
-  await f.decide("allow");
-  await f.connect("https://demo-mainnet.eigenwallet.org");
   await f.send(
     {
       type: "moksha-set-site",
@@ -372,7 +388,7 @@ it("can disable even a standard site and closes only its connections", async () 
   await expect(
     f.connect("https://demo-mainnet.eigenwallet.org"),
   ).rejects.toThrow("disabled");
-  expect(f.api.windows.create).toHaveBeenCalledOnce();
+  expect(f.api.windows.create).not.toHaveBeenCalled();
   await f.send(
     {
       type: "moksha-set-site",
@@ -573,13 +589,9 @@ it("probes permission and connects a granted site without opening anything", asy
     state: "permission_required",
   });
   expect(await probe("https://demo-mainnet.eigenwallet.org")).toEqual({
-    state: "permission_required",
-  });
-  expect(f.api.windows.create).not.toHaveBeenCalled();
-  f.session["moksha-site:normal:https://demo-mainnet.eigenwallet.org"] = true;
-  expect(await probe("https://demo-mainnet.eigenwallet.org")).toEqual({
     ready: true,
   });
+  expect(f.api.windows.create).not.toHaveBeenCalled();
   expect(f.websites.attach).toHaveBeenCalledWith(
     expect.objectContaining({ origin: "https://demo-mainnet.eigenwallet.org" }),
   );

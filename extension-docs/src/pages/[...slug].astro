@@ -1,0 +1,14 @@
+---
+import { getEntry, render } from "astro:content";
+import Docs from "../layouts/Docs.astro";
+
+const doc = await getEntry("docs", Astro.params.slug ?? "index");
+if (!doc) {
+  return new Response("Not found", { status: 404 });
+}
+const { Content, headings } = await render(doc);
+---
+
+<Docs doc={doc} headings={headings}>
+  <Content />
+</Docs>

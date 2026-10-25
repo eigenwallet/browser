@@ -1,0 +1,19 @@
+{
+  "name": "eigenwallet-extension-docs",
+  "private": true,
+  "type": "module",
+  "description": "Documentation for the Eigenwallet Firefox extension, rendered on the server",
+  "scripts": {
+    "dev": "astro dev",
+    "build": "astro build",
+    "start": "node ./dist/server/entry.mjs",
+    "check": "astro check"
+  },
+  "dependencies": {
+    "@astrojs/markdown-remark": "~7.3.3",
+    "@astrojs/node": "~11.1.8",
+    "@fontsource/roboto": "^5.3.0",
+    "astro": "~7.4.0"
+  },
+  "packageManager": "yarn@4.12.0"
+}

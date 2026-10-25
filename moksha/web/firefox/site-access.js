@@ -47,7 +47,8 @@ export function installSiteAccess(
   const granted = (all, origin, privateWindow) =>
     siteAllowed(origin, standardOrigins, development) &&
     all[disabledKey(origin, privateWindow)] !== true &&
-    all[grantKey(origin, privateWindow)] === true;
+    (standardOrigins.includes(origin) ||
+      all[grantKey(origin, privateWindow)] === true);
   async function listSites() {
     const all = await api.storage.session.get(null);
     const sites = new Map(
@@ -331,10 +332,11 @@ export function installSiteAccess(
         const sites = await listSites();
         await api.storage.session.set(
           Object.fromEntries(
-            sites.map((site) => [
-              disabledKey(site.origin, site.privateWindow),
-              true,
-            ]),
+            sites.flatMap((site) =>
+              (site.standard ? [false, true] : [site.privateWindow]).map(
+                (privateWindow) => [disabledKey(site.origin, privateWindow), true],
+              ),
+            ),
           ),
         );
         await closeConnections();

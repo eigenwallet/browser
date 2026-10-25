@@ -74,7 +74,7 @@ export default function ExtensionInstallWizard({
       {step === 2 && (
         <Box sx={{ display: "grid", gap: 2 }}>
           <Typography component="h2" variant="h6">Connect to this site</Typography>
-          <Typography color="text.secondary">Open Eigenwallet and allow this site. This page connects automatically.</Typography>
+          <Typography color="text.secondary">This page connects automatically. If Eigenwallet asks for access, allow this site.</Typography>
           <Box component="details" sx={{ "& summary": { cursor: "pointer" } }}>
             <summary>Tor Browser or private windows</summary>
             <Typography variant="body2" sx={{ mt: 1 }}>In <code>about:addons</code>, select <strong>Eigenwallet</strong> and set <strong>Run in Private Windows</strong> to <strong>Allow</strong>.</Typography>

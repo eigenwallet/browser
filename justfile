@@ -172,6 +172,12 @@ moksha-web-dev:
 moksha-web-dev-mainnet:
 	cd moksha/web && VITE_NETWORK=mainnet yarn dev
 
+moksha-firefox-dev:
+	VITE_TESTNET_SYNC_SERVER_URLS="$MOKSHA_TESTNET_SYNC_SERVER_URLS" yarn workspace moksha-web dev:firefox
+
+moksha-firefox-dev-mainnet:
+	VITE_MAINNET_SYNC_SERVER_URLS="$MOKSHA_MAINNET_SYNC_SERVER_URLS" yarn workspace moksha-web dev:firefox --network mainnet
+
 gui:
 	just web & just tauri
 

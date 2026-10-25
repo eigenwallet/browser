@@ -88,9 +88,10 @@ export default defineConfig({
       transformIndexHtml: {
         order: "pre",
         handler(html) {
-          if (isFirefox) return html;
+          const script = '<script src="./canonical-url.js"></script>';
+          if (isFirefox) return html.replace(script, "");
           return html.replace(
-            '<script src="./canonical-url.js"></script>',
+            script,
             `<script>${fs.readFileSync(path.resolve(__dirname, "public/canonical-url.js"), "utf8")}</script>`,
           );
         },

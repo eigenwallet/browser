@@ -1,11 +1,11 @@
 import { execFileSync } from "node:child_process";
-import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 export function sourceCommit(): string {
   const commit =
     process.env.VITE_GIT_COMMIT === undefined
       ? execFileSync("git", ["rev-parse", "HEAD"], {
-          cwd: path.resolve(__dirname, "../.."),
+          cwd: fileURLToPath(new URL("../..", import.meta.url)),
           encoding: "utf8",
         }).trim()
       : process.env.VITE_GIT_COMMIT;

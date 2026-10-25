@@ -3,7 +3,17 @@ target-check
 
 .vscode
 .claude/settings.local.json
+.claude/worktrees/
 .DS_Store
+
+/output/
+__pycache__/
+*.pyc
+/docs/yarn-error.log
+/paseo.json
+
+/moksha/orchestrator/config.toml
+/moksha/orchestrator/deploy/
 
 build/
 

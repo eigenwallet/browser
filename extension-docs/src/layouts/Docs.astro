@@ -1,0 +1,134 @@
+---
+import "@fontsource/roboto/400.css";
+import "@fontsource/roboto/500.css";
+import "@fontsource/roboto/700.css";
+import "../styles/theme.css";
+import logo from "../../../moksha/web/src/assets/eigen-orangefren-hug-rounded.svg";
+import type { MarkdownHeading } from "astro";
+import { SECTIONS, docPath, orderedDocs, withBase, type Doc } from "../lib/docs";
+
+interface Props {
+  doc?: Doc;
+  headings?: MarkdownHeading[];
+  page?: { title: string; description: string; nav: string };
+}
+
+const { doc, headings = [] } = Astro.props;
+const page = Astro.props.page ?? {
+  title: doc!.data.title,
+  description: doc!.data.description,
+  nav: doc!.data.nav ?? doc!.data.title,
+};
+const docs = await orderedDocs();
+const index = doc ? docs.findIndex((entry) => entry.id === doc.id) : -1;
+const previous = index > 0 ? docs[index - 1] : null;
+const next = index >= 0 && index < docs.length - 1 ? docs[index + 1] : null;
+const query = Astro.url.searchParams.get("q") ?? "";
+const sections = SECTIONS.map((section) => ({
+  section,
+  docs: docs.filter((entry) => entry.data.section === section),
+}));
+const toc = headings.filter((heading) => heading.depth === 2);
+const title = doc?.id === "index" ? "Eigenwallet for Firefox" : `${page.title} · Eigenwallet for Firefox`;
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <meta name="description" content={page.description} />
+    <meta name="theme-color" content="#141414" />
+    <link rel="icon" href={logo.src} type="image/svg+xml" />
+  </head>
+  <body>
+    <a class="skip-link" href="#content">Skip to content</a>
+    <header class="app-header">
+      <div class="header-content">
+        <a class="brand" href={withBase("/")}>
+          <img src={logo.src} alt="" width="46" height="32" />
+          <span class="brand-name">eigenwallet</span>
+          <span class="header-label">Firefox extension docs</span>
+        </a>
+        <form class="search" action={withBase("/search")} method="get" role="search">
+          <input type="search" name="q" value={query} placeholder="Search the docs" aria-label="Search the docs" />
+        </form>
+        <a class="header-pill" href={withBase("/install")}>Install</a>
+      </div>
+    </header>
+
+    <div class="frame">
+      <aside class="sidebar">
+        {
+          [
+            ["nav-desktop", false],
+            ["nav-mobile", true],
+          ].map(([kind, mobile]) => {
+            const nav = (
+              <nav aria-label="Documentation">
+                {sections.map(({ section, docs: entries }) => (
+                  <div class="nav-section">
+                    <p class="nav-heading">{section}</p>
+                    <ul class="nav-list">
+                      {entries.map((entry) => (
+                        <li>
+                          <a
+                            href={withBase(docPath(entry))}
+                            aria-current={entry.id === doc?.id ? "page" : undefined}
+                          >
+                            {entry.data.nav ?? entry.data.title}
+                          </a>
+                          {entry.id === doc?.id && toc.length > 0 && (
+                            <ul class="nav-subsections">
+                              {toc.map((heading) => (
+                                <li>
+                                  <a href={`#${heading.slug}`}>{heading.text}</a>
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ))}
+              </nav>
+            );
+            return mobile ? (
+              <details class={kind as string}>
+                <summary>{page.nav}</summary>
+                {nav}
+              </details>
+            ) : (
+              <div class={kind as string}>{nav}</div>
+            );
+          })
+        }
+      </aside>
+
+      <main class="article prose" id="content">
+        <h1>{page.title}</h1>
+        <slot />
+        <nav class="pager" aria-label="Previous and next page">
+          {
+            previous && (
+              <a class="previous" href={withBase(docPath(previous))}>
+                <small>Previous</small>
+                <span>{previous.data.nav ?? previous.data.title}</span>
+              </a>
+            )
+          }
+          {
+            next && (
+              <a class="next" href={withBase(docPath(next))}>
+                <small>Next</small>
+                <span>{next.data.nav ?? next.data.title}</span>
+              </a>
+            )
+          }
+        </nav>
+      </main>
+    </div>
+  </body>
+</html>
