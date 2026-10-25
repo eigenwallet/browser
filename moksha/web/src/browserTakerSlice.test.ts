@@ -61,19 +61,19 @@ import { selectMakerOfferView } from "./makerOffer";
 import type { BrowserRootState } from "./store";
 
 describe("browserTakerReducer storage decisions", () => {
-  it("initializes mainnet with all four shared HTTPS Monero defaults", () => {
+  it("initializes mainnet with all eight shared HTTPS Monero defaults", () => {
     const state = browserTakerReducer(undefined, { type: "init" });
     const nodes =
       state.endpoints[BitcoinNetwork.Mainnet].moneroNode.split("\n");
 
-    expect(nodes).toEqual(defaultMoneroNodes);
-    expect(new Set(nodes).size).toBe(4);
+    expect(nodes).toEqual(defaultMoneroNodes.mainnet);
+    expect(new Set(nodes).size).toBe(8);
     const operatorDomains = new Set(
       nodes.map((node) =>
         new URL(node).hostname.split(".").slice(-2).join("."),
       ),
     );
-    expect(operatorDomains.size).toBeGreaterThanOrEqual(3);
+    expect(operatorDomains.size).toBeGreaterThanOrEqual(6);
     expect(nodes.every((node) => new URL(node).protocol === "https:")).toBe(
       true,
     );

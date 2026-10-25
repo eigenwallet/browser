@@ -2,6 +2,8 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+commit="$(git -C "$repo_root" rev-parse HEAD)"
+: "${VITE_SITE_URL:?Set VITE_SITE_URL to the swap site URL}"
 scratch="$(mktemp -d)"
 trap 'rm -rf "$scratch"' EXIT
 
@@ -13,6 +15,11 @@ build() {
         --progress plain \
         --file "$repo_root/Dockerfile.wasm" \
         --target artifact \
+        --build-arg "VITE_GIT_COMMIT=$commit" \
+        --build-arg VITE_SITE_URL \
+        --build-arg VITE_NETWORK \
+        --build-arg VITE_MAINNET_SYNC_SERVER_URLS \
+        --build-arg VITE_TESTNET_SYNC_SERVER_URLS \
         --output "type=local,dest=$output" \
         "$repo_root"
 }
@@ -22,7 +29,7 @@ manifest() {
 
     (
         cd "$output"
-        find www -type f -print0 \
+        find www packages -type f -print0 \
             | LC_ALL=C sort -z \
             | xargs -0 sha256sum
     )

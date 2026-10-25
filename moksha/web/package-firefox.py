@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Package the built extension beside its matching website download page."""
+"""Package the built extension as an unsigned signing artifact."""
 import hashlib
 import json
 import pathlib
@@ -7,14 +7,14 @@ import sys
 import zipfile
 
 
-def package(extension: pathlib.Path, website: pathlib.Path) -> pathlib.Path:
+def package(extension: pathlib.Path, output_dir: pathlib.Path) -> pathlib.Path:
     manifest = json.loads((extension / "manifest.json").read_text())
     addon_id = manifest["browser_specific_settings"]["gecko"]["id"]
     networks = {"moksha@eigenwallet.org": "mainnet", "moksha-testnet@eigenwallet.org": "testnet"}
     network = networks[addon_id]
     if not (extension / "moksha_engine_bg.wasm").is_file():
         raise ValueError("The extension's wallet engine is missing")
-    output = website / f'moksha-{network}-{manifest["version"]}-unsigned.xpi'
+    output = output_dir / f'moksha-{network}-{manifest["version"]}-unsigned.xpi'
     with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
         for path in sorted(extension.rglob("*")):
             if not path.is_file():

@@ -51,7 +51,17 @@ export function extensionApi() {
             ): void;
           };
         };
-        extension: { inIncognitoContext: boolean };
+        extension: {
+          inIncognitoContext: boolean;
+          isAllowedIncognitoAccess(): Promise<boolean>;
+        };
+        browserAction: {
+          getUserSettings(): Promise<{ isOnToolbar?: boolean }>;
+          onUserSettingsChanged?: {
+            addListener(listener: () => void): void;
+            removeListener(listener: () => void): void;
+          };
+        };
         tabs: {
           create(options: {
             url: string;

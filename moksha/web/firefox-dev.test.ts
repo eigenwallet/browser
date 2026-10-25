@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { publishBuild, rebuildQueue } from "./firefox-dev";
+import { sourceCommit } from "./build-commit";
 
 const temporary: string[] = [];
 const directory = () => {
@@ -59,14 +60,20 @@ describe("Firefox development builds", () => {
     expect(() => readFileSync(path.join(installed, "old.js"))).toThrow();
   });
 
-  it("reads the source commit in the actual ESM runner, independently of cwd", () => {
+  it("uses the explicit source commit independently of cwd", () => {
     const repo = fileURLToPath(new URL("../..", import.meta.url));
     const module = new URL("./build-commit.ts", import.meta.url).href;
     const env = { ...process.env };
-    delete env.VITE_GIT_COMMIT;
+    env.VITE_GIT_COMMIT = "a".repeat(40);
     const result = execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e",
       `import { sourceCommit } from ${JSON.stringify(module)}; process.chdir(${JSON.stringify(directory())}); console.log(sourceCommit());`,
     ], { cwd: repo, env, encoding: "utf8" }).trim();
-    expect(result).toBe(execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim());
+    expect(result).toBe(env.VITE_GIT_COMMIT);
   });
 });
+
+ it.each([undefined, "", "abc", "g".repeat(40)])("rejects an invalid source commit: %s", (commit) => {
+   vi.stubEnv("VITE_GIT_COMMIT", commit);
+   try { expect(() => sourceCommit()).toThrow("VITE_GIT_COMMIT"); }
+   finally { vi.unstubAllEnvs(); }
+ });

@@ -28,6 +28,10 @@ let root: Root;
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("browser", {
+    browserAction: { getUserSettings: vi.fn(async () => ({ isOnToolbar: true })) },
+    extension: { isAllowedIncognitoAccess: vi.fn(async () => true) },
+  });
   vi.stubEnv("VITE_SITE_URL", "https://demo-mainnet.eigenwallet.org/");
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
     new DOMRect(20, 20, 300, 60),
@@ -236,7 +240,11 @@ it("opens the configured site, then returns to an actual connected site without 
   );
   store.dispatch(setPreferredSwapSite("https://atomic.orangefren.com"));
   const sendMessage = vi.fn(async () => ({ ok: true }));
-  vi.stubGlobal("browser", { runtime: { sendMessage } });
+  vi.stubGlobal("browser", {
+    browserAction: { getUserSettings: vi.fn(async () => ({ isOnToolbar: true })) },
+    extension: { isAllowedIncognitoAccess: vi.fn(async () => true) },
+    runtime: { sendMessage },
+  });
   await act(async () =>
     root.render(
       <Provider store={store}>

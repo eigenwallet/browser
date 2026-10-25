@@ -1,16 +1,16 @@
 {
   "name": "moksha-web",
   "private": true,
-  "version": "0.9.4",
+  "version": "0.9.7",
   "type": "module",
   "//": "The swap website builds into target/moksha-site. The Firefox target packages the wallet engine separately.",
   "scripts": {
     "build": "vite build",
-    "dev": "vite",
+    "dev": "VITE_GIT_COMMIT=$(git rev-parse HEAD) vite",
     "dev:firefox": "tsx firefox-dev.ts",
     "eslint": "npx --no-install eslint src package-wasm.ts build-commit.ts firefox-extension.ts firefox-dev.ts firefox-dev.test.ts firefox public",
     "preview": "vite preview",
-    "test": "vitest run",
+    "test": "VITE_GIT_COMMIT=$(git rev-parse HEAD) vitest run",
     "tsc": "tsc --noEmit",
     "package-wasm": "tsx package-wasm.ts"
   },

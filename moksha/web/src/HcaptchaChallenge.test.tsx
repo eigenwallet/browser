@@ -191,7 +191,7 @@ describe("hCaptcha widget", () => {
     expect(markup).toContain('data-testid="captcha-heading"');
     expect(markup).toContain('data-testid="captcha-challenge"');
     expect(markup).toContain('data-testid="hcaptcha-widget"');
-    expect(markup).toContain("Complete this check to connect to the maker.");
+    expect(markup).toContain("Complete this CAPTCHA to connect to the maker.");
     expect(markup).not.toContain('role="dialog"');
     expect(markup).not.toContain("MuiBackdrop");
   });
@@ -210,7 +210,7 @@ describe("hCaptcha widget", () => {
     );
 
     expect(verifying).toContain('data-testid="captcha-verifying"');
-    expect(verifying).toContain("Verifying with the maker…");
+    expect(verifying).toContain("Verifying the CAPTCHA with the maker…");
     expect(failed).toContain('data-testid="captcha-failure"');
     expect(failed).toContain("Last attempt: rejected");
     expect(failed).toContain("Waiting for the next maker connection attempt");

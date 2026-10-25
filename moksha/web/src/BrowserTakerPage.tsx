@@ -1,3 +1,8 @@
+import WebsiteControlDialog from "./WebsiteControlDialog";
+import {
+  subscribeWebsiteControl,
+  websiteControlSnapshot,
+} from "./websiteControl";
 import useAddressValidation from "./useAddressValidation";
 import { useSyncExternalStore } from "react";
 import {
@@ -178,12 +183,17 @@ import {
   ExtensionConnectPage,
   ExtensionNotice,
 } from "./ExtensionNotice";
-import WebsiteControlDialog from "./WebsiteControlDialog";
+import SwapFlowCard, { swapFlowActionSx } from "./SwapFlowCard";
 
 const FAUCET_URL = "https://testnet-services.invalid/faucet";
 
 type WalletPageView = "overview" | "recovery";
 export default function BrowserTakerPage() {
+  const websiteControl = useSyncExternalStore(
+    subscribeWebsiteControl,
+    websiteControlSnapshot,
+    websiteControlSnapshot,
+  );
   const extensionConnection = useSyncExternalStore(
     subscribeExtensionConnection,
     extensionConnectionSnapshot,
@@ -304,12 +314,14 @@ export default function BrowserTakerPage() {
   return (
     <>
       <CaptchaDialogs />
-      {import.meta.env.VITE_FIREFOX_EXTENSION === true && (
-        <WebsiteControlDialog />
-      )}
-
       {!usesExtension && <SwapBackupNotice />}
       <BrowserAppShell
+        approvalPanel={
+          import.meta.env.VITE_FIREFOX_EXTENSION === true &&
+          websiteControl !== null ? (
+            <WebsiteControlDialog />
+          ) : null
+        }
         walletControls={!usesExtension}
         walletReady={engine.wallet != null}
         balance={<BitcoinBalance engine={engine} variant="inherit" />}
@@ -741,12 +753,7 @@ export function ExtensionActivity({ engine }: { engine: EngineState }) {
       <AutoResumeFailure />
       <SwapDriverRegistryFailure />
       {preRun.map((flow) => (
-        <SwapContentBox
-          key={flow.swap_id}
-          minHeight="auto"
-          maxWidth="42rem"
-          fillAvailableHeight={false}
-        >
+        <SwapFlowCard key={flow.swap_id}>
           <SwapStartPane
             view={{
               type:
@@ -754,7 +761,7 @@ export function ExtensionActivity({ engine }: { engine: EngineState }) {
               flow,
             }}
           />
-        </SwapContentBox>
+        </SwapFlowCard>
       ))}
       <SwapCards engine={engine} ref={null} />
       <ResumableSwaps engine={engine} />
@@ -870,12 +877,12 @@ function SwapPage({ engine }: { engine: EngineState }) {
   const captchaPane =
     captchaChallenge != null || captchaError != null ? (
       <Typography color="text.secondary">
-        Complete the maker verification in the dialog.
+        Complete the CAPTCHA in the dialog.
       </Typography>
     ) : null;
   const setupBox =
     setupVisibility !== "widget" ? null : (
-      <SwapContentBox maxWidth="32rem" fillAvailableHeight={false}>
+      <SwapFlowCard>
         {offerView.type === "quoted" &&
         engine.wallet != null &&
         captchaChallenge == null &&
@@ -955,7 +962,7 @@ function SwapPage({ engine }: { engine: EngineState }) {
             <SwapSetupWidget mode="placeholder" />
           </SwapSetupOverlay>
         )}
-      </SwapContentBox>
+      </SwapFlowCard>
     );
 
   return (
@@ -964,10 +971,7 @@ function SwapPage({ engine }: { engine: EngineState }) {
         flex: 1,
         display: "flex",
         flexDirection: "column",
-        justifyContent:
-          setupBox == null || startView?.type === "approving"
-            ? "flex-start"
-            : "safe center",
+        justifyContent: "flex-start",
         gap: 4,
       }}
     >
@@ -1503,7 +1507,7 @@ function SwapSetupWidgetView({ live }: { live: LiveSwapSetupView | null }) {
           px: 0.5,
         }}
       >
-        <Typography component="h1" variant="h4" fontWeight={700}>
+        <Typography component="h1" variant="h5" fontWeight={700}>
           Swap
         </Typography>
         <Typography variant="body2" color="text.secondary">
@@ -1706,7 +1710,8 @@ function SwapSetupWidgetView({ live }: { live: LiveSwapSetupView | null }) {
       <Box
         {...swapTutorialAnchor("start")}
         sx={{
-          "& .MuiButton-root": { minHeight: 56, fontSize: "1.125rem" },
+          mt: "auto",
+          "& .MuiButton-root": swapFlowActionSx,
         }}
       >
         {live == null ? (
@@ -1810,7 +1815,7 @@ function SwapDepositPane({
   return (
     <Box
       data-testid="swap-deposit-pane"
-      sx={{ display: "flex", flexDirection: "column", gap: 1.5 }}
+      sx={{ display: "flex", flexDirection: "column", gap: 2.5, flex: 1 }}
     >
       <Box
         sx={{
@@ -1822,7 +1827,7 @@ function SwapDepositPane({
         }}
       >
         <Box sx={{ display: "flex", alignItems: "center", gap: 1.5 }}>
-          <Typography component="h1" variant="h4" fontWeight={700}>
+          <Typography component="h1" variant="h5" fontWeight={700}>
             {title}
           </Typography>
         </Box>
@@ -2025,7 +2030,8 @@ function SwapDepositPane({
       </AssetPanel>
       <Box
         sx={{
-          "& .MuiButton-root": { minHeight: 56, fontSize: "1.125rem" },
+          mt: "auto",
+          "& .MuiButton-root": swapFlowActionSx,
         }}
       >
         <Tooltip
@@ -2189,9 +2195,7 @@ function SwapSetupForm({ children }: { children: React.ReactNode }) {
         flexDirection: "column",
         gap: 2.5,
         width: "100%",
-        maxWidth: "32rem",
-        margin: "0 auto",
-        p: { xs: 0, sm: 3 },
+        flex: 1,
       }}
     >
       {children}
@@ -2381,7 +2385,10 @@ function SwapStartPane({
   }
 
   return (
-    <Box data-testid={`swap-start-${flow.swap_id}`}>
+    <Box
+      data-testid={`swap-start-${flow.swap_id}`}
+      sx={{ display: "flex", flexDirection: "column", flex: 1 }}
+    >
       <DriverTerminalNotice driver={driver} />
       {content}
     </Box>
@@ -3077,7 +3084,10 @@ function LockBitcoinApprovalPane({
   approval: PendingLockBitcoinApprovalRequest;
 }) {
   return (
-    <Box data-testid="lock-bitcoin-approval">
+    <Box
+      data-testid="lock-bitcoin-approval"
+      sx={{ display: "flex", flexDirection: "column", flex: 1 }}
+    >
       <LockBitcoinApprovalReceipt request={approval} />
     </Box>
   );

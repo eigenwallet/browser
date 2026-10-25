@@ -65,9 +65,7 @@ export default function CaptchaDialogs() {
       disableEnforceFocus
       maxWidth={false}
       fullWidth
-      aria-label={
-        challenge ? "Maker verification" : "Maker verification failed"
-      }
+      aria-label={challenge ? "CAPTCHA" : "CAPTCHA failed"}
       data-testid="maker-captcha-modal"
       slotProps={{
         paper: {
@@ -89,11 +87,10 @@ export default function CaptchaDialogs() {
             data-testid="captcha-failure-dialog"
           >
             <Typography variant="h6" component="h2">
-              Verification didn’t finish
+              CAPTCHA didn’t finish
             </Typography>
             <Typography color="text.secondary">
-              The maker hasn’t verified this connection. Retry to get a new
-              challenge.
+              The maker hasn’t accepted the CAPTCHA. Retry to get a new CAPTCHA.
             </Typography>
             <Alert severity="error">{retryError ?? error}</Alert>
             <Box sx={{ display: "flex", justifyContent: "flex-end", gap: 1 }}>
@@ -105,7 +102,7 @@ export default function CaptchaDialogs() {
                 disabled={retrying}
                 onClick={() => void retry()}
               >
-                {retrying ? "Connecting…" : "Retry verification"}
+                {retrying ? "Opening CAPTCHA…" : "Retry CAPTCHA"}
               </Button>
             </Box>
           </Box>

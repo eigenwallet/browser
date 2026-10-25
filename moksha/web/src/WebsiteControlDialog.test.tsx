@@ -51,9 +51,9 @@ function testElement(markup: string, testId: string) {
 describe("WebsiteControlReview", () => {
   it("shows the requesting origin and the exact swap request", () => {
     const { markup, answer } = startSwap();
-    expect(markup).toContain(
-      "shop.example wants to request an offer from the maker",
-    );
+    expect(markup).toContain("Request an offer from the maker");
+    expect(markup).toContain("Initiated on");
+    expect(markup.split("shop.example")).toHaveLength(2);
 
     expect(testElement(markup, "website-control-origin")).toContain(
       "https://shop.example",
@@ -72,11 +72,12 @@ describe("WebsiteControlReview", () => {
     expect(answer).not.toHaveBeenCalled();
   });
 
-  it("keeps the maker address behind connection details", () => {
+  it("always shows the maker address", () => {
     const { markup } = startSwap();
 
-    const details = testElement(markup, "website-control-connection");
-    expect(details).toMatch(/^[^>]*>\s*<summary>Connection details<\/summary>/);
+    const details = testElement(markup, "website-control-maker-address");
+    expect(markup).toContain("Maker address");
+    expect(markup).not.toContain("<details");
     expect(details).toContain(MAKER);
     expect(markup.split(MAKER)).toHaveLength(2);
   });

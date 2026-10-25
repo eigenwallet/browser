@@ -1,4 +1,5 @@
 import { createRequire } from "node:module";
+import { extensionSettings } from "./extension-settings";
 import { sourceCommit } from "./build-commit";
 import { copyFileSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -36,6 +37,7 @@ export function firefoxExtension(engineDirectory: string): Plugin {
       return `export default ${JSON.stringify(siteConfig())};`;
     },
     configResolved(config) {
+      const release = extensionSettings();
       const developmentFlag = process.env.MOKSHA_EXTENSION_DEV;
       if (developmentFlag !== undefined && developmentFlag !== "1")
         throw new Error("MOKSHA_EXTENSION_DEV must be unset or 1");
@@ -48,22 +50,14 @@ export function firefoxExtension(engineDirectory: string): Plugin {
             `https://${host}/*`,
           ]),
         );
-      const network =
-        process.env.VITE_NETWORK === "mainnet" ? "mainnet" : "testnet";
-      const syncServers =
-        (network === "mainnet"
-          ? config.env.VITE_MAINNET_SYNC_SERVER_URLS
-          : config.env.VITE_TESTNET_SYNC_SERVER_URLS
-        )
-          ?.split("\n")
-          .map((url: string) => url.trim())
-          .filter((url: string) => url !== "") ?? [];
+      const syncServers = release.syncServerUrls;
       nodeMatches = [
         ...new Set(
           [
             ...defaultEsploraUrls.mainnet,
             ...defaultEsploraUrls.testnet,
-            ...defaultMoneroNodes,
+            ...defaultMoneroNodes.mainnet,
+            ...defaultMoneroNodes.stagenet,
             ...syncServers,
           ].map((url) => {
             const { protocol, hostname } = new URL(url);
@@ -72,24 +66,10 @@ export function firefoxExtension(engineDirectory: string): Plugin {
         ),
       ].filter((match) => !siteMatches.includes(match));
       outputDirectory = path.resolve(config.root, config.build.outDir);
-      if (!config.env.VITE_SITE_URL)
-        throw new Error(
-          "VITE_SITE_URL is required to link the extension to its swap site",
-        );
-      siteUrl = new URL(config.env.VITE_SITE_URL);
-      if (
-        !["http:", "https:"].includes(siteUrl.protocol) ||
-        siteUrl.username ||
-        siteUrl.password ||
-        siteUrl.search ||
-        siteUrl.hash
-      )
-        throw new Error(
-          "VITE_SITE_URL must be an HTTP(S) page URL without credentials, query or fragment",
-        );
+      siteUrl = new URL(release.siteUrl);
       if (!siteAllowed(siteUrl.origin, standardOrigins, development))
         throw new Error(
-          "VITE_SITE_URL is outside this extension's allowed sites",
+          "The extension release site URL is outside its allowed sites",
         );
     },
     generateBundle() {

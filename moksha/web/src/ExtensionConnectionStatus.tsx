@@ -23,6 +23,7 @@ import { WalletOperationKind } from "gui-shared/models";
 import { useBrowserSelector } from "./store";
 import useExtensionSite from "./useExtensionSite";
 import RequestActivity from "./RequestActivity";
+import ExtensionSetupChecklist from "./ExtensionSetupChecklist";
 
 export default function ExtensionConnectionStatus() {
   const ready = useBrowserSelector(
@@ -155,6 +156,7 @@ export default function ExtensionConnectionStatus() {
           </Button>
         )}
       </Paper>
+      {!prompting && review === null && !modalOpen && <ExtensionSetupChecklist />}
       {error !== null && (
         <Alert severity="error" sx={{ flexBasis: "100%" }}>
           {error}

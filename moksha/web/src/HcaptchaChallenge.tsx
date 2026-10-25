@@ -104,7 +104,7 @@ function HcaptchaWidget({
       }
       const delay = hcaptchaAutoRetryDelayMs(errorCode, autoRetries.current);
       if (delay == null) {
-        setError(`hCaptcha could not complete the challenge (${errorCode}).`);
+        setError(`hCaptcha could not complete the CAPTCHA (${errorCode}).`);
         return;
       }
       autoRetries.current += 1;
@@ -127,7 +127,7 @@ function HcaptchaWidget({
           mode,
           compact ? "compact" : "normal",
           onToken,
-          () => setError("The challenge expired. Please solve it again."),
+          () => setError("The CAPTCHA expired. Please solve it again."),
           failed,
         );
         setReady(true);
@@ -159,7 +159,7 @@ function HcaptchaWidget({
       {(!ready || retrying) && error == null ? (
         <CircularProgressWithSubtitle
           description={
-            retrying ? "Reconnecting to hCaptcha…" : "Loading the challenge…"
+            retrying ? "Reconnecting to hCaptcha…" : "Loading the CAPTCHA…"
           }
         />
       ) : null}
@@ -183,7 +183,7 @@ function HcaptchaWidget({
             setAttempt((value) => value + 1);
           }}
         >
-          Retry challenge
+          Retry CAPTCHA
         </Button>
       )}
     </Box>
@@ -213,19 +213,19 @@ export function HcaptchaChallengeView({
     >
       <Box data-testid="captcha-heading" sx={{ display: "grid", gap: 0.5 }}>
         <Typography component="h2" variant="h6">
-          Quick check
+          CAPTCHA
         </Typography>
         <Typography
           variant="body2"
           color="text.secondary"
           data-testid="captcha-reason"
         >
-          Complete this check to connect to the maker.
+          Complete this CAPTCHA to connect to the maker.
         </Typography>
       </Box>
       {submitting ? (
         <Box data-testid="captcha-verifying">
-          <CircularProgressWithSubtitle description="Verifying with the maker…" />
+          <CircularProgressWithSubtitle description="Verifying the CAPTCHA with the maker…" />
         </Box>
       ) : (
         <Box data-testid="captcha-challenge">{widget}</Box>

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Replace the site's unsigned mainnet extension with its Mozilla-signed release.
+"""Add the matching Mozilla-signed extension to the website.
 
-    fetch-signed-extension.py SITE_DIR REPOSITORY TOKEN_FILE
+    fetch-signed-extension.py SITE_DIR PACKAGE_DIR NETWORK REPOSITORY TOKEN_FILE
 
-The signed package is the release asset `eigenwallet-mainnet-<version>.xpi` of
+The signed package is the release asset `eigenwallet-<network>-<version>.xpi` of
 the tag `moksha-<version>`. It must contain exactly the files of the package
 this build just produced, plus Mozilla's `META-INF/` signature. The build is
 reproducible across hosts, so any other difference means the release does not
@@ -54,11 +54,13 @@ def contents(data):
         }
 
 
-def main(site, repository, token_file):
+def main(site, packages, network, repository, token_file):
+    if network not in {"mainnet", "testnet"}:
+        fail("network must be mainnet or testnet")
     site = pathlib.Path(site)
     version = json.loads((pathlib.Path(__file__).parent / "package.json").read_text())["version"]
-    unsigned = site / f"moksha-mainnet-{version}-unsigned.xpi"
-    signed_name = f"eigenwallet-mainnet-{version}.xpi"
+    unsigned = pathlib.Path(packages) / f"moksha-{network}-{version}-unsigned.xpi"
+    signed_name = f"eigenwallet-{network}-{version}.xpi"
     token = pathlib.Path(token_file).read_text().strip()
     if not token:
         fail(f"{token_file} is empty")
@@ -86,8 +88,6 @@ def main(site, repository, token_file):
             fail(f"{name} in {signed_name} differs from this build")
 
     (site / signed_name).write_bytes(signed)
-    unsigned.unlink()
-    unsigned.with_suffix(".xpi.sha256").unlink()
     print(f"Serving {signed_name} from {tag}, verified against this build")
 
 

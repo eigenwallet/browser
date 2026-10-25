@@ -77,7 +77,7 @@ export interface BrowserTakerState {
     EngineQueryStatus
   >;
 
-  moneroNodeSuggestions: string[];
+  moneroNodeSuggestions: Record<BitcoinNetwork, string[]>;
   walletSetup: WalletSetupRequest | null;
   walletSetupInProgress: boolean;
   captchaChallenges: BrowserCaptchaChallenge[];
@@ -163,12 +163,12 @@ const initialState: BrowserTakerState = {
   endpoints: {
     [BitcoinNetwork.Mainnet]: {
       esploraUrl: defaultEsploraUrls.mainnet.join("\n"),
-      moneroNode: defaultMoneroNodes.join("\n"),
+      moneroNode: defaultMoneroNodes.mainnet.join("\n"),
       moneroAddress: "",
     },
     [BitcoinNetwork.Testnet]: {
       esploraUrl: defaultEsploraUrls.testnet.join("\n"),
-      moneroNode: "https://testnet-services.invalid/monero",
+      moneroNode: defaultMoneroNodes.stagenet.join("\n"),
       moneroAddress:
         "56cVMbRA3y2bKQ8YsKetfxe1Jz4KK5oARc3djhuujd8LXXZ4obbokjaDxEMKH7DpApMb1Zu4NMBPA3iy7Wa1JpwMD6BKsFq",
     },
@@ -187,7 +187,10 @@ const initialState: BrowserTakerState = {
   bitcoinDepositTarget: null,
   bitcoinLockEstimates: {},
   bitcoinLockEstimateStatus: bitcoinLockEstimateStatuses(),
-  moneroNodeSuggestions: [],
+  moneroNodeSuggestions: {
+    [BitcoinNetwork.Mainnet]: [],
+    [BitcoinNetwork.Testnet]: [],
+  },
   walletSetup: null,
   walletSetupInProgress: false,
   captchaChallenges: [],
@@ -418,14 +421,20 @@ const browserTakerSlice = createSlice({
           action.payload,
         );
     },
-    moneroNodeSuggestionsLoaded(slice, action: PayloadAction<string[]>) {
+    moneroNodeSuggestionsLoaded(
+      slice,
+      action: PayloadAction<typeof defaultMoneroNodes>,
+    ) {
       const endpoints = slice.endpoints[slice.network];
-      slice.moneroNodeSuggestions = action.payload;
+      slice.moneroNodeSuggestions = {
+        [BitcoinNetwork.Mainnet]: action.payload.mainnet,
+        [BitcoinNetwork.Testnet]: action.payload.stagenet,
+      };
       if (endpoints.moneroNode !== "") {
         return;
       }
 
-      const [firstSuggestion] = action.payload;
+      const [firstSuggestion] = slice.moneroNodeSuggestions[slice.network];
       if (firstSuggestion != null) {
         endpoints.moneroNode = firstSuggestion;
       }

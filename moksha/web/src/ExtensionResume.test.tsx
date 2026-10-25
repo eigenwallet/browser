@@ -27,6 +27,12 @@ import ExtensionConnectionStatus from "./ExtensionConnectionStatus";
 import { useEngine } from "./useEngine";
 import { sendCommand, requestAutoResume, requestSwapDrivers } from "./engine";
 
+vi.mock("./extensionApi", () => ({
+  extensionApi: () => ({
+    browserAction: { getUserSettings: vi.fn(async () => ({ isOnToolbar: true })) },
+    extension: { isAllowedIncognitoAccess: vi.fn(async () => true) },
+  }),
+}));
 vi.mock("./store", async () => ({
   useBrowserSelector: (await import("react-redux")).useSelector,
 }));

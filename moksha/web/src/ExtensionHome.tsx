@@ -1,3 +1,4 @@
+import { SWAP_FLOW_MAX_WIDTH } from "./SwapFlowCard";
 import { Box, Paper, Typography } from "@mui/material";
 import {
   AccountBalanceWalletOutlined,
@@ -87,6 +88,9 @@ function ExtensionDashboard({ balance }: { balance: ReactNode }) {
     <Box
       data-testid="extension-dashboard"
       sx={{
+        width: "100%",
+        maxWidth: SWAP_FLOW_MAX_WIDTH,
+        mx: "auto",
         display: "grid",
         gridTemplateColumns: {
           xs: "minmax(0, 1fr)",

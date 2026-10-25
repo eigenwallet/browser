@@ -1,3 +1,4 @@
+import { extensionSettings } from "./extension-settings";
 import { sourceCommit } from "./build-commit";
 import react from "@vitejs/plugin-react";
 import fs from "fs";
@@ -14,7 +15,18 @@ const ENGINE_DIR = path.resolve(
     : "../engine/www",
 );
 const BUILD_COMMIT = sourceCommit();
+const unsignedSetting = process.env.MOKSHA_ALLOW_UNSIGNED_EXTENSION;
+if (unsignedSetting !== undefined && unsignedSetting !== "0" && unsignedSetting !== "1")
+  throw new Error("MOKSHA_ALLOW_UNSIGNED_EXTENSION must be 0 or 1");
 const isFirefox = process.env.MOKSHA_BUILD_TARGET === "firefox";
+const walletSettings = extensionSettings();
+const walletDefines = {
+  "import.meta.env.VITE_SITE_URL": JSON.stringify(walletSettings.siteUrl),
+  "import.meta.env.VITE_MAINNET_SYNC_SERVER_URLS": JSON.stringify(walletSettings.syncServerUrls.join("\n")),
+  "import.meta.env.VITE_TESTNET_SYNC_SERVER_URLS": JSON.stringify(walletSettings.syncServerUrls.join("\n")),
+  "import.meta.env.VITE_MAKER_ADDRESS": "undefined",
+  "import.meta.env.VITE_SITE_MAKER": "undefined",
+};
 const OUT_DIR = isFirefox
   ? path.resolve(
       __dirname,
@@ -75,6 +87,8 @@ export default defineConfig({
   root: __dirname,
   base: isFirefox ? "./" : (process.env.VITE_BASE ?? "./"),
   define: {
+    ...(isFirefox ? walletDefines : {}),
+    "import.meta.env.VITE_ALLOW_UNSIGNED_EXTENSION": JSON.stringify(!isFirefox && unsignedSetting === "1" ? "1" : "0"),
     "import.meta.env.VITE_GIT_COMMIT": JSON.stringify(BUILD_COMMIT),
     "import.meta.env.VITE_FIREFOX_EXTENSION": JSON.stringify(isFirefox),
     "import.meta.env.VITE_EXTENSION_DEVELOPMENT": JSON.stringify(
@@ -118,7 +132,7 @@ export default defineConfig({
     }),
     tsconfigPaths({ root: __dirname }),
     topLevelAwait(),
-    requireSyncServerUrls(),
+    ...(!isFirefox ? [requireSyncServerUrls()] : []),
     ...(isFirefox ? [firefoxExtension(ENGINE_DIR)] : [pruneExpiredAssets()]),
   ],
   server: {

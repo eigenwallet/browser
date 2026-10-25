@@ -11,8 +11,15 @@ use wasm_bindgen_futures::JsFuture;
 use web_sys::{Request, RequestInit, Response};
 
 pub static DEFAULT_MAINNET_NODES: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../../default-monero-nodes.json"))
-        .expect("the compiled-in default Monero nodes must be a JSON array of strings")
+    #[derive(serde::Deserialize)]
+    struct DefaultNodes {
+        #[serde(borrow)]
+        mainnet: Vec<&'static str>,
+    }
+
+    serde_json::from_str::<DefaultNodes>(include_str!("../../default-monero-nodes.json"))
+        .expect("the compiled-in default Monero nodes must list mainnet URLs")
+        .mainnet
 });
 
 const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);

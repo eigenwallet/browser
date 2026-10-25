@@ -1,0 +1,4 @@
+{
+  "siteUrl": "https://demo-mainnet.eigenwallet.org/",
+  "syncServerUrls": ["https://demo-mainnet.eigenwallet.org/sync"]
+}

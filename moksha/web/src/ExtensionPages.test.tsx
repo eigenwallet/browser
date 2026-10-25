@@ -62,12 +62,13 @@ it("explains the extension and links sites instead of offering a new swap form",
   expect(html).not.toContain("Swap sites communicate with this extension");
   expect(html).not.toContain("swap-start");
 });
-it("provides the matching unsigned package and installation instructions before connection", () => {
+it("provides the matching signed package and installation instructions before connection", () => {
   const html = render(<ExtensionConnectPage died={null} />);
-  expect(html).toContain("Download extension");
-  expect(html).toContain(`moksha-testnet-${packageJson.version}-unsigned.xpi`);
+  expect(html).toContain("Install extension");
+  expect(html).toContain(`eigenwallet-testnet-${packageJson.version}.xpi`);
+  expect(html).not.toContain("-unsigned.xpi");
   expect(html).toContain("Install Eigenwallet extension");
-  expect(html).toContain("Firefox Developer Edition");
+  expect(html).not.toContain("Firefox Developer Edition");
   expect(html).toContain("extension-install-wizard");
   expect(html).toContain('alt="Eigenwallet"');
   expect(html).not.toContain("Unsigned development");
@@ -114,36 +115,35 @@ it("hides the diagram before wallet setup starts", () => {
   expect(html).toContain("Set up wallet");
 });
 
-it("uses the matching unsigned package for a local mainnet development build", () => {
-  vi.stubEnv("VITE_NETWORK", "mainnet");
+it.each(["mainnet", "testnet"])("requires the unsigned flag for %s, even in development", (network) => {
   vi.stubEnv("VITE_EXTENSION_DEVELOPMENT", "true");
+  const store = configureStore({
+    reducer: {
+      browserTaker: browserTakerReducer,
+      browserSwaps: browserSwapsReducer,
+      rpc: () => ({ state: { approvalRequests: {} } }),
+    },
+  });
+  const initial = store.getState();
+  const networkStore = configureStore({
+    reducer: () => ({
+      ...initial,
+      browserTaker: { ...initial.browserTaker, network },
+    }),
+  });
+  const page = () => renderToStaticMarkup(
+    <Provider store={networkStore}><ExtensionConnectPage died={null} /></Provider>,
+  );
   try {
-    const store = configureStore({
-      reducer: {
-        browserTaker: browserTakerReducer,
-        browserSwaps: browserSwapsReducer,
-        rpc: () => ({ state: { approvalRequests: {} } }),
-      },
-    });
-    const initial = store.getState();
-    const mainnet = configureStore({
-      reducer: () => ({
-        ...initial,
-        browserTaker: { ...initial.browserTaker, network: "mainnet" },
-      }),
-    });
-    const html = renderToStaticMarkup(
-      <Provider store={mainnet}>
-        <ExtensionConnectPage died={null} />
-      </Provider>,
-    );
-    expect(html).toContain(
-      `moksha-mainnet-${packageJson.version}-unsigned.xpi`,
-    );
-    expect(html).not.toContain(
-      `eigenwallet-mainnet-${packageJson.version}.xpi`,
-    );
-    } finally {
+    vi.stubEnv("VITE_ALLOW_UNSIGNED_EXTENSION", "0");
+    expect(page()).toContain(`eigenwallet-${network}-${packageJson.version}.xpi`);
+    expect(page()).not.toContain("-unsigned.xpi");
+    vi.stubEnv("VITE_ALLOW_UNSIGNED_EXTENSION", "1");
+    const html = page();
+    expect(html).toContain(`moksha-${network}-${packageJson.version}-unsigned.xpi`);
+    expect(html).toContain("Firefox Developer Edition");
+    expect(html).not.toContain(`eigenwallet-${network}-${packageJson.version}.xpi`);
+  } finally {
     vi.unstubAllEnvs();
     vi.stubEnv("VITE_SITE_URL", "https://demo-mainnet.eigenwallet.org/");
   }

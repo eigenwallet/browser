@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ResolvedConfig } from "vite";
 import { firefoxExtension } from "../firefox-extension";
+import releaseSettings from "../firefox/release-settings.json";
 import origins from "../firefox/default-origins.json";
 // @ts-expect-error Packaged directly by Firefox.
 import { siteAllowed } from "../firefox/site-policy.js";
@@ -14,9 +15,16 @@ const nodeMatches = [
   "https://mempool.va1.mempool.space/*",
   "https://mempool.tk7.mempool.space/*",
   "https://xmr-node.cakewallet.com/*",
+  "https://monero.stackwallet.com/*",
+  "https://xmr-bhs.tari.com/*",
+  "https://xmr-gra.tari.com/*",
+  "https://node.monerodevs.org/*",
+  "https://node2.monerodevs.org/*",
+  "https://node.sethforprivacy.com/*",
   "https://ravfx.its-a-node.org/*",
-  "https://ravfx2.its-a-node.org/*",
-  "https://xmr.cryptostorm.is/*",
+  "https://stagenet.xmr.kernal.eu/*",
+  "http://node.monerodevs.org/*",
+  "http://stagenet.xmr-tw.org/*",
 ];
 
 function build(site = origins[0], env: Record<string, string> = {}) {
@@ -87,7 +95,7 @@ it("runs the wallet in one persistent background page shared by private windows"
   );
   expect(config.standardOrigins).toEqual(origins);
   expect(config.defaultSites).toEqual([
-    { origin: origins[0], url: `${origins[0]}/` },
+    { origin: new URL(releaseSettings.siteUrl).origin, url: releaseSettings.siteUrl },
   ]);
 });
 
@@ -97,7 +105,7 @@ it.each([
   "https://demo-mainnet.eigenwallet.org:8443",
 ])("does not expand release permissions from the deployment URL %s", (site) => {
   vi.stubEnv("MOKSHA_EXTENSION_DEV", undefined);
-  expect(() => build(site)).toThrow("VITE_SITE_URL is outside");
+  expect(build(site).config).toEqual(build().config);
 });
 
 it("explicit development builds include loopback hosts without opening arbitrary sites", () => {
@@ -113,10 +121,10 @@ it("explicit development builds include loopback hosts without opening arbitrary
     "https://[::1]/*",
     ...nodeMatches,
   ]);
-  expect(() => build("https://other.example")).toThrow("outside");
+  expect(build("https://other.example").config).toEqual(build().config);
 });
 
-it("grants host access to this build's sync servers on any port, once", () => {
+it("ignores website sync-server settings in the shared extension", () => {
   vi.stubEnv("MOKSHA_EXTENSION_DEV", undefined);
   vi.stubEnv("VITE_NETWORK", "mainnet");
   const { manifest, hosts } = build(origins[0], {
@@ -126,7 +134,6 @@ it("grants host access to this build's sync servers on any port, once", () => {
   expect(hosts).toEqual([
     ...origins.map((origin) => `${origin}/*`),
     ...nodeMatches,
-    "https://sync.example.net/*",
   ]);
   expect(manifest.content_scripts[0].matches).toEqual(
     origins.map((origin) => `${origin}/*`),

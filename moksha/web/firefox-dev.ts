@@ -97,8 +97,9 @@ async function main() {
   process.env.VITE_NETWORK = network;
   process.env.VITE_SITE_URL = `http://127.0.0.1:${port}/`;
   process.env.MOKSHA_EXTENSION_DEV = "1";
-  const { sourceCommit } = await import("./build-commit");
-  process.env.VITE_GIT_COMMIT = sourceCommit();
+  process.env.VITE_GIT_COMMIT = execFileSync("git", ["rev-parse", "HEAD"], {
+    cwd: repoRoot, encoding: "utf8",
+  }).trim();
 
   const children = new Set<ChildProcess>();
   const watchers: FSWatcher[] = [];

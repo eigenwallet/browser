@@ -1,3 +1,8 @@
+import {
+  swapFlowCardSx,
+  swapFlowActionSx,
+  swapFlowActionsSx,
+} from "./SwapFlowCard";
 import useFocusedApproval, { approvalIsFocused } from "./useFocusedApproval";
 import { alpha } from "@mui/material/styles";
 import PublicOutlined from "@mui/icons-material/PublicOutlined";
@@ -20,8 +25,10 @@ import {
 } from "./websiteControl";
 
 export default function WebsiteControlDialog() {
+  const [container, setContainer] = useState<HTMLDivElement | null>(null);
   const request = useSyncExternalStore(
     subscribeWebsiteControl,
+    websiteControlSnapshot,
     websiteControlSnapshot,
   );
   const [failure, setFailure] = useState<{ id: string; error: string } | null>(
@@ -38,28 +45,46 @@ export default function WebsiteControlDialog() {
     );
   };
   return (
-    <Dialog
-      open
-      onClose={() => respond(false)}
-      maxWidth="sm"
-      fullWidth
-      slotProps={{
-        paper: {
-          sx: {
-            maxWidth: 520,
-            borderRadius: 4,
-            borderTop: "3px solid",
-            borderColor: "primary.main",
-          },
-        },
-      }}
-    >
-      <WebsiteControlReview
-        request={request}
-        respond={respond}
-        error={failure?.id === request.id ? failure.error : null}
-      />
-    </Dialog>
+    <Box ref={setContainer}>
+      {container !== null && (
+        <Dialog
+          open
+          container={container}
+          onClose={() => respond(false)}
+          disablePortal
+          disableScrollLock
+          maxWidth={false}
+          fullWidth
+          sx={{
+            position: "relative",
+            "& .MuiDialog-container": {
+              height: "auto",
+              alignItems: "flex-start",
+            },
+          }}
+          slotProps={{
+            backdrop: { invisible: true },
+            paper: {
+              elevation: 3,
+              sx: {
+                "&.MuiDialog-paper": {
+                  ...swapFlowCardSx,
+                  my: 0,
+                  maxHeight: "none",
+                  overflow: "visible",
+                },
+              },
+            },
+          }}
+        >
+          <WebsiteControlReview
+            request={request}
+            respond={respond}
+            error={failure?.id === request.id ? failure.error : null}
+          />
+        </Dialog>
+      )}
+    </Box>
   );
 }
 
@@ -82,14 +107,13 @@ export function WebsiteControlReview({
         variant="h5"
         sx={{
           fontWeight: 700,
-          px: 3,
-          pt: 2.5,
-          pb: 2,
+          p: 0,
+          fontSize: "1.5rem",
           overflowWrap: "anywhere",
         }}
       >
         {start
-          ? `${new URL(origin).host} wants to request an offer from the maker`
+          ? "Request an offer from the maker"
           : command.cmd === "cancel_swap"
             ? "Stop this swap's driver?"
             : "Resume this swap?"}
@@ -99,8 +123,9 @@ export function WebsiteControlReview({
           display: "flex",
           flexDirection: "column",
           gap: 2,
-          px: 3,
-          pb: 3,
+          p: 0,
+          flex: "0 0 auto",
+          overflow: "visible",
         }}
       >
         <Box
@@ -119,7 +144,7 @@ export function WebsiteControlReview({
           </Box>
           <Box>
             <Typography variant="body2" color="text.secondary">
-              Requested by
+              Initiated on
             </Typography>
             <Typography
               sx={{
@@ -156,31 +181,14 @@ export function WebsiteControlReview({
                 {command.args.bitcoin_refund_address}
               </AddressBlock>
             )}
-            <Box
-              component="details"
-              data-testid="website-control-connection"
-              sx={{
-                color: "text.secondary",
-                "& > summary": { cursor: "pointer", typography: "body2" },
-              }}
+            <AddressBlock
+              label="Maker address"
+              testId="website-control-maker-address"
             >
-              <summary>Connection details</summary>
-              <Box
-                sx={{
-                  mt: 1,
-                  p: 1.5,
-                  borderRadius: 2,
-                  bgcolor: "action.hover",
-                  fontFamily: "monospace",
-                  fontSize: "0.8125rem",
-                  overflowWrap: "anywhere",
-                }}
-              >
-                {command.args.maker.map((address) => (
-                  <div key={address}>{address}</div>
-                ))}
-              </Box>
-            </Box>
+              {command.args.maker.map((address) => (
+                <div key={address}>{address}</div>
+              ))}
+            </AddressBlock>
             <Typography variant="body2" color="text.secondary">
               Next, the maker sends its final offer. You confirm that offer
               before any Bitcoin is locked.
@@ -205,12 +213,9 @@ export function WebsiteControlReview({
       </DialogContent>
       <DialogActions
         sx={{
-          px: 3,
-          py: 2,
-          gap: 1.5,
-          borderTop: "1px solid",
-          borderColor: "divider",
-          "& .MuiButton-root": { minHeight: 44, m: 0, flex: 1 },
+          ...swapFlowActionsSx,
+          "& .MuiButton-root": { ...swapFlowActionSx, m: 0, flex: 1 },
+          "& .MuiButton-root:last-child": { flex: 2 },
         }}
       >
         <Button

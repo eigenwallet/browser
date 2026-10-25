@@ -1,6 +1,7 @@
 /// <reference types="vite/client" />
 
 interface ImportMetaEnv {
+  readonly VITE_ALLOW_UNSIGNED_EXTENSION: "0" | "1";
   readonly VITE_GIT_COMMIT: string;
   readonly VITE_SITE_MAKER?: string;
   readonly VITE_SITE_URL: string;

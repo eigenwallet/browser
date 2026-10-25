@@ -164,29 +164,30 @@ export function ExtensionConnectPage(_props: { died: EngineDeath | null }) {
     ],
   }[connection.state];
   const network = useBrowserSelector((state) => state.browserTaker.network);
-  const fileName = `moksha-${network}-${packageJson.version}-unsigned.xpi`;
-  const signedFile =
-    network === "mainnet" && !import.meta.env.VITE_EXTENSION_DEVELOPMENT
-      ? `eigenwallet-mainnet-${packageJson.version}.xpi`
-      : null;
+  const allowUnsigned = import.meta.env.VITE_ALLOW_UNSIGNED_EXTENSION === "1";
+  const fileName = allowUnsigned
+    ? `moksha-${network}-${packageJson.version}-unsigned.xpi`
+    : `eigenwallet-${network}-${packageJson.version}.xpi`;
   return (
     <Box
       component="main"
       sx={{ maxWidth: 640, mx: "auto", px: 3, py: 6, display: "grid", gap: 4 }}
     >
       <Paper variant="outlined" sx={{ p: 3, display: "grid", gap: 2 }}>
-        <Box
-          component="img"
-          src={walletLogo}
-          alt="Eigenwallet"
-          sx={{ width: 76, height: 76 }}
-        />
-        <Typography variant="h5" component="h1">
-          {copy[0]}
-        </Typography>
+        <Box sx={{ display: "flex", alignItems: "center", gap: 2 }}>
+          <Typography variant="h5" component="h1" sx={{ flex: 1, minWidth: 0 }}>
+            {copy[0]}
+          </Typography>
+          <Box
+            component="img"
+            src={walletLogo}
+            alt="Eigenwallet"
+            sx={{ width: 76, height: 76, flexShrink: 0 }}
+          />
+        </Box>
         {copy[1] && <Typography color="text.secondary">{copy[1]}</Typography>}
         {(!detected || connection.state === "update_required") && (
-          <ExtensionInstallWizard file={signedFile ?? fileName} signed={signedFile !== null} />
+          <ExtensionInstallWizard file={fileName} signed={!allowUnsigned} />
         )}
         {connection.detail && (
           <Typography role="alert" color="error.main" variant="body2">

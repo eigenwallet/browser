@@ -84,9 +84,7 @@ export default function CaptchaOffer() {
           </Avatar>
           <Box sx={{ minWidth: 0, flex: 1 }}>
             <Typography variant="subtitle2" noWrap>
-              {error == null
-                ? "Verify once, swap faster"
-                : "Couldn't open the check"}
+              {error == null ? "Solve a CAPTCHA" : "Couldn't open the CAPTCHA"}
             </Typography>
             <Typography
               variant="caption"
@@ -120,7 +118,11 @@ export default function CaptchaOffer() {
               },
             }}
           >
-            {requesting ? "Connecting" : error == null ? "Verify" : "Retry"}
+            {requesting
+              ? "Opening CAPTCHA…"
+              : error == null
+                ? "Solve CAPTCHA"
+                : "Retry CAPTCHA"}
           </Button>
         </Paper>
       </Snackbar>

@@ -38,7 +38,8 @@ export default function BrowserSettingsPanel() {
     (state) => state.browserTaker.moneroLockConfirmations,
   );
   const moneroNodeSuggestions = useBrowserSelector(
-    (state) => state.browserTaker.moneroNodeSuggestions,
+    (state) =>
+      state.browserTaker.moneroNodeSuggestions[state.browserTaker.network],
   );
   const configuredSyncSummary =
     syncSummary?.type === "Configured" ? syncSummary.content : null;

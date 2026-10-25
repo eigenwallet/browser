@@ -48,7 +48,7 @@ moksha-engine:
 		../../target/wasm32-unknown-unknown/release/moksha_engine.wasm
 	VITE_MAINNET_SYNC_SERVER_URLS="$MOKSHA_MAINNET_SYNC_SERVER_URLS" \
 		VITE_TESTNET_SYNC_SERVER_URLS="$MOKSHA_TESTNET_SYNC_SERVER_URLS" \
-		moksha/web/build-release.sh
+		VITE_GIT_COMMIT="$(git rev-parse HEAD)" moksha/web/build-release.sh
 
 moksha-test-preflight host="node":
 	moksha/engine/dev/test-preflight.sh {{ host }}
@@ -150,14 +150,17 @@ moksha-mainnet:
 	VITE_NETWORK=mainnet \
 		VITE_MAINNET_SYNC_SERVER_URLS="$MOKSHA_MAINNET_SYNC_SERVER_URLS" \
 		VITE_TESTNET_SYNC_SERVER_URLS="$MOKSHA_TESTNET_SYNC_SERVER_URLS" \
-		moksha/web/build-release.sh
+		VITE_GIT_COMMIT="$(git rev-parse HEAD)" moksha/web/build-release.sh
 
 moksha-mainnet-serve: moksha-mainnet
 	python3 moksha/engine/dev/serve.py 8093 target/moksha-site-mainnet
 
 moksha-engine-container output="target/moksha-engine-container":
 	test ! -e "{{ output }}"
-	docker buildx build --file Dockerfile.wasm --target artifact \
+	docker buildx build --file Dockerfile.wasm --target artifact --build-arg VITE_GIT_COMMIT="$(git rev-parse HEAD)" \
+		--build-arg VITE_SITE_URL="${VITE_SITE_URL:?Set VITE_SITE_URL to the swap site URL}" \
+		--build-arg VITE_NETWORK \
+		--build-arg VITE_MAINNET_SYNC_SERVER_URLS --build-arg VITE_TESTNET_SYNC_SERVER_URLS \
 		--output "type=local,dest={{ output }}" .
 
 moksha-engine-reproducible:

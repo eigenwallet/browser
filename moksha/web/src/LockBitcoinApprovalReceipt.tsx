@@ -1,3 +1,4 @@
+import { swapFlowActionSx, swapFlowActionsSx } from "./SwapFlowCard";
 import useFocusedApproval, { approvalIsFocused } from "./useFocusedApproval";
 import CheckIcon from "@mui/icons-material/Check";
 import SavingsOutlined from "@mui/icons-material/SavingsOutlined";
@@ -53,7 +54,7 @@ export default function LockBitcoinApprovalReceipt({
   return (
     <Box
       data-testid="lock-bitcoin-receipt"
-      sx={{ display: "flex", flexDirection: "column", gap: 2.5 }}
+      sx={{ display: "flex", flexDirection: "column", gap: 2.5, flex: 1 }}
     >
       <Box
         sx={{
@@ -252,21 +253,11 @@ export default function LockBitcoinApprovalReceipt({
       <Box
         ref={actionsRef}
         sx={{
-          position: { xs: "sticky", sm: "static" },
-          bottom: 0,
-          zIndex: 1,
-          mx: { xs: -2, sm: 0 },
-          px: { xs: 2, sm: 0 },
-          py: { xs: 1.5, sm: 0 },
-          borderTop: { xs: 1, sm: 0 },
-          borderColor: "divider",
-          bgcolor: "background.paper",
-          display: "flex",
-          gap: 1,
+          ...swapFlowActionsSx,
           "& > span": { display: "flex" },
           "& > span:first-of-type": { flex: 1 },
           "& > span:last-of-type": { flex: 2 },
-          "& .MuiButton-root": { width: "100%", minHeight: 52 },
+          "& .MuiButton-root": { ...swapFlowActionSx, width: "100%" },
         }}
       >
         {usesExtension ? (

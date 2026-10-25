@@ -47,6 +47,7 @@ interface BrowserAppShellProps {
   headerNotice?: ReactNode;
   walletConnection?: ReactNode;
   belowHeader?: ReactNode;
+  approvalPanel?: ReactNode;
   notices: ReactNode;
   walletPanel: ReactNode;
   settingsPanel: ReactNode;
@@ -65,6 +66,7 @@ export default function BrowserAppShell({
   headerNotice = null,
   walletConnection = null,
   belowHeader = null,
+  approvalPanel = null,
   notices,
   walletPanel,
   settingsPanel,
@@ -378,19 +380,25 @@ export default function BrowserAppShell({
             gap: { xs: 2, sm: 3 },
           }}
         >
-          {activePage == null ? (
-            <>
-              {notices}
-              {children}
-            </>
-          ) : (
-            <>
-              <Typography component="h1" variant="h4">
-                {activePage.title}
-              </Typography>
-              {activePage.content}
-            </>
-          )}
+          {approvalPanel}
+          <Box
+            hidden={approvalPanel !== null}
+            sx={{ display: approvalPanel !== null ? "none" : "contents" }}
+          >
+            {activePage == null ? (
+              <>
+                {notices}
+                {children}
+              </>
+            ) : (
+              <>
+                <Typography component="h1" variant="h4">
+                  {activePage.title}
+                </Typography>
+                {activePage.content}
+              </>
+            )}
+          </Box>
         </Box>
       </Box>
     </Box>
