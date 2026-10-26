@@ -5,6 +5,7 @@ describe("swapSetupVisibility", () => {
   it("shows the widget until a swap started here hides it", () => {
     expect(
       swapSetupVisibility({
+        settingUp: false,
         swapRunning: true,
         revealed: false,
         hiddenGeneration: 0,
@@ -16,6 +17,7 @@ describe("swapSetupVisibility", () => {
   it("hides the widget after a start, then offers a new swap", () => {
     expect(
       swapSetupVisibility({
+        settingUp: false,
         swapRunning: true,
         revealed: false,
         hiddenGeneration: 1,
@@ -24,6 +26,7 @@ describe("swapSetupVisibility", () => {
     ).toBe("hidden");
     expect(
       swapSetupVisibility({
+        settingUp: false,
         swapRunning: true,
         revealed: false,
         hiddenGeneration: 1,
@@ -35,6 +38,7 @@ describe("swapSetupVisibility", () => {
   it("shows the widget again once revealed, until the next start", () => {
     expect(
       swapSetupVisibility({
+        settingUp: false,
         swapRunning: true,
         revealed: true,
         hiddenGeneration: 1,
@@ -43,6 +47,7 @@ describe("swapSetupVisibility", () => {
     ).toBe("widget");
     expect(
       swapSetupVisibility({
+        settingUp: false,
         swapRunning: true,
         revealed: false,
         hiddenGeneration: 2,
@@ -56,6 +61,7 @@ describe("swapSetupVisibility", () => {
     (offeredGeneration) => {
       expect(
         swapSetupVisibility({
+          settingUp: false,
           swapRunning: false,
           revealed: false,
           hiddenGeneration: 1,
@@ -64,6 +70,16 @@ describe("swapSetupVisibility", () => {
       ).toBe("widget");
     },
   );
+
+  it.each([
+    { revealed: false, hiddenGeneration: 0, offeredGeneration: null },
+    { revealed: false, hiddenGeneration: 1, offeredGeneration: 1 },
+    { revealed: true, hiddenGeneration: 1, offeredGeneration: 1 },
+  ])("offers no form while a swap is set up (%o)", (state) => {
+    expect(
+      swapSetupVisibility({ settingUp: true, swapRunning: true, ...state }),
+    ).toBe("hidden");
+  });
 });
 
 describe("swapCardHidesSetup", () => {

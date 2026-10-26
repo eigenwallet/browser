@@ -15,16 +15,18 @@ import { writeClipboard } from "./clipboard";
 
 export default function SwapCardFrame({
   swapId,
-  collapsed,
+  collapsed = false,
   onCollapsedChange,
+  maxWidth = SWAP_CONTENT_MAX_WIDTH,
   identityAction,
   headerStatus,
   headerAction,
   children,
 }: {
   swapId: string;
-  collapsed: boolean;
-  onCollapsedChange: (collapsed: boolean) => void;
+  collapsed?: boolean;
+  onCollapsedChange?: (collapsed: boolean) => void;
+  maxWidth?: number;
   identityAction?: ReactNode;
   headerStatus?: ReactNode;
   headerAction?: ReactNode;
@@ -41,7 +43,7 @@ export default function SwapCardFrame({
         flexDirection: "column",
         gap: 1,
         width: "100%",
-        maxWidth: SWAP_CONTENT_MAX_WIDTH,
+        maxWidth,
         marginX: "auto",
         "& a": {
           textDecorationColor: color,
@@ -97,16 +99,18 @@ export default function SwapCardFrame({
             }}
           >
             {!collapsed && headerAction}
-            <Tooltip title={collapsed ? "Expand swap" : "Collapse swap"}>
-              <IconButton
-                size="small"
-                aria-label={collapsed ? "Expand swap" : "Collapse swap"}
-                data-testid={`swap-${collapsed ? "expand" : "collapse"}-${swapId}`}
-                onClick={() => onCollapsedChange(!collapsed)}
-              >
-                {collapsed ? <ExpandSwapIcon /> : <CollapseSwapIcon />}
-              </IconButton>
-            </Tooltip>
+            {onCollapsedChange && (
+              <Tooltip title={collapsed ? "Expand swap" : "Collapse swap"}>
+                <IconButton
+                  size="small"
+                  aria-label={collapsed ? "Expand swap" : "Collapse swap"}
+                  data-testid={`swap-${collapsed ? "expand" : "collapse"}-${swapId}`}
+                  onClick={() => onCollapsedChange(!collapsed)}
+                >
+                  {collapsed ? <ExpandSwapIcon /> : <CollapseSwapIcon />}
+                </IconButton>
+              </Tooltip>
+            )}
           </Box>
         </Paper>
         {!collapsed && children}

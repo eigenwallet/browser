@@ -59,7 +59,7 @@ jobs:
           persist-credentials: false
 
       - name: Check the version in the source
-        run: test "$(python3 moksha/release.py check)" = "$VERSION"
+        run: test "$(python3 moksha/deploy/release.py check)" = "$VERSION"
 
       - name: Check whether this release is already published
         id: release
@@ -96,7 +96,7 @@ jobs:
       - name: Create draft release
         if: steps.release.outputs.exists != 'true'
         run: |
-          python3 moksha/release.py notes "$VERSION" > "$RUNNER_TEMP/notes.md"
+          python3 moksha/deploy/release.py notes "$VERSION" > "$RUNNER_TEMP/notes.md"
           gh release create "$RELEASE_TAG" \
             --target "$COMMIT" \
             --title "Moksha $VERSION" \

@@ -193,6 +193,78 @@ describe("browserSwapsReducer", () => {
     });
   });
 
+  it.each([
+    ["before any progress", []],
+    [
+      "during negotiation",
+      [
+        {
+          type: "SwapSetupInflight" as const,
+          content: { btc_lock_amount: 50_000 },
+        },
+      ],
+    ],
+  ])("removes a setup cancelled %s", (_, setupEvents) => {
+    let state = browserSwapsReducer(
+      undefined,
+      swapStartStepReceived({
+        flow_id: "cancelled-flow",
+        step: { type: "Starting", content: { swap_id: "cancelled-swap" } },
+        answered: false,
+      }),
+    );
+    for (const event of [
+      ...setupEvents,
+      {
+        type: "Released" as const,
+        content: {},
+      },
+    ]) {
+      state = browserSwapsReducer(
+        state,
+        swapProgressReceived({ swap_id: "cancelled-swap", event }),
+      );
+    }
+    state = browserSwapsReducer(
+      state,
+      swapDriverTransitionReceived({
+        swap_id: "cancelled-swap",
+        kind: SwapDriverKind.Start,
+        flow_id: "cancelled-flow",
+        transition: { type: "Cancelled" },
+      }),
+    );
+
+    expect(selectPreRunStartFlow(state)).toBeNull();
+    expect(selectSwapCardIds(state)).toEqual([]);
+    expect(state.progress["cancelled-swap"]).toBeUndefined();
+    expect(state.drivers["cancelled-swap"]).toBeUndefined();
+  });
+
+  it("keeps the card of a swap cancelled after setup", () => {
+    let state = browserSwapsReducer(
+      undefined,
+      swapProgressReceived({
+        swap_id: "locked-swap",
+        event: { type: "BtcLockPublishInflight" },
+      }),
+    );
+    state = browserSwapsReducer(
+      state,
+      swapDriverTransitionReceived({
+        swap_id: "locked-swap",
+        kind: SwapDriverKind.Start,
+        flow_id: "locked-flow",
+        transition: { type: "Cancelled" },
+      }),
+    );
+
+    expect(selectSwapCardIds(state)).toEqual(["locked-swap"]);
+    expect(state.drivers["locked-swap"].terminal).toEqual({
+      type: "Cancelled",
+    });
+  });
+
   it("removes a denied setup and ignores its later completion card", () => {
     let state = browserSwapsReducer(
       undefined,
@@ -254,6 +326,7 @@ describe("browserSwapsReducer", () => {
     );
 
     expect(selectSwapCardIds(state)).toEqual([]);
+    expect(state.drivers["denied-swap"]).toBeUndefined();
   });
 
   it("does not accept a registry command completion without its snapshot", () => {

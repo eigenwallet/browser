@@ -40,6 +40,7 @@ it("shows a website prompt without an iframe and cancels through the shared regi
       "Complete it on the swap website.",
     );
     expect(rootElement.querySelector("iframe, script")).toBeNull();
+    expect(rootElement.textContent).toContain("Open configured.test");
     await act(async () => rootElement.querySelector("button")!.click());
     expect(sendMessage).toHaveBeenLastCalledWith({
       type: "moksha-open-site",
@@ -48,6 +49,7 @@ it("shows a website prompt without an iframe and cancels through the shared regi
     await act(async () => {
       disconnect = websiteConnected("https://connected.test", false);
     });
+    expect(rootElement.textContent).toContain("Open connected.test");
     await act(async () => rootElement.querySelector("button")!.click());
     expect(sendMessage).toHaveBeenLastCalledWith({
       type: "moksha-open-site",

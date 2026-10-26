@@ -3,13 +3,7 @@ import {
   extensionConnectionSnapshot,
   subscribeExtensionConnection,
 } from "./extensionConnection";
-import {
-  Box,
-  Button,
-  Paper,
-  Popover,
-  Typography,
-} from "@mui/material";
+import { Box, Button, Paper, Popover, Typography } from "@mui/material";
 import { OpenInNew } from "@mui/icons-material";
 import { useState, useSyncExternalStore } from "react";
 import {
@@ -125,14 +119,8 @@ export function ExtensionConnectPage(_props: { died: EngineDeath | null }) {
   );
   const detected = !["checking", "unavailable"].includes(connection.state);
   const copy = {
-    checking: [
-      "Install Eigenwallet extension",
-      null,
-    ],
-    unavailable: [
-      "Install Eigenwallet extension",
-      null,
-    ],
+    checking: ["Install Eigenwallet extension", null],
+    unavailable: ["Install Eigenwallet extension", null],
     permission_required: [
       "Open your extension",
       "Enable this site using its toggle in the extension Settings.",
@@ -152,7 +140,7 @@ export function ExtensionConnectPage(_props: { died: EngineDeath | null }) {
     connected: ["Extension connected", "Loading your wallet’s latest state…"],
     update_required: [
       "Update the wallet extension",
-      "This website and your extension use different builds. Swaps are blocked. Download and install this extension, then reload this page.",
+      `${connection.detail ?? ""} Until you update, you cannot start new swaps on this page. Swaps that already started keep running in the extension. Download and install this extension, then reload this page.`.trim(),
     ],
     engine_stopped: [
       "The extension needs attention",
@@ -189,7 +177,7 @@ export function ExtensionConnectPage(_props: { died: EngineDeath | null }) {
         {(!detected || connection.state === "update_required") && (
           <ExtensionInstallWizard file={fileName} signed={!allowUnsigned} />
         )}
-        {connection.detail && (
+        {connection.detail && connection.state !== "update_required" && (
           <Typography role="alert" color="error.main" variant="body2">
             {connection.detail}
           </Typography>

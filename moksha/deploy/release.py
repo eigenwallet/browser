@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Version and changelog steps of a Moksha release.
 
-    moksha/release.py prepare X.Y.Z   Set the version and move [Unreleased].
-    moksha/release.py notes X.Y.Z     Print the changelog section of X.Y.Z.
-    moksha/release.py check           Make sure all Moksha versions agree.
+    moksha/deploy/release.py prepare X.Y.Z   Set the version and move [Unreleased].
+    moksha/deploy/release.py notes X.Y.Z     Print the changelog section of X.Y.Z.
+    moksha/deploy/release.py check           Make sure all Moksha versions agree.
 
 The two release workflows call this script. You can also run it by hand from
 the repository root.
@@ -15,7 +15,7 @@ import re
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 CHANGELOG = ROOT / "moksha/CHANGELOG.md"
 PACKAGE_JSON = ROOT / "moksha/web/package.json"
 CRATES = {

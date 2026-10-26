@@ -38,9 +38,9 @@ export default function ExtensionInstallWizard({
       </Box>
       {step === 0 && (
         <Box sx={{ display: "grid", gap: 2 }}>
-          <Typography color="text.secondary">
-            {signed ? "Add Eigenwallet to Firefox." : "Use Firefox Developer Edition for permanent installation."}
-          </Typography>
+          {!signed && (
+            <Typography color="text.secondary">Use Firefox Developer Edition for permanent installation.</Typography>
+          )}
           <Button
             variant="contained"
             component="a"

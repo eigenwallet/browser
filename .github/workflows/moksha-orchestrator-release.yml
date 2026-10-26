@@ -68,7 +68,7 @@ jobs:
         if: steps.release.outputs.published != 'true'
         run: |
           binary="target/$TARGET/release/moksha-orchestrator"
-          test "$("$binary" --version)" = "moksha-orchestrator $(python3 moksha/release.py check) ($COMMIT)"
+          test "$("$binary" --version)" = "moksha-orchestrator $(python3 moksha/deploy/release.py check) ($COMMIT)"
           "$binary" --help
           mkdir dist
           archive="moksha-orchestrator-$TARGET.tar.gz"

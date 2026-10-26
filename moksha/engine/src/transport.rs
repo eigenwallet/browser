@@ -67,6 +67,26 @@ impl std::fmt::Display for RejectionReason {
     }
 }
 
+impl RejectionReason {
+    fn into_error(self) -> anyhow::Error {
+        match self {
+            Self::Cancelled => CaptchaCancelled.into(),
+            reason => anyhow::anyhow!(reason),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct CaptchaCancelled;
+
+impl std::fmt::Display for CaptchaCancelled {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("The CAPTCHA was cancelled")
+    }
+}
+
+impl std::error::Error for CaptchaCancelled {}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum ConnectionOutcome {
@@ -450,7 +470,7 @@ async fn finish_captcha_answer(solve: CaptchaSolve, answer: CaptchaOutcome) -> R
     match answer {
         CaptchaOutcome::Cancelled => {
             solve.finish(None).await?;
-            bail!("The CAPTCHA was cancelled")
+            Err(CaptchaCancelled.into())
         }
         CaptchaOutcome::Authorized { lease, connection } => {
             solve.finish(Some(lease)).await?;
@@ -458,7 +478,7 @@ async fn finish_captcha_answer(solve: CaptchaSolve, answer: CaptchaOutcome) -> R
         }
         CaptchaOutcome::Rejected { reason } => {
             solve.finish(None).await?;
-            bail!(reason)
+            Err(reason.into_error())
         }
     }
 }
@@ -694,8 +714,8 @@ async fn finish_captcha_resume(remote_address: &Multiaddr, result: CaptchaOutcom
             discard_captcha_lease(remote_address).await?;
             bail!(RejectionReason::InvalidLease)
         }
-        CaptchaOutcome::Rejected { reason } => bail!(reason),
-        CaptchaOutcome::Cancelled => bail!("The CAPTCHA was cancelled"),
+        CaptchaOutcome::Rejected { reason } => Err(reason.into_error()),
+        CaptchaOutcome::Cancelled => Err(CaptchaCancelled.into()),
     }
 }
 

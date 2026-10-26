@@ -7,21 +7,13 @@ export default function RequestActivity({
 }: {
   width?: number | string;
 }) {
-  const [packets, setPackets] = useState<
-    { delay: number; duration: number; reverse: boolean }[]
-  >([]);
+  const [active, setActive] = useState(false);
   useEffect(() => {
     let timeout: ReturnType<typeof setTimeout> | undefined;
     const unsubscribe = subscribeWebsiteRequests(() => {
       clearTimeout(timeout);
-      setPackets(
-        Array.from({ length: 12 }, () => ({
-          delay: -Math.random() * 3,
-          duration: 1.2 + Math.random() * 2,
-          reverse: Math.random() > 0.5,
-        })),
-      );
-      timeout = setTimeout(() => setPackets([]), 10_000);
+      setActive(true);
+      timeout = setTimeout(() => setActive(false), 10_000);
     });
     return () => {
       unsubscribe();
@@ -34,7 +26,7 @@ export default function RequestActivity({
       data-testid="request-activity"
       role="img"
       aria-label={
-        packets.length > 0
+        active
           ? "Requests moving between the site and extension"
           : "Connection between the site and extension"
       }
@@ -46,8 +38,7 @@ export default function RequestActivity({
         height: 24,
         overflow: "hidden",
         color: "primary.main",
-        "--packet-end-x": "calc(100cqw - 8px)",
-        "--packet-end-y": "0px",
+        "--packet-end-x": "calc(100cqw + 18px)",
         containerType: "size",
         "&::before": {
           content: '""',
@@ -56,37 +47,40 @@ export default function RequestActivity({
           right: 0,
           top: "50%",
           height: "1px",
-          bgcolor: packets.length > 0 ? "primary.main" : "divider",
-          transition: "background-color 300ms",
+          bgcolor: "divider",
+          transition: "opacity 400ms",
+          opacity: active ? 0.8 : 0.5,
         },
         "@keyframes request-packet": {
           "0%": { transform: "translate(0, 0)", opacity: 0 },
-          "12%, 88%": { opacity: 0.9 },
+          "20%, 75%": { opacity: 0.8 },
           "100%": {
-            transform: "translate(var(--packet-end-x), var(--packet-end-y))",
+            transform: "translateX(var(--packet-end-x))",
             opacity: 0,
           },
         },
       }}
     >
-      {packets.map((packet, index) => (
-        <Box
-          key={index}
-          aria-hidden="true"
-          sx={{
-            position: "absolute",
-            left: 0,
-            top: "calc(50% - 3px)",
-            width: 8,
-            height: 6,
-            borderRadius: "2px",
-            bgcolor: "currentColor",
-            opacity: 0,
-            animation: `request-packet ${packet.duration}s linear ${packet.delay}s infinite ${packet.reverse ? "reverse" : "normal"}`,
-            "@media (prefers-reduced-motion: reduce)": { animation: "none" },
-          }}
-        />
-      ))}
+      {active &&
+        [0, 1, 2].map((index) => (
+          <Box
+            key={index}
+            aria-hidden="true"
+            sx={{
+              position: "absolute",
+              left: -18,
+              top: "calc(50% - 1px)",
+              width: 18,
+              height: 2,
+              borderRadius: "50%",
+              background: `linear-gradient(${index === 1 ? "90deg" : "270deg"}, currentColor, transparent)`,
+              filter: "drop-shadow(0 0 3px currentColor)",
+              opacity: 0,
+              animation: `request-packet 2.8s cubic-bezier(0.4, 0, 0.2, 1) ${-index * 0.95}s infinite ${index === 1 ? "reverse" : "normal"}`,
+              "@media (prefers-reduced-motion: reduce)": { animation: "none" },
+            }}
+          />
+        ))}
     </Box>
   );
 }

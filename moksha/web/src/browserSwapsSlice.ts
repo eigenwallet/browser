@@ -122,6 +122,15 @@ export function selectSwapCardIds(state: BrowserSwapsState): string[] {
   );
 }
 
+export function inSetup(progress: SwapState | null | undefined): boolean {
+  if (progress == null) {
+    return true;
+  }
+  const last =
+    progress.curr.type === "Released" ? progress.prev : progress.curr;
+  return last == null || last.type === "SwapSetupInflight";
+}
+
 export function selectAnySwapDriverLive(state: BrowserSwapsState): boolean {
   return Object.values(state.drivers).some((driver) => driver.phase != null);
 }
@@ -398,6 +407,18 @@ const browserSwapsSlice = createSlice({
         case "Failed":
           if (kind === SwapDriverKind.Start && flow_id != null) {
             delete slice.startFlows[flow_id];
+          }
+          if (
+            kind === SwapDriverKind.Start &&
+            transition.type !== "Failed" &&
+            inSetup(slice.progress[swap_id])
+          ) {
+            delete slice.progress[swap_id];
+            delete slice.drivers[swap_id];
+            delete slice.approvedAmounts[swap_id];
+            delete slice.approvedDetails[swap_id];
+            slice.dismissedCards[swap_id] = { type: "hidden" };
+            return;
           }
           slice.drivers[swap_id] = {
             kind,

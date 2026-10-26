@@ -10,7 +10,7 @@ use crate::{btc_wallet, wallet};
 use anyhow::{bail, ensure, Context, Result};
 use futures::channel::{mpsc, oneshot};
 use futures::future::LocalBoxFuture;
-use futures::{FutureExt, StreamExt};
+use futures::{FutureExt, StreamExt, TryFutureExt};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::future::Future;
@@ -513,22 +513,27 @@ where
 {
     futures::pin_mut!(operation);
 
-    let outcome = futures::select_biased! {
-        outcome = operation.fuse() => outcome.map(|()| DriverExit::Completed),
-        signal = (&mut cancellation).fuse() => signal
-            .context("The swap-driver actor dropped the cancellation sender")
-            .map(|()| {
-                tracing::info!(target: "moksha_engine", %swap_id, "Cancelled; stopping the driver");
-
-                emitter.emit_swap_progress_event(
-                    swap_id,
-                    swap_bob::progress::TauriSwapProgressEvent::Released,
-                );
-
-                DriverExit::Cancelled
-            }),
+    let exit = futures::select_biased! {
+        outcome = operation.fuse() => match outcome {
+            Ok(()) => DriverExit::Completed,
+            Err(error) if error.is::<transport::CaptchaCancelled>() => DriverExit::Cancelled,
+            Err(error) => return Err(error),
+        },
+        signal = (&mut cancellation).fuse() => {
+            signal.context("The swap-driver actor dropped the cancellation sender")?;
+            DriverExit::Cancelled
+        }
     };
-    outcome
+
+    if exit == DriverExit::Cancelled {
+        tracing::info!(target: "moksha_engine", %swap_id, "Cancelled; stopping the driver");
+
+        emitter.emit_swap_progress_event(
+            swap_id,
+            swap_bob::progress::TauriSwapProgressEvent::Released,
+        );
+    }
+    Ok(exit)
 }
 
 fn initiation_finisher(handle: SwapDriverHandle) -> InitiationFinisher {
@@ -546,6 +551,15 @@ fn initiation_finisher(handle: SwapDriverHandle) -> InitiationFinisher {
         }
     });
     InitiationFinisher { sender }
+}
+
+fn stop_on_captcha_cancel(error: backoff::Error<anyhow::Error>) -> backoff::Error<anyhow::Error> {
+    match error {
+        backoff::Error::Transient { err, .. } if err.is::<transport::CaptchaCancelled>() => {
+            backoff::Error::permanent(err)
+        }
+        error => error,
+    }
 }
 
 fn retry_deadline_ms(duration: Duration) -> Result<u64> {
@@ -590,7 +604,7 @@ where
     let retrying = async move {
         let outcome = swap_bob::retry::retry_with_wait(
             "Run browser taker swap",
-            move || operation(attempt_releases.clone()),
+            move || operation(attempt_releases.clone()).map_err(stop_on_captcha_cancel),
             RETRY_INITIAL_INTERVAL,
             RETRY_MAX_INTERVAL,
             &mut wait,
@@ -1174,6 +1188,63 @@ pub async fn fetch_quote(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Arc, Mutex};
+    use swap_bob::progress::TauriSwapProgressEvent;
+
+    #[derive(Clone, Default)]
+    struct ProgressRecorder(Arc<Mutex<Vec<TauriSwapProgressEvent>>>);
+
+    impl Emitter for ProgressRecorder {
+        fn emit(&self, _event: crate::channel::EngineEvent) {}
+    }
+
+    #[async_trait::async_trait]
+    impl SwapProgressEmitter for ProgressRecorder {
+        fn emit_swap_progress_event(&self, _swap_id: Uuid, event: TauriSwapProgressEvent) {
+            self.0.lock().expect("the recorder lock").push(event);
+        }
+
+        async fn request_bitcoin_approval(
+            &self,
+            _details: swap_bob::progress::LockBitcoinDetails,
+            _timeout_secs: u64,
+        ) -> Result<bool> {
+            bail!("The test does not answer approvals")
+        }
+    }
+
+    #[wasm_bindgen_test::wasm_bindgen_test]
+    async fn a_cancelled_captcha_stops_the_driver_as_cancelled() {
+        let emitter = ProgressRecorder::default();
+        let (_cancel, cancellation) = crate::swap_drivers::test_cancellation();
+        let (cancellation, _retry) = cancellation.into_parts();
+
+        let exit = until_cancelled(Uuid::nil(), cancellation, &emitter, async {
+            Err(anyhow::Error::from(transport::CaptchaCancelled))
+                .context("Could not admit the maker")
+        })
+        .await
+        .expect("a cancelled CAPTCHA should not fail the driver");
+
+        assert_eq!(exit, DriverExit::Cancelled);
+        assert!(matches!(
+            emitter.0.lock().expect("the recorder lock").as_slice(),
+            [TauriSwapProgressEvent::ReleasedEvent { .. }]
+        ));
+    }
+
+    #[wasm_bindgen_test::wasm_bindgen_test]
+    fn a_cancelled_captcha_is_not_retried() {
+        let cancelled = stop_on_captcha_cancel(backoff::Error::transient(
+            anyhow::Error::from(transport::CaptchaCancelled).context("Could not resume"),
+        ));
+        assert!(matches!(cancelled, backoff::Error::Permanent(_)));
+
+        let failed = stop_on_captcha_cancel(backoff::Error::transient(anyhow::anyhow!(
+            "The maker did not answer"
+        )));
+        assert!(matches!(failed, backoff::Error::Transient { .. }));
+    }
 
     #[wasm_bindgen_test::wasm_bindgen_test]
     async fn maker_admission_passes_an_existing_connection() {

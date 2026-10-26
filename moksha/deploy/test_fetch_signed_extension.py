@@ -11,7 +11,7 @@ import zipfile
 spec = importlib.util.spec_from_file_location("fetch_signed", Path(__file__).with_name("fetch-signed-extension.py"))
 fetch_signed = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(fetch_signed)
-VERSION = json.loads(Path(__file__).with_name("package.json").read_text())["version"]
+VERSION = json.loads((Path(__file__).parents[1] / "web/package.json").read_text())["version"]
 
 
 def archive(files):

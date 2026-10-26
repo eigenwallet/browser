@@ -9,6 +9,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { WalletOperationKind } from "gui-shared/models";
 import browserTakerReducer, {
   walletReady,
+  captchaChallengeReceived,
   walletOperationStarted,
   walletOperationFinished,
 } from "./browserTakerSlice";
@@ -29,7 +30,9 @@ let root: Root;
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("browser", {
-    browserAction: { getUserSettings: vi.fn(async () => ({ isOnToolbar: true })) },
+    browserAction: {
+      getUserSettings: vi.fn(async () => ({ isOnToolbar: true })),
+    },
     extension: { isAllowedIncognitoAccess: vi.fn(async () => true) },
   });
   vi.stubEnv("VITE_SITE_URL", "https://demo-mainnet.eigenwallet.org/");
@@ -98,7 +101,7 @@ it.each(["wallet operation", "modal"])(
     });
     expect(
       container.querySelector('[data-testid="extension-dashboard"]'),
-    ).toBeNull();
+    ).not.toBeNull();
     expect(document.body.textContent).not.toContain(
       "Your wallet, connected to swap sites",
     );
@@ -241,7 +244,9 @@ it("opens the configured site, then returns to an actual connected site without 
   store.dispatch(setPreferredSwapSite("https://atomic.orangefren.com"));
   const sendMessage = vi.fn(async () => ({ ok: true }));
   vi.stubGlobal("browser", {
-    browserAction: { getUserSettings: vi.fn(async () => ({ isOnToolbar: true })) },
+    browserAction: {
+      getUserSettings: vi.fn(async () => ({ isOnToolbar: true })),
+    },
     extension: { isAllowedIncognitoAccess: vi.fn(async () => true) },
     runtime: { sendMessage },
   });
@@ -277,7 +282,11 @@ it("opens the configured site, then returns to an actual connected site without 
       container.querySelector('[data-testid="extension-dashboard"]')
         ?.textContent,
     ).not.toContain("Start new swap");
-    expect(container.querySelector('[data-testid="extension-connection-notch"]')?.contains(button())).toBe(true);
+    expect(
+      container
+        .querySelector('[data-testid="extension-connection-notch"]')
+        ?.contains(button()),
+    ).toBe(true);
     await act(async () => button().click());
     expect(sendMessage).toHaveBeenLastCalledWith({
       type: "moksha-open-site",
@@ -287,4 +296,48 @@ it("opens the configured site, then returns to an actual connected site without 
     await act(async () => disconnect());
   }
   expect(button().textContent).toContain("Start new swap");
+});
+
+it("keeps the dashboard behind CAPTCHA and approval dialogs", async () => {
+  const store = configureStore({
+    reducer: {
+      browserTaker: browserTakerReducer,
+      browserSwaps: browserSwapsReducer,
+      rpc: () => ({ state: { approvalRequests: {} } }),
+    },
+  });
+  store.dispatch(
+    walletReady({
+      fingerprint: "test-wallet",
+      address: "test-address",
+      network: "testnet",
+      peer_id: "test-peer",
+    }),
+  );
+  store.dispatch(
+    captchaChallengeReceived({
+      request_id: "pending",
+      site_key: "key",
+      required: true,
+      timeout_secs: 120,
+      received_at_ms: Date.now(),
+    }),
+  );
+  const page = (purpose: string) => (
+    <Provider store={store}>
+      <ExtensionHome balance={<span>0 BTC</span>} swaps={null} setup={null} />
+      <Dialog open data-dialog-purpose={purpose}>
+        <DialogTitle>{purpose}</DialogTitle>
+      </Dialog>
+    </Provider>
+  );
+  await act(async () => root.render(page("captcha")));
+  expect(
+    container.querySelector('[data-testid="extension-dashboard"]'),
+  ).not.toBeNull();
+  expect(container.textContent).toContain("0 BTC");
+  await act(async () => root.render(page("approval")));
+  expect(
+    container.querySelector('[data-testid="extension-dashboard"]'),
+  ).not.toBeNull();
 });

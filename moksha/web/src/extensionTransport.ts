@@ -8,6 +8,7 @@ import {
   type ExtensionConnection,
 } from "./extensionConnection";
 import type { CommandRequest } from "gui-shared/models";
+import packageJson from "../package.json";
 
 export const usesExtension = import.meta.env.VITE_FIREFOX_EXTENSION !== true;
 const network =
@@ -25,6 +26,16 @@ function post(message: object) {
     location.origin,
   );
 }
+function build(version: unknown, commit: unknown): string {
+  if (typeof commit !== "string") {
+    return "an unknown build";
+  }
+  if (typeof version !== "string") {
+    return `build ${commit.slice(0, 12)}`;
+  }
+  return `v${version} (${commit.slice(0, 12)})`;
+}
+
 export function openExtensionWallet(): void {
   post({ type: "open" });
 }
@@ -92,7 +103,7 @@ export class ExtensionTransport {
     if (message.buildCommit !== import.meta.env.VITE_GIT_COMMIT) {
       this.status({
         state: "update_required",
-        detail: `Website build ${import.meta.env.VITE_GIT_COMMIT.slice(0, 12)} · Extension build ${typeof message.buildCommit === "string" ? message.buildCommit.slice(0, 12) : "unknown"}`,
+        detail: `This website expects ${build(packageJson.version, import.meta.env.VITE_GIT_COMMIT)}, but you have ${build(message.buildVersion, message.buildCommit)} installed.`,
       });
       return;
     }

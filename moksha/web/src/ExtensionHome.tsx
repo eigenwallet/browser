@@ -5,11 +5,9 @@ import {
   ChevronRight,
   SettingsOutlined,
 } from "@mui/icons-material";
-import { WalletOperationKind } from "gui-shared/models";
 import { useSyncExternalStore, type ReactNode } from "react";
 import { selectSwapCardIds } from "./browserSwapsSlice";
 import { selectVisibleResumableSwaps } from "./makerOffer";
-import useModalDialogOpen from "./useModalDialogOpen";
 import { useBrowserSelector } from "./store";
 import {
   subscribeWebsiteControl,
@@ -25,9 +23,6 @@ export default function ExtensionHome({
   setup: ReactNode;
   balance: ReactNode;
 }) {
-  const modalOpen = useModalDialogOpen(
-    '[role="dialog"][aria-modal="true"]:not([data-dialog-purpose="details"] [role="dialog"])',
-  );
   const review = useSyncExternalStore(
     subscribeWebsiteControl,
     websiteControlSnapshot,
@@ -38,10 +33,8 @@ export default function ExtensionHome({
       state.browserTaker.wallet === null ||
       state.browserTaker.walletSetup !== null ||
       state.browserTaker.walletSetupInProgress ||
-      state.browserTaker.activeWalletOperation === WalletOperationKind.Setup ||
       state.browserTaker.died !== null ||
       state.browserSwaps.backupReminderVisible ||
-      state.browserTaker.captchaChallenges.length > 0 ||
       Object.values(state.browserSwaps.startFlows).some(
         (flow) => flow.request.step.type !== "Run",
       ) ||
@@ -68,7 +61,6 @@ export default function ExtensionHome({
       {swaps}
       {!promptActive &&
         review === null &&
-        !modalOpen &&
         !hasSwaps &&
         resumable.length === 0 && <ExtensionDashboard balance={balance} />}
     </Box>

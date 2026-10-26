@@ -72,7 +72,7 @@ COPY --from=web-builder /build/packages /packages
 FROM web-builder AS signed
 ARG MOKSHA_RELEASE_REPOSITORY=eigenwallet/core-wasm-deploy
 RUN --mount=type=secret,id=github_token,required=true \
-    python3 moksha/web/fetch-signed-extension.py /build/www-server /build/packages "$VITE_NETWORK" "$MOKSHA_RELEASE_REPOSITORY" /run/secrets/github_token
+    python3 moksha/deploy/fetch-signed-extension.py /build/www-server /build/packages "$VITE_NETWORK" "$MOKSHA_RELEASE_REPOSITORY" /run/secrets/github_token
 
 FROM --platform=$BUILDPLATFORM nginxinc/nginx-unprivileged@sha256:9b87ad3dd9f431c733f19dfb278c7eb3dba9dca381942c79818bb42f1a566a83 AS server
 COPY --from=signed /build/www-server /usr/share/nginx/html

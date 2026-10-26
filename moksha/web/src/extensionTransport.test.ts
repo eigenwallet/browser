@@ -2,6 +2,7 @@ import { websiteCaptchaSnapshot } from "./websiteCaptcha";
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
 import { ExtensionTransport } from "./extensionTransport";
+import packageJson from "../package.json";
 import {
   extensionConnectionSnapshot,
   setExtensionConnection,
@@ -113,6 +114,22 @@ it.each([undefined, "0".repeat(40)])(
     expect(extensionConnectionSnapshot().state).toBe("connected");
   },
 );
+it.each([
+  [
+    { buildVersion: "0.9.6", buildCommit: "853ecd2183d3aaaa" },
+    "v0.9.6 (853ecd2183d3)",
+  ],
+  [{ buildCommit: "853ecd2183d3aaaa" }, "build 853ecd2183d3"],
+  [{ buildCommit: undefined }, "an unknown build"],
+])("names both builds when they differ (%o)", (build, installed) => {
+  const f = fixture();
+  f.receive({ type: "available", ...build });
+  const website = `v${packageJson.version} (${import.meta.env.VITE_GIT_COMMIT.slice(0, 12)})`;
+  expect(extensionConnectionSnapshot()).toEqual({
+    state: "update_required",
+    detail: `This website expects ${website}, but you have ${installed} installed.`,
+  });
+});
 it("refreshes the authorized channel after a missed heartbeat so challenges can be redelivered", () => {
   const f = fixture();
   f.receive({

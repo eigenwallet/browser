@@ -17,6 +17,8 @@ import browserTakerReducer, {
 } from "./browserTakerSlice";
 import browserSwapsReducer, {
   swapDriversReceived,
+  swapStartStepReceived,
+  swapProgressReceived,
   autoResumeRequested,
   autoResumeFailed,
   swapDriverQueryStopped,
@@ -25,11 +27,19 @@ import { ExtensionActivity } from "./BrowserTakerPage";
 import ExtensionHome from "./ExtensionHome";
 import ExtensionConnectionStatus from "./ExtensionConnectionStatus";
 import { useEngine } from "./useEngine";
-import { sendCommand, requestAutoResume, requestSwapDrivers } from "./engine";
+import { SwapDriverKind, SwapDriverPhase } from "gui-shared/models";
+import {
+  cancelSwap,
+  sendCommand,
+  requestAutoResume,
+  requestSwapDrivers,
+} from "./engine";
 
 vi.mock("./extensionApi", () => ({
   extensionApi: () => ({
-    browserAction: { getUserSettings: vi.fn(async () => ({ isOnToolbar: true })) },
+    browserAction: {
+      getUserSettings: vi.fn(async () => ({ isOnToolbar: true })),
+    },
     extension: { isAllowedIncognitoAccess: vi.fn(async () => true) },
   }),
 }));
@@ -38,6 +48,7 @@ vi.mock("./store", async () => ({
 }));
 vi.mock("./engine", () => ({
   sendCommand: vi.fn(async () => {}),
+  cancelSwap: vi.fn(async () => {}),
   requestAutoResume: vi.fn(),
   requestSwapDrivers: vi.fn(),
   refreshResumableSwaps: vi.fn(),
@@ -182,3 +193,97 @@ function WalletHome() {
     </>
   );
 }
+
+it.each([false, true])(
+  "can cancel setup before approval (negotiating: %s)",
+  async (negotiating) => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    vi.stubEnv("VITE_SITE_URL", "https://demo-mainnet.eigenwallet.org/");
+    const store = configureStore({
+      reducer: {
+        browserTaker: browserTakerReducer,
+        browserSwaps: browserSwapsReducer,
+        rpc: rpcReducer,
+        rates: ratesReducer,
+        settings: settingsReducer,
+        p2p: p2pReducer,
+      },
+    });
+    const driver = {
+      swap_id: "starting-swap",
+      flow_id: "starting-flow",
+      kind: SwapDriverKind.Start,
+      phase: SwapDriverPhase.Initiating,
+    };
+    store.dispatch(swapDriversReceived([driver]));
+    store.dispatch(
+      swapStartStepReceived({
+        flow_id: driver.flow_id,
+        step: { type: "Starting", content: { swap_id: driver.swap_id } },
+        answered: false,
+      }),
+    );
+    if (negotiating) {
+      store.dispatch(
+        swapProgressReceived({
+          swap_id: driver.swap_id,
+          event: {
+            type: "SwapSetupInflight",
+            content: { btc_lock_amount: 100000 },
+          },
+        }),
+      );
+    }
+    const element = document.createElement("div");
+    document.body.append(element);
+    const root = createRoot(element);
+    function Activity() {
+      return <ExtensionActivity engine={useEngine()} />;
+    }
+    try {
+      await act(async () =>
+        root.render(
+          <Provider store={store}>
+            <SnackbarProvider>
+              <Activity />
+            </SnackbarProvider>
+          </Provider>,
+        ),
+      );
+      const button = element.querySelector<HTMLButtonElement>(
+        '[data-testid="swap-cancel-starting-swap"]',
+      )!;
+      expect(button).not.toBeNull();
+      expect(button.textContent).toBe("Cancel");
+      expect(button.disabled).toBe(false);
+      const card = element.querySelector(
+        '[data-testid="swap-card-starting-swap"]',
+      )!;
+      expect(
+        card.querySelector('[data-testid="swap-id-starting-swap"]'),
+      ).not.toBeNull();
+      expect(card.textContent).toContain("Initiating");
+      expect(
+        card.querySelector('[data-testid="swap-collapse-starting-swap"]'),
+      ).toBeNull();
+      const pane = card.querySelector(
+        '[data-testid="swap-start-starting-swap"]',
+      )!;
+      expect(
+        pane.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      await act(async () => button.click());
+      expect(cancelSwap).toHaveBeenCalledWith(driver.swap_id, true);
+      await act(async () =>
+        store.dispatch(
+          swapDriversReceived([{ ...driver, phase: SwapDriverPhase.Stopping }]),
+        ),
+      );
+      expect(button.disabled).toBe(true);
+      expect(button.textContent).toBe("Stopping…");
+    } finally {
+      await act(async () => root.unmount());
+      element.remove();
+    }
+  },
+);

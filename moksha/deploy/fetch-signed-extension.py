@@ -58,7 +58,7 @@ def main(site, packages, network, repository, token_file):
     if network not in {"mainnet", "testnet"}:
         fail("network must be mainnet or testnet")
     site = pathlib.Path(site)
-    version = json.loads((pathlib.Path(__file__).parent / "package.json").read_text())["version"]
+    version = json.loads((pathlib.Path(__file__).parents[1] / "web/package.json").read_text())["version"]
     unsigned = pathlib.Path(packages) / f"moksha-{network}-{version}-unsigned.xpi"
     signed_name = f"eigenwallet-{network}-{version}.xpi"
     token = pathlib.Path(token_file).read_text().strip()

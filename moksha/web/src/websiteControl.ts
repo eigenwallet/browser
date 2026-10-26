@@ -44,33 +44,44 @@ export function websiteControlReceived(
   );
 }
 
+const actions: Record<WebsiteControl["command"]["cmd"], string> = {
+  start_swap: "start a swap",
+  cancel_swap: "stop a swap",
+  resume_swap: "resume a swap",
+};
+
+export class WebsiteRequestRefused extends Error {}
+
 export async function approveWebsiteControl(
   origin: string,
   command: WebsiteControl["command"],
   signal: AbortSignal,
   focus: () => Promise<unknown>,
 ) {
+  const action = actions[command.cmd];
   if (current !== null)
-    throw new Error("Another website request is waiting for your review");
+    throw new WebsiteRequestRefused(
+      `The wallet extension is reviewing another website request, so this website cannot ${action} now. Answer that request in the extension, then try again.`,
+    );
   if (signal.aborted) throw new Error("The website disconnected");
   const id = crypto.randomUUID();
   let cancel!: () => void;
-  const review = new Promise<boolean>((resolve) => {
+  const review = new Promise<"allowed" | "declined" | "expired">((resolve) => {
     let settled = false;
-    const answer = (allow: boolean) => {
+    const finish = (outcome: "allowed" | "declined" | "expired") => {
       if (settled) return;
       settled = true;
       clearTimeout(timeout);
       signal.removeEventListener("abort", abort);
       settle = null;
       publish(null);
-      resolve(allow);
+      resolve(outcome);
     };
-    const abort = () => answer(false);
+    const abort = () => finish("declined");
     cancel = abort;
-    const timeout = setTimeout(abort, 120_000);
+    const timeout = setTimeout(() => finish("expired"), 120_000);
     signal.addEventListener("abort", abort, { once: true });
-    settle = answer;
+    settle = (allow) => finish(allow ? "allowed" : "declined");
     publish({
       id,
       origin,
@@ -80,9 +91,16 @@ export async function approveWebsiteControl(
   });
   try {
     await focus();
-    if (!(await review))
-      throw new Error("The website request was declined or expired");
+    const outcome = await review;
     if (signal.aborted) throw new Error("The website disconnected");
+    if (outcome === "declined")
+      throw new WebsiteRequestRefused(
+        `You did not allow this website to ${action} in the wallet extension.`,
+      );
+    if (outcome === "expired")
+      throw new WebsiteRequestRefused(
+        `The wallet extension got no answer within 2 minutes, so this website did not ${action}.`,
+      );
   } finally {
     cancel();
   }

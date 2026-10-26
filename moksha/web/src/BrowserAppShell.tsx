@@ -19,6 +19,7 @@ import {
   type ReactNode,
 } from "react";
 import EigenwalletLogo from "./EigenwalletLogo";
+import eigenwalletWordmark from "./assets/eigenwallet-wordmark.svg";
 import { swapTutorialAnchor } from "./swapTutorial";
 
 export type AppPage = "swap" | "wallet" | "settings" | "diagnostics";
@@ -279,16 +280,17 @@ export default function BrowserAppShell({
           {page === "swap" && (
             <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
               <EigenwalletLogo />
-              <Typography
-                fontWeight={700}
+              <Box
+                role="img"
+                aria-label="eigenwallet"
                 sx={{
-                  fontSize: { xs: 18, sm: 22 },
-                  letterSpacing: "-0.04em",
+                  height: { xs: 28, sm: 32 },
+                  aspectRatio: "90.38 / 40.33",
+                  bgcolor: "text.primary",
+                  mask: `url(${eigenwalletWordmark}) center / contain no-repeat`,
                   "@media (max-width: 359px)": { display: "none" },
                 }}
-              >
-                eigenwallet
-              </Typography>
+              />
             </Box>
           )}
           <Box sx={{ mr: "auto" }} />

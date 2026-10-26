@@ -7,7 +7,7 @@ import {
   websiteCommand,
   type ExtensionSnapshot,
 } from "./extensionProtocol";
-import { approveWebsiteControl } from "./websiteControl";
+import { approveWebsiteControl, WebsiteRequestRefused } from "./websiteControl";
 import { websiteRequestReceived } from "./extensionActivity";
 import { websiteConnected } from "./extensionConnections";
 
@@ -183,7 +183,10 @@ export function createExtensionEngineHost({
             send({
               type: "rejected",
               id,
-              error: PRIVATE_ENGINE_ERROR,
+              error:
+                error instanceof WebsiteRequestRefused
+                  ? error.message
+                  : PRIVATE_ENGINE_ERROR,
             });
           } finally {
             pending.delete(id);

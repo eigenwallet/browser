@@ -67,6 +67,7 @@ export default function CaptchaDialogs() {
       fullWidth
       aria-label={challenge ? "CAPTCHA" : "CAPTCHA failed"}
       data-testid="maker-captcha-modal"
+      data-dialog-purpose="captcha"
       slotProps={{
         paper: {
           sx: {

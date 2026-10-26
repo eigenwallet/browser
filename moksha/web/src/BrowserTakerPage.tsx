@@ -25,6 +25,7 @@ import AddIcon from "@mui/icons-material/Add";
 import QrCode2Icon from "@mui/icons-material/QrCode2";
 import ChevronRightIcon from "@mui/icons-material/ChevronRight";
 import CloseIcon from "@mui/icons-material/Close";
+import HelpOutlineIcon from "@mui/icons-material/HelpOutline";
 import {
   Alert,
   AlertTitle,
@@ -97,6 +98,7 @@ import {
   setupWalletCommand,
 } from "./browserTakerSlice";
 import {
+  inSetup,
   selectAnySwapDriverLive,
   selectSwapCardIds,
   selectSwapPlaybackAction,
@@ -183,7 +185,10 @@ import {
   ExtensionConnectPage,
   ExtensionNotice,
 } from "./ExtensionNotice";
-import SwapFlowCard, { swapFlowActionSx } from "./SwapFlowCard";
+import SwapFlowCard, {
+  SWAP_FLOW_MAX_WIDTH,
+  swapFlowActionSx,
+} from "./SwapFlowCard";
 
 const FAUCET_URL = "https://testnet-services.invalid/faucet";
 
@@ -682,18 +687,20 @@ function SecretChip({ icon }: { icon: React.ReactNode }) {
 
 function SecretRowText({ title, detail }: { title: string; detail: string }) {
   return (
-    <Box component="span" sx={{ display: "block", minWidth: 0 }}>
-      <Typography component="span" display="block" fontWeight={700}>
+    <Box
+      component="span"
+      sx={{ display: "flex", alignItems: "center", gap: 0.75, minWidth: 0 }}
+    >
+      <Typography component="span" fontWeight={700}>
         {title}
       </Typography>
-      <Typography
-        component="span"
-        display="block"
-        variant="body2"
-        color="text.secondary"
-      >
-        {detail}
-      </Typography>
+      <Tooltip title={detail}>
+        <HelpOutlineIcon
+          aria-label={detail}
+          fontSize="small"
+          sx={{ color: "text.secondary" }}
+        />
+      </Tooltip>
     </Box>
   );
 }
@@ -743,26 +750,29 @@ function WalletSetupButton({ engine }: { engine: EngineState }) {
   );
 }
 
-export function ExtensionActivity({ engine }: { engine: EngineState }) {
+function PreRunSwaps({ engine }: { engine: EngineState }) {
   const flows = useBrowserSelector((state) => state.browserSwaps.startFlows);
   const preRun = Object.values(flows).filter(
     (flow) => flow.request.step.type !== "Run",
   );
+  return preRun.map((flow) => (
+    <SwapStartPane
+      key={flow.swap_id}
+      engine={engine}
+      view={{
+        type: flow.request.step.type === "Approve" ? "approving" : "starting",
+        flow,
+      }}
+    />
+  ));
+}
+
+export function ExtensionActivity({ engine }: { engine: EngineState }) {
   return (
     <Box sx={{ display: "grid", gap: 3 }}>
       <AutoResumeFailure />
       <SwapDriverRegistryFailure />
-      {preRun.map((flow) => (
-        <SwapFlowCard key={flow.swap_id}>
-          <SwapStartPane
-            view={{
-              type:
-                flow.request.step.type === "Approve" ? "approving" : "starting",
-              flow,
-            }}
-          />
-        </SwapFlowCard>
-      ))}
+      <PreRunSwaps engine={engine} />
       <SwapCards engine={engine} ref={null} />
       <ResumableSwaps engine={engine} />
     </Box>
@@ -869,6 +879,7 @@ function SwapPage({ engine }: { engine: EngineState }) {
   }, [setup.hiddenGeneration]);
 
   const setupVisibility = swapSetupVisibility({
+    settingUp: startView != null,
     swapRunning: selectAnySwapDriverLive(swaps),
     revealed: setup.revealed,
     hiddenGeneration: setup.hiddenGeneration,
@@ -886,8 +897,7 @@ function SwapPage({ engine }: { engine: EngineState }) {
         {offerView.type === "quoted" &&
         engine.wallet != null &&
         captchaChallenge == null &&
-        captchaError == null &&
-        startView == null ? (
+        captchaError == null ? (
           <SwapSetupWidget
             mode="live"
             engine={engine}
@@ -896,10 +906,6 @@ function SwapPage({ engine }: { engine: EngineState }) {
             setStartError={setStartError}
             requestedEstimatesRef={requestedEstimatesRef}
           />
-        ) : startView?.type === "approving" &&
-          captchaChallenge == null &&
-          captchaError == null ? (
-          <SwapStartPane view={startView} />
         ) : (
           <SwapSetupOverlay
             content={
@@ -918,8 +924,6 @@ function SwapPage({ engine }: { engine: EngineState }) {
                 </Alert>
               ) : captchaPane != null ? (
                 captchaPane
-              ) : startView != null ? (
-                <SwapStartPane view={startView} />
               ) : offerView.type === "requesting" ? (
                 <CircularProgressWithSubtitle description="Connected, requesting quote…" />
               ) : offerView.type === "subscribing" ? (
@@ -975,6 +979,7 @@ function SwapPage({ engine }: { engine: EngineState }) {
         gap: 4,
       }}
     >
+      <PreRunSwaps engine={engine} />
       {setupBox}
       <SwapTutorial active={setupBox != null && engine.wallet != null} />
       {setupBox == null && captchaPane != null ? (
@@ -1739,6 +1744,8 @@ function SwapSetupWidgetView({ live }: { live: LiveSwapSetupView | null }) {
           >
             Swap BTC for XMR
           </Button>
+        ) : usesExtension ? (
+          <ExtensionStartButton live={live} />
         ) : (
           <EngineButton
             engine={live.engine}
@@ -1748,7 +1755,7 @@ function SwapSetupWidgetView({ live }: { live: LiveSwapSetupView | null }) {
             command={() => startSwapCommand(live)}
             onError={live.setStartError}
           >
-            {usesExtension ? "Review in wallet" : "Review swap"}
+            Review swap
           </EngineButton>
         )}
       </Box>
@@ -2354,7 +2361,9 @@ function QuickAmountButtons({ live }: { live: LiveSwapSetupView | null }) {
 
 function SwapStartPane({
   view,
+  engine,
 }: {
+  engine: EngineState;
   view: Extract<MakerOfferView, { type: "starting" | "approving" }>;
 }) {
   const { flow } = view;
@@ -2385,13 +2394,44 @@ function SwapStartPane({
   }
 
   return (
-    <Box
-      data-testid={`swap-start-${flow.swap_id}`}
-      sx={{ display: "flex", flexDirection: "column", flex: 1 }}
+    <SwapCardFrame
+      swapId={flow.swap_id}
+      maxWidth={SWAP_FLOW_MAX_WIDTH}
+      headerStatus={<SwapHeaderChip>Initiating</SwapHeaderChip>}
     >
-      <DriverTerminalNotice driver={driver} />
-      {content}
-    </Box>
+      <SwapContentBox
+        minHeight={view.type === "approving" ? "auto" : "14rem"}
+        fillAvailableHeight={false}
+        footer={
+          <Box sx={{ textAlign: "center" }}>
+            <SwapPlaybackButton
+              engine={engine}
+              swapId={flow.swap_id}
+              driver={driver}
+              canResume={false}
+              setup
+            />
+          </Box>
+        }
+      >
+        <Box
+          data-testid={`swap-start-${flow.swap_id}`}
+          sx={
+            view.type === "approving"
+              ? undefined
+              : {
+                  display: "flex",
+                  flexDirection: "column",
+                  alignItems: "center",
+                  textAlign: "center",
+                }
+          }
+        >
+          <DriverTerminalNotice driver={driver} />
+          {content}
+        </Box>
+      </SwapContentBox>
+    </SwapCardFrame>
   );
 }
 
@@ -2491,7 +2531,7 @@ function BrowserSwapCard({
   const setupFailure =
     driver?.kind === SwapDriverKind.Start &&
     driver.terminal?.type === "Failed" &&
-    (state == null || state.curr.type === "SwapSetupInflight")
+    inSetup(state)
       ? driver.terminal.content.error
       : null;
 
@@ -2542,22 +2582,20 @@ function BrowserSwapCard({
         headerStatus={
           result != null ? <SwapResultChip result={result} /> : undefined
         }
-        headerAction={
-          <>
-            {!usesExtension && <SwapLogsDialog swapId={swapId} />}
-            <SwapPlaybackButton
-              engine={engine}
-              swapId={swapId}
-              driver={driver}
-              canResume={canResume}
-            />
-          </>
-        }
+        headerAction={!usesExtension && <SwapLogsDialog swapId={swapId} />}
       >
         <SwapContentBox
           footer={
             <>
               <SwapCardStepper state={state} driver={driver} />
+              <Box sx={{ textAlign: "center" }}>
+                <SwapPlaybackButton
+                  engine={engine}
+                  swapId={swapId}
+                  driver={driver}
+                  canResume={canResume}
+                />
+              </Box>
               {cardAction.type === "dismiss" && (
                 <Box sx={{ display: "flex", justifyContent: "flex-end" }}>
                   <SwapTerminalActionButton
@@ -2632,12 +2670,27 @@ const SWAP_RESULT_LABEL: Record<SwapResult, string> = {
 };
 
 function SwapResultChip({ result }: { result: SwapResult }) {
-  const positive = result === "complete";
+  return (
+    <SwapHeaderChip positive={result === "complete"} testId="swap-result-chip">
+      {SWAP_RESULT_LABEL[result]}
+    </SwapHeaderChip>
+  );
+}
+
+function SwapHeaderChip({
+  positive = false,
+  testId,
+  children,
+}: {
+  positive?: boolean;
+  testId?: string;
+  children: React.ReactNode;
+}) {
   return (
     <Typography
       variant="body2"
       fontWeight={700}
-      data-testid="swap-result-chip"
+      data-testid={testId}
       sx={{
         px: 1.25,
         py: 0.25,
@@ -2650,7 +2703,7 @@ function SwapResultChip({ result }: { result: SwapResult }) {
             : theme.palette.action.selected,
       }}
     >
-      {SWAP_RESULT_LABEL[result]}
+      {children}
     </Typography>
   );
 }
@@ -2685,11 +2738,13 @@ function SwapPlaybackButton({
   swapId,
   driver,
   canResume,
+  setup = false,
 }: {
   engine: EngineState;
   swapId: string;
   driver: BrowserSwapDriver | null;
   canResume: boolean;
+  setup?: boolean;
 }) {
   const { enqueueSnackbar } = useSnackbar();
   const [suspendOpen, setSuspendOpen] = useState(false);
@@ -2729,30 +2784,43 @@ function SwapPlaybackButton({
   const pending = playPending || (action.type === "suspend" && action.stopping);
   const label = action.type === "play" ? "Resume swap" : "Suspend swap";
 
+  const buttonSx = {
+    color: "text.secondary",
+    fontSize: "0.75rem",
+    minWidth: 0,
+  };
+
+  if (setup) {
+    return (
+      <PromiseInvokeButton
+        variant="text"
+        size="small"
+        sx={buttonSx}
+        contextRequirement={false}
+        disabled={pending || engine.died != null}
+        onInvoke={() => cancelSwap(swapId, true)}
+        data-testid={`swap-cancel-${swapId}`}
+      >
+        {pending ? "Stopping…" : "Cancel"}
+      </PromiseInvokeButton>
+    );
+  }
+
   return (
     <>
-      <Tooltip title={label}>
-        <span>
-          <IconButton
-            size="small"
-            color={action.type === "suspend" ? "warning" : "primary"}
-            disabled={pending || engine.died != null}
-            aria-label={label}
-            data-testid={`swap-${action.type}-${swapId}`}
-            onClick={() =>
-              action.type === "play" ? void play() : setSuspendOpen(true)
-            }
-          >
-            {pending ? (
-              <CircularProgress size={18} color="inherit" />
-            ) : action.type === "play" ? (
-              <PlaySwapIcon />
-            ) : (
-              <StopSwapIcon />
-            )}
-          </IconButton>
-        </span>
-      </Tooltip>
+      <Button
+        variant="text"
+        size="small"
+        sx={buttonSx}
+        disabled={pending || engine.died != null}
+        aria-label={label}
+        data-testid={`swap-${action.type}-${swapId}`}
+        onClick={() =>
+          action.type === "play" ? void play() : setSuspendOpen(true)
+        }
+      >
+        {pending ? "Please wait…" : label}
+      </Button>
       <Dialog open={suspendOpen} onClose={() => setSuspendOpen(false)}>
         <DialogTitle>Suspend running swap?</DialogTitle>
         <DialogContent>
@@ -2826,22 +2894,6 @@ function SwapTerminalActionButton({
     >
       {action.label}
     </Button>
-  );
-}
-
-function StopSwapIcon() {
-  return (
-    <SvgIcon fontSize="small">
-      <path d="M6 6h12v12H6V6Z" />
-    </SvgIcon>
-  );
-}
-
-function PlaySwapIcon() {
-  return (
-    <SvgIcon fontSize="small">
-      <path d="M8 5v14l11-7L8 5Z" />
-    </SvgIcon>
   );
 }
 
@@ -3493,23 +3545,14 @@ function WalletPane({
         />
       </Box>
       <Box sx={{ gridArea: "receive", minWidth: 0 }}>
-        <WalletAddressCard
-          address={engine.wallet.address}
-          network={engine.wallet.network}
-        />
+        <WalletAddressCard address={engine.wallet.address} />
       </Box>
       {secretsList}
     </>
   );
 }
 
-function WalletAddressCard({
-  address,
-  network,
-}: {
-  address: string;
-  network: string;
-}) {
+function WalletAddressCard({ address }: { address: string }) {
   return (
     <Box
       sx={{
@@ -3527,14 +3570,9 @@ function WalletAddressCard({
         borderColor: "divider",
       }}
     >
-      <Box>
-        <Typography component="h2" variant="h6" fontWeight={700}>
-          Receive Bitcoin
-        </Typography>
-        <Typography variant="body2" color="text.secondary">
-          {network} address
-        </Typography>
-      </Box>
+      <Typography component="h2" variant="h6" fontWeight={700}>
+        Receive Bitcoin
+      </Typography>
       <ActionableMonospaceTextBox content={address} />
     </Box>
   );
@@ -3543,9 +3581,11 @@ function WalletAddressCard({
 function BitcoinBalance({
   engine,
   variant,
+  spinnerAfter = false,
 }: {
   engine: EngineState;
   variant: "inherit" | "h5";
+  spinnerAfter?: boolean;
 }) {
   const lastKnown = useBrowserSelector(
     (state) => state.browserTaker.lastKnownBalance,
@@ -3572,8 +3612,13 @@ function BitcoinBalance({
         color: reloading ? "text.disabled" : undefined,
       }}
     >
-      {reloading && <CircularProgress size="0.8em" color="inherit" />}
+      {reloading && !spinnerAfter && (
+        <CircularProgress size="0.8em" color="inherit" />
+      )}
       {sats == null ? "—" : <SatsAmount amount={sats} />}
+      {reloading && spinnerAfter && (
+        <CircularProgress size="0.6em" color="inherit" />
+      )}
     </Typography>
   );
 }
@@ -3620,7 +3665,7 @@ function WalletBalanceCard({
           overflowWrap: "anywhere",
         }}
       >
-        <BitcoinBalance engine={engine} variant="inherit" />
+        <BitcoinBalance engine={engine} variant="inherit" spinnerAfter />
       </Typography>
       {bitcoin != null && (
         <Box sx={{ mt: 2, display: "flex", flexDirection: "column", gap: 1 }}>
@@ -3697,6 +3742,52 @@ function Empty({ children }: { children: React.ReactNode }) {
     <Typography variant="body2" color="text.secondary">
       {children}
     </Typography>
+  );
+}
+
+function ExtensionStartButton({ live }: { live: LiveSwapSetupView }) {
+  const [waiting, setWaiting] = useState(false);
+
+  if (waiting) {
+    return (
+      <Button
+        variant="contained"
+        fullWidth
+        data-testid="swap-open-approval"
+        startIcon={<CircularProgress size={16} color="inherit" />}
+        onClick={openExtensionWallet}
+      >
+        Approve in extension
+      </Button>
+    );
+  }
+
+  return (
+    <Button
+      variant="contained"
+      fullWidth
+      data-testid="swap-start"
+      disabled={
+        live.maker.trim() === "" ||
+        live.moneroNode.trim() === "" ||
+        live.engine.died != null
+      }
+      onClick={async () => {
+        setWaiting(true);
+        live.setStartError(null);
+        try {
+          await live.engine.run(startSwapCommand(live));
+        } catch (error: unknown) {
+          live.setStartError(
+            error instanceof Error ? error.message : String(error),
+          );
+        } finally {
+          setWaiting(false);
+        }
+      }}
+    >
+      Request offer from maker
+    </Button>
   );
 }
 

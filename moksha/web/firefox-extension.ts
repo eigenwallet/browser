@@ -93,7 +93,8 @@ export function firefoxExtension(engineDirectory: string): Plugin {
           "utf8",
         )
           .replace("__MOKSHA_NETWORK__", mainnet ? "mainnet" : "testnet")
-          .replace("__MOKSHA_COMMIT__", sourceCommit()),
+          .replace("__MOKSHA_COMMIT__", sourceCommit())
+          .replace("__MOKSHA_VERSION__", packageJson.version),
       });
       this.emitFile({
         type: "asset",

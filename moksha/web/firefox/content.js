@@ -1,5 +1,6 @@
 (() => {
   const buildCommit = "__MOKSHA_COMMIT__";
+  const buildVersion = "__MOKSHA_VERSION__";
   let compatible = false;
   const network = "__MOKSHA_NETWORK__";
   const marker = `moksha-content-${network}`;
@@ -15,6 +16,7 @@
         session,
         ...message,
         buildCommit,
+        buildVersion,
       },
       location.origin,
     );

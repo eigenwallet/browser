@@ -58,10 +58,9 @@ export default function ExtensionConnectionStatus() {
   return (
     <Box
       sx={{
-        display: "flex",
-        justifyContent: "center",
-        alignItems: "flex-start",
-        flexWrap: "wrap",
+        display: "grid",
+        gridTemplateColumns: "minmax(0, 1fr) auto minmax(0, 1fr)",
+        alignItems: "start",
         columnGap: 1.5,
         rowGap: 1,
         px: 2,
@@ -74,6 +73,7 @@ export default function ExtensionConnectionStatus() {
         variant="outlined"
         data-testid="extension-connection-notch"
         sx={{
+          gridColumn: 2,
           minHeight: 44,
           width: "max-content",
           flexWrap: "wrap",
@@ -156,9 +156,21 @@ export default function ExtensionConnectionStatus() {
           </Button>
         )}
       </Paper>
-      {!prompting && review === null && !modalOpen && <ExtensionSetupChecklist />}
+      {!prompting && review === null && !modalOpen && (
+        <Box
+          sx={{
+            gridColumn: { xs: 2, sm: 3 },
+            gridRow: { xs: 2, sm: 1 },
+            justifySelf: { xs: "center", sm: "start" },
+            alignSelf: "center",
+            "&:empty": { display: "none" },
+          }}
+        >
+          <ExtensionSetupChecklist />
+        </Box>
+      )}
       {error !== null && (
-        <Alert severity="error" sx={{ flexBasis: "100%" }}>
+        <Alert severity="error" sx={{ gridColumn: "1 / -1" }}>
           {error}
         </Alert>
       )}

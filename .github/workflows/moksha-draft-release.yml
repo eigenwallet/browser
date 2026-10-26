@@ -26,7 +26,7 @@ jobs:
           ref: master
 
       - name: Set the version and move the Unreleased section
-        run: python3 moksha/release.py prepare "$VERSION"
+        run: python3 moksha/deploy/release.py prepare "$VERSION"
 
       - name: Commit and push the release branch
         run: |
@@ -41,7 +41,7 @@ jobs:
 
       - name: Open the release PR
         run: |
-          python3 moksha/release.py notes "$VERSION" > "$RUNNER_TEMP/notes.md"
+          python3 moksha/deploy/release.py notes "$VERSION" > "$RUNNER_TEMP/notes.md"
           gh pr create \
             --base master \
             --head "moksha-release/$VERSION" \

@@ -1,5 +1,5 @@
 import { Alert, Box, Button, Typography } from "@mui/material";
-import { OpenInNew } from "@mui/icons-material";
+import { OpenInNew, VerifiedUserOutlined } from "@mui/icons-material";
 import { useState, useSyncExternalStore } from "react";
 import { CircularProgressWithSubtitle } from "gui-shared/components";
 import { extensionCaptchas } from "./connectedCaptcha";
@@ -50,9 +50,12 @@ export default function ExtensionCaptchaPrompt({
   return (
     <Box data-testid="captcha-dialog" sx={{ display: "grid", gap: 2 }}>
       <Box data-testid="extension-captcha-prompt">
-        <Typography component="h2" variant="h6">
-          The maker needs a CAPTCHA
-        </Typography>
+        <Box sx={{ display: "flex", alignItems: "center", gap: 1.25 }}>
+          <VerifiedUserOutlined sx={{ color: "primary.main", fontSize: 28, flexShrink: 0 }} />
+          <Typography component="h2" variant="h6">
+            The maker needs a CAPTCHA
+          </Typography>
+        </Box>
         <Typography color="text.secondary" sx={{ mt: 1 }}>
           Complete it on the swap website.
         </Typography>
@@ -65,12 +68,11 @@ export default function ExtensionCaptchaPrompt({
             key={origin}
             variant="contained"
             endIcon={<OpenInNew />}
+            sx={{ textTransform: "none", overflowWrap: "anywhere" }}
             disabled={opening}
             onClick={() => void open(origin)}
           >
-            {origins.length === 1
-              ? "Open website"
-              : `Open ${new URL(origin).hostname}`}
+            {`Open ${new URL(origin).hostname}`}
           </Button>
         ))
       )}

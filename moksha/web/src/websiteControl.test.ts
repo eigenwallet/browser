@@ -4,6 +4,7 @@ import {
   approveWebsiteControl,
   websiteControlReceived,
   websiteControlSnapshot,
+  WebsiteRequestRefused,
 } from "./websiteControl";
 
 afterEach(() => websiteControlReceived(null, async () => {}));
@@ -43,4 +44,39 @@ it("gives a wallet tab a copy whose answer goes to the owner", async () => {
   expect(answer).toHaveBeenCalledWith("review", false);
   websiteControlReceived(null, answer);
   expect(websiteControlSnapshot()).toBeNull();
+});
+
+it("tells the website why a review did not allow its request", async () => {
+  vi.useFakeTimers();
+  try {
+    const start = { ...command, cmd: "start_swap" as const } as never;
+    const declined = approveWebsiteControl(
+      "https://site.test",
+      start,
+      new AbortController().signal,
+      async () => undefined,
+    );
+    await Promise.resolve();
+    answerWebsiteControl(websiteControlSnapshot()!.id, false);
+    await expect(declined).rejects.toThrow(
+      new WebsiteRequestRefused(
+        "You did not allow this website to start a swap in the wallet extension.",
+      ),
+    );
+
+    const expired = approveWebsiteControl(
+      "https://site.test",
+      command,
+      new AbortController().signal,
+      async () => undefined,
+    );
+    const rejection = expect(expired).rejects.toBeInstanceOf(
+      WebsiteRequestRefused,
+    );
+    await vi.advanceTimersByTimeAsync(120_000);
+    await rejection;
+    await expect(expired).rejects.toThrow("got no answer within 2 minutes");
+  } finally {
+    vi.useRealTimers();
+  }
 });
