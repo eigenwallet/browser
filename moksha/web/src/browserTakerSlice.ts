@@ -35,12 +35,7 @@ import {
   type EngineQueryStatus,
   idleEngineQuery,
 } from "./engineQuery";
-import {
-  endpointUrls,
-  type EndpointKind,
-  type EndpointProbe,
-  endpointProbeKey,
-} from "./endpoints";
+import { endpointUrls } from "./endpoints";
 import {
   SWAP_TUTORIAL_POSTPONE_MS,
   type SwapTutorialRecord,
@@ -65,7 +60,6 @@ export interface BrowserTakerState {
   syncServers: Record<BitcoinNetwork, string>;
   moneroLockConfirmations: MoneroLockConfirmations;
   preferredSwapSite: string | null;
-  endpointProbes: Record<string, EndpointProbe>;
   bitcoinAmountInput: string;
   selectedBitcoinLockAmount: BitcoinLockAmountEstimate | null;
   bitcoinDepositTarget: number | null;
@@ -181,7 +175,6 @@ const initialState: BrowserTakerState = {
   },
   moneroLockConfirmations: 5,
   preferredSwapSite: null,
-  endpointProbes: {},
   bitcoinAmountInput: "",
   selectedBitcoinLockAmount: null,
   bitcoinDepositTarget: null,
@@ -303,25 +296,6 @@ const browserTakerSlice = createSlice({
       action: PayloadAction<MoneroLockConfirmations>,
     ) {
       slice.moneroLockConfirmations = action.payload;
-    },
-    endpointProbeStarted(
-      slice,
-      action: PayloadAction<{ kind: EndpointKind; url: string }>,
-    ) {
-      const { kind, url } = action.payload;
-      slice.endpointProbes[endpointProbeKey(kind, url)] = { type: "checking" };
-    },
-    endpointProbeFinished(
-      slice,
-      action: PayloadAction<{
-        kind: EndpointKind;
-        url: string;
-        error: string | null;
-      }>,
-    ) {
-      const { kind, url, error } = action.payload;
-      slice.endpointProbes[endpointProbeKey(kind, url)] =
-        error == null ? { type: "reachable" } : { type: "unreachable", error };
     },
     setMoneroNode(slice, action: PayloadAction<string>) {
       slice.endpoints[slice.network].moneroNode = action.payload;
@@ -903,8 +877,6 @@ export const {
   setEsploraUrl,
   setSyncServers,
   setMoneroLockConfirmations,
-  endpointProbeStarted,
-  endpointProbeFinished,
   setMoneroNode,
   setMoneroAddress,
   setBitcoinRefundAddress,

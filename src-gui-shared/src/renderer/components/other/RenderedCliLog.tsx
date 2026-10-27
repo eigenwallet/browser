@@ -60,6 +60,14 @@ function RenderedCliLog({ log }: { log: CliLog }) {
   );
 }
 
+function searchText(log: CliLog | string): string {
+  if (typeof log === "string") return log;
+  const shown = Object.entries(log.fields).map(([key, value]) =>
+    key === "message" ? String(value) : `${key}: ${JSON.stringify(value)}`,
+  );
+  return [JSON.stringify(log), ...shown].join("\n");
+}
+
 export default function CliLogsBox({
   label,
   logs,
@@ -85,7 +93,7 @@ export default function CliLogsBox({
     }
 
     return logs.filter(({ log }) =>
-      JSON.stringify(log).toLowerCase().includes(searchQuery.toLowerCase()),
+      searchText(log).toLowerCase().includes(searchQuery.toLowerCase()),
     );
   }, [logs, searchQuery]);
 

@@ -65,7 +65,13 @@ export async function probeEndpoint(
       if (!response.ok) {
         throw new Error(`HTTP ${response.status}`);
       }
-      const body: unknown = await response.json();
+      const text = await response.text();
+      let body: unknown;
+      try {
+        body = JSON.parse(text);
+      } catch {
+        throw new Error("The answer was not a height");
+      }
       if (
         typeof body !== "object" ||
         body == null ||

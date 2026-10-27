@@ -1043,7 +1043,10 @@ impl<E: Emitter, T: SyncTransport> SyncActor<E, T> {
             server.needs_list = false;
             server.listing = true;
             server.next_list_at = None;
-            if !matches!(server.health, ServerHealth::Healthy) {
+            if !matches!(
+                server.health,
+                ServerHealth::Healthy | ServerHealth::Unavailable(_)
+            ) {
                 server.health = ServerHealth::Checking;
             }
             return Some(NetworkRequest::List {
@@ -2022,6 +2025,12 @@ mod tests {
 
         assert!(actor.servers[0].needs_list);
         assert!(!actor.servers[1].needs_list);
+
+        assert!(actor.prepare_list().is_some());
+        assert!(matches!(
+            actor.servers[0].health,
+            ServerHealth::Unavailable(_)
+        ));
     }
 
     async fn assert_shutdown_drops_concurrent_network_requests() {

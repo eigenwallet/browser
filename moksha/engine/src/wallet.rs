@@ -193,6 +193,14 @@ where
         .context("Failed to read the stored wallet cache")?;
 
     let seen_before = stored.is_some();
+    let scanned = seen_before
+        && crate::cache::get(&full_scan_marker_key(&key))
+            .await
+            .context("Failed to read the full scan marker")?
+            .is_some();
+    if newly_generated {
+        mark_full_scan(&key).await?;
+    }
 
     let wallet = match stored {
         Some(changeset) => {
@@ -267,15 +275,25 @@ where
 
     ensure_same_chain(&client, network).await?;
 
-    if requires_full_scan(newly_generated, seen_before) {
+    if requires_full_scan(newly_generated, scanned) {
         return full_scan(emitter).await;
     }
 
     resync(emitter).await
 }
 
-fn requires_full_scan(newly_generated: bool, seen_before: bool) -> bool {
-    !newly_generated && !seen_before
+fn requires_full_scan(newly_generated: bool, scanned: bool) -> bool {
+    !newly_generated && !scanned
+}
+
+fn full_scan_marker_key(key: &str) -> String {
+    format!("{key}-full-scan")
+}
+
+async fn mark_full_scan(key: &str) -> Result<()> {
+    crate::cache::put(&full_scan_marker_key(key), "done")
+        .await
+        .context("Failed to store the full scan marker")
 }
 
 async fn ensure_same_chain(client: &esplora::Client, network: Network) -> Result<()> {
@@ -346,6 +364,7 @@ pub async fn full_scan(emitter: &impl Emitter) -> Result<()> {
     .context("Failed to apply the chain update")?;
 
     persist_staged().await?;
+    mark_full_scan(&wallet_store_key()?).await?;
 
     let status = finish_wallet_status(snapshot).await?;
 

@@ -9,9 +9,11 @@ export type ExtensionConnectionState =
   | "engine_stopped"
   | "error"
   | "update_required";
+export type ExtensionUpdate = { installed: string; expected: string };
 export type ExtensionConnection = {
   state: ExtensionConnectionState;
   detail?: string;
+  update?: ExtensionUpdate;
 };
 let current: ExtensionConnection = { state: "checking" };
 const listeners = new Set<() => void>();
@@ -23,7 +25,11 @@ export function subscribeExtensionConnection(listener: () => void) {
   };
 }
 export function setExtensionConnection(next: ExtensionConnection) {
-  if (current.state === next.state && current.detail === next.detail)
+  if (
+    current.state === next.state &&
+    current.detail === next.detail &&
+    current.update?.installed === next.update?.installed
+  )
     return false;
   current = next;
   for (const listener of listeners) listener();

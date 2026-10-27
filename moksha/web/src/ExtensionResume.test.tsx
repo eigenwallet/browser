@@ -254,7 +254,7 @@ it.each([false, true])(
         '[data-testid="swap-cancel-starting-swap"]',
       )!;
       expect(button).not.toBeNull();
-      expect(button.textContent).toBe("Cancel");
+      expect(button.getAttribute("aria-label")).toBe("Cancel swap");
       expect(button.disabled).toBe(false);
       const card = element.querySelector(
         '[data-testid="swap-card-starting-swap"]',
@@ -270,7 +270,7 @@ it.each([false, true])(
         '[data-testid="swap-start-starting-swap"]',
       )!;
       expect(
-        pane.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING,
+        pane.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_PRECEDING,
       ).toBeTruthy();
       await act(async () => button.click());
       expect(cancelSwap).toHaveBeenCalledWith(driver.swap_id, true);
@@ -280,7 +280,7 @@ it.each([false, true])(
         ),
       );
       expect(button.disabled).toBe(true);
-      expect(button.textContent).toBe("Stopping…");
+      expect(button.querySelector('[role="progressbar"]')).not.toBeNull();
     } finally {
       await act(async () => root.unmount());
       element.remove();

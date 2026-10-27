@@ -111,6 +111,20 @@ describe("LockBitcoinApprovalReceipt", () => {
     expect(markup).not.toContain("Full refund");
   });
 
+  it("does not round the refund share up", () => {
+    const markup = renderToStaticMarkup(
+      <LockBitcoinApprovalReceipt
+        request={offer({
+          btc_lock_amount: 10_000_000,
+          btc_amnesty_amount: 250_000,
+        })}
+      />,
+    );
+
+    expect(markup).toContain("Refund of 97.5% if the swap fails");
+    expect(markup).toContain("2.5% anti-spam deposit");
+  });
+
   it("leads with the largest Monero share and lists the others", () => {
     const markup = renderToStaticMarkup(
       <LockBitcoinApprovalReceipt

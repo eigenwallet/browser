@@ -127,7 +127,7 @@ it.each([
   const website = `v${packageJson.version} (${import.meta.env.VITE_GIT_COMMIT.slice(0, 12)})`;
   expect(extensionConnectionSnapshot()).toEqual({
     state: "update_required",
-    detail: `This website expects ${website}, but you have ${installed} installed.`,
+    update: { installed, expected: website },
   });
 });
 it("refreshes the authorized channel after a missed heartbeat so challenges can be redelivered", () => {

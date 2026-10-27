@@ -1,6 +1,5 @@
 import { expect, it, vi } from "vitest";
-// @ts-expect-error Packaged directly by Firefox.
-import { installSiteAccess, siteOrigin } from "../firefox/site-access.js";
+import { installSiteAccess, siteOrigin } from "../firefox/site-access";
 
 function fixture(standardOrigins: string[] = [], development = true) {
   const session: Record<string, unknown> = {};
@@ -52,6 +51,7 @@ function fixture(standardOrigins: string[] = [], development = true) {
     windows: {
       update: vi.fn(async (_id: number, _options: object) => ({})),
       create: vi.fn(async (_options: { url: string }) => ({ id: 7 })),
+      remove: vi.fn(async (_id: number) => {}),
       onRemoved: {
         addListener: (fn: (id: number) => void) => removed.add(fn),
         removeListener: (fn: (id: number) => void) => removed.delete(fn),
@@ -73,7 +73,7 @@ function fixture(standardOrigins: string[] = [], development = true) {
         development,
         websites: Promise.resolve(websites),
       },
-      api,
+      api as unknown as ExtensionBrowser,
     );
   };
   restart();
@@ -124,7 +124,13 @@ it.each([
 ])("enables %s before any settings change or wallet tab", async (origin) => {
   const f = fixture([origin], false);
   expect(await f.send({ type: "moksha-list-sites" }, walletSender)).toEqual([
-    { origin, url: origin, privateWindow: false, enabled: true, standard: true },
+    {
+      origin,
+      url: origin,
+      privateWindow: false,
+      enabled: true,
+      standard: true,
+    },
   ]);
   expect(await f.connect(origin + "/swaps")).toEqual({ ready: true });
   expect(f.websites.attach).toHaveBeenCalledWith({
@@ -157,9 +163,9 @@ it("enables standard sites privately and keeps explicit disables per window kind
   expect(f.websites.attach).toHaveBeenLastCalledWith(
     expect.objectContaining({ tabId: 2, privateWindow: true }),
   );
-  await expect(f.connect("https://demo-mainnet.eigenwallet.org")).rejects.toThrow(
-    "disabled",
-  );
+  await expect(
+    f.connect("https://demo-mainnet.eigenwallet.org"),
+  ).rejects.toThrow("disabled");
   expect(f.api.windows.create).not.toHaveBeenCalled();
 });
 
@@ -169,11 +175,12 @@ it("disconnects standard sites in both window kinds even before their first visi
   await f.send({ type: "moksha-disconnect-sites" }, walletSender);
   f.restart();
   for (const incognito of [false, true]) {
-    await expect(f.connect(origin, { tab: { id: 1, incognito } })).rejects.toThrow(
-      "disabled",
-    );
-    expect(await f.connect(origin, { tab: { id: 1, incognito } }, { probe: true }))
-      .toEqual({ state: "permission_required" });
+    await expect(
+      f.connect(origin, { tab: { id: 1, incognito } }),
+    ).rejects.toThrow("disabled");
+    expect(
+      await f.connect(origin, { tab: { id: 1, incognito } }, { probe: true }),
+    ).toEqual({ state: "permission_required" });
   }
   expect(f.websites.closeSites).toHaveBeenCalledWith({});
   expect(f.websites.attach).not.toHaveBeenCalled();
@@ -275,10 +282,14 @@ it("rejects subframes and senders outside the extension", () => {
     id: "moksha",
     url: "https://demo-mainnet.eigenwallet.org",
     frameId: 0,
-    tab: { id: 1 },
+    tab: { id: 1, windowId: 1, incognito: false },
   };
-  expect(() => siteOrigin({ ...sender, frameId: 2 }, "moksha")).toThrow();
-  expect(() => siteOrigin({ ...sender, id: "other" }, "moksha")).toThrow();
+  expect(() =>
+    siteOrigin({ ...sender, frameId: 2 }, "moksha", [], false),
+  ).toThrow();
+  expect(() =>
+    siteOrigin({ ...sender, id: "other" }, "moksha", [], false),
+  ).toThrow();
 });
 
 const walletSender = {
@@ -367,6 +378,22 @@ it("lists denied attempts and lets only the extension enable them", async () => 
   await f.send(toggle, walletSender);
   await f.connect("http://localhost:8888/swaps");
   expect(f.api.windows.create).toHaveBeenCalledTimes(1);
+});
+
+it("closes the prompt when the Settings decide its request", async () => {
+  const f = fixture();
+  await f.connect("http://localhost:8888/swaps");
+  await vi.waitFor(() => expect(f.api.windows.create).toHaveBeenCalled());
+  await f.send(
+    {
+      type: "moksha-set-site",
+      origin: "http://localhost:8888",
+      privateWindow: false,
+      enabled: true,
+    },
+    walletSender,
+  );
+  expect(f.api.windows.remove).toHaveBeenCalledWith(7);
 });
 
 it("can disable even a standard site and closes only its connections", async () => {

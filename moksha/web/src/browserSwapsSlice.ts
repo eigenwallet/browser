@@ -122,6 +122,10 @@ export function selectSwapCardIds(state: BrowserSwapsState): string[] {
   );
 }
 
+export function isDriverEvent(event: SwapState["curr"]): boolean {
+  return event.type === "Released" || event.type === "Resuming";
+}
+
 export function inSetup(progress: SwapState | null | undefined): boolean {
   if (progress == null) {
     return true;
@@ -199,7 +203,7 @@ const browserSwapsSlice = createSlice({
         return;
       }
 
-      if (current.curr.type !== "Released") {
+      if (!isDriverEvent(current.curr)) {
         current.prev = current.curr;
       }
       current.curr = event;

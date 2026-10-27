@@ -175,6 +175,19 @@ fn validate(backup: &WalletBackup) -> Result<()> {
     crate::database::validate_backup_document(&document)
 }
 
+pub(crate) fn check_archive(archive: &[u8], network: Network) -> Result<()> {
+    decode_for_network(archive, network).map(drop)
+}
+
+fn decode_for_network(archive: &[u8], network: Network) -> Result<WalletBackup> {
+    let backup = decode_and_validate_zip(archive)?;
+    anyhow::ensure!(
+        backup.metadata.network == network,
+        "Backup belongs to a different Bitcoin network"
+    );
+    Ok(backup)
+}
+
 pub(crate) async fn restore_before_wallet_open(
     archive: &[u8],
     network: Network,
@@ -182,11 +195,7 @@ pub(crate) async fn restore_before_wallet_open(
     crate::wallet::ensure_not_initialized()?;
     let journal = crate::log::File::open(JOURNAL).await?;
     recover(&journal).await?;
-    let backup = decode_and_validate_zip(archive)?;
-    anyhow::ensure!(
-        backup.metadata.network == network,
-        "Backup belongs to a different Bitcoin network"
-    );
+    let backup = decode_for_network(archive, network)?;
     let fingerprint = crate::wallet::fingerprint(&backup.mnemonic);
     let actor = crate::seeds::actor_id().await?;
     let document = crate::storage::open_wallet_document(network, &fingerprint, actor).await?;

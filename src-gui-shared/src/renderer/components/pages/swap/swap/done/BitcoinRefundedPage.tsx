@@ -57,21 +57,16 @@ function MultiBitcoinRefundedPage({
 }) {
   const swap = useActiveSwapInfo();
   const additionalContent = swap ? (
-    <>
-      {!btc_refund_finalized &&
-        "Waiting for refund transaction to be confirmed"}
-      {!btc_refund_finalized && <br />}
-      Refund address: {swap.btc_refund_address}
-    </>
+    <>Refund address: {swap.btc_refund_address}</>
   ) : null;
 
   return (
     <>
       <DialogContentText>
-        Unfortunately, the swap was not successful. However, rest assured that
-        all your Bitcoin has been refunded to the specified address.{" "}
-        {btc_refund_finalized &&
-          "The swap process is now complete, and you are free to exit the application."}
+        Unfortunately, the swap was not successful.{" "}
+        {btc_refund_finalized
+          ? "However, rest assured that all your Bitcoin has been refunded to the specified address. The swap process is now complete, and you are free to exit the application."
+          : "The refund transaction sends your Bitcoin back to the specified address. Waiting for refund transaction to be confirmed."}
       </DialogContentText>
       <Box
         style={{

@@ -4,14 +4,12 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import {
   BackupSeedPage,
-  seedDetailsNavigation,
-  SeedDetailsActions,
   shouldRetainExistingSeedDraft,
-  walletSourceDescription,
   WalletSetupStep,
   RestoreBackup,
 } from "./WalletSetupWizard";
 import { backupResponse, buildChoice } from "./walletSetupAnswers";
+import { walletName } from "./walletNames";
 
 vi.mock("./engine", () => ({ resolveSetup: vi.fn() }));
 vi.mock("./store", () => ({ useBrowserSelector: vi.fn() }));
@@ -26,9 +24,7 @@ describe("wallet setup answers", () => {
           step: { type: "ChooseSeed", content: { wallets: [] } },
         },
         existingSeedDraft: "",
-        choosingWallet: true,
         onExistingSeedDraftChange: vi.fn(),
-        onChooseWallet: vi.fn(),
       }),
     );
     expect(markup).toContain("Restore from backup");
@@ -47,7 +43,7 @@ describe("wallet setup answers", () => {
     expect(markup).toContain("No file selected");
     expect(markup).toContain("text-transform:none");
     expect(markup).toContain(
-      "Restore the full profile including swap data from your eigenwallet.zip backup.",
+      "Restores the full profile, including swap data, from your eigenwallet.zip.",
     );
     expect(markup).not.toContain("its history will be merged");
     expect(markup).toMatch(
@@ -74,18 +70,6 @@ describe("wallet setup answers", () => {
     );
   });
 
-  it("shows file-read and submission errors in the restore screen", () => {
-    const markup = renderToStaticMarkup(
-      createElement(RestoreBackup, {
-        pending: false,
-        submitError: "Cannot read the file",
-        onAnswer: vi.fn(),
-      }),
-    );
-    expect(markup).toContain("Cannot read the file");
-    expect(markup).toContain('role="alert"');
-  });
-
   it.each([true, false])(
     "renders a direct backup request with first_wallet_setup=%s without a prior chooser",
     (firstWalletSetup) => {
@@ -103,9 +87,7 @@ describe("wallet setup answers", () => {
             },
           },
           existingSeedDraft: "",
-          choosingWallet: false,
           onExistingSeedDraftChange: vi.fn(),
-          onChooseWallet: vi.fn(),
         }),
       );
 
@@ -117,15 +99,6 @@ describe("wallet setup answers", () => {
       expect(markup.includes("Never share them")).toBe(true);
     },
   );
-
-  it("describes only wallet sources that are available", () => {
-    expect(walletSourceDescription(false)).toBe(
-      "Create a fresh wallet or restore one from its recovery phrase.",
-    );
-    expect(walletSourceDescription(true)).toContain(
-      "Choose a saved wallet from this browser",
-    );
-  });
 
   it("keeps the imported phrase mounted across validation requests", () => {
     const request = {
@@ -213,12 +186,12 @@ describe("wallet setup answers", () => {
         pending: false,
         submitError: null,
         onConfirmedChange: vi.fn(),
-        onImport: vi.fn(),
+        onBack: vi.fn(),
         onContinue: vi.fn(),
       }),
     );
 
-    expect(markup).toContain("Save your seed phrase");
+    expect(markup).toContain("Save your recovery phrase");
     expect(markup).toContain("I have written down my seed phrase");
     expect(markup).not.toContain("Reveal the seed phrase");
     expect(markup).toContain(
@@ -234,41 +207,30 @@ describe("wallet setup answers", () => {
     expect(markup).toContain("disabled");
   });
 
-  it("offers a restart instead of Back on the saved-wallet chooser", async () => {
-    const onAnswer = vi.fn(async () => {});
-    const actions = createElement(SeedDetailsActions, {
-      route: WalletSetupRoute.Open,
-      choice: buildChoice(WalletSetupRoute.Open, "wallet-id", ""),
-      pending: false,
-      onAnswer,
-    });
-    const markup = renderToStaticMarkup(actions);
+  it("names saved wallets and offers Back to the other choices", () => {
+    const id = "3f9a1c2e5b7d9f01";
+    const markup = renderToStaticMarkup(
+      createElement(WalletSetupStep, {
+        request: {
+          request_id: "open-wallet",
+          answered: false,
+          step: {
+            type: "SeedDetails",
+            content: {
+              route: WalletSetupRoute.Open,
+              wallets: [{ id, created_at_ms: 0 }],
+            },
+          },
+        },
+        existingSeedDraft: "",
+        onExistingSeedDraftChange: vi.fn(),
+      }),
+    );
 
-    expect(markup).toContain('data-testid="setup-create-or-import"');
-    expect(markup).toContain("Import or create instead");
-    expect(markup).not.toContain('data-testid="setup-route-back"');
-
-    await seedDetailsNavigation(WalletSetupRoute.Open, onAnswer).onClick();
-
-    expect(onAnswer).toHaveBeenCalledWith({ type: "Restart" });
+    expect(markup).toContain(walletName(id));
+    expect(markup).toContain("3f9a1c2e");
+    expect(markup).toContain('data-testid="setup-route-back"');
+    expect(markup).toContain("Open wallet");
   });
 
-  it("keeps Back on create and import details", async () => {
-    for (const route of [WalletSetupRoute.New, WalletSetupRoute.Existing]) {
-      const onAnswer = vi.fn(async () => {});
-      const markup = renderToStaticMarkup(
-        createElement(SeedDetailsActions, {
-          route,
-          choice: buildChoice(route, null, "seed"),
-          pending: false,
-          onAnswer,
-        }),
-      );
-
-      expect(markup).toContain('data-testid="setup-route-back"');
-      expect(markup).not.toContain('data-testid="setup-create-or-import"');
-      await seedDetailsNavigation(route, onAnswer).onClick();
-      expect(onAnswer).toHaveBeenCalledWith({ type: "Back" });
-    }
-  });
 });

@@ -18,8 +18,8 @@
       }
 
       body {
-        background: #121212;
-        color: rgba(255, 255, 255, 0.87);
+        background: #000000;
+        color: #ffffff;
         font-family:
           Roboto,
           system-ui,
@@ -39,42 +39,57 @@
       }
 
       .bootstrap-card {
+        display: grid;
+        justify-items: center;
+        gap: 20px;
         width: 100%;
-        max-width: 680px;
+        max-width: 360px;
+        text-align: center;
       }
 
       .bootstrap-logo {
         display: block;
-        width: auto;
-        height: 32px;
+        width: 120px;
+        height: auto;
       }
 
       .bootstrap-card h1 {
-        font-size: 3rem;
-        font-weight: 750;
-        letter-spacing: -0.035em;
-        line-height: 1.167;
-        margin: 4px 0 0;
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+        margin: 0;
+      }
+
+      .bootstrap-failed h1 {
+        position: static;
+        width: auto;
+        height: auto;
+        clip-path: none;
+        font-size: 1.25rem;
+        font-weight: 500;
       }
 
       .bootstrap-card p {
-        color: rgba(255, 255, 255, 0.7);
-        font-size: 1rem;
+        color: #a6a6a6;
+        font-size: 0.8125rem;
         line-height: 1.5;
-        margin: 8px 0 32px;
+        margin: 0;
+        overflow-wrap: anywhere;
       }
 
-      .bootstrap-status {
-        font-size: 1rem;
-        font-weight: 700;
-        line-height: 1.5;
+      .bootstrap-hint {
+        min-height: 20px;
+        opacity: 0;
+        animation: bootstrap-reveal 0s 4s forwards;
       }
 
       .bootstrap-bar {
-        background: rgba(244, 81, 30, 0.3);
-        border-radius: 999px;
-        height: 8px;
-        margin-top: 12px;
+        background: #2e2e2e;
+        border-radius: 2px;
+        height: 4px;
+        width: 160px;
         overflow: hidden;
         position: relative;
       }
@@ -82,7 +97,7 @@
       .bootstrap-bar::after {
         animation: bootstrap-slide 1.6s ease-in-out infinite;
         background: #f4511e;
-        border-radius: 999px;
+        border-radius: 2px;
         content: "";
         height: 100%;
         left: -40%;
@@ -94,10 +109,11 @@
       .bootstrap-card button {
         border: 0;
         border-radius: 8px;
-        padding: 14px 24px;
+        padding: 10px 18px;
         font: inherit;
-        color: #111;
-        background: #fff;
+        font-weight: 500;
+        color: #000000;
+        background: #ffffff;
         cursor: pointer;
       }
 
@@ -107,9 +123,9 @@
         }
       }
 
-      @media (max-width: 600px) {
-        .bootstrap-card h1 {
-          font-size: 2.25rem;
+      @keyframes bootstrap-reveal {
+        to {
+          opacity: 1;
         }
       }
 
@@ -136,14 +152,10 @@
             height="532"
           />
           <h1>Starting eigenwallet</h1>
-          <p class="bootstrap-loading">
-            Loading the wallet application. The first visit can take longer over
-            Tor.
-          </p>
-          <div class="bootstrap-loading bootstrap-status">
-            Downloading the application
-          </div>
           <div class="bootstrap-loading bootstrap-bar" aria-hidden="true"></div>
+          <p class="bootstrap-loading bootstrap-hint">
+            The first visit can take longer over Tor.
+          </p>
           <noscript>
             <style>
               .bootstrap-loading {

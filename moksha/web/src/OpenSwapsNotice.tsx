@@ -59,6 +59,7 @@ export default function OpenSwapsNotice() {
       <Button
         aria-label="View unfinished swaps"
         data-testid="open-swaps-notice"
+        onClick={() => setOpen(true)}
         sx={{
           minWidth: 0,
           minHeight: 40,

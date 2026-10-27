@@ -9,8 +9,10 @@ use tracing_subscriber::prelude::*;
 
 fn log_filter() -> Targets {
     Targets::new()
-        .with_target("swap_bob", Level::DEBUG)
+        .with_target("swap_bob", Level::TRACE)
+        .with_target("swap_p2p::protocols::swap_setup", Level::TRACE)
         .with_target("swap_p2p", Level::DEBUG)
+        .with_target("swap_core", Level::DEBUG)
         .with_target("swap_machine", Level::DEBUG)
         .with_target("moksha_engine", Level::DEBUG)
         .with_target("monero_wallet_ng", Level::TRACE)
@@ -79,6 +81,14 @@ mod tests {
     #[wasm_bindgen_test::wasm_bindgen_test]
     fn the_noisy_targets_are_still_quiet() {
         assert!(!enabled("libp2p_swarm", Level::DEBUG));
+    }
+
+    #[wasm_bindgen_test::wasm_bindgen_test]
+    fn swap_setup_logs_reach_the_page_at_trace() {
+        assert!(enabled("swap_bob::event_loop", Level::TRACE));
+        assert!(enabled("swap_p2p::protocols::swap_setup::bob", Level::TRACE));
+        assert!(!enabled("swap_p2p::protocols::redial", Level::TRACE));
+        assert!(enabled("swap_core::bitcoin::lock", Level::DEBUG));
     }
 
     #[wasm_bindgen_test::wasm_bindgen_test]

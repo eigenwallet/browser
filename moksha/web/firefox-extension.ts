@@ -3,15 +3,23 @@ import { extensionSettings } from "./extension-settings";
 import { sourceCommit } from "./build-commit";
 import { copyFileSync, readFileSync } from "node:fs";
 import path from "node:path";
-import type { Plugin } from "vite";
+import { transformWithEsbuild, type Plugin } from "vite";
 import packageJson from "./package.json";
 import standardOrigins from "./firefox/default-origins.json";
 import defaultEsploraUrls from "../default-esplora-urls.json";
 import defaultMoneroNodes from "../default-monero-nodes.json";
-// @ts-expect-error Shared with the scripts packaged directly by Firefox.
-import { localhostNames, siteAllowed } from "./firefox/site-policy.js";
+import { localhostNames, siteAllowed } from "./firefox/site-policy";
 
 const SITE_CONFIG = "virtual:moksha-site-config";
+
+export async function extensionScript(file: string): Promise<string> {
+  const source = readFileSync(path.resolve(__dirname, file), "utf8");
+  const { code } = await transformWithEsbuild(source, file, {
+    loader: "ts",
+    target: "es2022",
+  });
+  return code;
+}
 
 export function firefoxExtension(engineDirectory: string): Plugin {
   let outputDirectory: string;
@@ -72,7 +80,7 @@ export function firefoxExtension(engineDirectory: string): Plugin {
           "The extension release site URL is outside its allowed sites",
         );
     },
-    generateBundle() {
+    async generateBundle() {
       const mainnet = process.env.VITE_NETWORK === "mainnet";
       for (const origin of standardOrigins as string[]) {
         const url = new URL(origin);
@@ -88,10 +96,7 @@ export function firefoxExtension(engineDirectory: string): Plugin {
       this.emitFile({
         type: "asset",
         fileName: "content.js",
-        source: readFileSync(
-          path.resolve(__dirname, "firefox/content.js"),
-          "utf8",
-        )
+        source: (await extensionScript("firefox/content.ts"))
           .replace("__MOKSHA_NETWORK__", mainnet ? "mainnet" : "testnet")
           .replace("__MOKSHA_COMMIT__", sourceCommit())
           .replace("__MOKSHA_VERSION__", packageJson.version),
@@ -158,10 +163,18 @@ export function firefoxExtension(engineDirectory: string): Plugin {
         });
       }
       for (const [fileName, source] of [
+        ["site-permission.js", "firefox/site-permission.ts"],
+        ["extension-worker.js", "firefox/extension-worker.ts"],
+      ]) {
+        this.emitFile({
+          type: "asset",
+          fileName,
+          source: await extensionScript(source),
+        });
+      }
+      for (const [fileName, source] of [
         ["site-permission.html", "firefox/site-permission.html"],
-        ["site-permission.js", "firefox/site-permission.js"],
         ["site-permission.css", "firefox/site-permission.css"],
-        ["extension-worker.js", "firefox/extension-worker.js"],
         ["icon.svg", "src/assets/eigen-orangefren-hug-rounded.svg"],
       ]) {
         this.emitFile({

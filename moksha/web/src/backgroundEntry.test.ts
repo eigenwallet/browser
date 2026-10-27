@@ -11,7 +11,7 @@ vi.mock("./extensionRole", async (original) => ({
   },
 }));
 vi.mock("./engine", () => ({ startExtensionOwner }));
-vi.mock("../firefox/background.js", () => ({
+vi.mock("../firefox/background", () => ({
   installBackground,
   openMoksha: vi.fn(),
 }));

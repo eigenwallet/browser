@@ -62,6 +62,13 @@ impl EsploraError {
         let operation = name;
 
         if let ClientError::Reqwest(error) = error {
+            if error.is_decode() {
+                return Self::Parse {
+                    operation,
+                    message: error.to_string(),
+                };
+            }
+
             return Self::Transport {
                 operation,
                 message: error.to_string(),

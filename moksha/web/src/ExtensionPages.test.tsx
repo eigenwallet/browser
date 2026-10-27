@@ -80,7 +80,7 @@ it("keeps the wallet setup entry inside a homepage widget", () => {
     <WalletSetupWizard idle={<button>Set up wallet</button>} />,
   );
   expect(html).toContain('data-testid="wallet-setup-widget"');
-  expect(html).toContain("In your extension");
+  expect(html).not.toContain("In your extension");
   expect(html).toContain("Set up wallet");
   expect(html).not.toContain('role="dialog"');
 });

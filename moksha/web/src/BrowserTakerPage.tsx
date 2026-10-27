@@ -99,6 +99,7 @@ import {
 } from "./browserTakerSlice";
 import {
   inSetup,
+  isDriverEvent,
   selectAnySwapDriverLive,
   selectSwapCardIds,
   selectSwapPlaybackAction,
@@ -209,6 +210,9 @@ export default function BrowserTakerPage() {
   const recovering = useSyncExternalStore(
     subscribeRecoveryMode,
     recoveryModeSnapshot,
+  );
+  const setupFailed = useBrowserSelector(
+    (state) => state.browserTaker.walletSetupError != null,
   );
   const dispatch = useAppDispatch();
   const { maker } = useBrowserSelector(selectEndpoints);
@@ -409,8 +413,8 @@ export default function BrowserTakerPage() {
                 ) : (
                   <WalletSetupWizard
                     idle={
-                      engine.wallet === null ? (
-                        <WalletSetupButton engine={engine} />
+                      engine.wallet === null && setupFailed ? (
+                        <WalletSetupRetry engine={engine} />
                       ) : null
                     }
                   />
@@ -711,7 +715,7 @@ type SwapSetupState = {
   revealed: boolean;
 };
 
-function WalletSetupButton({ engine }: { engine: EngineState }) {
+function WalletSetupRetry({ engine }: { engine: EngineState }) {
   const { esploraUrl } = useBrowserSelector(selectEndpoints);
   const syncServers = useBrowserSelector(selectSyncServers);
   const network = useBrowserSelector((state) => state.browserTaker.network);
@@ -719,17 +723,22 @@ function WalletSetupButton({ engine }: { engine: EngineState }) {
     (state) => state.browserTaker.moneroLockConfirmations,
   );
   return (
-    <Box sx={{ p: { xs: 2.5, sm: 3.5 }, display: "grid", gap: 2 }}>
-      <Typography component="h2" variant="h5" fontWeight={700}>
-        Set up your wallet
-      </Typography>
+    <Box
+      sx={{
+        p: { xs: 2.5, sm: 3.5 },
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "space-between",
+        flexWrap: "wrap",
+        gap: 2,
+      }}
+    >
       <Typography color="text.secondary">
-        Create a new wallet or restore an existing wallet. Swap sites cannot
-        read your recovery phrase.
+        Wallet setup did not finish.
       </Typography>
       <EngineButton
         engine={engine}
-        testId="wallet-setup"
+        testId="wallet-setup-retry"
         command={() =>
           setupWalletCommand(
             esploraUrl,
@@ -740,12 +749,8 @@ function WalletSetupButton({ engine }: { engine: EngineState }) {
           )
         }
       >
-        Set up wallet
+        Try again
       </EngineButton>
-      <Typography variant="caption" color="text.secondary">
-        If you create a new wallet, write your recovery phrase on paper. Keep
-        the paper in a safe place.
-      </Typography>
     </Box>
   );
 }
@@ -2398,21 +2403,19 @@ function SwapStartPane({
       swapId={flow.swap_id}
       maxWidth={SWAP_FLOW_MAX_WIDTH}
       headerStatus={<SwapHeaderChip>Initiating</SwapHeaderChip>}
+      headerAction={
+        <SwapPlaybackButton
+          engine={engine}
+          swapId={flow.swap_id}
+          driver={driver}
+          canResume={false}
+          setup
+        />
+      }
     >
       <SwapContentBox
         minHeight={view.type === "approving" ? "auto" : "14rem"}
         fillAvailableHeight={false}
-        footer={
-          <Box sx={{ textAlign: "center" }}>
-            <SwapPlaybackButton
-              engine={engine}
-              swapId={flow.swap_id}
-              driver={driver}
-              canResume={false}
-              setup
-            />
-          </Box>
-        }
       >
         <Box
           data-testid={`swap-start-${flow.swap_id}`}
@@ -2582,20 +2585,22 @@ function BrowserSwapCard({
         headerStatus={
           result != null ? <SwapResultChip result={result} /> : undefined
         }
-        headerAction={!usesExtension && <SwapLogsDialog swapId={swapId} />}
+        headerAction={
+          <>
+            {!usesExtension && <SwapLogsDialog swapId={swapId} />}
+            <SwapPlaybackButton
+              engine={engine}
+              swapId={swapId}
+              driver={driver}
+              canResume={canResume}
+            />
+          </>
+        }
       >
         <SwapContentBox
           footer={
             <>
               <SwapCardStepper state={state} driver={driver} />
-              <Box sx={{ textAlign: "center" }}>
-                <SwapPlaybackButton
-                  engine={engine}
-                  swapId={swapId}
-                  driver={driver}
-                  canResume={canResume}
-                />
-              </Box>
               {cardAction.type === "dismiss" && (
                 <Box sx={{ display: "flex", justifyContent: "flex-end" }}>
                   <SwapTerminalActionButton
@@ -2784,43 +2789,60 @@ function SwapPlaybackButton({
   const pending = playPending || (action.type === "suspend" && action.stopping);
   const label = action.type === "play" ? "Resume swap" : "Suspend swap";
 
-  const buttonSx = {
-    color: "text.secondary",
-    fontSize: "0.75rem",
-    minWidth: 0,
-  };
-
   if (setup) {
     return (
-      <PromiseInvokeButton
-        variant="text"
-        size="small"
-        sx={buttonSx}
-        contextRequirement={false}
-        disabled={pending || engine.died != null}
-        onInvoke={() => cancelSwap(swapId, true)}
-        data-testid={`swap-cancel-${swapId}`}
-      >
-        {pending ? "Stopping…" : "Cancel"}
-      </PromiseInvokeButton>
+      <Tooltip title="Cancel swap">
+        <span>
+          <IconButton
+            size="small"
+            color="warning"
+            disabled={pending || engine.died != null}
+            aria-label="Cancel swap"
+            data-testid={`swap-cancel-${swapId}`}
+            onClick={() =>
+              void cancelSwap(swapId, true).catch((error: unknown) =>
+                enqueueSnackbar(
+                  `Could not cancel the swap: ${error instanceof Error ? error.message : String(error)}`,
+                  { variant: "error" },
+                ),
+              )
+            }
+          >
+            {pending ? (
+              <CircularProgress size={18} color="inherit" />
+            ) : (
+              <StopSwapIcon />
+            )}
+          </IconButton>
+        </span>
+      </Tooltip>
     );
   }
 
   return (
     <>
-      <Button
-        variant="text"
-        size="small"
-        sx={buttonSx}
-        disabled={pending || engine.died != null}
-        aria-label={label}
-        data-testid={`swap-${action.type}-${swapId}`}
-        onClick={() =>
-          action.type === "play" ? void play() : setSuspendOpen(true)
-        }
-      >
-        {pending ? "Please wait…" : label}
-      </Button>
+      <Tooltip title={label}>
+        <span>
+          <IconButton
+            size="small"
+            color={action.type === "suspend" ? "warning" : "primary"}
+            disabled={pending || engine.died != null}
+            aria-label={label}
+            data-testid={`swap-${action.type}-${swapId}`}
+            onClick={() =>
+              action.type === "play" ? void play() : setSuspendOpen(true)
+            }
+          >
+            {pending ? (
+              <CircularProgress size={18} color="inherit" />
+            ) : action.type === "play" ? (
+              <PlaySwapIcon />
+            ) : (
+              <StopSwapIcon />
+            )}
+          </IconButton>
+        </span>
+      </Tooltip>
       <Dialog open={suspendOpen} onClose={() => setSuspendOpen(false)}>
         <DialogTitle>Suspend running swap?</DialogTitle>
         <DialogContent>
@@ -2894,6 +2916,22 @@ function SwapTerminalActionButton({
     >
       {action.label}
     </Button>
+  );
+}
+
+function StopSwapIcon() {
+  return (
+    <SvgIcon fontSize="small">
+      <path d="M6 6h12v12H6V6Z" />
+    </SvgIcon>
+  );
+}
+
+function PlaySwapIcon() {
+  return (
+    <SvgIcon fontSize="small">
+      <path d="M8 5v14l11-7L8 5Z" />
+    </SvgIcon>
   );
 }
 
@@ -3266,8 +3304,16 @@ const SWAP_RUN_STEPS = [
   { label: "You redeem Monero", asset: "XMR" },
 ] as const;
 
-function swapRunPosition(state: SwapState): number {
-  const type = effectiveSwapProgressEvent(state).type;
+function protocolEvent(state: SwapState | null) {
+  if (state == null) return null;
+  const event = isDriverEvent(state.curr) ? state.prev : state.curr;
+  return event == null || isDriverEvent(event) ? null : event;
+}
+
+function swapRunPosition(state: SwapState | null): number | null {
+  const event = protocolEvent(state);
+  if (event == null) return null;
+  const type = event.type;
 
   if (type === "XmrRedeemed") return SWAP_RUN_STEPS.length;
 
@@ -3291,8 +3337,9 @@ function swapRunPosition(state: SwapState): number {
   return 0;
 }
 
-function isRecoveryState(state: SwapState): boolean {
-  const type = effectiveSwapProgressEvent(state).type;
+function isRecoveryState(state: SwapState | null): boolean {
+  const type = protocolEvent(state)?.type;
+  if (type == null) return false;
   return (
     type.includes("Refund") ||
     type.includes("Cancel") ||
@@ -3304,10 +3351,10 @@ function isRecoveryState(state: SwapState): boolean {
   );
 }
 
-function SwapRunStepper({ state }: { state: SwapState }) {
+function SwapRunStepper({ state }: { state: SwapState | null }) {
   const activeStep = swapRunPosition(state);
   const recovery = isRecoveryState(state);
-  const currentStep = SWAP_RUN_STEPS[activeStep];
+  const currentStep = activeStep == null ? null : SWAP_RUN_STEPS[activeStep];
 
   return (
     <Box>
@@ -3325,7 +3372,7 @@ function SwapRunStepper({ state }: { state: SwapState }) {
       >
         {SWAP_RUN_STEPS.map((step, index) => {
           const current = index === activeStep;
-          const reached = index <= activeStep;
+          const reached = activeStep != null && index <= activeStep;
           const Coin = step.asset === "BTC" ? BitcoinIcon : MoneroIcon;
 
           return (
@@ -3382,7 +3429,9 @@ function SwapRunStepper({ state }: { state: SwapState }) {
         color={recovery ? "error.main" : "text.secondary"}
         sx={{ display: { xs: "block", sm: "none" }, mt: 1 }}
       >
-        {currentStep == null ? (
+        {activeStep == null ? (
+          "\u00a0"
+        ) : currentStep == null ? (
           "All four steps done"
         ) : (
           <>
@@ -3408,16 +3457,8 @@ function SwapCardStepper({
     return null;
   }
 
-  if (state != null) {
+  if (state != null || driver?.phase != null) {
     return <SwapRunStepper state={state} />;
-  }
-
-  if (driver?.phase != null) {
-    return (
-      <Typography variant="caption" color="text.secondary" textAlign="center">
-        Waiting for swap progress
-      </Typography>
-    );
   }
 
   return null;

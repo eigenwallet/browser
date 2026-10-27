@@ -1,8 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   endpointLineProbes,
   endpointProbeKey,
   endpointUrls,
+  probeEndpoint,
 } from "./endpoints";
 
 describe("endpointUrls", () => {
@@ -40,5 +41,22 @@ describe("endpointLineProbes", () => {
       { type: "unreachable", error: "HTTP 503" },
       { type: "checking" },
     ]);
+  });
+});
+
+describe("probeEndpoint", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("names a Monero node answer that is not JSON as not a height", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("<html></html>", { status: 200 })),
+    );
+
+    await expect(
+      probeEndpoint("monero-node", "http://node.example"),
+    ).rejects.toThrow("The answer was not a height");
   });
 });

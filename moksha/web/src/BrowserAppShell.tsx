@@ -304,6 +304,7 @@ export default function BrowserAppShell({
             aria-label="Open wallet"
             href="#wallet"
             onClick={(event) => navigate(event, "wallet")}
+            disabled={!walletReady}
             startIcon={<WalletIcon />}
             sx={{
               minWidth: 0,

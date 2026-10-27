@@ -4,11 +4,12 @@
   let compatible = false;
   const network = "__MOKSHA_NETWORK__";
   const marker = `moksha-content-${network}`;
-  if (globalThis[marker]) return;
-  globalThis[marker] = true;
-  let port = null;
-  let session = null;
-  const reply = (message) =>
+  const scope = globalThis as unknown as Record<string, unknown>;
+  if (scope[marker]) return;
+  scope[marker] = true;
+  let port: ExtensionPort | null = null;
+  let session: string | null = null;
+  const reply = (message: Record<string, unknown>) =>
     window.postMessage(
       {
         channel: "moksha-extension",
@@ -21,10 +22,10 @@
       location.origin,
     );
 
-  let connectingSession = null;
+  let connectingSession: string | null = null;
   let connectRequested = false;
   let status = "connecting";
-  const connect = async (probe = false) => {
+  const connect = async (probe = false): Promise<void> => {
     if (port !== null) {
       reply({ type: "status", state: status });
       return;
@@ -37,12 +38,12 @@
     const expectedSession = session;
     connectingSession = expectedSession;
     try {
-      const result = await browser.runtime.sendMessage({
+      const result = (await browser.runtime.sendMessage({
         type: "moksha-site-connect",
         network,
         session: expectedSession,
         probe,
-      });
+      })) as { state?: string } | undefined;
       if (session !== expectedSession) return;
       if (result?.state) status = result.state;
       reply({ type: "status", state: status });
@@ -115,7 +116,7 @@
       }
       if (port !== connection) return;
       if (message.type === "event") {
-        const snapshot = JSON.parse(message.data).extensionSnapshot;
+        const snapshot = JSON.parse(message.data!).extensionSnapshot;
         if (snapshot)
           status = snapshot.browserTaker.died ? "engine_stopped" : "connected";
       }
@@ -132,7 +133,7 @@
     });
   });
 
-  window.addEventListener("message", (event) => {
+  window.addEventListener("message", (event: MessageEvent) => {
     const data = event.data;
     if (
       event.source !== window ||
@@ -173,7 +174,9 @@
       if (navigator.userActivation?.isActive !== true) return;
       browser.runtime
         .sendMessage({ type: "moksha-open-wallet" })
-        .catch((error) => reply({ type: "error", error: String(error) }));
+        .catch((error: unknown) =>
+          reply({ type: "error", error: String(error) }),
+        );
     } else if (data.type === "disconnect") {
       const connection = port;
       port = null;

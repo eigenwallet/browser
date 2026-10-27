@@ -508,7 +508,8 @@ function SyncServerHealthLabel({ server }: { server: SyncServerSummary }) {
       const { failure, retry_attempt, retry_in_ms } = server.health.content;
       return (
         <Status color="warning.main">
-          Unavailable · retry {retry_attempt} in {retryDelay(retry_in_ms)} ·{" "}
+          Unavailable · retry {retry_attempt}{" "}
+          {retry_in_ms === 0 ? "now" : `in ${retryDelay(retry_in_ms)}`} ·{" "}
           {syncFailureReason(failure.reason)}: {failure.message} ·{" "}
           {lastConfirmation(server)}
         </Status>

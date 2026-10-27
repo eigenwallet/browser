@@ -253,23 +253,19 @@ def run(browser, site, extension, screenshots, network, permissions_only=False, 
     print("PASS: an intentional restart reloads every wallet tab and keeps the site's session grant", flush=True)
     if permissions_only:
         return
-    wait_for(lambda: browser.script("return !!document.querySelector('[data-testid=wallet-setup]')"))
-    browser.script("document.querySelector('[data-testid=wallet-setup]').click()")
-    wait_for(lambda: browser.script("return !!document.querySelector('[data-testid=wallet-setup-widget] [data-testid=setup-screen-backup]')"))
+    wait_for(lambda: browser.script("return !!document.querySelector('[data-testid=wallet-setup-widget] [data-testid=setup-screen-choices]')"))
     assert browser.script("return !document.querySelector('[role=dialog]')"), "Wallet setup escaped the homepage widget"
     assert browser.script("return !document.querySelector('[data-testid=extension-dashboard]')"), "Setup prompt did not hide the introduction"
     assert browser.script("return !document.body.innerText.includes('Your wallet runs here')")
-    browser.script("document.querySelector('[data-testid=setup-backup-import]').click()")
-    wait_for(lambda: browser.script("return !!document.querySelector('[data-testid=setup-screen-choices]')"))
     browser.script("document.querySelector('[data-testid=wallet-setup-widget]').scrollIntoView({block:'center'})")
     browser.screenshot(screenshots / "wallet-setup-choices.png")
-    browser.script("document.querySelector('[data-testid=setup-existing-seed]').click()")
+    browser.script("document.querySelector('[data-testid=setup-existing-seed]').click();document.querySelector('[data-testid=setup-route-continue]').click()")
     wait_for(lambda: browser.script("return !!document.querySelector('[data-testid=setup-seed-input]')"))
     assert browser.script("return !!document.querySelector('[data-testid=wallet-setup-widget] [data-testid=setup-seed-input]')")
     browser.screenshot(screenshots / "wallet-setup-restore.png")
     browser.script("document.querySelector('[data-testid=setup-route-back]').click()")
     wait_for(lambda: browser.script("return !!document.querySelector('[data-testid=setup-screen-choices]')"))
-    browser.script("document.querySelector('[data-testid=setup-new-seed]').click()")
+    browser.script("document.querySelector('[data-testid=setup-new-seed]').click();document.querySelector('[data-testid=setup-route-continue]').click()")
     wait_for(lambda: browser.script("return !!document.querySelector('[data-testid=setup-backup-continue]')"))
     browser.script("document.querySelector('[data-testid=setup-screen-backup] input[type=checkbox]').click();document.querySelector('[data-testid=setup-backup-continue]').click()")
     wait_for(lambda: browser.script("return !!document.querySelector('[data-testid=extension-dashboard]')"), 180)

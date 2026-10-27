@@ -3,8 +3,7 @@ import type { ResolvedConfig } from "vite";
 import { firefoxExtension } from "../firefox-extension";
 import releaseSettings from "../firefox/release-settings.json";
 import origins from "../firefox/default-origins.json";
-// @ts-expect-error Packaged directly by Firefox.
-import { siteAllowed } from "../firefox/site-policy.js";
+import { siteAllowed } from "../firefox/site-policy";
 
 afterEach(() => vi.unstubAllEnvs());
 
@@ -27,7 +26,7 @@ const nodeMatches = [
   "http://stagenet.xmr-tw.org/*",
 ];
 
-function build(site = origins[0], env: Record<string, string> = {}) {
+async function build(site = origins[0], env: Record<string, string> = {}) {
   const plugin = firefoxExtension("/unused-engine");
   (plugin.configResolved as (config: ResolvedConfig) => void)({
     root: "/tmp/moksha-permissions-test",
@@ -35,10 +34,10 @@ function build(site = origins[0], env: Record<string, string> = {}) {
     env: { VITE_SITE_URL: site, ...env },
   } as unknown as ResolvedConfig);
   const files = new Map<string, string>();
-  (
+  await (
     plugin.generateBundle as unknown as (this: {
       emitFile: (file: { fileName: string; source: string }) => void;
-    }) => void
+    }) => Promise<void>
   ).call({
     emitFile: ({ fileName, source }: { fileName: string; source: string }) =>
       files.set(fileName, source),
@@ -57,10 +56,10 @@ function build(site = origins[0], env: Record<string, string> = {}) {
   };
 }
 
-it("runs the content script only on the two HTTPS sites, even for a test-network release", () => {
+it("runs the content script only on the two HTTPS sites, even for a test-network release", async () => {
   vi.stubEnv("MOKSHA_EXTENSION_DEV", undefined);
   vi.stubEnv("VITE_NETWORK", "testnet");
-  const { manifest, files, config, hosts } = build();
+  const { manifest, files, config, hosts } = await build();
   const matches = [
     "https://demo-mainnet.eigenwallet.org/*",
     "https://atomic.orangefren.com/*",
@@ -80,9 +79,9 @@ it("runs the content script only on the two HTTPS sites, even for a test-network
   expect(manifest.content_security_policy).not.toContain("frame-src");
 });
 
-it("runs the wallet in one persistent background page shared by private windows", () => {
+it("runs the wallet in one persistent background page shared by private windows", async () => {
   vi.stubEnv("MOKSHA_EXTENSION_DEV", undefined);
-  const { manifest, config } = build();
+  const { manifest, config } = await build();
   expect(manifest.manifest_version).toBe(2);
   expect(manifest.background).toEqual({
     page: "background.html",
@@ -95,7 +94,10 @@ it("runs the wallet in one persistent background page shared by private windows"
   );
   expect(config.standardOrigins).toEqual(origins);
   expect(config.defaultSites).toEqual([
-    { origin: new URL(releaseSettings.siteUrl).origin, url: releaseSettings.siteUrl },
+    {
+      origin: new URL(releaseSettings.siteUrl).origin,
+      url: releaseSettings.siteUrl,
+    },
   ]);
 });
 
@@ -103,14 +105,17 @@ it.each([
   "http://localhost:5173",
   "https://other.example",
   "https://demo-mainnet.eigenwallet.org:8443",
-])("does not expand release permissions from the deployment URL %s", (site) => {
-  vi.stubEnv("MOKSHA_EXTENSION_DEV", undefined);
-  expect(build(site).config).toEqual(build().config);
-});
+])(
+  "does not expand release permissions from the deployment URL %s",
+  async (site) => {
+    vi.stubEnv("MOKSHA_EXTENSION_DEV", undefined);
+    expect((await build(site)).config).toEqual((await build()).config);
+  },
+);
 
-it("explicit development builds include loopback hosts without opening arbitrary sites", () => {
+it("explicit development builds include loopback hosts without opening arbitrary sites", async () => {
   vi.stubEnv("MOKSHA_EXTENSION_DEV", "1");
-  const { hosts } = build("http://localhost:5173");
+  const { hosts } = await build("http://localhost:5173");
   expect(hosts).toEqual([
     ...origins.map((origin) => `${origin}/*`),
     "http://localhost/*",
@@ -121,13 +126,15 @@ it("explicit development builds include loopback hosts without opening arbitrary
     "https://[::1]/*",
     ...nodeMatches,
   ]);
-  expect(build("https://other.example").config).toEqual(build().config);
+  expect((await build("https://other.example")).config).toEqual(
+    (await build()).config,
+  );
 });
 
-it("ignores website sync-server settings in the shared extension", () => {
+it("ignores website sync-server settings in the shared extension", async () => {
   vi.stubEnv("MOKSHA_EXTENSION_DEV", undefined);
   vi.stubEnv("VITE_NETWORK", "mainnet");
-  const { manifest, hosts } = build(origins[0], {
+  const { manifest, hosts } = await build(origins[0], {
     VITE_MAINNET_SYNC_SERVER_URLS:
       "https://sync.example.net:8443/sync\nhttps://demo-mainnet.eigenwallet.org/sync",
   });
@@ -140,9 +147,9 @@ it("ignores website sync-server settings in the shared extension", () => {
   );
 });
 
-it("rejects an ambiguous development flag", () => {
+it("rejects an ambiguous development flag", async () => {
   vi.stubEnv("MOKSHA_EXTENSION_DEV", "true");
-  expect(() => build()).toThrow("MOKSHA_EXTENSION_DEV");
+  await expect(build()).rejects.toThrow("MOKSHA_EXTENSION_DEV");
 });
 
 describe.each([false, true])(

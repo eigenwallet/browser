@@ -934,6 +934,7 @@ pub struct WalletSetupRequest {
 #[serde(tag = "type", content = "content")]
 pub enum SeedChoiceError {
     InvalidSeedPhrase { message: String },
+    InvalidBackup { message: String },
 }
 
 #[typeshare]

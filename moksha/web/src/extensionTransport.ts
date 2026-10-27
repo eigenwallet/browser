@@ -103,7 +103,10 @@ export class ExtensionTransport {
     if (message.buildCommit !== import.meta.env.VITE_GIT_COMMIT) {
       this.status({
         state: "update_required",
-        detail: `This website expects ${build(packageJson.version, import.meta.env.VITE_GIT_COMMIT)}, but you have ${build(message.buildVersion, message.buildCommit)} installed.`,
+        update: {
+          installed: build(message.buildVersion, message.buildCommit),
+          expected: build(packageJson.version, import.meta.env.VITE_GIT_COMMIT),
+        },
       });
       return;
     }

@@ -1,4 +1,18 @@
-const pending = new Map();
+declare global {
+  var mokshaExtensionStorage: (
+    operation: string,
+    key: string,
+    value: unknown,
+  ) => Promise<unknown>;
+}
+
+interface PendingStorageRequest {
+  resolve(value: unknown): void;
+  reject(error: Error): void;
+  timeout: ReturnType<typeof setTimeout>;
+}
+
+const pending = new Map<number, PendingStorageRequest>();
 let nextId = 0;
 
 globalThis.mokshaExtensionStorage = (operation, key, value) =>
@@ -12,7 +26,7 @@ globalThis.mokshaExtensionStorage = (operation, key, value) =>
     postMessage({ storageRequest: { id, operation, key, value } });
   });
 
-self.addEventListener("message", (event) => {
+self.addEventListener("message", (event: MessageEvent) => {
   if (!event.data?.storageResponse) return;
   event.stopImmediatePropagation();
   const { id, response } = event.data.storageResponse;
@@ -29,3 +43,5 @@ self.addEventListener("message", (event) => {
 const url = new URL("worker.js", import.meta.url);
 url.search = new URL(import.meta.url).search;
 await import(url.href);
+
+export {};

@@ -138,10 +138,7 @@ export function ExtensionConnectPage(_props: { died: EngineDeath | null }) {
       "The extension’s wallet is starting. Finish any wallet setup in the extension; this page updates automatically.",
     ],
     connected: ["Extension connected", "Loading your wallet’s latest state…"],
-    update_required: [
-      "Update the wallet extension",
-      `${connection.detail ?? ""} Until you update, you cannot start new swaps on this page. Swaps that already started keep running in the extension. Download and install this extension, then reload this page.`.trim(),
-    ],
+    update_required: ["Update the wallet extension", null],
     engine_stopped: [
       "The extension needs attention",
       "Open the extension to inspect the wallet error. This page reconnects when the wallet is running again.",
@@ -175,7 +172,11 @@ export function ExtensionConnectPage(_props: { died: EngineDeath | null }) {
         </Box>
         {copy[1] && <Typography color="text.secondary">{copy[1]}</Typography>}
         {(!detected || connection.state === "update_required") && (
-          <ExtensionInstallWizard file={fileName} signed={!allowUnsigned} />
+          <ExtensionInstallWizard
+            file={fileName}
+            signed={!allowUnsigned}
+            update={connection.update}
+          />
         )}
         {connection.detail && connection.state !== "update_required" && (
           <Typography role="alert" color="error.main" variant="body2">

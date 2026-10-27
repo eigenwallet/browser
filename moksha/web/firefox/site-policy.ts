@@ -1,6 +1,10 @@
 export const localhostNames = ["localhost", "127.0.0.1", "[::1]"];
 
-export function siteAllowed(origin, origins, development) {
+export function siteAllowed(
+  origin: string,
+  origins: readonly string[],
+  development: boolean,
+): boolean {
   const url = new URL(origin);
   if (url.origin !== origin) return false;
   if (origins.includes(origin)) return true;

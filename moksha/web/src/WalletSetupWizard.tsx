@@ -3,26 +3,26 @@ import {
   Box,
   Button,
   CircularProgress,
+  Divider,
   FormControlLabel,
+  Link,
   Paper,
   Radio,
   RadioGroup,
   TextField,
+  Tooltip,
   Typography,
 } from "@mui/material";
 import {
   AccountBalanceWalletOutlined,
   AddCircleOutline,
-  ArrowForward,
   FolderOpenOutlined,
   KeyOutlined,
+  LockOpenOutlined,
   UploadFileOutlined,
 } from "@mui/icons-material";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import {
-  BackupSeedStep,
-  CircularProgressWithSubtitle,
-} from "gui-shared/components";
+import { BackupSeedStep, Jdenticon } from "gui-shared/components";
 import type {
   RememberedWallet,
   SeedChoiceError,
@@ -30,10 +30,12 @@ import type {
   WalletSetupResponse,
 } from "gui-shared/models";
 import { WalletSetupRoute } from "gui-shared/models";
+import { extensionDocsUrl } from "./docs";
 import { resolveSetup } from "./engine";
+import SegmentedStepper, { type WizardStep } from "./SegmentedStepper";
 import { useBrowserSelector } from "./store";
 import { buildChoice } from "./walletSetupAnswers";
-import { SeedIdentityDiagram, WalletPrimer } from "./WalletSetupVisuals";
+import { walletName } from "./walletNames";
 
 export default function WalletSetupWizard({
   idle = null,
@@ -45,7 +47,7 @@ export default function WalletSetupWizard({
     (state) => state.browserTaker.walletSetupInProgress,
   );
   const [existingSeedDraft, setExistingSeedDraft] = useState("");
-  const [choosingWallet, setChoosingWallet] = useState(false);
+  const [lastRoute, setLastRoute] = useState<WalletSetupRoute | null>(null);
 
   useEffect(() => {
     if (!shouldRetainExistingSeedDraft(request, inProgress)) {
@@ -53,18 +55,21 @@ export default function WalletSetupWizard({
     }
   }, [inProgress, request]);
 
+  useEffect(() => {
+    const route = requestRoute(request);
+    if (route != null) setLastRoute(route);
+  }, [request]);
+
   const content =
     request != null ? (
       <WalletSetupStep
         key={request.request_id}
         request={request}
         existingSeedDraft={existingSeedDraft}
-        choosingWallet={choosingWallet}
         onExistingSeedDraftChange={setExistingSeedDraft}
-        onChooseWallet={() => setChoosingWallet(true)}
       />
     ) : inProgress ? (
-      <WalletSetupProgress />
+      <WalletSetupProgress route={lastRoute ?? WalletSetupRoute.Open} />
     ) : (
       idle
     );
@@ -82,10 +87,6 @@ export default function WalletSetupWizard({
         mx: "auto",
         overflow: "hidden",
         borderRadius: 4,
-        "& h1": {
-          fontSize: { xs: "1.5rem", sm: "1.75rem" },
-          fontWeight: 700,
-        },
       }}
     >
       <Box
@@ -103,17 +104,18 @@ export default function WalletSetupWizard({
         <Typography variant="body2" fontWeight={700}>
           Wallet setup
         </Typography>
-        <Typography
-          variant="caption"
-          color="text.secondary"
-          sx={{ ml: "auto" }}
-        >
-          In your extension
-        </Typography>
       </Box>
       {content}
     </Paper>
   );
+}
+
+function requestRoute(
+  request: WalletSetupRequest | null,
+): WalletSetupRoute | null {
+  if (request?.step.type === "SeedDetails") return request.step.content.route;
+  if (request?.step.type === "BackupSeed") return WalletSetupRoute.New;
+  return null;
 }
 
 export function shouldRetainExistingSeedDraft(
@@ -130,78 +132,59 @@ export function shouldRetainExistingSeedDraft(
   );
 }
 
-function WalletSetupProgress() {
-  return (
-    <WizardFrame
-      screenTestId="setup-screen-progress"
-      contentWidth={760}
-      actions={
-        <Button variant="contained" size="large" disabled>
-          Opening wallet…
-        </Button>
-      }
-    >
-      <>
-        <Typography variant="body2" color="primary.main" fontWeight={700}>
-          Wallet setup
-        </Typography>
-        <Typography
-          component="h1"
-          id="wallet-setup-title"
-          variant="h3"
-          sx={{
-            mt: 0.5,
-            mb: 1,
-            fontSize: { xs: "2rem", sm: "3rem" },
-          }}
-        >
-          Opening your wallet
-        </Typography>
-        <Typography color="text.secondary" lineHeight={1.6} sx={{ mb: 3 }}>
-          Eigenwallet is checking the selected network and opening local wallet
-          storage. This can take a moment.
-        </Typography>
-        <Paper
-          elevation={0}
-          role="status"
-          aria-live="polite"
-          sx={{
-            p: { xs: 2.5, sm: 4 },
-            display: "flex",
-            alignItems: "center",
-            gap: 2.5,
-            borderRadius: 4,
-            bgcolor: "action.hover",
-          }}
-        >
-          <CircularProgress size={36} aria-hidden="true" />
-          <Box>
-            <Typography component="h2" variant="h6" fontWeight={700}>
-              Preparing wallet data
-            </Typography>
-            <Typography color="text.secondary" lineHeight={1.55}>
-              This continues in the extension if you close the tab. No funds are
-              moving and no swap is starting.
-            </Typography>
-          </Box>
-        </Paper>
-      </>
-    </WizardFrame>
-  );
+const ROUTES: Record<
+  WalletSetupRoute,
+  { title: string; step: WizardStep; action: string; testId: string }
+> = {
+  [WalletSetupRoute.New]: {
+    title: "Create a new wallet",
+    step: { label: "Back up phrase", Icon: AddCircleOutline },
+    action: "Create wallet",
+    testId: "setup-new-seed",
+  },
+  [WalletSetupRoute.Existing]: {
+    title: "Restore from recovery phrase",
+    step: { label: "Enter phrase", Icon: KeyOutlined },
+    action: "Restore wallet",
+    testId: "setup-existing-seed",
+  },
+  [WalletSetupRoute.Open]: {
+    title: "Open a saved wallet",
+    step: { label: "Select wallet", Icon: FolderOpenOutlined },
+    action: "Open wallet",
+    testId: "setup-open-wallet",
+  },
+  [WalletSetupRoute.Backup]: {
+    title: "Restore from backup file",
+    step: { label: "Choose file", Icon: UploadFileOutlined },
+    action: "Restore wallet",
+    testId: "setup-restore-backup",
+  },
+};
+
+const ROUTE_ORDER = [
+  WalletSetupRoute.New,
+  WalletSetupRoute.Existing,
+  WalletSetupRoute.Open,
+  WalletSetupRoute.Backup,
+];
+
+function wizardSteps(route: WalletSetupRoute | null): WizardStep[] {
+  return [
+    { label: "Choose", Icon: AccountBalanceWalletOutlined },
+    route == null ? { label: "Details", Icon: KeyOutlined } : ROUTES[route].step,
+    { label: "Open", Icon: LockOpenOutlined },
+  ];
 }
 
 export function WalletSetupStep({
   request,
   existingSeedDraft,
-  choosingWallet,
   onExistingSeedDraftChange,
-  onChooseWallet,
 }: {
   request: WalletSetupRequest;
   existingSeedDraft: string;
-  choosingWallet: boolean;
   onExistingSeedDraftChange: (seed: string) => void;
-  onChooseWallet: () => void;
 }) {
   const [pending, setPending] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -221,7 +204,12 @@ export function WalletSetupStep({
   const unavailable = pending || request.answered;
   if (request.step.type === "Introduction") {
     return (
-      <AutomaticSetupAnswer answer={{ type: "Continue" }} onAnswer={answer} />
+      <AutomaticSetupAnswer
+        step={0}
+        route={null}
+        answer={{ type: "Continue" }}
+        onAnswer={answer}
+      />
     );
   }
 
@@ -242,6 +230,8 @@ export function WalletSetupStep({
   ) {
     return (
       <AutomaticSetupAnswer
+        step={1}
+        route={WalletSetupRoute.New}
         answer={{ type: "Choice", content: { type: "NewSeed" } }}
         onAnswer={answer}
       />
@@ -252,6 +242,17 @@ export function WalletSetupStep({
     if (request.step.content.route === WalletSetupRoute.Backup) {
       return (
         <RestoreBackup
+          error={request.step.content.error}
+          pending={unavailable}
+          submitError={submitError}
+          onAnswer={answer}
+        />
+      );
+    }
+    if (request.step.content.route === WalletSetupRoute.Open) {
+      return (
+        <OpenSavedWallet
+          wallets={request.step.content.wallets}
           pending={unavailable}
           submitError={submitError}
           onAnswer={answer}
@@ -259,10 +260,8 @@ export function WalletSetupStep({
       );
     }
     return (
-      <SeedDetails
-        route={request.step.content.route}
+      <RestoreFromPhrase
         error={request.step.content.error}
-        wallets={request.step.content.wallets}
         seed={existingSeedDraft}
         pending={unavailable}
         submitError={submitError}
@@ -279,15 +278,18 @@ export function WalletSetupStep({
       pending={unavailable}
       submitError={submitError}
       onAnswer={answer}
-      onChooseWallet={onChooseWallet}
     />
   );
 }
 
 function AutomaticSetupAnswer({
+  step,
+  route,
   answer,
   onAnswer,
 }: {
+  step: number;
+  route: WalletSetupRoute | null;
   answer: WalletSetupResponse;
   onAnswer: (response: WalletSetupResponse) => Promise<void>;
 }) {
@@ -303,90 +305,15 @@ function AutomaticSetupAnswer({
   }, [answer, onAnswer]);
 
   return (
-    <Box
-      role="status"
-      sx={{
-        minHeight: 220,
-        display: "grid",
-        placeItems: "center",
-        p: 2,
-      }}
-    >
-      <CircularProgressWithSubtitle description="Preparing wallet setup…" />
-    </Box>
-  );
-}
-
-export type Mode = WalletSetupRoute;
-
-const wizardContentWidth = 1040;
-
-const seedDetailsMaxWidth: Record<WalletSetupRoute, number> = {
-  [WalletSetupRoute.Open]: 760,
-  [WalletSetupRoute.New]: 860,
-  [WalletSetupRoute.Existing]: 720,
-  [WalletSetupRoute.Backup]: 720,
-};
-
-function Introduction({
-  pending,
-  onAnswer,
-}: {
-  pending: boolean;
-  onAnswer: (response: WalletSetupResponse) => Promise<void>;
-}) {
-  return (
     <WizardFrame
-      screenTestId="setup-screen-introduction"
-      actions={
-        <Button
-          variant="contained"
-          size="large"
-          disabled={pending}
-          data-testid="setup-introduction-continue"
-          onClick={() => onAnswer({ type: "Continue" })}
-        >
-          Choose wallet
-          <ArrowForward fontSize="small" />
-        </Button>
-      }
+      screenTestId="setup-screen-preparing"
+      step={step}
+      route={route}
+      help={false}
     >
-      <>
-        <Typography variant="body2" color="primary.main" fontWeight={700}>
-          Non-custodial Bitcoin wallet
-        </Typography>
-        <Typography
-          component="h1"
-          id="wallet-setup-title"
-          variant="h3"
-          sx={{
-            mt: 0.5,
-            mb: 1.5,
-            maxWidth: 720,
-            fontSize: { xs: "2rem", sm: "2.75rem" },
-            fontWeight: 750,
-            letterSpacing: "-0.035em",
-          }}
-        >
-          Set up your swap wallet
-        </Typography>
-        <Typography
-          component="p"
-          variant="h6"
-          color="text.secondary"
-          fontWeight={400}
-          lineHeight={1.55}
-          sx={{ maxWidth: 760, mb: { xs: 3, sm: 4 } }}
-        >
-          This wallet holds the Bitcoin used in swaps. Eigenwallet never takes
-          custody, but you are responsible for keeping its recovery phrase safe.
-        </Typography>
-        <WalletPrimer />
-        <Alert severity="info" icon={false} sx={{ mt: 2, borderRadius: 2 }}>
-          Setup does not deposit funds or start a swap. You can review the
-          wallet and maker connection first.
-        </Alert>
-      </>
+      <Box role="status" sx={{ flex: 1, display: "grid", placeItems: "center" }}>
+        <CircularProgress size={36} aria-label="Preparing wallet setup…" />
+      </Box>
     </WizardFrame>
   );
 }
@@ -405,98 +332,78 @@ function ChooseSeed({
   const walletIsOpen = useBrowserSelector(
     (state) => state.browserTaker.wallet != null,
   );
+  const [route, setRoute] = useState(
+    wallets.length > 0 ? WalletSetupRoute.Open : WalletSetupRoute.New,
+  );
+  const detail: Record<WalletSetupRoute, string> = {
+    [WalletSetupRoute.New]: "Get a new recovery phrase",
+    [WalletSetupRoute.Existing]: "Enter your 12 words",
+    [WalletSetupRoute.Open]:
+      wallets.length === 0
+        ? "No wallet saved in this browser"
+        : wallets.length === 1
+          ? "1 wallet saved in this browser"
+          : `${wallets.length} wallets saved in this browser`,
+    [WalletSetupRoute.Backup]: walletIsOpen
+      ? "Close the wallet in Settings to restore a backup"
+      : "Your eigenwallet.zip, with swap data",
+  };
+  const unavailable: Record<WalletSetupRoute, boolean> = {
+    [WalletSetupRoute.New]: false,
+    [WalletSetupRoute.Existing]: false,
+    [WalletSetupRoute.Open]: wallets.length === 0,
+    [WalletSetupRoute.Backup]: walletIsOpen,
+  };
+
   return (
-    <WizardFrame screenTestId="setup-screen-choices" actions={null}>
-      <>
-        <Typography
-          component="h1"
-          id="wallet-setup-title"
-          variant="h3"
-          sx={{ mb: 3, fontSize: { xs: "2rem", sm: "3rem" } }}
+    <WizardFrame
+      screenTestId="setup-screen-choices"
+      step={0}
+      route={route}
+      error={submitError}
+      main={
+        <Button
+          variant="contained"
+          data-testid="setup-route-continue"
+          disabled={pending || unavailable[route]}
+          onClick={() => onAnswer({ type: "Route", content: route })}
         >
-          How do you want to proceed?
-        </Typography>
-        {submitError != null && (
-          <Alert
-            severity="error"
-            data-testid="setup-submit-error"
-            sx={{ mb: 2 }}
-          >
-            {submitError}
-          </Alert>
-        )}
-        <Box
-          sx={{
-            display: "grid",
-            gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
-            gap: { xs: 1, sm: 1.5 },
-          }}
-        >
-          <RouteCard
-            icon={<AddCircleOutline />}
-            title="Generate a new wallet"
-            testId="setup-new-seed"
-            pending={pending}
-            onClick={() =>
-              onAnswer({ type: "Route", content: WalletSetupRoute.New })
-            }
-          />
-          <RouteCard
-            icon={<KeyOutlined />}
-            title="Restore wallet from seed"
-            testId="setup-existing-seed"
-            pending={pending}
-            onClick={() =>
-              onAnswer({ type: "Route", content: WalletSetupRoute.Existing })
-            }
-          />
-          <RouteCard
-            icon={<FolderOpenOutlined />}
-            title="Open an existing wallet"
-            note={
-              wallets.length === 0
-                ? "No previous wallet saved in this browser"
-                : undefined
-            }
-            testId="setup-open-wallet"
-            pending={pending || wallets.length === 0}
-            onClick={() =>
-              onAnswer({ type: "Route", content: WalletSetupRoute.Open })
-            }
-          />
-          <RouteCard
-            icon={<UploadFileOutlined />}
-            title="Restore from backup"
-            testId="setup-restore-backup"
-            pending={pending || walletIsOpen}
-            note={
-              walletIsOpen
-                ? "Close the wallet in Settings to restore a backup"
-                : undefined
-            }
-            onClick={() =>
-              onAnswer({ type: "Route", content: WalletSetupRoute.Backup })
-            }
-          />
-        </Box>
-      </>
+          Continue
+        </Button>
+      }
+    >
+      <StepHeading>How do you want to start?</StepHeading>
+      <OptionList
+        name="wallet-route"
+        value={route}
+        onChange={(value) => setRoute(value as WalletSetupRoute)}
+      >
+        {ROUTE_ORDER.map((option) => {
+          const { title, step, testId } = ROUTES[option];
+          return (
+            <OptionRow
+              key={option}
+              value={option}
+              testId={testId}
+              disabled={pending || unavailable[option]}
+              media={<step.Icon sx={{ fontSize: 22 }} />}
+              title={title}
+              detail={detail[option]}
+            />
+          );
+        })}
+      </OptionList>
     </WizardFrame>
   );
 }
 
-export function walletSourceDescription(hasSavedWallet: boolean): string {
-  if (!hasSavedWallet) {
-    return "Create a fresh wallet or restore one from its recovery phrase.";
-  }
-
-  return "Choose a saved wallet from this browser, create a fresh one, or restore one from its recovery phrase.";
-}
-
 export function RestoreBackup({
+  error,
   pending,
   submitError,
   onAnswer,
 }: {
+  error?: SeedChoiceError;
   pending: boolean;
   submitError: string | null;
   onAnswer: (response: WalletSetupResponse) => Promise<void>;
@@ -506,6 +413,9 @@ export function RestoreBackup({
   const [reading, setReading] = useState(false);
   const [readError, setReadError] = useState<string | null>(null);
   const busy = pending || reading;
+  const [fileChanged, setFileChanged] = useState(false);
+  const engineError =
+    error?.type === "InvalidBackup" && !fileChanged ? error.content.message : null;
 
   async function restore() {
     if (file == null) return;
@@ -527,312 +437,93 @@ export function RestoreBackup({
   return (
     <WizardFrame
       screenTestId="setup-screen-backup"
-      contentWidth={720}
-      actions={
-        <>
-          <Button disabled={busy} onClick={() => onAnswer({ type: "Back" })}>
-            Back
-          </Button>
-          <Button
-            variant="contained"
-            size="large"
-            disabled={file == null || busy}
-            onClick={restore}
-            data-testid="setup-backup-restore"
-          >
-            {busy ? "Restoring…" : "Restore wallet"}
-          </Button>
-        </>
+      step={1}
+      route={WalletSetupRoute.Backup}
+      error={engineError ?? readError ?? submitError}
+      errorTestId={engineError != null ? "setup-engine-error" : "setup-submit-error"}
+      onBack={busy ? undefined : () => onAnswer({ type: "Back" })}
+      main={
+        <Button
+          variant="contained"
+          disabled={file == null || busy || engineError != null}
+          onClick={restore}
+          data-testid="setup-backup-restore"
+        >
+          {busy ? "Restoring…" : "Restore wallet"}
+        </Button>
       }
     >
-      <>
-        <SetupPageHeading
-          title="Restore from backup"
-          detail="Restore the full profile including swap data from your eigenwallet.zip backup."
-        />
-        {(readError ?? submitError) != null && (
-          <Alert severity="error" sx={{ mb: 2 }}>
-            {readError ?? submitError}
-          </Alert>
-        )}
-        <Button
-          variant="outlined"
-          fullWidth
-          disabled={busy}
-          onClick={() => fileInputRef.current?.click()}
-          data-testid="setup-backup-picker"
-          sx={{
-            p: 3,
-            minHeight: 160,
-            borderRadius: 3,
-            flexDirection: "column",
-            gap: 1,
-            textTransform: "none",
-          }}
+      <StepHeading>Restore from a backup file</StepHeading>
+      <Typography color="text.secondary">
+        Restores the full profile, including swap data, from your
+        eigenwallet.zip.
+      </Typography>
+      <Button
+        variant="outlined"
+        fullWidth
+        disabled={busy}
+        onClick={() => fileInputRef.current?.click()}
+        data-testid="setup-backup-picker"
+        sx={{
+          p: 3,
+          borderRadius: 3,
+          border: "2px dashed",
+          borderColor: "divider",
+          bgcolor: "transparent",
+          flexDirection: "column",
+          gap: 0.5,
+          textTransform: "none",
+        }}
+      >
+        <UploadFileOutlined />
+        <Typography component="span">Choose ZIP file</Typography>
+        <Typography
+          component="span"
+          variant="body2"
+          color="text.secondary"
+          sx={{ overflowWrap: "anywhere", maxWidth: "100%" }}
+          aria-live="polite"
         >
-          <UploadFileOutlined />
-          <Typography component="span">Choose ZIP file</Typography>
-          <Typography
-            component="span"
-            color="text.secondary"
-            sx={{ overflowWrap: "anywhere", maxWidth: "100%" }}
-            aria-live="polite"
-          >
-            {file?.name ?? "No file selected"}
-          </Typography>
-        </Button>
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept=".zip,application/zip"
-          hidden
-          disabled={busy}
-          data-testid="setup-backup-file"
-          onChange={(event) => {
-            setFile(event.target.files?.[0] ?? null);
-            setReadError(null);
-          }}
-        />
-      </>
+          {file?.name ?? "No file selected"}
+        </Typography>
+      </Button>
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".zip,application/zip"
+        hidden
+        disabled={busy}
+        data-testid="setup-backup-file"
+        onChange={(event) => {
+          setFile(event.target.files?.[0] ?? null);
+          setFileChanged(true);
+          setReadError(null);
+        }}
+      />
     </WizardFrame>
   );
 }
 
-function SeedDetails({
-  route,
+export function RestoreFromPhrase({
   error,
-  wallets,
   seed,
   pending,
   submitError,
   onSeedChange,
   onAnswer,
 }: {
-  route: WalletSetupRoute;
   error?: SeedChoiceError;
-  wallets: RememberedWallet[];
   seed: string;
   pending: boolean;
   submitError: string | null;
   onSeedChange: (seed: string) => void;
   onAnswer: (response: WalletSetupResponse) => Promise<void>;
 }) {
-  const [selected, setSelected] = useState(wallets[0]?.id ?? null);
-  const errorRef = useRef<HTMLDivElement>(null);
-  const choice = buildChoice(route, selected, seed);
-  const hasError = error?.type === "InvalidSeedPhrase" || submitError != null;
-
-  useEffect(() => {
-    if (!hasError) {
-      return;
-    }
-
-    errorRef.current?.scrollIntoView({ block: "start" });
-  }, [hasError]);
-
-  return (
-    <WizardFrame
-      screenTestId={`setup-screen-${route}`}
-      contentWidth={seedDetailsMaxWidth[route]}
-      actions={
-        <SeedDetailsActions
-          route={route}
-          choice={choice}
-          pending={pending}
-          onAnswer={onAnswer}
-        />
-      }
-    >
-      <>
-        {hasError && (
-          <Box ref={errorRef} sx={{ mb: 2 }}>
-            {error?.type === "InvalidSeedPhrase" && (
-              <Alert severity="error" data-testid="setup-engine-error">
-                {error.content.message}
-              </Alert>
-            )}
-            {submitError != null && (
-              <Alert
-                severity="error"
-                data-testid="setup-submit-error"
-                sx={{ mt: 1 }}
-              >
-                {submitError}
-              </Alert>
-            )}
-          </Box>
-        )}
-        <ModeDetails
-          mode={route}
-          wallets={wallets}
-          selected={selected}
-          seed={seed}
-          pending={pending}
-          onSeedChange={onSeedChange}
-          onSelectedChange={setSelected}
-        />
-      </>
-    </WizardFrame>
-  );
-}
-
-export function SeedDetailsActions({
-  route,
-  choice,
-  pending,
-  onAnswer,
-}: {
-  route: WalletSetupRoute;
-  choice: WalletSetupResponse | null;
-  pending: boolean;
-  onAnswer: (response: WalletSetupResponse) => Promise<void>;
-}) {
-  const navigation = seedDetailsNavigation(route, onAnswer);
-
-  return (
-    <>
-      <Button
-        data-testid={navigation.testId}
-        disabled={pending}
-        onClick={navigation.onClick}
-      >
-        {navigation.label}
-      </Button>
-      <Button
-        variant="contained"
-        size="large"
-        data-testid="setup-choose-continue"
-        disabled={choice == null || pending}
-        onClick={() => choice != null && onAnswer(choice)}
-      >
-        {route === WalletSetupRoute.Open
-          ? "Open wallet"
-          : route === WalletSetupRoute.New
-            ? "Create wallet"
-            : "Restore wallet"}
-      </Button>
-    </>
-  );
-}
-
-export function seedDetailsNavigation(
-  route: WalletSetupRoute,
-  onAnswer: (response: WalletSetupResponse) => Promise<void>,
-) {
-  if (route === WalletSetupRoute.Open) {
-    return {
-      testId: "setup-create-or-import",
-      label: "Import or create instead",
-      onClick: () => onAnswer({ type: "Restart" }),
-    };
-  }
-
-  return {
-    testId: "setup-route-back",
-    label:
-      route === WalletSetupRoute.Existing ? "Import or open instead" : "Back",
-    onClick: () => onAnswer({ type: "Back" }),
-  };
-}
-
-function RouteCard({
-  icon,
-  title,
-  note,
-  testId,
-  pending,
-  onClick,
-}: {
-  icon: ReactNode;
-  title: string;
-  note?: string;
-  testId: string;
-  pending: boolean;
-  onClick: () => void;
-}) {
-  return (
-    <Button
-      fullWidth
-      disableFocusRipple
-      data-testid={testId}
-      disabled={pending}
-      onClick={onClick}
-      sx={{
-        position: "relative",
-        display: "flex",
-        flexDirection: "column",
-        alignItems: "flex-start",
-        justifyContent: "flex-end",
-        gap: 0.5,
-        minWidth: 0,
-        minHeight: { xs: 132, sm: 168 },
-        p: { xs: 1.75, sm: 2.5 },
-        pt: { xs: 7, sm: 9 },
-        textAlign: "left",
-        borderRadius: 4,
-        bgcolor: "action.hover",
-        color: "text.primary",
-        "&:hover": { bgcolor: "action.selected" },
-        "&.Mui-disabled": { color: "text.disabled" },
-        "&.Mui-focusVisible": {
-          outline: "3px solid",
-          outlineColor: "text.primary",
-          outlineOffset: 2,
-        },
-      }}
-    >
-      <Box
-        component="span"
-        aria-hidden
-        sx={{
-          position: "absolute",
-          top: { xs: 14, sm: 20 },
-          right: { xs: 14, sm: 20 },
-          display: "flex",
-          color: pending ? "text.disabled" : "primary.main",
-          "& svg": { fontSize: { xs: 36, sm: 44 } },
-        }}
-      >
-        {icon}
-      </Box>
-      <Typography
-        component="span"
-        color="inherit"
-        fontWeight={700}
-        sx={{
-          fontSize: { xs: "1rem", sm: "1.25rem" },
-          lineHeight: 1.25,
-          letterSpacing: "-0.01em",
-        }}
-      >
-        {title}
-      </Typography>
-      {note != null && (
-        <Typography component="span" variant="caption" color="text.secondary">
-          {note}
-        </Typography>
-      )}
-    </Button>
-  );
-}
-
-function ModeDetails({
-  mode,
-  wallets,
-  selected,
-  seed,
-  pending,
-  onSeedChange,
-  onSelectedChange,
-}: {
-  mode: Mode;
-  wallets: RememberedWallet[];
-  selected: string | null;
-  seed: string;
-  pending: boolean;
-  onSeedChange: (seed: string) => void;
-  onSelectedChange: (id: string) => void;
-}) {
+  const [edited, setEdited] = useState(false);
+  const engineError =
+    error?.type === "InvalidSeedPhrase" && !edited ? error.content.message : null;
+  const choice = buildChoice(WalletSetupRoute.Existing, null, seed);
+  const seedWordCount = seed.trim() === "" ? 0 : seed.trim().split(/\s+/).length;
   const seedInputRef = useRef<HTMLTextAreaElement>(null);
   const seedFieldRef = useRef<HTMLDivElement>(null);
 
@@ -855,95 +546,30 @@ function ModeDetails({
     return () => viewport.removeEventListener("resize", keepFocusedSeedVisible);
   }, []);
 
-  if (mode === WalletSetupRoute.Open) {
-    if (wallets.length === 1) {
-      return (
-        <>
-          <SetupPageHeading
-            title="Open saved wallet"
-            detail="Saved in this browser."
-          />
-          <Box
-            data-testid={`setup-wallet-${wallets[0].id}`}
-            sx={{ ...savedWalletRowSx, cursor: "default" }}
-          >
-            <SavedWalletText wallet={wallets[0]} />
-          </Box>
-        </>
-      );
-    }
-
-    return (
-      <>
-        <SetupPageHeading
-          title="Choose a wallet"
-          detail={`${wallets.length} wallets are saved in this browser.`}
-        />
-        <RadioGroup
-          aria-labelledby="wallet-setup-title"
-          name="saved-wallet"
-          value={selected ?? ""}
-          onChange={(event) => onSelectedChange(event.target.value)}
-          data-testid="setup-wallet-list"
-          sx={{ gap: 1 }}
-        >
-          {wallets.map((wallet) => (
-            <FormControlLabel
-              key={wallet.id}
-              value={wallet.id}
-              disabled={pending}
-              data-testid={`setup-wallet-${wallet.id}`}
-              control={
-                <Radio
-                  sx={{
-                    color: "text.secondary",
-                    "&.Mui-checked": { color: "text.primary" },
-                  }}
-                />
-              }
-              label={<SavedWalletText wallet={wallet} />}
-              sx={{
-                ...savedWalletRowSx,
-                pl: { xs: 0.5, sm: 1 },
-                "&:has(input:checked)": {
-                  boxShadow: (theme) =>
-                    `inset 0 0 0 2px ${theme.palette.text.primary}`,
-                },
-                "&:has(input:focus-visible)": {
-                  outline: "3px solid",
-                  outlineColor: "text.primary",
-                  outlineOffset: 2,
-                },
-              }}
-            />
-          ))}
-        </RadioGroup>
-      </>
-    );
-  }
-
-  if (mode === WalletSetupRoute.New) {
-    return (
-      <>
-        <SetupPageHeading
-          eyebrow="New recovery phrase"
-          title="Create a new wallet"
-          detail="Use this when you want a fresh wallet. No funds move yet—we generate the keys first, then show you the backup phrase before anything opens."
-        />
-        <SeedIdentityDiagram />
-      </>
-    );
-  }
-
-  const seedWordCount =
-    seed.trim() === "" ? 0 : seed.trim().split(/\s+/).length;
-
   return (
-    <>
-      <SetupPageHeading
-        title="Restore your wallet"
-        detail="Import your existing 12-word seed phrase (BIP39). This restores that wallet’s balance and the swaps that were started on it."
-      />
+    <WizardFrame
+      screenTestId={`setup-screen-${WalletSetupRoute.Existing}`}
+      step={1}
+      route={WalletSetupRoute.Existing}
+      error={engineError ?? submitError}
+      errorTestId={engineError != null ? "setup-engine-error" : "setup-submit-error"}
+      onBack={pending ? undefined : () => onAnswer({ type: "Back" })}
+      main={
+        <Button
+          variant="contained"
+          data-testid="setup-choose-continue"
+          disabled={choice == null || pending || engineError != null}
+          onClick={() => choice != null && onAnswer(choice)}
+        >
+          Restore wallet
+        </Button>
+      }
+    >
+      <StepHeading>Enter your recovery phrase</StepHeading>
+      <Box component="ul" sx={LIST_SX}>
+        <li>Enter the 12 words in order, separated by spaces</li>
+        <li>This restores the wallet’s balance and its swaps</li>
+      </Box>
       <TextField
         ref={seedFieldRef}
         inputRef={seedInputRef}
@@ -952,10 +578,14 @@ function ModeDetails({
         minRows={3}
         maxRows={5}
         disabled={pending}
+        error={engineError != null}
         label="Recovery phrase"
         placeholder="12 words separated by spaces"
         value={seed}
-        onChange={(event) => onSeedChange(event.target.value)}
+        onChange={(event) => {
+          setEdited(true);
+          onSeedChange(event.target.value);
+        }}
         slotProps={{
           input: {
             endAdornment: (
@@ -971,76 +601,75 @@ function ModeDetails({
           htmlInput: { "data-testid": "setup-seed-input" },
         }}
       />
-    </>
+    </WizardFrame>
   );
 }
 
-const savedWalletRowSx = {
-  m: 0,
-  minHeight: 64,
-  gap: 1,
-  px: { xs: 1.5, sm: 2 },
-  py: 1.25,
-  borderRadius: 4,
-  bgcolor: "action.hover",
-  "& .MuiFormControlLabel-label": { minWidth: 0 },
-} as const;
-
-function SavedWalletText({ wallet }: { wallet: RememberedWallet }) {
-  return (
-    <Box component="span" sx={{ display: "block", minWidth: 0 }}>
-      <Typography
-        component="span"
-        display="block"
-        fontWeight={700}
-        sx={{ overflowWrap: "anywhere" }}
-      >
-        Wallet {wallet.id.slice(0, 8)}
-      </Typography>
-      <Typography
-        component="span"
-        display="block"
-        variant="body2"
-        color="text.secondary"
-      >
-        Saved{" "}
-        {new Date(wallet.created_at_ms).toLocaleString(undefined, {
-          dateStyle: "medium",
-          timeStyle: "short",
-        })}
-      </Typography>
-    </Box>
-  );
-}
-
-function SetupPageHeading({
-  eyebrow,
-  title,
-  detail,
+function OpenSavedWallet({
+  wallets,
+  pending,
+  submitError,
+  onAnswer,
 }: {
-  eyebrow?: string;
-  title: string;
-  detail: string;
+  wallets: RememberedWallet[];
+  pending: boolean;
+  submitError: string | null;
+  onAnswer: (response: WalletSetupResponse) => Promise<void>;
 }) {
+  const [selected, setSelected] = useState(wallets[0]?.id ?? null);
+  const choice = buildChoice(WalletSetupRoute.Open, selected, "");
+
   return (
-    <Box sx={{ mb: { xs: 2, sm: 3 } }}>
-      {eyebrow != null && (
-        <Typography variant="body2" color="primary.main" fontWeight={700}>
-          {eyebrow}
-        </Typography>
-      )}
-      <Typography
-        component="h1"
-        id="wallet-setup-title"
-        variant="h3"
-        sx={{ mt: 0.5, mb: 1, fontSize: { xs: "2rem", sm: "3rem" } }}
+    <WizardFrame
+      screenTestId={`setup-screen-${WalletSetupRoute.Open}`}
+      step={1}
+      route={WalletSetupRoute.Open}
+      error={submitError}
+      errorTestId="setup-submit-error"
+      onBack={pending ? undefined : () => onAnswer({ type: "Back" })}
+      main={
+        <Button
+          variant="contained"
+          data-testid="setup-choose-continue"
+          disabled={choice == null || pending}
+          onClick={() => choice != null && onAnswer(choice)}
+        >
+          Open wallet
+        </Button>
+      }
+    >
+      <StepHeading>Open a saved wallet</StepHeading>
+      <OptionList
+        name="saved-wallet"
+        value={selected ?? ""}
+        onChange={setSelected}
+        testId="setup-wallet-list"
       >
-        {title}
-      </Typography>
-      <Typography color="text.secondary" lineHeight={{ xs: 1.5, sm: 1.6 }}>
-        {detail}
-      </Typography>
-    </Box>
+        {wallets.map((wallet) => (
+          <OptionRow
+            key={wallet.id}
+            value={wallet.id}
+            testId={`setup-wallet-${wallet.id}`}
+            disabled={pending}
+            media={<Jdenticon value={wallet.id} size={28} />}
+            title={walletName(wallet.id)}
+            detail={
+              <>
+                Created{" "}
+                {new Date(wallet.created_at_ms).toLocaleString(undefined, {
+                  dateStyle: "medium",
+                  timeStyle: "short",
+                })}{" "}
+                ·{" "}
+                <Box component="span" sx={{ fontFamily: "monospace", fontSize: 12 }}>
+                  {wallet.id.slice(0, 8)}
+                </Box>
+              </>
+            }
+          />
+        ))}
+      </OptionList>
+    </WizardFrame>
   );
 }
 
@@ -1050,14 +679,12 @@ function BackupSeed({
   pending,
   submitError,
   onAnswer,
-  onChooseWallet,
 }: {
   seed: string;
   firstWalletSetup: boolean;
   pending: boolean;
   submitError: string | null;
   onAnswer: (response: WalletSetupResponse) => Promise<void>;
-  onChooseWallet: () => void;
 }) {
   const [confirmed, setConfirmed] = useState(false);
 
@@ -1069,10 +696,7 @@ function BackupSeed({
       pending={pending}
       submitError={submitError}
       onConfirmedChange={setConfirmed}
-      onImport={() => {
-        onChooseWallet();
-        void onAnswer({ type: "BackupConfirmed", content: false });
-      }}
+      onBack={() => onAnswer({ type: "BackupConfirmed", content: false })}
       onContinue={() => onAnswer({ type: "BackupConfirmed", content: true })}
     />
   );
@@ -1085,7 +709,7 @@ export function BackupSeedPage({
   pending,
   submitError,
   onConfirmedChange,
-  onImport,
+  onBack,
   onContinue,
 }: {
   seed: string;
@@ -1094,87 +718,300 @@ export function BackupSeedPage({
   pending: boolean;
   submitError: string | null;
   onConfirmedChange: (confirmed: boolean) => void;
-  onImport: () => void;
+  onBack: () => void;
   onContinue: () => void;
 }) {
   return (
     <WizardFrame
       screenTestId="setup-screen-backup"
-      actions={
-        <>
-          <Button
-            disabled={pending}
-            data-testid="setup-backup-import"
-            onClick={onImport}
-          >
-            Import or open instead
-          </Button>
-          <Button
-            variant="contained"
-            size="large"
-            disabled={!confirmed || pending}
-            data-testid="setup-backup-continue"
-            onClick={onContinue}
-          >
-            Create wallet
-          </Button>
-        </>
+      step={1}
+      route={WalletSetupRoute.New}
+      error={submitError}
+      errorTestId="setup-submit-error"
+      onBack={pending ? undefined : onBack}
+      backTestId="setup-backup-import"
+      main={
+        <Button
+          variant="contained"
+          disabled={!confirmed || pending}
+          data-testid="setup-backup-continue"
+          onClick={onContinue}
+        >
+          Create wallet
+        </Button>
       }
     >
-      <>
-        <Typography
-          component="h1"
-          id="wallet-setup-title"
-          variant="h4"
-          sx={{ mb: 3 }}
-        >
-          Save your seed phrase
-        </Typography>
-        {submitError != null && (
-          <Alert
-            severity="error"
-            data-testid="setup-submit-error"
-            sx={{ mb: 2 }}
-          >
-            {submitError}
-          </Alert>
-        )}
-        <BackupSeedStep
-          seed={seed}
-          initiallyRevealed={firstWalletSetup}
-          confirmed={confirmed}
-          onConfirmedChange={onConfirmedChange}
-          showDescription={false}
-          warning={<SeedWarning firstWalletSetup={firstWalletSetup} />}
-        />
-      </>
+      <StepHeading>Save your recovery phrase</StepHeading>
+      <BackupSeedStep
+        seed={seed}
+        initiallyRevealed={firstWalletSetup}
+        confirmed={confirmed}
+        onConfirmedChange={onConfirmedChange}
+        showDescription={false}
+        warning={<SeedWarning firstWalletSetup={firstWalletSetup} />}
+      />
     </WizardFrame>
   );
 }
 
 function SeedWarning({ firstWalletSetup }: { firstWalletSetup: boolean }) {
   return (
-    <Alert severity="warning" data-testid="seed-warning">
-      Write the words down, in this order.
-      <br />
-      {firstWalletSetup
-        ? "Without them, you cannot access unused deposits."
-        : "If you lose them, you lose your funds."}
-      <br />
-      Anyone with the words can take your funds. Never share them.
+    <Alert severity="warning" icon={false} data-testid="seed-warning">
+      <Box component="ul" sx={{ m: 0, pl: 2.5 }}>
+        <li>Write the words down, in this order.</li>
+        <li>
+          {firstWalletSetup
+            ? "Without them, you cannot access unused deposits."
+            : "If you lose them, you lose your funds."}
+        </li>
+        <li>Anyone with the words can take your funds. Never share them.</li>
+      </Box>
     </Alert>
   );
 }
 
+export const OPENING_PHRASES = [
+  "Opening wallet…",
+  "Counting satoshis on our fingers…",
+  "Asking the blockchain how its day was…",
+  "Looking under the couch for sats…",
+  "Teaching Bitcoin to speak Monero…",
+  "Untangling a very long chain…",
+  "Bribing the mempool with snacks…",
+  "Polishing every single coin…",
+  "Convincing the swaps to line up…",
+  "Making coffee, the blocks take ten minutes anyway…",
+  "Reminding the keys who they belong to…",
+  "Waking up the hamsters in the node…",
+  "Checking that 21 million is still 21 million…",
+  "Whispering to the private keys…",
+  "Rolling the dice we rolled earlier, again…",
+  "Herding UTXOs into one corner…",
+  "Asking Satoshi for directions…",
+  "Stacking blocks very carefully…",
+  "Proving nothing, with zero knowledge…",
+  "Pretending this is all very difficult…",
+];
+const PHRASE_INTERVAL_MS = 5000;
+const PHRASE_FADE_MS = 400;
+
+function WalletSetupProgress({ route }: { route: WalletSetupRoute }) {
+  return (
+    <WizardFrame
+      screenTestId="setup-screen-progress"
+      step={2}
+      route={route}
+      help={false}
+      main={
+        <Button variant="contained" disabled>
+          Opening…
+        </Button>
+      }
+    >
+      <Box
+        role="status"
+        sx={{
+          flex: 1,
+          display: "grid",
+          placeContent: "center",
+          justifyItems: "center",
+          gap: 1.5,
+        }}
+      >
+        <CircularProgress size={36} />
+        <Typography
+          sx={{
+            position: "absolute",
+            width: 1,
+            height: 1,
+            overflow: "hidden",
+            clipPath: "inset(50%)",
+          }}
+        >
+          Opening wallet…
+        </Typography>
+        <OpeningPhrase />
+      </Box>
+    </WizardFrame>
+  );
+}
+
+function OpeningPhrase() {
+  const [index, setIndex] = useState(0);
+  const [visible, setVisible] = useState(true);
+
+  useEffect(() => {
+    let fade: ReturnType<typeof setTimeout> | undefined;
+    const timer = setInterval(() => {
+      setVisible(false);
+      fade = setTimeout(() => {
+        setIndex((current) => (current + 1) % OPENING_PHRASES.length);
+        setVisible(true);
+      }, PHRASE_FADE_MS);
+    }, PHRASE_INTERVAL_MS);
+    return () => {
+      clearInterval(timer);
+      clearTimeout(fade);
+    };
+  }, []);
+
+  return (
+    <Typography
+      aria-hidden
+      color="text.secondary"
+      data-testid="setup-opening-phrase"
+      sx={{
+        textAlign: "center",
+        opacity: visible ? 1 : 0,
+        transition: `opacity ${PHRASE_FADE_MS}ms ease`,
+        "@media (prefers-reduced-motion: reduce)": { transition: "none" },
+      }}
+    >
+      {OPENING_PHRASES[index]}
+    </Typography>
+  );
+}
+
+const LIST_SX = {
+  pl: 2.5,
+  m: 0,
+  display: "grid",
+  gap: 0.75,
+  color: "text.secondary",
+} as const;
+
+function StepHeading({ children }: { children: ReactNode }) {
+  return (
+    <Typography component="h1" id="wallet-setup-title" variant="h6">
+      {children}
+    </Typography>
+  );
+}
+
+function OptionList({
+  name,
+  value,
+  onChange,
+  testId,
+  children,
+}: {
+  name: string;
+  value: string;
+  onChange: (value: string) => void;
+  testId?: string;
+  children: ReactNode;
+}) {
+  return (
+    <RadioGroup
+      aria-labelledby="wallet-setup-title"
+      name={name}
+      value={value}
+      onChange={(event) => onChange(event.target.value)}
+      data-testid={testId}
+      sx={{ borderTop: 1, borderColor: "divider" }}
+    >
+      {children}
+    </RadioGroup>
+  );
+}
+
+function OptionRow({
+  value,
+  testId,
+  disabled,
+  media,
+  title,
+  detail,
+}: {
+  value: string;
+  testId: string;
+  disabled: boolean;
+  media: ReactNode;
+  title: string;
+  detail: ReactNode;
+}) {
+  return (
+    <FormControlLabel
+      value={value}
+      disabled={disabled}
+      data-testid={testId}
+      labelPlacement="start"
+      control={
+        <Radio
+          sx={{
+            color: "text.secondary",
+            "&.Mui-checked": { color: "text.primary" },
+          }}
+        />
+      }
+      label={
+        <Box sx={{ display: "flex", alignItems: "center", gap: 1.75, minWidth: 0 }}>
+          <Box
+            sx={{
+              width: 40,
+              height: 40,
+              flexShrink: 0,
+              display: "grid",
+              placeItems: "center",
+              borderRadius: "50%",
+              bgcolor: "action.hover",
+            }}
+          >
+            {media}
+          </Box>
+          <Box sx={{ minWidth: 0 }}>
+            <Typography fontWeight={500} sx={{ overflowWrap: "anywhere" }}>
+              {title}
+            </Typography>
+            <Typography variant="body2" color="text.secondary" sx={{ fontSize: 13 }}>
+              {detail}
+            </Typography>
+          </Box>
+        </Box>
+      }
+      sx={{
+        m: 0,
+        py: 1.25,
+        pl: 0.5,
+        justifyContent: "space-between",
+        gap: 1,
+        borderBottom: 1,
+        borderColor: "divider",
+        "& .MuiFormControlLabel-label": { flex: 1, minWidth: 0 },
+        "&:hover": { bgcolor: disabled ? undefined : "action.hover" },
+        "&:has(input:focus-visible)": {
+          outline: "3px solid",
+          outlineColor: "text.primary",
+          outlineOffset: 2,
+        },
+      }}
+    />
+  );
+}
+
+const STEP_MIN_HEIGHT = { sm: 535, md: 481 };
+
 function WizardFrame({
   screenTestId,
-  contentWidth = wizardContentWidth,
-  actions,
+  step,
+  route,
+  help = true,
+  error = null,
+  errorTestId = "setup-submit-error",
+  onBack,
+  backTestId = "setup-route-back",
+  main = null,
   children,
 }: {
   screenTestId: string;
-  contentWidth?: number;
-  actions: ReactNode;
+  step: number;
+  route: WalletSetupRoute | null;
+  help?: boolean;
+  error?: string | null;
+  errorTestId?: string;
+  onBack?: () => void;
+  backTestId?: string;
+  main?: ReactNode;
   children: ReactNode;
 }) {
   const mainRef = useRef<HTMLElement>(null);
@@ -1183,75 +1020,106 @@ function WizardFrame({
     mainRef.current?.focus({ preventScroll: true });
   }, []);
 
+  const px = { xs: 2.5, sm: 3.5 };
   return (
-    <Box
-      data-testid={screenTestId}
-      sx={{
-        height: "auto",
-        minWidth: 0,
-        display: "flex",
-        flexDirection: "column",
-        overflow: "hidden",
-        bgcolor: "background.paper",
-      }}
-    >
+    <Box data-testid={screenTestId}>
+      <Box sx={{ px, py: 2 }}>
+        <SegmentedStepper steps={wizardSteps(route)} step={step} />
+      </Box>
+      <Divider />
       <Box
-        component={"section"}
+        component="section"
         ref={mainRef}
         tabIndex={-1}
         aria-labelledby="wallet-setup-title"
         sx={{
-          flex: 1,
-          minHeight: 0,
+          px,
+          py: 2.5,
+          minHeight: STEP_MIN_HEIGHT,
           display: "flex",
           flexDirection: "column",
-          overflowY: "auto",
-          overflowX: "hidden",
+          gap: 1.5,
           outline: "none",
-          px: { xs: 2.5, sm: 3.5 },
-          py: 3,
-          "& > *": { my: "auto" },
         }}
       >
-        <Box sx={{ width: "100%", maxWidth: contentWidth, mx: "auto" }}>
-          {children}
-        </Box>
+        {children}
+        {help && (
+          <Typography
+            variant="body2"
+            color="text.secondary"
+            sx={{ mt: "auto", pt: 0.5, fontSize: 13 }}
+          >
+            Need help?{" "}
+            <Link
+              href={extensionDocsUrl("wallet")}
+              target="_blank"
+              rel="noopener"
+              color="inherit"
+            >
+              See the wallet guide
+            </Link>
+          </Typography>
+        )}
       </Box>
-      {actions != null && (
-        <Box
-          component="footer"
-          sx={{
-            px: { xs: 2, sm: 4 },
-            py: 1.75,
-            borderTop: "1px solid",
-            borderColor: "divider",
-            bgcolor: "background.paper",
+      <Divider />
+      <Box
+        component="footer"
+        sx={{
+          px,
+          py: 1.5,
+          display: "flex",
+          alignItems: "center",
+          flexWrap: "wrap",
+          gap: 1,
+          "& > button.Mui-focusVisible": {
+            outline: "3px solid",
+            outlineColor: "text.primary",
+            outlineOffset: 2,
+          },
+        }}
+      >
+        <Button
+          data-testid={onBack ? backTestId : undefined}
+          onClick={onBack}
+          disabled={onBack == null}
+          sx={{ visibility: onBack ? "visible" : "hidden" }}
+        >
+          Back
+        </Button>
+        <Box sx={{ flex: 1 }} />
+        <Tooltip
+          open={error != null}
+          title={
+            error != null && (
+              <span role="alert" data-testid={errorTestId}>
+                {error}
+              </span>
+            )
+          }
+          placement="top-end"
+          arrow
+          disableHoverListener
+          disableFocusListener
+          disableTouchListener
+          slotProps={{
+            tooltip: {
+              sx: {
+                bgcolor: "error.main",
+                color: "error.contrastText",
+                fontSize: 13,
+                lineHeight: "18px",
+                maxWidth: 320,
+                overflowWrap: "anywhere",
+              },
+            },
+            arrow: { sx: { color: "error.main" } },
           }}
         >
-          <Box
-            sx={{
-              width: "100%",
-              maxWidth: contentWidth,
-              mx: "auto",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "flex-end",
-              flexWrap: "wrap",
-              gap: { xs: 0.5, sm: 1 },
-              "& > button": { minHeight: 48 },
-              "& > button.MuiButton-contained": { flexGrow: { xs: 1, sm: 0 } },
-              "& > button.Mui-focusVisible": {
-                outline: "3px solid",
-                outlineColor: "text.primary",
-                outlineOffset: 2,
-              },
-              "& > :first-of-type:not(:last-of-type)": { mr: "auto" },
-            }}
-          >
-            {actions}
+          <Box component="span" sx={{ display: "inline-flex" }}>
+            {main}
           </Box>
-        </Box>
-      )}
+        </Tooltip>
+      </Box>
     </Box>
   );
 }

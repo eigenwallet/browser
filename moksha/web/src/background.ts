@@ -1,6 +1,5 @@
 import siteConfig from "virtual:moksha-site-config";
-// @ts-expect-error Plain JavaScript shared with the extension's unit tests.
-import { installBackground, openMoksha } from "../firefox/background.js";
+import { installBackground, openMoksha } from "../firefox/background";
 import { extensionRole } from "./extensionRole";
 import { installBootstrap } from "./backgroundBootstrap";
 

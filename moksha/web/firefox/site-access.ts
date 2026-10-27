@@ -1,13 +1,67 @@
-import { siteAllowed } from "./site-policy.js";
+import { siteAllowed } from "./site-policy";
 
-export function siteOrigin(sender, extensionId, origins, development) {
+export interface SiteFilter {
+  origin?: string;
+  privateWindow?: boolean;
+}
+
+export interface WebsiteHost {
+  attach(message: {
+    origin: string;
+    network: string;
+    session: string;
+    tabId: number;
+    privateWindow: boolean;
+  }): Promise<unknown>;
+  closeSites(filter?: SiteFilter): void;
+}
+
+export interface SiteAccessConfig {
+  standardOrigins: string[];
+  defaultSites?: { origin: string; url: string }[];
+  network: string;
+  openWallet: () => Promise<unknown>;
+  development: boolean;
+  websites: Promise<WebsiteHost>;
+}
+
+interface Site {
+  origin: string;
+  url: string;
+  privateWindow: boolean;
+}
+
+interface PendingRequest {
+  id: string;
+  origin: string;
+  privateWindow: boolean;
+  session: string;
+  tabId: number;
+  expires: number;
+  windowId?: number;
+}
+
+type SiteMessage = Record<string, unknown> | undefined;
+
+function senderTab(sender: ExtensionSender): ExtensionTab {
+  if (sender.tab === undefined)
+    throw new Error("Only website tabs can make this request");
+  return sender.tab;
+}
+
+export function siteOrigin(
+  sender: ExtensionSender,
+  extensionId: string,
+  origins: readonly string[],
+  development: boolean,
+): string {
   if (
     sender.id !== extensionId ||
     sender.tab?.id === undefined ||
     sender.frameId !== 0
   )
     throw new Error("Only top-level website tabs can connect");
-  const url = new URL(sender.url);
+  const url = new URL(sender.url!);
   if (!["http:", "https:"].includes(url.protocol))
     throw new Error("Unsupported website origin");
   if (!siteAllowed(url.origin, origins, development))
@@ -23,12 +77,12 @@ export function installSiteAccess(
     openWallet,
     development,
     websites,
-  },
-  api = browser,
+  }: SiteAccessConfig,
+  api: ExtensionBrowser = browser,
 ) {
   const pendingKey = "moksha-site-pending";
   let updating = Promise.resolve();
-  const updatePermissions = (operation) => {
+  const updatePermissions = <T>(operation: () => Promise<T>): Promise<T> => {
     const result = updating.then(operation);
     updating = result.then(
       () => {},
@@ -38,20 +92,28 @@ export function installSiteAccess(
   };
   const permissionPage = api.runtime.getURL("site-permission.html");
   const walletPage = api.runtime.getURL("index.html");
-  const scope = (privateWindow) => (privateWindow ? "private" : "normal");
-  const seenKey = (origin, privateWindow) =>
+  const scope = (privateWindow: boolean) =>
+    privateWindow ? "private" : "normal";
+  const seenKey = (origin: string, privateWindow: boolean) =>
     `moksha-site-seen:${scope(privateWindow)}:${origin}`;
-  const disabledKey = (origin, privateWindow) =>
+  const disabledKey = (origin: string, privateWindow: boolean) =>
     `moksha-site-disabled:${scope(privateWindow)}:${origin}`;
-  const fromManager = (sender) => fromWallet(sender);
-  const granted = (all, origin, privateWindow) =>
+  const fromManager = (sender: ExtensionSender) => fromWallet(sender);
+  const pendingRequest = async () =>
+    (await api.storage.session.get(pendingKey))[pendingKey] as
+      PendingRequest | undefined;
+  const granted = (
+    all: Record<string, unknown>,
+    origin: string,
+    privateWindow: boolean,
+  ) =>
     siteAllowed(origin, standardOrigins, development) &&
     all[disabledKey(origin, privateWindow)] !== true &&
     (standardOrigins.includes(origin) ||
       all[grantKey(origin, privateWindow)] === true);
   async function listSites() {
     const all = await api.storage.session.get(null);
-    const sites = new Map(
+    const sites = new Map<string, Site>(
       standardOrigins.map((origin) => [
         seenKey(origin, false),
         { origin, url: origin, privateWindow: false },
@@ -59,7 +121,8 @@ export function installSiteAccess(
     );
     for (const site of defaultSites)
       sites.set(seenKey(site.origin, false), { ...site, privateWindow: false });
-    for (const [key, site] of Object.entries(all)) {
+    for (const [key, value] of Object.entries(all)) {
+      const site = value as Site;
       if (
         key.startsWith("moksha-site-seen:") &&
         siteAllowed(site.origin, standardOrigins, development)
@@ -78,14 +141,14 @@ export function installSiteAccess(
           Number(a.privateWindow) - Number(b.privateWindow),
       );
   }
-  async function openSite(origin, sender) {
+  async function openSite(origin: unknown, sender: ExtensionSender) {
     if (
       typeof origin !== "string" ||
       !siteAllowed(origin, standardOrigins, development)
     )
       throw new Error("This build does not allow opening this website");
     const all = await api.storage.session.get(null);
-    const openable = (privateWindow) =>
+    const openable = (privateWindow: boolean) =>
       all[disabledKey(origin, privateWindow)] !== true;
     const tabs = await api.tabs.query({});
     const tab = tabs.find(
@@ -99,7 +162,7 @@ export function installSiteAccess(
       await api.windows.update(tab.windowId, { focused: true });
       return { ok: true };
     }
-    const privateWindow = sender.tab.incognito === true;
+    const { incognito: privateWindow, windowId } = senderTab(sender);
     if (!openable(privateWindow))
       throw new Error("Enable this website in the extension Settings first");
     const site = (await listSites()).find(
@@ -107,14 +170,14 @@ export function installSiteAccess(
         entry.origin === origin && entry.privateWindow === privateWindow,
     );
     const url = site ? site.url : origin;
-    await api.tabs.create({ url, windowId: sender.tab.windowId, active: true });
-    await api.windows.update(sender.tab.windowId, { focused: true });
+    await api.tabs.create({ url, windowId, active: true });
+    await api.windows.update(windowId, { focused: true });
     return { ok: true };
   }
-  async function closeConnections(filter = {}) {
+  async function closeConnections(filter: SiteFilter = {}) {
     (await websites).closeSites(filter);
   }
-  async function setSite(message) {
+  async function setSite(message: Record<string, unknown>) {
     const { origin, privateWindow, enabled } = message;
     if (
       typeof origin !== "string" ||
@@ -137,30 +200,32 @@ export function installSiteAccess(
       [disabledKey(origin, privateWindow)]: !enabled,
       [seenKey(origin, privateWindow)]: {
         origin,
-        url: all[seenKey(origin, privateWindow)]?.url ?? origin,
+        url:
+          (all[seenKey(origin, privateWindow)] as Site | undefined)?.url ??
+          origin,
         privateWindow,
       },
     });
     if (!enabled) await closeConnections({ origin, privateWindow });
-    const pending = (await api.storage.session.get(pendingKey))[pendingKey];
+    const pending = await pendingRequest();
     if (pending?.origin === origin && pending.privateWindow === privateWindow)
       await finishPending(pending, enabled);
     return { ok: true };
   }
-  const grantKey = (origin, privateWindow) =>
+  const grantKey = (origin: string, privateWindow: boolean) =>
     `moksha-site:${privateWindow ? "private" : "normal"}:${origin}`;
-  const fromWallet = (sender) =>
+  const fromWallet = (sender: ExtensionSender) =>
     sender.id === api.runtime.id &&
     sender.url?.split("#")[0] === walletPage &&
     sender.tab?.id !== undefined;
-  const isGranted = async (origin, sender) =>
+  const isGranted = async (origin: string, sender: ExtensionSender) =>
     granted(
       await api.storage.session.get(null),
       origin,
-      sender.tab.incognito === true,
+      senderTab(sender).incognito === true,
     );
 
-  async function finishPending(pending, allowed) {
+  async function finishPending(pending: PendingRequest, allowed: boolean) {
     await api.storage.session.remove([pendingKey]);
     if (allowed)
       await api.storage.session.set({
@@ -177,21 +242,28 @@ export function installSiteAccess(
         { frameId: 0 },
       )
       .catch(console.error);
+    if (pending.windowId !== undefined)
+      void api.windows.remove(pending.windowId).catch(console.error);
   }
 
   api.windows.onRemoved.addListener((windowId) => {
     void updatePermissions(async () => {
-      const pending = (await api.storage.session.get(pendingKey))[pendingKey];
+      const pending = await pendingRequest();
       if (pending?.windowId === windowId) await finishPending(pending, false);
     }).catch(console.error);
   });
 
-  async function authorize(origin, sender, session) {
-    const privateWindow = sender.tab.incognito === true;
+  async function authorize(
+    origin: string,
+    sender: ExtensionSender,
+    session: string,
+  ) {
+    const tab = senderTab(sender);
+    const privateWindow = tab.incognito === true;
     await api.storage.session.set({
       [seenKey(origin, privateWindow)]: {
         origin,
-        url: origin + new URL(sender.url).pathname,
+        url: origin + new URL(sender.url!).pathname,
         privateWindow,
       },
     });
@@ -204,10 +276,10 @@ export function installSiteAccess(
       throw new Error(
         "Website access is disabled. Enable it in the extension Settings.",
       );
-    const previous = (await api.storage.session.get(pendingKey))[pendingKey];
+    const previous = await pendingRequest();
     if (previous && previous.expires > Date.now()) {
       if (
-        previous.tabId === sender.tab.id &&
+        previous.tabId === tab.id &&
         previous.origin === origin &&
         previous.privateWindow === privateWindow
       ) {
@@ -221,12 +293,12 @@ export function installSiteAccess(
       );
     }
     const id = crypto.randomUUID();
-    const pending = {
+    const pending: PendingRequest = {
       id,
       origin,
       privateWindow,
       session,
-      tabId: sender.tab.id,
+      tabId: tab.id,
       expires: Date.now() + 120_000,
     };
     await api.storage.session.set({ [pendingKey]: pending });
@@ -248,7 +320,10 @@ export function installSiteAccess(
     return false;
   }
 
-  async function connect(message, sender) {
+  async function connect(
+    message: Record<string, unknown>,
+    sender: ExtensionSender,
+  ) {
     const origin = siteOrigin(
       sender,
       api.runtime.id,
@@ -263,8 +338,8 @@ export function installSiteAccess(
       throw new Error("Invalid website connection request");
     if (message.probe === true) {
       const all = await api.storage.session.get(null);
-      if (!granted(all, origin, sender.tab.incognito === true)) {
-        const pending = all[pendingKey];
+      if (!granted(all, origin, senderTab(sender).incognito === true)) {
+        const pending = all[pendingKey] as PendingRequest | undefined;
         return {
           state:
             pending?.origin === origin && pending.expires > Date.now()
@@ -274,7 +349,7 @@ export function installSiteAccess(
       }
     } else if (
       !(await updatePermissions(() =>
-        authorize(origin, sender, message.session),
+        authorize(origin, sender, message.session as string),
       ))
     ) {
       return { pending: true, state: "permission_pending" };
@@ -287,22 +362,22 @@ export function installSiteAccess(
         attached: host.attach({
           origin,
           network,
-          session: message.session,
-          tabId: sender.tab.id,
-          privateWindow: sender.tab.incognito === true,
+          session: message.session as string,
+          tabId: senderTab(sender).id,
+          privateWindow: senderTab(sender).incognito === true,
         }),
       };
     });
     return attached;
   }
 
-  api.runtime.onMessage.addListener((message, sender) => {
+  api.runtime.onMessage.addListener((message: SiteMessage, sender) => {
     if (message?.type === "moksha-open-site" && fromWallet(sender))
       return openSite(message.origin, sender);
     if (message?.type === "moksha-list-sites" && fromManager(sender))
       return listSites();
     if (message?.type === "moksha-set-site" && fromManager(sender))
-      return updatePermissions(() => setSite(message, sender));
+      return updatePermissions(() => setSite(message));
     if (message?.type === "moksha-site-connect")
       return connect(message, sender);
     if (message?.type === "moksha-open-wallet") {
@@ -313,11 +388,12 @@ export function installSiteAccess(
           standardOrigins,
           development,
         );
+        const privateWindow = senderTab(sender).incognito === true;
         await api.storage.session.set({
-          [seenKey(origin, sender.tab.incognito === true)]: {
+          [seenKey(origin, privateWindow)]: {
             origin,
-            url: origin + new URL(sender.url).pathname,
-            privateWindow: sender.tab.incognito === true,
+            url: origin + new URL(sender.url!).pathname,
+            privateWindow,
           },
         });
         await openWallet();
@@ -334,13 +410,16 @@ export function installSiteAccess(
           Object.fromEntries(
             sites.flatMap((site) =>
               (site.standard ? [false, true] : [site.privateWindow]).map(
-                (privateWindow) => [disabledKey(site.origin, privateWindow), true],
+                (privateWindow) => [
+                  disabledKey(site.origin, privateWindow),
+                  true,
+                ],
               ),
             ),
           ),
         );
         await closeConnections();
-        const pending = (await api.storage.session.get(pendingKey))[pendingKey];
+        const pending = await pendingRequest();
         if (pending) await finishPending(pending, false);
         return { ok: true };
       });
@@ -354,7 +433,7 @@ export function installSiteAccess(
         new Error("Site decisions must come from the extension prompt"),
       );
     return updatePermissions(async () => {
-      const pending = (await api.storage.session.get(pendingKey))[pendingKey];
+      const pending = await pendingRequest();
       if (
         !pending ||
         pending.id !== message.id ||

@@ -2,6 +2,7 @@ void import("./main")
   .then(({ startApplication }) => startApplication())
   .catch((error: unknown) => {
     const card = document.querySelector(".bootstrap-card")!;
+    card.classList.add("bootstrap-failed");
     card.querySelector("h1")!.textContent = "The wallet page failed to start";
     for (const node of card.querySelectorAll(".bootstrap-loading"))
       node.remove();

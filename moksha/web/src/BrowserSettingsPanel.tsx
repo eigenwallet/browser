@@ -27,6 +27,11 @@ import { endpointLines } from "./endpoints";
 
 const MONERO_NODE_DATALIST_ID = "xmr-nodes";
 
+function canonicalSyncServerUrl(url: string): string | null {
+  if (!URL.canParse(url)) return null;
+  return new URL(url).href.replace(/\/+$/, "");
+}
+
 export default function BrowserSettingsPanel() {
   const dispatch = useAppDispatch();
   const { esploraUrl, moneroNode } = useBrowserSelector(selectEndpoints);
@@ -44,9 +49,9 @@ export default function BrowserSettingsPanel() {
   const configuredSyncSummary =
     syncSummary?.type === "Configured" ? syncSummary.content : null;
   const syncServerSynced = (url: string) => {
+    const canonicalUrl = canonicalSyncServerUrl(url);
     const server = configuredSyncSummary?.servers.find(
-      (candidate) =>
-        candidate.url.replace(/\/$/, "") === url.replace(/\/$/, ""),
+      (candidate) => candidate.url === canonicalUrl,
     );
     return (
       server?.health.type === "Healthy" &&

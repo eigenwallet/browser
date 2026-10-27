@@ -490,6 +490,32 @@ describe("browserSwapsReducer", () => {
     });
   });
 
+  it("keeps the protocol state while a suspended swap resumes", () => {
+    let state = browserSwapsReducer(
+      undefined,
+      swapProgressReceived({
+        swap_id: "resumed-swap",
+        event: { type: "XmrLockTxInMempool" } as never,
+      }),
+    );
+    for (const type of ["Released", "Resuming", "Resuming"] as const) {
+      state = browserSwapsReducer(
+        state,
+        swapProgressReceived({
+          swap_id: "resumed-swap",
+          event: (type === "Released"
+            ? { type, content: {} }
+            : { type }) as never,
+        }),
+      );
+    }
+
+    expect(state.progress["resumed-swap"].curr.type).toBe("Resuming");
+    expect(state.progress["resumed-swap"].prev?.type).toBe(
+      "XmrLockTxInMempool",
+    );
+  });
+
   it("restores card presentation choices from persisted state", async () => {
     const storage = memoryStorage();
     const first = createPersistedBrowserSwapsStore(storage);

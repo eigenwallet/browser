@@ -1,14 +1,14 @@
-import { installSiteAccess } from "./site-access.js";
+import { installSiteAccess, type SiteAccessConfig } from "./site-access";
 
-async function openWalletTab(focus) {
+async function openWalletTab(focus: boolean): Promise<ExtensionTab> {
   const url = browser.runtime.getURL("index.html");
   const [tab] = await browser.tabs.query({ url });
   if (tab !== undefined) return tab;
   return browser.tabs.create({ url, active: focus });
 }
 
-let opening = null;
-export async function openMoksha(focus = true) {
+let opening: Promise<ExtensionTab> | null = null;
+export async function openMoksha(focus = true): Promise<ExtensionTab> {
   if (opening === null)
     opening = openWalletTab(focus).finally(() => {
       opening = null;
@@ -21,7 +21,7 @@ export async function openMoksha(focus = true) {
   return tab;
 }
 
-async function attachExistingPages(siteMatches) {
+async function attachExistingPages(siteMatches: string[]) {
   const tabs = await browser.tabs.query({ url: siteMatches });
   for (const tab of tabs) {
     try {
@@ -45,7 +45,7 @@ export function installBackground({
   development,
   siteMatches,
   websites,
-}) {
+}: Omit<SiteAccessConfig, "openWallet"> & { siteMatches: string[] }) {
   installSiteAccess({
     standardOrigins,
     defaultSites,

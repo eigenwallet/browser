@@ -1,11 +1,6 @@
 import { CheckCircleOutline, HighlightOff } from "@mui/icons-material";
 import { CircularProgress, Tooltip } from "@mui/material";
-import { useAppDispatch } from "gui-shared/store";
-import { useEffect } from "react";
-import {
-  endpointProbeFinished,
-  endpointProbeStarted,
-} from "./browserTakerSlice";
+import { useEffect, useState } from "react";
 import {
   ENDPOINT_PROBE_DEBOUNCE_MS,
   type EndpointKind,
@@ -15,7 +10,6 @@ import {
   endpointUrls,
   probeEndpoint,
 } from "./endpoints";
-import { useBrowserSelector } from "./store";
 import UrlLinesField from "./UrlLinesField";
 
 export default function EndpointField({
@@ -39,10 +33,7 @@ export default function EndpointField({
   testId: string;
   datalistId?: string;
 }) {
-  const dispatch = useAppDispatch();
-  const probes = useBrowserSelector(
-    (state) => state.browserTaker.endpointProbes,
-  );
+  const [probes, setProbes] = useState<Record<string, EndpointProbe>>({});
   const unasked = endpointUrls(value)
     .filter((url) => probes[endpointProbeKey(kind, url)] == null)
     .join("\n");
@@ -52,22 +43,22 @@ export default function EndpointField({
 
     const timer = setTimeout(() => {
       for (const url of unasked.split("\n")) {
-        dispatch(endpointProbeStarted({ kind, url }));
+        const key = endpointProbeKey(kind, url);
+        const record = (probe: EndpointProbe) =>
+          setProbes((current) => ({ ...current, [key]: probe }));
+        record({ type: "checking" });
         probeEndpoint(kind, url).then(
-          () => dispatch(endpointProbeFinished({ kind, url, error: null })),
+          () => record({ type: "reachable" }),
           (error: unknown) =>
-            dispatch(
-              endpointProbeFinished({
-                kind,
-                url,
-                error: error instanceof Error ? error.message : String(error),
-              }),
-            ),
+            record({
+              type: "unreachable",
+              error: error instanceof Error ? error.message : String(error),
+            }),
         );
       }
     }, ENDPOINT_PROBE_DEBOUNCE_MS);
     return () => clearTimeout(timer);
-  }, [dispatch, kind, unasked]);
+  }, [kind, unasked]);
 
   return (
     <UrlLinesField

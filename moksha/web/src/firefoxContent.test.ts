@@ -30,7 +30,7 @@ it("resumes only the current document's approval from the extension background",
   vi.stubGlobal("location", { origin: "https://site.test" });
   vi.stubGlobal("browser", { runtime });
   // @ts-expect-error This script is packaged directly in the extension.
-  await import("../firefox/content.js");
+  await import("../firefox/content.ts");
   pageMessage({
     source: window,
     origin: "https://site.test",
@@ -127,7 +127,7 @@ async function bridgeFixture() {
   vi.stubGlobal("location", { origin: "https://site.test" });
   vi.stubGlobal("browser", { runtime });
   // @ts-expect-error Packaged directly by Firefox.
-  await import("../firefox/content.js");
+  await import("../firefox/content.ts");
   const page = (type: string, session = "current", extra = {}) =>
     receivePage({
       source: window,

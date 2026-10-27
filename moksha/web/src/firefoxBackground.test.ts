@@ -34,8 +34,7 @@ it.each([false, true])(
   "opens or reuses the wallet tab (existing=%s)",
   async (existing) => {
     const browser = stubBrowser(existing ? [{ id: 7, windowId: 2 }] : []);
-    // @ts-expect-error No generated declaration is needed for the packaged script.
-    const { openMoksha } = await import("../firefox/background.js");
+    const { openMoksha } = await import("../firefox/background");
     await openMoksha();
     expect(browser.tabs.query).toHaveBeenCalledWith({
       url: "moz-extension://test/index.html",
@@ -63,8 +62,7 @@ it("honors a focus request arriving during a passive wallet open", async () => {
         found = resolve;
       }),
   );
-  // @ts-expect-error Packaged directly by Firefox.
-  const { openMoksha } = await import("../firefox/background.js");
+  const { openMoksha } = await import("../firefox/background");
   const passive = openMoksha(false);
   const interactive = openMoksha(true);
   found([{ id: 7, windowId: 2 }]);
@@ -77,8 +75,7 @@ it("honors a focus request arriving during a passive wallet open", async () => {
 
 it("registers the toolbar button and reaches open swap pages without opening a wallet tab", async () => {
   const browser = stubBrowser([]);
-  // @ts-expect-error Packaged directly by Firefox.
-  const { installBackground } = await import("../firefox/background.js");
+  const { installBackground } = await import("../firefox/background");
   installBackground({
     standardOrigins: [],
     defaultSites: [],

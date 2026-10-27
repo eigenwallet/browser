@@ -25,6 +25,14 @@ describe("browser app navigation", () => {
     expect(markup).not.toContain('data-testid="app-page-sites"');
     expect(markup).not.toContain("Connected sites");
   });
+  it("greys out the wallet button until there is a wallet", () => {
+    const markup = renderShellAt("", true, false);
+    expect(testElement(markup, "app-wallet-open")).toContain("Mui-disabled");
+    expect(markup).toContain("No wallet");
+    expect(testElement(renderShellAt(""), "app-wallet-open")).not.toContain(
+      "Mui-disabled",
+    );
+  });
   it("links every persistent control to its page hash", () => {
     const markup = renderShellAt("");
 
@@ -96,7 +104,7 @@ describe("browser app navigation", () => {
   });
 });
 
-function renderShellAt(hash: string, walletControls = true) {
+function renderShellAt(hash: string, walletControls = true, walletReady = true) {
   Object.defineProperty(globalThis, "window", {
     configurable: true,
     value: { location: { hash } },
@@ -105,7 +113,7 @@ function renderShellAt(hash: string, walletControls = true) {
   return renderToStaticMarkup(
     <BrowserAppShell
       walletControls={walletControls}
-      walletReady
+      walletReady={walletReady}
       balance="21 sats"
       connectionStatus="Connected"
       quoteStatus="Received"

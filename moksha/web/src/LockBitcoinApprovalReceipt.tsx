@@ -35,8 +35,11 @@ export default function LockBitcoinApprovalReceipt({
   const { expiration, timeLeft } = useOfferCountdown(request);
   const reviewed = useFocusedApproval(request.request_id);
   const details = request.request.content;
-  const { guaranteedRefundPercent, depositPercent, hasDeposit } =
-    lockBitcoinApprovalTerms(details, null);
+  const { hasDeposit } = lockBitcoinApprovalTerms(details, null);
+  const shares = refundShares(
+    details.btc_lock_amount,
+    details.btc_amnesty_amount,
+  );
   const pools = [...details.monero_receive_pool].sort(
     (left, right) => right.percentage - left.percentage,
   );
@@ -208,13 +211,13 @@ export default function LockBitcoinApprovalReceipt({
           <>
             <NoteRow
               icon={<ShieldOutlined fontSize="small" />}
-              title={`Refund of ${guaranteedRefundPercent.toFixed(0)}% if the swap fails`}
+              title={`Refund of ${shares.refund}% if the swap fails`}
             >
               Cryptography makes sure that you get this refund.
             </NoteRow>
             <NoteRow
               icon={<SavingsOutlined fontSize="small" />}
-              title={`${depositPercent.toFixed(0)}% anti-spam deposit`}
+              title={`${shares.deposit}% anti-spam deposit`}
             >
               <Box component="ul" sx={{ m: 0, pl: 2.5 }}>
                 <li>It is always released when the swap is successful.</li>
@@ -309,6 +312,16 @@ export default function LockBitcoinApprovalReceipt({
       </Box>
     </Box>
   );
+}
+
+function refundShares(lockSats: number, amnestySats: number) {
+  const refundHundredths = Number(
+    (BigInt(lockSats - amnestySats) * 10_000n) / BigInt(lockSats),
+  );
+  return {
+    refund: refundHundredths / 100,
+    deposit: (10_000 - refundHundredths) / 100,
+  };
 }
 
 function ReceiptRow({

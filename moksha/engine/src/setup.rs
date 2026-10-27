@@ -80,7 +80,7 @@ fn initial_flow_transition(
         return SetupFlow::ChooseSeed;
     }
     if wallets.is_empty() {
-        return SetupFlow::OpenWallet(WalletSetupChoice::NewSeed);
+        return SetupFlow::ChooseSeed;
     }
 
     SetupFlow::SeedDetails(WalletSetupRoute::Open, None)
@@ -100,7 +100,11 @@ fn seed_resolution_transition(resolution: SeedResolution) -> SetupFlow {
         SeedResolution::Nothing => SetupFlow::ChooseSeed,
         SeedResolution::Rejected(error) => {
             tracing::warn!(target: "moksha_engine", ?error, "Could not use that seed, asking again");
-            SetupFlow::SeedDetails(WalletSetupRoute::Existing, Some(error))
+            let route = match error {
+                SeedChoiceError::InvalidSeedPhrase { .. } => WalletSetupRoute::Existing,
+                SeedChoiceError::InvalidBackup { .. } => WalletSetupRoute::Backup,
+            };
+            SetupFlow::SeedDetails(route, Some(error))
         }
     }
 }
@@ -117,6 +121,11 @@ fn backup_flow_transition(mnemonic: Mnemonic, confirmed: bool) -> SetupFlow {
 async fn seed_for(network: Network, choice: WalletSetupChoice) -> Result<SeedResolution> {
     match choice {
         WalletSetupChoice::Backup { archive } => {
+            if let Err(error) = crate::backup::check_archive(&archive, network) {
+                return Ok(SeedResolution::Rejected(SeedChoiceError::InvalidBackup {
+                    message: format!("{error:#}"),
+                }));
+            }
             crate::backup::restore_before_wallet_open(&archive, network)
                 .await
                 .map(SeedResolution::Provided)
@@ -138,7 +147,7 @@ async fn seed_for(network: Network, choice: WalletSetupChoice) -> Result<SeedRes
                 ))
             } else {
                 Mnemonic::parse_in_normalized(Language::English, &seed.join(" "))
-                    .map_err(anyhow::Error::new)
+                    .map_err(seed_phrase_error)
             }
             .context("That is not a valid BIP39 seed phrase");
 
@@ -160,6 +169,13 @@ async fn seed_for(network: Network, choice: WalletSetupChoice) -> Result<SeedRes
             Ok(SeedResolution::Nothing)
         }
     }
+}
+
+fn seed_phrase_error(error: bip39::Error) -> anyhow::Error {
+    if let bip39::Error::UnknownWord(index) = error {
+        return anyhow::anyhow!("Word {} is not in the BIP39 English word list", index + 1);
+    }
+    anyhow::Error::new(error)
 }
 
 async fn request_introduction(emitter: &impl Emitter) -> Result<SetupFlow> {
@@ -296,6 +312,22 @@ mod tests {
     }
 
     #[wasm_bindgen_test::wasm_bindgen_test]
+    async fn an_unknown_word_is_named_by_its_position_from_one() {
+        let mut seed = ["abandon"; 12].map(str::to_owned).to_vec();
+        seed[2] = "abandn".to_owned();
+        let resolution = seed_for(Network::Testnet, WalletSetupChoice::ExistingSeed { seed })
+            .await
+            .expect("invalid user input is an answer, not an engine failure");
+
+        let SeedResolution::Rejected(SeedChoiceError::InvalidSeedPhrase { message }) = resolution
+        else {
+            panic!("an unknown word must return the chooser's typed rejection")
+        };
+
+        assert!(message.contains("Word 3 "), "{message}");
+    }
+
+    #[wasm_bindgen_test::wasm_bindgen_test]
     fn setup_navigation_walks_every_forward_and_back_transition() {
         assert!(matches!(
             introduction_transition(WalletSetupResponse::Continue),
@@ -382,6 +414,17 @@ mod tests {
             )
         ));
         assert!(matches!(
+            seed_resolution_transition(SeedResolution::Rejected(
+                SeedChoiceError::InvalidBackup {
+                    message: "invalid".to_owned(),
+                },
+            )),
+            SetupFlow::SeedDetails(
+                WalletSetupRoute::Backup,
+                Some(SeedChoiceError::InvalidBackup { .. })
+            )
+        ));
+        assert!(matches!(
             backup_flow_transition(mnemonic.clone(), true),
             SetupFlow::Finish(_, true)
         ));
@@ -395,7 +438,7 @@ mod tests {
     fn setup_start_uses_the_remembered_wallet_chooser_when_available() {
         assert!(matches!(
             initial_flow_transition(&[], None),
-            SetupFlow::OpenWallet(WalletSetupChoice::NewSeed)
+            SetupFlow::ChooseSeed
         ));
 
         let wallets = [RememberedWallet {

@@ -11,6 +11,7 @@ import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { build } from "vite";
+import { extensionScript } from "./firefox-extension";
 // @ts-expect-error web-ext exposes its JavaScript API without declarations.
 import webExt from "web-ext";
 
@@ -178,7 +179,7 @@ async function main() {
     await build({ configFile: path.join(webRoot, "vite.config.ts"), mode: "development", logLevel: "warn", clearScreen: false,
       build: { outDir: staging, minify: false, sourcemap: true } });
     if (stopping) return;
-    cpSync(path.join(webRoot, "firefox/dev-reload.js"), path.join(staging, "dev-reload.js"));
+    writeFileSync(path.join(staging, "dev-reload.js"), await extensionScript("firefox/dev-reload.ts"));
     const background = path.join(staging, "background.html");
     writeFileSync(background, readFileSync(background, "utf8")
       .replace("</body>", '<script src="./dev-reload.js"></script></body>'));

@@ -107,6 +107,10 @@ a:hover {
   width: auto;
 }
 
+.brand img.brand-name {
+  height: 28px;
+}
+
 .header-label {
   margin-left: 6px;
   padding-left: 12px;

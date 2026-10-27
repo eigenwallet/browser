@@ -4,6 +4,7 @@ import "@fontsource/roboto/500.css";
 import "@fontsource/roboto/700.css";
 import "../styles/theme.css";
 import logo from "../../../moksha/web/src/assets/eigen-orangefren-hug-rounded.svg";
+import wordmark from "../assets/eigenwallet-wordmark.svg";
 import type { MarkdownHeading } from "astro";
 import { SECTIONS, docPath, orderedDocs, withBase, type Doc } from "../lib/docs";
 
@@ -48,7 +49,7 @@ const title = doc?.id === "index" ? "Eigenwallet for Firefox" : `${page.title} Â
       <div class="header-content">
         <a class="brand" href={withBase("/")}>
           <img src={logo.src} alt="" width="46" height="32" />
-          <span class="brand-name">eigenwallet</span>
+          <img class="brand-name" src={wordmark.src} alt="eigenwallet" width="63" height="28" />
           <span class="header-label">Firefox extension docs</span>
         </a>
         <form class="search" action={withBase("/search")} method="get" role="search">

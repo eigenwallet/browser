@@ -413,8 +413,8 @@ function MercyPage({ txid, confirmed }: { txid: string; confirmed: boolean }) {
       <Alert severity="success" sx={{ mb: 2 }}>
         <Typography variant="body2">
           <strong>Mercy granted:</strong> The market maker has decided to
-          release the earnest deposit, which they previously withheld. All your
-          Bitcoin has now been fully refunded.
+          release the earnest deposit, which they previously withheld.
+          {confirmed && " All your Bitcoin has now been fully refunded."}
         </Typography>
       </Alert>
       <Box sx={{ display: "flex", flexDirection: "column", gap: 1 }}>

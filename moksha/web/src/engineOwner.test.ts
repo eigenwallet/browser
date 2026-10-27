@@ -244,14 +244,16 @@ it("leaves any other startup question to the person", async () => {
   );
 });
 
-it("stays idle without a selected wallet instead of starting setup", async () => {
+it("starts setup without a selected wallet, naming no wallet", async () => {
   persisted({});
   const { sent, emit } = await startOwner();
   emit({ engineLoad: { phase: "ready" } });
-  await new Promise((resolve) => setTimeout(resolve, 10));
-  expect(sent().map((request) => request.command.cmd)).not.toContain(
-    "setup_wallet",
+  await vi.waitFor(() =>
+    expect(sent().map((request) => request.command.cmd)).toContain(
+      "setup_wallet",
+    ),
   );
+  expect(setupCommand(sent).args).not.toHaveProperty("remembered_wallet");
 });
 
 it("never starts a worker in a background.html opened manually in a tab", async () => {

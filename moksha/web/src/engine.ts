@@ -1488,11 +1488,10 @@ export const logSource: LogStore["observe"] = (listener) => {
   );
 };
 
-async function reopenActiveWallet(): Promise<void> {
+async function startWalletSetup(): Promise<void> {
   await storeHydrated;
   store.dispatch(moneroNodeSuggestionsLoaded(defaultMoneroNodes));
   const fingerprint = store.getState().browserTaker.activeWallet;
-  if (fingerprint === null) return;
   const loaded = await new Promise<boolean>((resolve) => {
     const check = () => {
       const { load, died } = store.getState().browserTaker;
@@ -1508,7 +1507,7 @@ async function reopenActiveWallet(): Promise<void> {
   });
   if (!loaded) return;
 
-  const unsubscribe = store.subscribe(() => {
+  const unsubscribe = fingerprint === null ? () => {} : store.subscribe(() => {
     const taker = store.getState().browserTaker;
     if (taker.died !== null || taker.wallet !== null) {
       unsubscribe();
@@ -1651,7 +1650,7 @@ export async function startExtensionOwner({
   }));
 
   if (!recovering)
-    void reopenActiveWallet().catch((error: unknown) => {
+    void startWalletSetup().catch((error: unknown) => {
       store.dispatch(walletSetupFailed(errorMessage(error)));
     });
   else store.dispatch(moneroNodeSuggestionsLoaded(defaultMoneroNodes));

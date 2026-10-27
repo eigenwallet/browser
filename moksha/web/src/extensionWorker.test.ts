@@ -1,9 +1,9 @@
-import { readFileSync } from "node:fs";
 import vm from "node:vm";
+import { extensionScript } from "../firefox-extension";
 import { expect, it, vi } from "vitest";
 
 it("rejects a malformed storage reply without losing the pending request", async () => {
-  const source = readFileSync(new URL("../firefox/extension-worker.js", import.meta.url), "utf8");
+  const source = await extensionScript("firefox/extension-worker.ts");
   let receive!: (event: object) => void;
   let sent!: { storageRequest: { id: number } };
   const clear = vi.fn();
