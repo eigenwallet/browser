@@ -44,7 +44,6 @@ import type { LogStore } from "./logStore";
 import defaultMoneroNodes from "../../default-monero-nodes.json";
 import { parseEngineMessage } from "./engineMessages";
 import { browserCrashes, crashReplica } from "./engineCrashes";
-import { selectOpenSwaps } from "./openSwaps";
 import { browserLogs } from "./logStore";
 import { ExtensionTransport, usesExtension } from "./extensionTransport";
 import {
@@ -104,6 +103,7 @@ import {
   makerQuoteReceived,
   makerSubscribed,
   peerConnectionStatusReceived,
+  dialErrorReceived,
   redialScheduledReceived,
   memoryUsageFailed,
   memoryUsageReceived,
@@ -130,6 +130,10 @@ import {
   walletOperationFinished,
   walletReady,
   walletSetupStepReceived,
+  walletTransactionsFailed,
+  walletTransactionsReceived,
+  walletTransactionsRequested,
+  walletTransactionsSucceeded,
   activeWalletCleared,
   activeWalletKept,
   activeWalletMissing,
@@ -753,6 +757,7 @@ function handleEngineMessage(data: string): void {
       requestSyncSummary();
       refreshResumableSwaps();
       refreshPastSwaps();
+      refreshWalletTransactions();
       requestSwapDrivers();
       break;
     case "WalletSetup":
@@ -809,6 +814,15 @@ function handleEngineMessage(data: string): void {
           }),
         );
       }
+      if (message.event.change.type === "DialError") {
+        store.dispatch(
+          dialErrorReceived({
+            peer_id: message.event.peer_id,
+            error: message.event.change.content,
+            at_ms: Date.now(),
+          }),
+        );
+      }
       break;
     case "PeerRedialScheduled":
       store.dispatch(
@@ -827,6 +841,9 @@ function handleEngineMessage(data: string): void {
     case "PastSwaps":
       store.dispatch(pastSwapsReceived(message.event));
       break;
+    case "WalletTransactions":
+      store.dispatch(walletTransactionsReceived(message.event));
+      break;
     case "SwapDrivers":
       store.dispatch(swapDriversReceived(message.event));
       break;
@@ -839,6 +856,7 @@ function handleEngineMessage(data: string): void {
       ) {
         refreshResumableSwaps();
         refreshPastSwaps();
+        refreshWalletTransactions();
       }
       break;
     case "WalletOperationStarted":
@@ -849,6 +867,7 @@ function handleEngineMessage(data: string): void {
       break;
     case "BitcoinWalletStatus":
       store.dispatch(bitcoinWalletStatusReceived(message.event));
+      refreshWalletTransactions();
       break;
 
     case "BitcoinLockAmountEstimate":
@@ -874,6 +893,7 @@ function handleEngineMessage(data: string): void {
         remoteChangesSeen = applied;
         refreshResumableSwaps();
         refreshPastSwaps();
+        refreshWalletTransactions();
         requestAutoResume();
       }
       break;
@@ -1225,6 +1245,37 @@ export function loadOlderPastSwaps(): void {
   requestPastSwapsPage(pastSwapsNextOffset);
 }
 
+let walletTransactionsStale = false;
+
+export function refreshWalletTransactions(): void {
+  if (usesExtension) return;
+  if (uiClient !== null) return delegateQuery("refreshWalletTransactions");
+  if (
+    store.getState().browserTaker.walletTransactionsStatus.type === "pending"
+  ) {
+    walletTransactionsStale = true;
+    return;
+  }
+
+  walletTransactionsStale = false;
+  const requestId = crypto.randomUUID();
+  store.dispatch(walletTransactionsRequested(requestId));
+  sendCommand({ cmd: "list_wallet_transactions" })
+    .then(
+      () => store.dispatch(walletTransactionsSucceeded(requestId)),
+      (error: unknown) =>
+        store.dispatch(
+          walletTransactionsFailed({
+            request_id: requestId,
+            error: errorMessage(error),
+          }),
+        ),
+    )
+    .finally(() => {
+      if (walletTransactionsStale) refreshWalletTransactions();
+    });
+}
+
 function sharedWebsiteQuery(
   start: () => void,
   status: () => EngineQueryStatus,
@@ -1302,6 +1353,11 @@ async function executeWebsiteCommand(command: Command): Promise<void> {
       return sharedWebsiteQuery(
         loadOlderPastSwaps,
         () => store.getState().browserTaker.pastSwapsStatus,
+      );
+    case "list_wallet_transactions":
+      return sharedWebsiteQuery(
+        refreshWalletTransactions,
+        () => store.getState().browserTaker.walletTransactionsStatus,
       );
     default:
       return sendCommand(command);
@@ -1407,18 +1463,10 @@ async function restartOwner(clearWallet: boolean): Promise<void> {
   if (extensionRole !== "owner" || persistor === null)
     throw new Error("Only the extension's background page restarts its engine");
   if (restarting) throw new Error("The wallet engine is already restarting");
-  const { died, activeWallet, wallet } = store.getState().browserTaker;
-  if (clearWallet && died !== null)
-    throw new Error(
-      "The wallet engine has stopped. Use Restart wallet engine first, then close the wallet.",
-    );
-  if (clearWallet && activeWallet !== null && wallet === null)
-    throw new Error(
-      "The selected wallet has not opened yet, so its swaps cannot be checked. Open it or use Restart wallet engine first.",
-    );
+  const { died, activeWallet } = store.getState().browserTaker;
   restarting = true;
   try {
-    if (died === null) {
+    if (!clearWallet && died === null) {
       if (store.getState().browserSwaps.autoResumeStatus.type === "pending")
         throw new Error(
           "Unfinished swaps are still being resumed; try again when they are running",
@@ -1432,33 +1480,13 @@ async function restartOwner(clearWallet: boolean): Promise<void> {
           "A swap request is still being processed; try again when it has finished",
         );
       await restartCheck({ cmd: "list_swap_drivers" });
-      if (clearWallet && wallet !== null)
-        await restartCheck({ cmd: "list_resumable_swaps" });
-      const { browserSwaps, browserTaker } = store.getState();
+      const { browserSwaps } = store.getState();
       if (
         selectAnySwapDriverLive(browserSwaps) ||
         Object.keys(browserSwaps.startFlows).length > 0
       )
         throw new Error(
           "Stop or finish the running swaps before restarting the wallet engine",
-        );
-      if (
-        clearWallet &&
-        browserTaker.resumableSwaps.some((swap) => swap.type === "Blocked")
-      )
-        throw new Error(
-          "This wallet has swap records that need attention; resolve them before closing it",
-        );
-      if (
-        clearWallet &&
-        selectOpenSwaps({
-          drivers: browserSwaps.drivers,
-          progress: browserSwaps.progress,
-          resumableSwaps: browserTaker.resumableSwaps,
-        }).length > 0
-      )
-        throw new Error(
-          "This wallet has unfinished swaps; finish them before closing it",
         );
     }
     if (clearWallet) store.dispatch(activeWalletCleared());
@@ -1639,6 +1667,7 @@ export async function startExtensionOwner({
       refreshResumableSwaps,
       refreshPastSwaps,
       loadOlderPastSwaps,
+      refreshWalletTransactions,
       answerWebsiteControl,
       cancelCaptcha,
       clearCrashes: () => browserCrashes.clear(),

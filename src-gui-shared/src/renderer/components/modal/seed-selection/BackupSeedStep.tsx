@@ -12,6 +12,8 @@ export default function BackupSeedStep({
   warning = <RecoveryPhraseScamAlert />,
   showDescription = true,
   initiallyRevealed = false,
+  showConfirmation = true,
+  onReveal,
 }: {
   seed: string;
   restoreHeight?: number;
@@ -20,6 +22,8 @@ export default function BackupSeedStep({
   warning?: ReactNode;
   showDescription?: boolean;
   initiallyRevealed?: boolean;
+  showConfirmation?: boolean;
+  onReveal?: () => void;
 }) {
   const [seedRevealed, setSeedRevealed] = useState(initiallyRevealed);
   const confirmationRef = useRef<HTMLInputElement>(null);
@@ -47,7 +51,10 @@ export default function BackupSeedStep({
       <SeedPhraseDisplay
         seed={seed}
         initiallyRevealed={initiallyRevealed}
-        onReveal={() => setSeedRevealed(true)}
+        onReveal={() => {
+          setSeedRevealed(true);
+          onReveal?.();
+        }}
         spoilerText="Reveal the seed phrase"
       />
       {restoreHeight != null && (
@@ -57,17 +64,19 @@ export default function BackupSeedStep({
           enableQrCode={false}
         />
       )}
-      <FormControlLabel
-        control={
-          <Checkbox
-            inputRef={confirmationRef}
-            checked={confirmed}
-            disabled={!seedRevealed}
-            onChange={(e) => onConfirmedChange(e.target.checked)}
-          />
-        }
-        label={`I have written down my ${what}`}
-      />
+      {showConfirmation && (
+        <FormControlLabel
+          control={
+            <Checkbox
+              inputRef={confirmationRef}
+              checked={confirmed}
+              disabled={!seedRevealed}
+              onChange={(e) => onConfirmedChange(e.target.checked)}
+            />
+          }
+          label={`I have written down my ${what}`}
+        />
+      )}
     </Box>
   );
 }

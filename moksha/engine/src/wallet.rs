@@ -1,14 +1,21 @@
-use crate::channel::{BitcoinWalletStatus, Emitter, EngineEvent, SyncServerUrls, WalletReady};
+use crate::channel::{
+    BitcoinWalletStatus, Emitter, EngineEvent, SyncServerUrls, WalletReady, WalletTransaction,
+    WalletTransactionConfirmation, WalletTransactionSwap,
+};
 use crate::esplora;
 use crate::storage;
 use anyhow::{bail, Context, Result};
 use bdk_wallet::bitcoin::bip32::Xpriv;
-use bdk_wallet::bitcoin::{Amount, Network, Weight};
+use bdk_wallet::bitcoin::{Address, Amount, Network, Weight};
+use bdk_wallet::chain::tx_graph::CalculateFeeError;
+use bdk_wallet::chain::ChainPosition;
 use bdk_wallet::template::Bip84;
 use bdk_wallet::{ChangeSet, KeychainKind, Wallet};
 use bip39::Mnemonic;
 use libp2p::identity;
 use std::cell::RefCell;
+use std::cmp::Ordering;
+use std::collections::HashMap;
 use std::rc::Rc;
 use swap_core::bitcoin::TxLock;
 
@@ -421,6 +428,77 @@ async fn finish_wallet_status(snapshot: WalletStatusSnapshot) -> Result<BitcoinW
     })
 }
 
+pub(crate) async fn transactions() -> Result<Vec<WalletTransaction>> {
+    let swaps = crate::database::swaps_by_bitcoin_txid()
+        .await
+        .context("Failed to match the wallet transactions to swaps")?;
+
+    with_wallet(|wallet| wallet_transactions(wallet, swaps))?
+}
+
+fn wallet_transactions(
+    wallet: &Wallet,
+    mut swaps: HashMap<String, WalletTransactionSwap>,
+) -> Result<Vec<WalletTransaction>> {
+    let network = wallet.network();
+    let mut transactions = wallet
+        .transactions()
+        .map(|tx| {
+            let transaction = &tx.tx_node.tx;
+            let txid = tx.tx_node.txid.to_string();
+            let (sent, received) = wallet.sent_and_received(transaction);
+            let fee_sats = match wallet.calculate_fee(transaction) {
+                Ok(fee) => Some(fee.to_sat()),
+                Err(CalculateFeeError::MissingTxOut(_)) => None,
+                Err(error) => bail!("Failed to calculate the fee of {txid}: {error}"),
+            };
+            let confirmation = match tx.chain_position {
+                ChainPosition::Confirmed { anchor, .. } => {
+                    WalletTransactionConfirmation::Confirmed {
+                        height: anchor.block_id.height,
+                        time: anchor.confirmation_time,
+                    }
+                }
+                ChainPosition::Unconfirmed { last_seen, .. } => {
+                    WalletTransactionConfirmation::Unconfirmed { last_seen }
+                }
+            };
+            let spends = sent > Amount::ZERO;
+            let address = transaction
+                .output
+                .iter()
+                .filter(|output| wallet.is_mine(output.script_pubkey.clone()) != spends)
+                .find_map(|output| Address::from_script(&output.script_pubkey, network).ok())
+                .map(|address| address.to_string());
+
+            Ok(WalletTransaction {
+                swap: swaps.remove(&txid),
+                txid,
+                received_sats: received.to_sat(),
+                sent_sats: sent.to_sat(),
+                fee_sats,
+                confirmation,
+                address,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    transactions.sort_by(newest_first);
+
+    Ok(transactions)
+}
+
+fn newest_first(left: &WalletTransaction, right: &WalletTransaction) -> Ordering {
+    use WalletTransactionConfirmation::{Confirmed, Unconfirmed};
+
+    let order = match (&left.confirmation, &right.confirmation) {
+        (Unconfirmed { last_seen: left }, Unconfirmed { last_seen: right }) => right.cmp(left),
+        (Unconfirmed { .. }, Confirmed { .. }) => Ordering::Less,
+        (Confirmed { .. }, Unconfirmed { .. }) => Ordering::Greater,
+        (Confirmed { height: left, .. }, Confirmed { height: right, .. }) => right.cmp(left),
+    };
+    order.then_with(|| left.txid.cmp(&right.txid))
+}
+
 pub(crate) async fn sync() -> Result<()> {
     let client = client()?;
 
@@ -498,6 +576,142 @@ pub(crate) fn rand_entropy<const N: usize>() -> Result<[u8; N]> {
     let mut bytes = [0u8; N];
     getrandom::fill(&mut bytes).context("No entropy available")?;
     Ok(bytes)
+}
+
+#[cfg(test)]
+mod transaction_tests {
+    use super::*;
+    use crate::channel::SwapTransactionKind;
+    use bdk_wallet::bitcoin::hashes::Hash;
+    use bdk_wallet::bitcoin::{
+        absolute, transaction, BlockHash, OutPoint, ScriptBuf, Sequence, Transaction, TxIn, TxOut,
+        Txid, WScriptHash, Witness,
+    };
+    use bdk_wallet::chain::{BlockId, ConfirmationBlockTime, TxUpdate};
+    use bdk_wallet::Update;
+    use std::sync::Arc;
+
+    fn transaction(inputs: Vec<OutPoint>, output: Vec<TxOut>) -> Transaction {
+        Transaction {
+            version: transaction::Version::TWO,
+            lock_time: absolute::LockTime::ZERO,
+            input: inputs
+                .into_iter()
+                .map(|previous_output| TxIn {
+                    previous_output,
+                    script_sig: ScriptBuf::new(),
+                    sequence: Sequence::MAX,
+                    witness: Witness::new(),
+                })
+                .collect(),
+            output,
+        }
+    }
+
+    fn output(sats: u64, script_pubkey: ScriptBuf) -> TxOut {
+        TxOut {
+            value: Amount::from_sat(sats),
+            script_pubkey,
+        }
+    }
+
+    #[wasm_bindgen_test::wasm_bindgen_test]
+    fn transactions_have_a_direction_a_fee_and_their_swap() {
+        let master = Xpriv::new_master(Network::Regtest, &[7; 64]).expect("master key");
+        let mut wallet = Wallet::create(
+            Bip84(master, KeychainKind::External),
+            Bip84(master, KeychainKind::Internal),
+        )
+        .network(Network::Regtest)
+        .create_wallet_no_persist()
+        .expect("create the wallet");
+        let deposit_address = wallet.reveal_next_address(KeychainKind::External).address;
+        let change_address = wallet.reveal_next_address(KeychainKind::Internal).address;
+        let lock_script = ScriptBuf::new_p2wsh(&WScriptHash::from_byte_array([2; 32]));
+
+        let deposit = transaction(
+            vec![OutPoint::new(Txid::from_byte_array([1; 32]), 0)],
+            vec![output(100_000, deposit_address.script_pubkey())],
+        );
+        let lock = transaction(
+            vec![OutPoint::new(deposit.compute_txid(), 0)],
+            vec![
+                output(60_000, lock_script.clone()),
+                output(39_000, change_address.script_pubkey()),
+            ],
+        );
+        let block = BlockId {
+            height: 1,
+            hash: BlockHash::from_byte_array([3; 32]),
+        };
+        wallet
+            .apply_update(Update {
+                chain: Some(wallet.latest_checkpoint().insert(block)),
+                ..Default::default()
+            })
+            .expect("add the block");
+        let mut tx_update = TxUpdate::default();
+        tx_update.txs = vec![Arc::new(deposit.clone()), Arc::new(lock.clone())];
+        tx_update.anchors = [(
+            ConfirmationBlockTime {
+                block_id: block,
+                confirmation_time: 1_700_000_000,
+            },
+            deposit.compute_txid(),
+        )]
+        .into();
+        tx_update.seen_ats = [(lock.compute_txid(), 1_700_000_600)].into();
+        wallet
+            .apply_update(Update {
+                tx_update,
+                ..Default::default()
+            })
+            .expect("add the transactions");
+
+        let swap = WalletTransactionSwap {
+            swap_id: "6c03d324-9666-4747-b8da-5aaea21c6df7".to_owned(),
+            kind: SwapTransactionKind::BitcoinLock,
+            btc_amount: 60_000,
+            xmr_amount: 84,
+            state_name: "btc is locked".to_owned(),
+            finished_at_micros: None,
+            transactions: Vec::new(),
+        };
+        let swaps = HashMap::from([(lock.compute_txid().to_string(), swap.clone())]);
+
+        assert_eq!(
+            wallet_transactions(&wallet, swaps).expect("list the transactions"),
+            vec![
+                WalletTransaction {
+                    txid: lock.compute_txid().to_string(),
+                    received_sats: 39_000,
+                    sent_sats: 100_000,
+                    fee_sats: Some(1_000),
+                    confirmation: WalletTransactionConfirmation::Unconfirmed {
+                        last_seen: Some(1_700_000_600),
+                    },
+                    address: Some(
+                        Address::from_script(&lock_script, Network::Regtest)
+                            .expect("the lock script has an address")
+                            .to_string()
+                    ),
+                    swap: Some(swap),
+                },
+                WalletTransaction {
+                    txid: deposit.compute_txid().to_string(),
+                    received_sats: 100_000,
+                    sent_sats: 0,
+                    fee_sats: None,
+                    confirmation: WalletTransactionConfirmation::Confirmed {
+                        height: 1,
+                        time: 1_700_000_000,
+                    },
+                    address: Some(deposit_address.to_string()),
+                    swap: None,
+                },
+            ]
+        );
+    }
 }
 
 #[cfg(test)]

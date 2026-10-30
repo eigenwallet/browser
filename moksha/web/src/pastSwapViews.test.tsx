@@ -1,9 +1,13 @@
-import type { PastSwap } from "gui-shared/models";
+// @vitest-environment jsdom
+import { SwapTransactionKind, type PastSwap } from "gui-shared/models";
+import { act, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { PastSwapHistory } from "./pastSwapViews";
 
 vi.mock("gui-shared/components", () => ({
+  ClickToCopy: ({ children }: { children: ReactNode }) => <>{children}</>,
   SatsAmount: ({ amount }: { amount: number }) => <span>{amount} sats</span>,
   PiconeroAmount: ({ amount }: { amount: number }) => (
     <span>{amount} piconero</span>
@@ -16,9 +20,42 @@ const finished: PastSwap = {
   xmr_amount: 2_000_000_000_000,
   state_name: "xmr is redeemed",
   finished_at_micros: Date.parse("2026-08-10T12:00:00Z") * 1_000,
+  transactions: [
+    { kind: SwapTransactionKind.BitcoinLock, txid: "ab".repeat(32) },
+    { kind: SwapTransactionKind.MoneroRedeem, txid: "cd".repeat(32) },
+  ],
 };
 
 describe("PastSwapHistory", () => {
+  it("opens a dialog with the exact amounts and transaction ids", async () => {
+    const element = document.createElement("div");
+    document.body.append(element);
+    const root = createRoot(element);
+    await act(async () =>
+      root.render(
+        <PastSwapHistory
+          swaps={[finished, { ...finished, swap_id: "bare", transactions: [] }]}
+          status={{ type: "ready" }}
+          onRetry={() => {}}
+        />,
+      ),
+    );
+    await act(async () =>
+      document
+        .querySelector<HTMLElement>(
+          '[data-testid="past-swap-details-open-finished-swap"]',
+        )!
+        .click(),
+    );
+    const text = document.body.textContent;
+    expect(text).toContain("0.00100000 BTC (100000 sats)");
+    expect(text).toContain("2.000000000000 XMR (2000000000000 piconero)");
+    expect(text).toContain("ab".repeat(32));
+    expect(text).toContain("cd".repeat(32));
+    expect(text).toContain("Monero redeem");
+    await act(async () => root.unmount());
+  });
+
   it("renders a completed swap as a compact amount and outcome row", () => {
     const markup = renderToStaticMarkup(
       <PastSwapHistory

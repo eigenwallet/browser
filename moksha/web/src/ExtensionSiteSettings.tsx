@@ -10,9 +10,9 @@ export default function ExtensionSiteSettings() {
   const origin = usePreferredSwapSite();
   return (
     <Box sx={{ display: "grid", gap: 2 }}>
-      <SectionHeading>Swap sites</SectionHeading>
+      <SectionHeading>Default sites</SectionHeading>
       <Typography color="text.secondary">
-        Choose the site to open for new swaps and manage site access.
+        Pick the default site for new swaps and manage site access.
       </Typography>
       <ConnectedSites
         defaultOrigin={origin}

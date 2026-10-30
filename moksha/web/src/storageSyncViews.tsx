@@ -3,7 +3,6 @@ import {
   AlertTitle,
   Box,
   Button,
-  Paper,
   Table,
   TableBody,
   TableCell,
@@ -35,21 +34,6 @@ import type { ReactNode } from "react";
 import type { EngineQueryStatus } from "./engineQuery";
 
 export const SYNC_ROWS_PER_PAGE = 10;
-
-export function SyncPeerIdBox({ peerId }: { peerId: string | undefined }) {
-  if (peerId == null) {
-    return null;
-  }
-
-  return (
-    <Box data-testid="sync-peer-id">
-      <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
-        Peer Id
-      </Typography>
-      <ActionableMonospaceTextBox content={peerId} enableQrCode={false} />
-    </Box>
-  );
-}
 
 export function EngineQueryFailureAlert({
   status,
@@ -123,7 +107,11 @@ function parseStateTimestamp(timestamp: string): number {
 }
 
 function formatRelativeTime(timestamp: string, now: number): string {
-  const seconds = (parseStateTimestamp(timestamp) - now) / 1_000;
+  return formatRelativeMs(parseStateTimestamp(timestamp), now);
+}
+
+export function formatRelativeMs(atMs: number, now: number): string {
+  const seconds = (atMs - now) / 1_000;
   const absoluteSeconds = Math.abs(seconds);
 
   if (absoluteSeconds < 60) {
@@ -702,7 +690,10 @@ export function SyncSummaryTable({
   }
 
   return (
-    <Paper variant="outlined" data-testid="sync-pane">
+    <Box
+      data-testid="sync-pane"
+      sx={{ borderRadius: 3, bgcolor: "action.hover", overflow: "hidden" }}
+    >
       <Box sx={{ padding: 1.5 }}>
         <StartupCoverage summary={summary} />
         <SyncServerHealthSummary servers={summary.servers} />
@@ -803,6 +794,6 @@ export function SyncSummaryTable({
           Next
         </Button>
       </Box>
-    </Paper>
+    </Box>
   );
 }

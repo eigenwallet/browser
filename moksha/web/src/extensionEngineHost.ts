@@ -3,7 +3,7 @@ import type { Command } from "gui-shared/models";
 import { extensionApi, type ExtensionMessage } from "./extensionApi";
 import {
   publicEngineMessage,
-  PRIVATE_ENGINE_ERROR,
+  publicEngineError,
   websiteCommand,
   type ExtensionSnapshot,
 } from "./extensionProtocol";
@@ -186,7 +186,7 @@ export function createExtensionEngineHost({
               error:
                 error instanceof WebsiteRequestRefused
                   ? error.message
-                  : PRIVATE_ENGINE_ERROR,
+                  : publicEngineError(String(error)),
             });
           } finally {
             pending.delete(id);

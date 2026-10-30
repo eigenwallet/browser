@@ -18,6 +18,7 @@ import {
   type MouseEvent,
   type ReactNode,
 } from "react";
+import ContentFrame, { ContentFrameBackdrop } from "./ContentFrame";
 import EigenwalletLogo from "./EigenwalletLogo";
 import eigenwalletWordmark from "./assets/eigenwallet-wordmark.svg";
 import { swapTutorialAnchor } from "./swapTutorial";
@@ -41,10 +42,6 @@ interface BrowserAppShellProps {
   walletControls?: boolean;
   walletReady: boolean;
   balance: ReactNode;
-  connectionStatus: string;
-  quoteStatus: string;
-  connectionColor: "default" | "success" | "warning" | "error";
-  connectionDetail?: string | null;
   headerNotice?: ReactNode;
   walletConnection?: ReactNode;
   belowHeader?: ReactNode;
@@ -56,14 +53,12 @@ interface BrowserAppShellProps {
   children: ReactNode;
 }
 
+export const PAGE_MAX_WIDTH = 820;
+
 export default function BrowserAppShell({
   walletControls = true,
   walletReady,
   balance,
-  connectionStatus,
-  quoteStatus,
-  connectionColor,
-  connectionDetail = null,
   headerNotice = null,
   walletConnection = null,
   belowHeader = null,
@@ -75,13 +70,14 @@ export default function BrowserAppShell({
   children,
 }: BrowserAppShellProps) {
   const mainScrollRef = useRef<HTMLElement>(null);
+  const [scrolled, setScrolled] = useState(false);
   const [page, setPage] = useState<AppPage>(() =>
     typeof window === "undefined"
       ? "swap"
       : appPageFromHash(window.location.hash, walletControls),
   );
   const previousPageRef = useRef(page);
-  const walletWasReadyRef = useRef(false);
+  const walletWasReadyRef = useRef(walletReady);
 
   useEffect(() => {
     if (!walletReady) {
@@ -160,54 +156,12 @@ export default function BrowserAppShell({
     },
     diagnostics: {
       title: "Diagnostics",
-      content: (
-        <>
-          <Table
-            size="small"
-            data-testid="app-connection-status"
-            role="status"
-            sx={{ width: "fit-content", "& td": { border: 0, py: 0.25 } }}
-          >
-            <TableBody>
-              <TableRow>
-                <TableCell sx={{ color: "text.secondary", pl: 0 }}>
-                  Connection
-                </TableCell>
-                <TableCell
-                  sx={{
-                    color:
-                      connectionColor === "default"
-                        ? "text.primary"
-                        : `${connectionColor}.main`,
-                  }}
-                >
-                  {connectionStatus}
-                </TableCell>
-              </TableRow>
-              <TableRow>
-                <TableCell sx={{ color: "text.secondary", pl: 0 }}>
-                  Quote
-                </TableCell>
-                <TableCell>{quoteStatus}</TableCell>
-              </TableRow>
-            </TableBody>
-          </Table>
-          {connectionDetail != null && (
-            <Typography
-              data-testid="app-connection-detail"
-              variant="body2"
-              color="text.secondary"
-              sx={{ overflowWrap: "anywhere" }}
-            >
-              {connectionDetail}
-            </Typography>
-          )}
-          {diagnosticsPanel}
-        </>
-      ),
+      content: diagnosticsPanel,
     },
   };
   const activePage = page === "swap" ? null : pages[page];
+  const headerMaxWidth =
+    import.meta.env.VITE_FIREFOX_EXTENSION === true ? 1080 : "60rem";
   const backTo: AppPage = page === "diagnostics" ? "settings" : "swap";
   const backLabel =
     backTo === "settings"
@@ -248,14 +202,13 @@ export default function BrowserAppShell({
         <Box
           sx={{
             width: "100%",
-            maxWidth:
-              import.meta.env.VITE_FIREFOX_EXTENSION === true ? 1080 : "60rem",
+            maxWidth: headerMaxWidth,
             mx: "auto",
-            display: "flex",
+            display: "grid",
+            gridTemplateColumns: "minmax(0, 1fr) auto minmax(0, 1fr)",
             alignItems: "center",
-            flexWrap: "wrap",
             py: 1,
-            gap: { xs: 0.75, sm: 1 },
+            columnGap: { xs: 0.75, sm: 1 },
             minWidth: 0,
             "& .MuiIconButton-root": {
               width: 40,
@@ -265,143 +218,182 @@ export default function BrowserAppShell({
             },
           }}
         >
-          {page !== "swap" && (
-            <Tooltip title={backLabel}>
-              <IconButton
-                data-testid="app-page-back"
-                aria-label={backLabel}
-                href={backTo === "swap" ? "#" : `#${backTo}`}
-                onClick={(event) => navigate(event, backTo)}
-              >
-                <BackIcon />
-              </IconButton>
-            </Tooltip>
-          )}
-          {page === "swap" && (
-            <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
+          <Box
+            sx={{ display: "flex", alignItems: "center", gap: 1, minWidth: 0 }}
+          >
+            <Box
+              component="a"
+              href="#"
+              data-testid="app-home-logo"
+              aria-label="Go to the dashboard"
+              onClick={(event) => navigate(event, "swap")}
+              sx={{ display: "block", flexShrink: 0 }}
+            >
               <EigenwalletLogo />
-              <Box
-                role="img"
-                aria-label="eigenwallet"
-                sx={{
-                  height: { xs: 28, sm: 32 },
-                  aspectRatio: "90.38 / 40.33",
-                  bgcolor: "text.primary",
-                  mask: `url(${eigenwalletWordmark}) center / contain no-repeat`,
-                  "@media (max-width: 359px)": { display: "none" },
-                }}
-              />
             </Box>
-          )}
-          <Box sx={{ mr: "auto" }} />
-          {headerNotice}
-          {walletConnection}
-
-          <Button
-            {...swapTutorialAnchor("wallet")}
-            color="inherit"
-            data-testid="app-wallet-open"
-            aria-label="Open wallet"
-            href="#wallet"
-            onClick={(event) => navigate(event, "wallet")}
-            disabled={!walletReady}
-            startIcon={<WalletIcon />}
+            {headerNotice}
+            {walletConnection}
+          </Box>
+          <Box
+            component="a"
+            href="#"
+            data-testid="app-home-wordmark"
+            aria-label="eigenwallet"
+            onClick={(event) => navigate(event, "swap")}
             sx={{
+              display: "block",
+              height: { xs: 28, sm: 32 },
+              aspectRatio: "90.38 / 40.33",
+              bgcolor: "text.primary",
+              mask: `url(${eigenwalletWordmark}) center / contain no-repeat`,
+              "@media (max-width: 359px)": { display: "none" },
+            }}
+          />
+          <Box
+            sx={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "flex-end",
+              gap: { xs: 0.75, sm: 1 },
               minWidth: 0,
-              maxWidth: { xs: 152, sm: 220 },
-              px: { xs: 1, sm: 1.5 },
-              "@media (max-width: 419px)": {
-                "& .MuiButton-startIcon": { display: "none" },
-              },
-              minHeight: 40,
-              bgcolor: "action.hover",
-              borderRadius: 999,
-              textTransform: "none",
-              "&:hover": { bgcolor: "action.selected" },
             }}
           >
-            <Box sx={{ minWidth: 0, textAlign: "left" }}>
-              <Typography
-                variant="caption"
-                component="div"
-                fontWeight={700}
-                noWrap
-              >
-                {walletReady ? balance : "No wallet"}
-              </Typography>
-            </Box>
-          </Button>
+            <Button
+              {...swapTutorialAnchor("wallet")}
+              color="inherit"
+              data-testid="app-wallet-open"
+              aria-label="Open wallet"
+              href="#wallet"
+              onClick={(event) => navigate(event, "wallet")}
+              disabled={!walletReady}
+              startIcon={<WalletIcon />}
+              sx={{
+                minWidth: 0,
+                maxWidth: { xs: 152, sm: 220 },
+                px: { xs: 1, sm: 1.5 },
+                "@media (max-width: 419px)": {
+                  "& .MuiButton-startIcon": { display: "none" },
+                },
+                minHeight: 40,
+                bgcolor: "action.hover",
+                borderRadius: 999,
+                textTransform: "none",
+                "&:hover": { bgcolor: "action.selected" },
+              }}
+            >
+              <Box sx={{ minWidth: 0, textAlign: "left" }}>
+                <Typography
+                  variant="caption"
+                  component="div"
+                  fontWeight={700}
+                  noWrap
+                >
+                  {walletReady ? balance : "No wallet"}
+                </Typography>
+              </Box>
+            </Button>
 
-          {walletControls && (
-            <Tooltip title="Settings">
-              <IconButton
-                data-testid="app-settings-open"
-                aria-label="Open settings"
-                href="#settings"
-                onClick={(event) => navigate(event, "settings")}
-              >
-                <SettingsOutlined />
-              </IconButton>
-            </Tooltip>
-          )}
+            {walletControls && (
+              <Tooltip title="Settings">
+                <IconButton
+                  data-testid="app-settings-open"
+                  aria-label="Open settings"
+                  href="#settings"
+                  onClick={(event) => navigate(event, "settings")}
+                >
+                  <SettingsOutlined />
+                </IconButton>
+              </Tooltip>
+            )}
+          </Box>
         </Box>
       </Paper>
-      {belowHeader}
-
       <Box
-        component="main"
-        ref={mainScrollRef}
-        tabIndex={-1}
-        data-testid={
-          page === "swap" ? "browser-primary-surface" : `app-page-${page}`
-        }
+        data-scrolled={scrolled}
         sx={{
-          flex: 1,
-          minHeight: 0,
-          minWidth: 0,
-          overflowY: "auto",
-          overflowX: "hidden",
-          outline: "none",
-          px: { xs: 1.5, sm: 3, lg: 4 },
-          py: { xs: 2, sm: 3 },
-          "&:focus-visible": {
-            outline: "2px solid",
-            outlineColor: "primary.main",
-            outlineOffset: "-2px",
+          display: "contents",
+          "&[data-scrolled='true'] [data-hide-on-scroll]": {
+            visibility: "hidden",
           },
         }}
       >
+        {belowHeader}
+      </Box>
+
+      <Box
+        sx={{
+          position: "relative",
+          flex: 1,
+          minHeight: 0,
+          display: "flex",
+          flexDirection: "column",
+        }}
+      >
+        <ContentFrameBackdrop maxWidth={PAGE_MAX_WIDTH} />
         <Box
+          component="main"
+          ref={mainScrollRef}
+          onScroll={(event) => setScrolled(event.currentTarget.scrollTop > 8)}
+          tabIndex={-1}
+          data-testid={
+            page === "swap" ? "browser-primary-surface" : `app-page-${page}`
+          }
           sx={{
-            width: "100%",
-            maxWidth:
-              import.meta.env.VITE_FIREFOX_EXTENSION === true ? 1080 : "60rem",
-            minHeight: "100%",
-            mx: "auto",
-            display: "flex",
-            flexDirection: "column",
-            gap: { xs: 2, sm: 3 },
+            position: "relative",
+            flex: 1,
+            minHeight: 0,
+            minWidth: 0,
+            overflowY: "auto",
+            overflowX: "hidden",
+            outline: "none",
+            px: { xs: 1.5, sm: 3, lg: 4 },
+            pt: belowHeader != null ? { xs: 0, sm: 6 } : 0,
+            "&:focus-visible": {
+              outline: "2px solid",
+              outlineColor: "primary.main",
+              outlineOffset: "-2px",
+            },
           }}
         >
-          {approvalPanel}
-          <Box
-            hidden={approvalPanel !== null}
-            sx={{ display: approvalPanel !== null ? "none" : "contents" }}
-          >
-            {activePage == null ? (
-              <>
-                {notices}
-                {children}
-              </>
-            ) : (
-              <>
-                <Typography component="h1" variant="h4">
-                  {activePage.title}
-                </Typography>
-                {activePage.content}
-              </>
-            )}
-          </Box>
+          <ContentFrame maxWidth={PAGE_MAX_WIDTH}>
+            {approvalPanel}
+            <Box
+              hidden={approvalPanel !== null}
+              sx={{ display: approvalPanel !== null ? "none" : "contents" }}
+            >
+              {activePage == null ? (
+                <>
+                  {notices}
+                  {children}
+                </>
+              ) : (
+                <>
+                  <Box sx={{ display: "flex", alignItems: "center", gap: 1.5 }}>
+                    <Tooltip title={backLabel}>
+                      <IconButton
+                        data-testid="app-page-back"
+                        aria-label={backLabel}
+                        href={backTo === "swap" ? "#" : `#${backTo}`}
+                        onClick={(event) => navigate(event, backTo)}
+                        sx={{
+                          width: 40,
+                          height: 40,
+                          bgcolor: "action.hover",
+                          "&:hover": { bgcolor: "action.selected" },
+                        }}
+                      >
+                        <BackIcon />
+                      </IconButton>
+                    </Tooltip>
+                    <Typography component="h1" variant="h4">
+                      {activePage.title}
+                    </Typography>
+                  </Box>
+                  {activePage.content}
+                </>
+              )}
+            </Box>
+          </ContentFrame>
         </Box>
       </Box>
     </Box>

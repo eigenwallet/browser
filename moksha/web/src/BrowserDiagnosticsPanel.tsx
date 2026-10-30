@@ -1,14 +1,21 @@
 import {
   Alert,
   Box,
+  Button,
+  ButtonBase,
   CircularProgress,
   LinearProgress,
   Skeleton,
   Typography,
 } from "@mui/material";
-import { useState } from "react";
-import { CliLogsBox } from "gui-shared/components";
-import type { MoneroScanJob } from "gui-shared/models";
+import {
+  useEffect,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
+import { ChevronRight } from "@mui/icons-material";
+import type { MoneroScanJob, SyncSummary } from "gui-shared/models";
 import { useAppSelector, useLogScrollback } from "gui-shared/store";
 import {
   requestMemoryUsage,
@@ -17,77 +24,409 @@ import {
 } from "./engine";
 import {
   EngineQueryFailureAlert,
-  SyncPeerIdBox,
   SyncSummaryFailureAlert,
   SyncSummaryTable,
+  formatRelativeMs,
 } from "./storageSyncViews";
 import { useBrowserSelector } from "./store";
 import EngineCrashesPanel from "./EngineCrashesPanel";
+import { browserCrashes } from "./engineCrashes";
+import { writeClipboard } from "./clipboard";
 import SectionHeading from "./SectionHeading";
 
 const TILE_SX = { p: 2, borderRadius: 3, bgcolor: "action.hover" } as const;
 import DismissedSwapFailures from "./DismissedSwapFailures";
+import DiagnosticsLogView from "./DiagnosticsLogView";
 
-export default function BrowserDiagnosticsPanel() {
+export interface MakerDiagnostics {
+  connection: string;
+  quote: string;
+  color: "default" | "success" | "warning" | "error";
+  detail: string | null;
+}
+
+type DiagnosticsSection =
+  "Overview" | "Maker" | "Sync" | "Log" | "Crashes" | "Build";
+type Tone = "success" | "warning" | "error" | "disabled";
+
+const TONE_COLOR: Record<Tone, string> = {
+  success: "success.main",
+  warning: "warning.main",
+  error: "error.main",
+  disabled: "text.disabled",
+};
+
+export default function BrowserDiagnosticsPanel({
+  maker,
+  faucet,
+}: {
+  maker: MakerDiagnostics;
+  faucet: ReactNode;
+}) {
+  const [section, setSection] = useState<DiagnosticsSection>("Overview");
+  const memory = useBrowserSelector(
+    (state) => state.browserTaker.memory.at(-1)?.bytes,
+  );
+  const sync = useBrowserSelector((state) =>
+    syncStatus(state.browserTaker.syncSummary),
+  );
+  const crashes = useSyncExternalStore(
+    browserCrashes.subscribe,
+    browserCrashes.getSnapshot,
+    browserCrashes.getSnapshot,
+  ).reports.length;
+
+  const sections: { id: DiagnosticsSection; tone: Tone; summary: string }[] = [
+    {
+      id: "Overview",
+      tone: "disabled",
+      summary:
+        memory == null
+          ? "Engine and scans"
+          : `Engine ${(memory / 1024 / 1024).toFixed(1)} MiB`,
+    },
+    {
+      id: "Maker",
+      tone: maker.color === "default" ? "disabled" : maker.color,
+      summary: maker.connection,
+    },
+    { id: "Sync", ...sync },
+    { id: "Log", tone: "disabled", summary: "Engine log" },
+    {
+      id: "Crashes",
+      tone: crashes === 0 ? "success" : "warning",
+      summary: crashes === 0 ? "None" : `${crashes} recorded`,
+    },
+    {
+      id: "Build",
+      tone: "disabled",
+      summary: `v${import.meta.env.VITE_MOKSHA_VERSION}`,
+    },
+  ];
+
   return (
     <Box sx={{ display: "flex", flexDirection: "column", gap: 3 }}>
-      <DismissedSwapFailures />
       <Box
         sx={{
           display: "grid",
           gridTemplateColumns: {
             xs: "minmax(0, 1fr)",
-            sm: "repeat(2, minmax(0, 1fr))",
+            sm: "11rem minmax(0, 1fr)",
           },
-          gap: 3,
+          gap: 2,
+          alignItems: "start",
         }}
       >
-        <MemoryPane />
-        <MoneroScanPane />
+        <Box
+          component="nav"
+          aria-label="Diagnostics sections"
+          sx={{
+            display: "flex",
+            flexDirection: { xs: "row", sm: "column" },
+            gap: 0.25,
+            overflowX: { xs: "auto", sm: "visible" },
+            position: { sm: "sticky" },
+            top: 0,
+          }}
+        >
+          {sections.map(({ id, tone, summary }) => (
+            <ButtonBase
+              key={id}
+              focusRipple
+              data-testid={`diagnostics-section-${id.toLowerCase()}`}
+              aria-current={section === id ? "page" : undefined}
+              onClick={() => setSection(id)}
+              sx={{
+                justifyContent: "flex-start",
+                gap: 1.25,
+                px: 1.5,
+                py: 1.25,
+                borderRadius: 2.5,
+                textAlign: "left",
+                whiteSpace: "nowrap",
+                color: section === id ? "text.primary" : "text.secondary",
+                bgcolor: section === id ? "action.hover" : "transparent",
+                "&:hover": { bgcolor: "action.hover", color: "text.primary" },
+              }}
+            >
+              <Box
+                sx={{
+                  width: 8,
+                  height: 8,
+                  flexShrink: 0,
+                  borderRadius: "50%",
+                  bgcolor: TONE_COLOR[tone],
+                }}
+              />
+              <Box sx={{ minWidth: 0 }}>
+                <Typography fontWeight={500} fontSize="0.875rem">
+                  {id}
+                </Typography>
+                <Typography
+                  variant="caption"
+                  color="text.secondary"
+                  noWrap
+                  sx={{ display: { xs: "none", sm: "block" } }}
+                >
+                  {summary}
+                </Typography>
+              </Box>
+            </ButtonBase>
+          ))}
+        </Box>
+        <Box
+          sx={{ minWidth: 0, display: "flex", flexDirection: "column", gap: 3 }}
+        >
+          {section === "Overview" && (
+            <>
+              <DismissedSwapFailures />
+              <OverviewList
+                rows={sections.filter(
+                  ({ id }) =>
+                    id === "Maker" || id === "Sync" || id === "Crashes",
+                )}
+                memory={memory}
+                onOpen={setSection}
+              />
+              {faucet != null && (
+                <Box
+                  sx={{
+                    ...TILE_SX,
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 2,
+                  }}
+                >
+                  <Box>
+                    <Typography fontWeight={500}>Test Bitcoin</Typography>
+                    <Typography variant="body2" color="text.secondary">
+                      Testnet only
+                    </Typography>
+                  </Box>
+                  {faucet}
+                </Box>
+              )}
+              <MemoryFailure />
+              <MoneroScanPane />
+            </>
+          )}
+          {section === "Maker" && <MakerPane maker={maker} />}
+          {section === "Sync" && (
+            <Section title="Sync">
+              <SyncSummaryStatus />
+            </Section>
+          )}
+          {section === "Log" && (
+            <Box data-testid="log-pane" sx={{ minWidth: 0 }}>
+              <LogPane />
+            </Box>
+          )}
+          {section === "Crashes" && <EngineCrashesPanel />}
+          {section === "Build" && <BuildPane />}
+        </Box>
       </Box>
-      <SyncSummaryPane />
-      <Box
-        data-testid="log-pane"
-        sx={{
-          minWidth: 0,
-          "& *": { minWidth: 0 },
-          "& [style*='white-space: nowrap']": {
-            whiteSpace: "normal !important",
-            overflowX: "hidden !important",
-          },
-          "& [role='region'] [style*='align-items: center']": {
-            flexWrap: "wrap",
-          },
-          "& .MuiTypography-root": {
-            overflowWrap: "anywhere",
-            whiteSpace: "normal",
-          },
-        }}
-      >
-        <LogPane />
-      </Box>
-      <EngineCrashesPanel />
-      <Typography
-        variant="caption"
-        color="text.secondary"
-        data-testid="moksha-version"
-      >
-        Version {import.meta.env.VITE_MOKSHA_VERSION}
-      </Typography>
     </Box>
   );
 }
 
-function SyncSummaryPane() {
-  const peerId = useBrowserSelector(
-    (state) => state.browserTaker.wallet?.peer_id,
-  );
+function syncStatus(summary: SyncSummary | null): {
+  tone: Tone;
+  summary: string;
+} {
+  switch (summary?.type) {
+    case undefined:
+      return { tone: "disabled", summary: "Not read yet" };
+    case "NotConfigured":
+      return { tone: "disabled", summary: "Not configured" };
+    case "Checking":
+      return { tone: "warning", summary: "Checking" };
+    case "Failed":
+      return { tone: "error", summary: "Failed" };
+    case "Configured":
+      return summary.content.servers.every(
+        (server) => server.health.type === "Healthy",
+      )
+        ? { tone: "success", summary: "Synced" }
+        : { tone: "warning", summary: "Needs attention" };
+  }
+}
 
+function MakerPane({ maker }: { maker: MakerDiagnostics }) {
+  const lastError = useBrowserSelector((state) => {
+    const subscription = state.browserTaker.makerSubscription;
+    if (subscription?.type !== "subscribed") return null;
+    return state.browserTaker.lastDialErrors[subscription.peer_id] ?? null;
+  });
+  const now = useNow();
   return (
-    <Section title="Sync">
-      <SyncPeerIdBox peerId={peerId} />
-      <SyncSummaryStatus />
+    <Section title="Maker">
+      <Box
+        data-testid="app-connection-status"
+        sx={{
+          ...TILE_SX,
+          p: 0,
+          "& > * + *": { borderTop: "1px solid rgba(127, 127, 127, 0.25)" },
+        }}
+      >
+        <Box role="status">
+          <MakerRow
+            label="Connection"
+            value={maker.connection}
+            color={
+              maker.color === "default" ? "text.primary" : `${maker.color}.main`
+            }
+          />
+        </Box>
+        <MakerRow label="Quote" value={maker.quote} color="text.primary" />
+        <Box data-testid="maker-last-error" sx={{ px: 2, py: 1.5 }}>
+          <Box
+            sx={{ display: "flex", justifyContent: "space-between", gap: 2 }}
+          >
+            <Typography color="text.secondary">
+              Last connection error
+            </Typography>
+            <Typography color="text.secondary">
+              {lastError == null
+                ? "None"
+                : formatRelativeMs(lastError.at_ms, now)}
+            </Typography>
+          </Box>
+          {lastError != null && (
+            <Typography
+              variant="body2"
+              sx={{
+                mt: 1,
+                fontFamily: "monospace",
+                overflowWrap: "anywhere",
+                color: "error.main",
+              }}
+            >
+              {lastError.error}
+            </Typography>
+          )}
+        </Box>
+      </Box>
+      {maker.detail != null && (
+        <Typography
+          data-testid="app-connection-detail"
+          variant="body2"
+          color="text.secondary"
+          sx={{ overflowWrap: "anywhere" }}
+        >
+          {maker.detail}
+        </Typography>
+      )}
     </Section>
+  );
+}
+
+function BuildPane() {
+  return (
+    <Section title="Build">
+      <Box
+        data-testid="diagnostics-build"
+        sx={{
+          ...TILE_SX,
+          p: 0,
+          "& > * + *": { borderTop: "1px solid rgba(127, 127, 127, 0.25)" },
+        }}
+      >
+        <BuildRow
+          label="Release"
+          value={import.meta.env.VITE_MOKSHA_VERSION}
+          testId="moksha-version"
+        />
+        <BuildRow
+          label="Git commit"
+          value={import.meta.env.VITE_GIT_COMMIT}
+          testId="moksha-commit"
+        />
+        <BuildRow
+          label="Engine wasm hash"
+          value={import.meta.env.VITE_ENGINE_WASM_HASH}
+          testId="moksha-engine-hash"
+        />
+      </Box>
+    </Section>
+  );
+}
+
+function BuildRow({
+  label,
+  value,
+  testId,
+}: {
+  label: string;
+  value: string;
+  testId: string;
+}) {
+  const [copied, setCopied] = useState(false);
+  const copy = () =>
+    writeClipboard(value).then(() => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1_500);
+    });
+  return (
+    <Box sx={{ display: "flex", alignItems: "center", gap: 2, px: 2, py: 1.5 }}>
+      <Box sx={{ flex: 1, minWidth: 0 }}>
+        <Typography color="text.secondary" variant="body2">
+          {label}
+        </Typography>
+        <Typography
+          data-testid={testId}
+          sx={{
+            fontFamily: "monospace",
+            fontSize: "0.8125rem",
+            overflowWrap: "anywhere",
+          }}
+        >
+          {value}
+        </Typography>
+      </Box>
+      <Button
+        variant="outlined"
+        size="small"
+        onClick={() => void copy()}
+        sx={{ flexShrink: 0 }}
+      >
+        {copied ? "Copied" : "Copy"}
+      </Button>
+    </Box>
+  );
+}
+
+function useNow(): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1_000);
+    return () => clearInterval(timer);
+  }, []);
+  return now;
+}
+
+function MakerRow({
+  label,
+  value,
+  color,
+}: {
+  label: string;
+  value: string;
+  color: string;
+}) {
+  return (
+    <Box
+      sx={{
+        display: "flex",
+        justifyContent: "space-between",
+        gap: 2,
+        px: 2,
+        py: 1.5,
+      }}
+    >
+      <Typography color="text.secondary">{label}</Typography>
+      <Typography sx={{ color, textAlign: "right" }}>{value}</Typography>
+    </Box>
   );
 }
 
@@ -143,47 +482,116 @@ function SyncSummaryStatus() {
   }
 }
 
-function MemoryPane() {
-  const samples = useBrowserSelector((state) => state.browserTaker.memory);
+function MemoryFailure() {
   const status = useBrowserSelector((state) => state.browserTaker.memoryStatus);
-
-  if (status.type === "failed") {
-    return (
-      <Section title="Engine memory">
-        <EngineQueryFailureAlert
-          status={status}
-          title="Could not read engine memory"
-          onRetry={requestMemoryUsage}
-        />
-      </Section>
-    );
-  }
-  if (samples.length === 0) {
-    return (
-      <Section title="Engine memory">
-        {status.type === "pending" ? (
-          <MemorySkeleton />
-        ) : (
-          <Empty>engine memory has not been read</Empty>
-        )}
-      </Section>
-    );
-  }
-
-  const latest = samples[samples.length - 1];
+  if (status.type !== "failed") return null;
   return (
-    <Section title="Engine memory">
-      <Box sx={TILE_SX} data-testid="memory-pane">
-        <Typography
-          variant="h5"
-          fontWeight={700}
-          data-testid="memory-latest"
-          sx={{ fontVariantNumeric: "tabular-nums" }}
-        >
-          {(latest.bytes / 1024 / 1024).toFixed(1)} MiB
+    <EngineQueryFailureAlert
+      status={status}
+      title="Could not read engine memory"
+      onRetry={requestMemoryUsage}
+    />
+  );
+}
+
+function OverviewList({
+  rows,
+  memory,
+  onOpen,
+}: {
+  rows: { id: DiagnosticsSection; tone: Tone; summary: string }[];
+  memory: number | undefined;
+  onOpen: (section: DiagnosticsSection) => void;
+}) {
+  const died = useBrowserSelector((state) => state.browserTaker.died != null);
+  const scans = useBrowserSelector((state) => {
+    const workload = state.browserTaker.moneroScannerWorkload;
+    return workload == null ? null : Object.keys(workload.jobs).length;
+  });
+  return (
+    <Box
+      data-testid="diagnostics-overview"
+      sx={{
+        ...TILE_SX,
+        p: 0,
+        "& > * + *": { borderTop: "1px solid rgba(127, 127, 127, 0.25)" },
+      }}
+    >
+      <OverviewRow
+        tone={died ? "error" : "success"}
+        title="Wallet engine"
+        detail={`${died ? "Stopped" : "Running"}${memory == null ? "" : ` · ${(memory / 1024 / 1024).toFixed(1)} MiB`} · v${import.meta.env.VITE_MOKSHA_VERSION}`}
+      />
+      <OverviewRow
+        tone={scans == null || scans === 0 ? "disabled" : "warning"}
+        title="Monero scans"
+        detail={
+          scans == null
+            ? "Not read yet"
+            : scans === 0
+              ? "None running"
+              : `${scans} running`
+        }
+      />
+      {rows.map(({ id, tone, summary }) => (
+        <OverviewRow
+          key={id}
+          tone={tone}
+          title={id}
+          detail={summary}
+          onOpen={() => onOpen(id)}
+        />
+      ))}
+    </Box>
+  );
+}
+
+function OverviewRow({
+  tone,
+  title,
+  detail,
+  onOpen,
+}: {
+  tone: Tone;
+  title: string;
+  detail: string;
+  onOpen?: () => void;
+}) {
+  return (
+    <ButtonBase
+      focusRipple
+      disabled={onOpen == null}
+      onClick={onOpen}
+      sx={{
+        width: "100%",
+        display: "flex",
+        alignItems: "center",
+        gap: 1.5,
+        px: 2,
+        py: 1.5,
+        textAlign: "left",
+        "&:hover": { bgcolor: "rgba(255, 255, 255, 0.03)" },
+      }}
+    >
+      <Box
+        sx={{
+          width: 8,
+          height: 8,
+          flexShrink: 0,
+          borderRadius: "50%",
+          bgcolor: TONE_COLOR[tone],
+        }}
+      />
+      <Box sx={{ flex: 1, minWidth: 0 }}>
+        <Typography fontWeight={500}>{title}</Typography>
+        <Typography variant="body2" color="text.secondary" noWrap>
+          {detail}
         </Typography>
       </Box>
-    </Section>
+      {onOpen != null && (
+        <ChevronRight sx={{ color: "text.secondary" }} fontSize="small" />
+      )}
+    </ButtonBase>
   );
 }
 
@@ -206,29 +614,13 @@ function MoneroScanPane() {
       </Section>
     );
   }
-  if (workload == null) {
-    return (
-      <Section title="Monero scans">
-        {status.type === "pending" ? (
-          <MoneroScanSkeleton />
-        ) : (
-          <Empty>Monero scanners have not been read</Empty>
-        )}
-      </Section>
-    );
-  }
+  if (workload == null) return null;
 
   const jobs = Object.entries(workload.jobs).sort(
     ([left], [right]) => Number(left) - Number(right),
   );
 
-  if (jobs.length === 0) {
-    return (
-      <Section title="Monero scans">
-        <Empty>no scans in progress</Empty>
-      </Section>
-    );
-  }
+  if (jobs.length === 0) return null;
 
   return (
     <Section title="Monero scans">
@@ -323,15 +715,7 @@ function LogPane() {
   } else if (logs.length === 0) {
     body = <Empty>No log entries</Empty>;
   } else {
-    body = (
-      <CliLogsBox
-        label="Log"
-        logs={logs}
-        minHeight="20rem"
-        showTitle={false}
-        searchLabel="Search log"
-      />
-    );
+    body = <DiagnosticsLogView logs={logs} />;
   }
   return <Section title="Log">{body}</Section>;
 }
@@ -373,29 +757,6 @@ function SkeletonTile({
         {label}
       </Typography>
       <Box aria-hidden>{children}</Box>
-    </Box>
-  );
-}
-
-function MemorySkeleton() {
-  return (
-    <SkeletonTile label="Loading engine memory">
-      <Typography variant="h5" fontWeight={700}>
-        <Skeleton variant="text" sx={{ width: "7rem" }} />
-      </Typography>
-    </SkeletonTile>
-  );
-}
-
-function MoneroScanSkeleton() {
-  return (
-    <Box role="status">
-      <Typography component="span" sx={VISUALLY_HIDDEN_SX}>
-        Loading Monero scans
-      </Typography>
-      <Typography variant="body2" aria-hidden>
-        <Skeleton variant="text" sx={{ width: "9rem" }} />
-      </Typography>
     </Box>
   );
 }

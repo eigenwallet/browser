@@ -1,5 +1,13 @@
-import { SWAP_FLOW_MAX_WIDTH } from "./SwapFlowCard";
 import { Box, Paper, Typography } from "@mui/material";
+import { SatsAmount } from "gui-shared/components";
+import {
+  type EndpointKind,
+  type EndpointProbe,
+  endpointReachability,
+} from "./endpoints";
+import { selectEndpoints } from "./browserTakerSlice";
+import { PAGE_MAX_WIDTH } from "./BrowserAppShell";
+import { useEndpointProbes } from "./useEndpointProbes";
 import {
   AccountBalanceWalletOutlined,
   ChevronRight,
@@ -76,26 +84,58 @@ const panel = {
 };
 
 function ExtensionDashboard({ balance }: { balance: ReactNode }) {
+  const bitcoin = useBrowserSelector((state) => state.browserTaker.bitcoin);
+  const address = useBrowserSelector(
+    (state) => state.browserTaker.wallet?.address,
+  );
+  const { esploraUrl, moneroNode } = useBrowserSelector(selectEndpoints);
+  const esploraProbes = useEndpointProbes("esplora", esploraUrl);
+  const moneroProbes = useEndpointProbes("monero-node", moneroNode);
+
   return (
     <Box
       data-testid="extension-dashboard"
       sx={{
         width: "100%",
-        maxWidth: SWAP_FLOW_MAX_WIDTH,
+        maxWidth: PAGE_MAX_WIDTH,
         mx: "auto",
         display: "grid",
         gridTemplateColumns: {
           xs: "minmax(0, 1fr)",
-          sm: "repeat(2, minmax(0, 1fr))",
+          sm: "minmax(0, 2fr) minmax(0, 1fr)",
         },
         gap: 2,
       }}
     >
       <QuickAction
         href="#wallet"
-        title="Wallet"
+        title="Bitcoin wallet"
         icon={<AccountBalanceWalletOutlined />}
         action="Open wallet"
+        details={[
+          {
+            label: "Confirmed",
+            value:
+              bitcoin == null ? (
+                "—"
+              ) : (
+                <SatsAmount amount={bitcoin.confirmed_sats} />
+              ),
+          },
+          {
+            label: "Pending",
+            value:
+              bitcoin == null ? (
+                "—"
+              ) : (
+                <SatsAmount amount={bitcoin.pending_sats} />
+              ),
+          },
+          {
+            label: "Address",
+            value: address == null ? "—" : shortenAddress(address),
+          },
+        ]}
       >
         {balance}
       </QuickAction>
@@ -104,9 +144,42 @@ function ExtensionDashboard({ balance }: { balance: ReactNode }) {
         title="Settings"
         icon={<SettingsOutlined />}
         action="Open settings"
+        details={[
+          reachableDetail("Monero", "monero-node", moneroNode, moneroProbes),
+          reachableDetail(
+            "Bitcoin Esplora Nodes",
+            "esplora",
+            esploraUrl,
+            esploraProbes,
+          ),
+        ]}
       />
     </Box>
   );
+}
+
+function shortenAddress(address: string): string {
+  return address.length <= 20
+    ? address
+    : `${address.slice(0, 10)}…${address.slice(-8)}`;
+}
+
+function reachableDetail(
+  label: string,
+  kind: EndpointKind,
+  value: string,
+  probes: Record<string, EndpointProbe>,
+) {
+  const { reachable, total, checking } = endpointReachability(
+    kind,
+    value,
+    probes,
+  );
+  return {
+    label,
+    value: `${reachable} of ${total} reachable${checking ? "…" : ""}`,
+    color: !checking && reachable === total ? "success.main" : undefined,
+  };
 }
 
 function QuickAction({
@@ -114,12 +187,14 @@ function QuickAction({
   title,
   icon,
   action,
+  details,
   children,
 }: {
   href: string;
   title: string;
   icon: ReactNode;
   action: string;
+  details: { label: string; value: ReactNode; color?: string }[];
   children?: ReactNode;
 }) {
   return (
@@ -129,15 +204,15 @@ function QuickAction({
       variant="outlined"
       sx={{
         ...panel,
-        p: 2,
+        p: 2.5,
         minWidth: 0,
         color: "text.primary",
         textDecoration: "none",
         display: "grid",
-        gridTemplateColumns: "32px minmax(0, 1fr)",
+        gridTemplateColumns: "32px minmax(0, 1fr) auto",
         alignItems: "center",
         gap: 1,
-        "&:hover": { borderColor: "text.secondary", bgcolor: "action.hover" },
+        "&:hover": { borderColor: "text.secondary" },
         "&:focus-visible": {
           outline: "2px solid",
           outlineColor: "primary.main",
@@ -151,7 +226,7 @@ function QuickAction({
           height: 32,
           display: "grid",
           placeItems: "center",
-          color: title === "Wallet" ? "primary.main" : "text.secondary",
+          color: children ? "primary.main" : "text.secondary",
           border: "1px solid",
           borderColor: "divider",
           borderRadius: 3,
@@ -165,7 +240,7 @@ function QuickAction({
       {children && (
         <Box
           sx={{
-            gridColumn: "1 / -1",
+            justifySelf: "end",
             fontSize: 26,
             fontWeight: 700,
             lineHeight: 1.25,
@@ -174,6 +249,40 @@ function QuickAction({
           {children}
         </Box>
       )}
+      <Box
+        sx={{
+          gridColumn: "1 / -1",
+          display: "grid",
+          my: 0.5,
+          px: 1.75,
+          py: 0.5,
+          fontSize: 14,
+          borderRadius: 3,
+          bgcolor: "action.hover",
+        }}
+      >
+        {details.map(({ label, value, color }) => (
+          <Box
+            key={label}
+            sx={{
+              display: "flex",
+              flexWrap: "wrap",
+              justifyContent: "space-between",
+              columnGap: 1,
+              minWidth: 0,
+              py: 1,
+              "& + &": { borderTop: "1px solid rgba(127, 127, 127, 0.25)" },
+            }}
+          >
+            <Box component="span" sx={{ color: "text.secondary" }}>
+              {label}
+            </Box>
+            <Box component="span" sx={{ color }}>
+              {value}
+            </Box>
+          </Box>
+        ))}
+      </Box>
       <Box sx={{ gridColumn: "1 / -1", alignSelf: "end" }}>
         <Box
           component="span"
@@ -181,12 +290,12 @@ function QuickAction({
             display: "inline-flex",
             alignItems: "center",
             gap: 1,
-            border: "1px solid",
-            borderColor: "divider",
-            borderRadius: 2.5,
+            bgcolor: "action.selected",
+            borderRadius: 2,
             px: 2,
             minHeight: 36,
-            fontWeight: 600,
+            whiteSpace: "nowrap",
+            fontWeight: 500,
           }}
         >
           {action}

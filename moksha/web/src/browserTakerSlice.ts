@@ -24,6 +24,7 @@ import {
   type WalletOperationStarted,
   type WalletReady,
   type WalletSetupRequest,
+  type WalletTransaction,
   WalletSetupRoute,
 } from "gui-shared/models";
 import type { EngineDeath, EngineLoad } from "./engine";
@@ -83,6 +84,8 @@ export interface BrowserTakerState {
   pastSwaps: PastSwap[];
   pastSwapsStatus: EngineQueryStatus;
   pastSwapsNextOffset: number | undefined;
+  walletTransactions: WalletTransaction[];
+  walletTransactionsStatus: EngineQueryStatus;
   extensionDetected: boolean;
   wallet: (Omit<WalletReady, "mnemonic"> & { mnemonic?: string }) | null;
   activeWallet: string | null;
@@ -91,6 +94,7 @@ export interface BrowserTakerState {
   swapTutorial: SwapTutorialRecord;
   makerSubscription: MakerSubscription | null;
   nextRedialAttemptAtMs: Record<string, number>;
+  lastDialErrors: Record<string, { error: string; at_ms: number }>;
   quotes: Record<string, BidQuote>;
   memory: MemorySample[];
   memoryStatus: EngineQueryStatus;
@@ -195,6 +199,8 @@ const initialState: BrowserTakerState = {
   pastSwaps: [],
   pastSwapsStatus: idleEngineQuery(),
   pastSwapsNextOffset: 0,
+  walletTransactions: [],
+  walletTransactionsStatus: idleEngineQuery(),
   extensionDetected: false,
   wallet: null,
   activeWallet: null,
@@ -203,6 +209,7 @@ const initialState: BrowserTakerState = {
   swapTutorial: { status: "pending" },
   makerSubscription: null,
   nextRedialAttemptAtMs: {},
+  lastDialErrors: {},
   quotes: {},
   memory: [],
   memoryStatus: idleEngineQuery(),
@@ -551,6 +558,38 @@ const browserTakerSlice = createSlice({
       slice.pastSwapsNextOffset = 0;
       slice.pastSwapsStatus = idleEngineQuery();
     },
+    walletTransactionsReceived(
+      slice,
+      action: PayloadAction<WalletTransaction[]>,
+    ) {
+      slice.walletTransactions = action.payload;
+      slice.walletTransactionsStatus = engineQueryResponseReceived(
+        slice.walletTransactionsStatus,
+      );
+    },
+    walletTransactionsRequested(slice, action: PayloadAction<string>) {
+      slice.walletTransactionsStatus = {
+        type: "pending",
+        request_id: action.payload,
+        response_received: false,
+      };
+    },
+    walletTransactionsSucceeded(slice, action: PayloadAction<string>) {
+      slice.walletTransactionsStatus = engineQuerySucceeded(
+        slice.walletTransactionsStatus,
+        action.payload,
+        "The engine completed the wallet-transaction query without returning a list",
+      );
+    },
+    walletTransactionsFailed(
+      slice,
+      action: PayloadAction<{ request_id: string; error: string }>,
+    ) {
+      slice.walletTransactionsStatus = engineQueryFailed(
+        slice.walletTransactionsStatus,
+        action.payload,
+      );
+    },
     walletReady(
       slice,
       action: PayloadAction<NonNullable<BrowserTakerState["wallet"]>>,
@@ -566,8 +605,11 @@ const browserTakerSlice = createSlice({
       slice.pastSwaps = [];
       slice.pastSwapsStatus = idleEngineQuery();
       slice.pastSwapsNextOffset = 0;
+      slice.walletTransactions = [];
+      slice.walletTransactionsStatus = idleEngineQuery();
       slice.makerSubscription = null;
       slice.nextRedialAttemptAtMs = {};
+      slice.lastDialErrors = {};
       slice.quotes = {};
       slice.syncSummary = null;
       slice.syncSummaryStatus = idleEngineQuery();
@@ -669,6 +711,13 @@ const browserTakerSlice = createSlice({
     ) {
       const { peer_id, next_attempt_at_ms } = action.payload;
       slice.nextRedialAttemptAtMs[peer_id] = next_attempt_at_ms;
+    },
+    dialErrorReceived(
+      slice,
+      action: PayloadAction<{ peer_id: string; error: string; at_ms: number }>,
+    ) {
+      const { peer_id, error, at_ms } = action.payload;
+      slice.lastDialErrors[peer_id] = { error, at_ms };
     },
     peerConnectionStatusReceived(
       slice,
@@ -789,6 +838,7 @@ const browserTakerSlice = createSlice({
     engineQueriesStopped(slice, action: PayloadAction<string>) {
       slice.resumableSwapsStatus = failedEngineQuery(action.payload);
       slice.pastSwapsStatus = failedEngineQuery(action.payload);
+      slice.walletTransactionsStatus = failedEngineQuery(action.payload);
       slice.memoryStatus = failedEngineQuery(action.payload);
       slice.moneroScannerWorkloadStatus = failedEngineQuery(action.payload);
       slice.syncSummaryStatus = failedEngineQuery(action.payload);
@@ -906,6 +956,10 @@ export const {
   pastSwapsSucceeded,
   pastSwapsFailed,
   pastSwapsReloaded,
+  walletTransactionsReceived,
+  walletTransactionsRequested,
+  walletTransactionsSucceeded,
+  walletTransactionsFailed,
   walletReady,
   bitcoinWalletStatusReceived,
   makerSubscriptionRequested,
@@ -915,6 +969,7 @@ export const {
   makerSubscribed,
   makerQuoteReceived,
   redialScheduledReceived,
+  dialErrorReceived,
   peerConnectionStatusReceived,
   memoryUsageReceived,
   memoryUsageRequested,

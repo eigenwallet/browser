@@ -32,9 +32,6 @@ it.each(["", "#wallet", "#settings", "#diagnostics"])(
           <BrowserAppShell
             walletReady={false}
             balance="0 BTC"
-            connectionStatus="Connected"
-            quoteStatus="Quote received"
-            connectionColor="success"
             notices={null}
             walletPanel="Wallet content"
             settingsPanel="Settings content"

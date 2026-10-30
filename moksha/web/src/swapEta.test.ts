@@ -93,6 +93,7 @@ describe("estimateSwapEtaMinutes", () => {
       "BtcWithheld",
       "XmrRedeemed",
       "Released",
+      "Resuming",
     ]) {
       expect(estimateSwapEtaMinutes({ type } as never)).toBeNull();
     }

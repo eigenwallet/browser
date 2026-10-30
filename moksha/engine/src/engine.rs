@@ -207,6 +207,9 @@ async fn run<
             Command::ListPastSwaps { limit, offset } => crate::database::past_swaps(limit, offset)
                 .await
                 .map(|page| emitter.emit(EngineEvent::PastSwaps(page))),
+            Command::ListWalletTransactions => crate::wallet::transactions()
+                .await
+                .map(|transactions| emitter.emit(EngineEvent::WalletTransactions(transactions))),
             Command::ResumeSwap {
                 swap_id,
                 monero_nodes,

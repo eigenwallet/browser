@@ -194,6 +194,7 @@ async function main() {
         firefoxProfile: profile, keepProfileChanges: true, noReload: true, noInput: true,
         startUrl: [process.env.VITE_SITE_URL], args: values["firefox-arg"],
         pref: {
+          "browser.cache.disk.enable": false,
           "extensions.webextensions.keepStorageOnUninstall": true,
           "extensions.webextensions.keepUuidOnUninstall": true,
         },

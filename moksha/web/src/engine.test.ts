@@ -521,6 +521,51 @@ describe("past swap history", () => {
   });
 });
 
+describe("wallet transactions", () => {
+  it("reads them again after a wallet status that arrived during a read", async () => {
+    const { store, worker } = await loadEngine();
+    const reads = () =>
+      worker.postMessage.mock.calls
+        .map(([request]) => request)
+        .filter(
+          (request) => request.command?.cmd === "list_wallet_transactions",
+        );
+    const status = {
+      confirmed_sats: 1,
+      pending_sats: 0,
+      max_giveable_sats: 0,
+      max_giveable_fee_sats: 0,
+      chain_height: 7,
+      address: "tb1qexample",
+    };
+    const walletStatus = () =>
+      worker.onmessage?.({
+        data: JSON.stringify({
+          channelName: "BitcoinWalletStatus",
+          event: status,
+        }),
+      } as MessageEvent<string>);
+
+    walletStatus();
+    walletStatus();
+    expect(reads()).toHaveLength(1);
+
+    worker.onmessage?.({
+      data: JSON.stringify({ channelName: "WalletTransactions", event: [] }),
+    } as MessageEvent<string>);
+    completeCommand(worker, reads()[0], null);
+    await settle();
+    expect(reads()).toHaveLength(2);
+
+    completeCommand(worker, reads()[1], "wallet unavailable");
+    await settle();
+    expect(store.getState().browserTaker.walletTransactionsStatus.type).toBe(
+      "failed",
+    );
+    expect(reads()).toHaveLength(2);
+  });
+});
+
 describe("amount estimate queue", () => {
   it("keeps only the latest amount waiting behind a slow estimate", async () => {
     const { engine, store, worker } = await loadEngine();

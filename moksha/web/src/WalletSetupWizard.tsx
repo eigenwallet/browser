@@ -2,6 +2,7 @@ import {
   Alert,
   Box,
   Button,
+  Checkbox,
   CircularProgress,
   Divider,
   FormControlLabel,
@@ -172,7 +173,9 @@ const ROUTE_ORDER = [
 function wizardSteps(route: WalletSetupRoute | null): WizardStep[] {
   return [
     { label: "Choose", Icon: AccountBalanceWalletOutlined },
-    route == null ? { label: "Details", Icon: KeyOutlined } : ROUTES[route].step,
+    route == null
+      ? { label: "Details", Icon: KeyOutlined }
+      : ROUTES[route].step,
     { label: "Open", Icon: LockOpenOutlined },
   ];
 }
@@ -311,7 +314,10 @@ function AutomaticSetupAnswer({
       route={route}
       help={false}
     >
-      <Box role="status" sx={{ flex: 1, display: "grid", placeItems: "center" }}>
+      <Box
+        role="status"
+        sx={{ flex: 1, display: "grid", placeItems: "center" }}
+      >
         <CircularProgress size={36} aria-label="Preparing wallet setup…" />
       </Box>
     </WizardFrame>
@@ -415,7 +421,9 @@ export function RestoreBackup({
   const busy = pending || reading;
   const [fileChanged, setFileChanged] = useState(false);
   const engineError =
-    error?.type === "InvalidBackup" && !fileChanged ? error.content.message : null;
+    error?.type === "InvalidBackup" && !fileChanged
+      ? error.content.message
+      : null;
 
   async function restore() {
     if (file == null) return;
@@ -440,7 +448,9 @@ export function RestoreBackup({
       step={1}
       route={WalletSetupRoute.Backup}
       error={engineError ?? readError ?? submitError}
-      errorTestId={engineError != null ? "setup-engine-error" : "setup-submit-error"}
+      errorTestId={
+        engineError != null ? "setup-engine-error" : "setup-submit-error"
+      }
       onBack={busy ? undefined : () => onAnswer({ type: "Back" })}
       main={
         <Button
@@ -521,9 +531,12 @@ export function RestoreFromPhrase({
 }) {
   const [edited, setEdited] = useState(false);
   const engineError =
-    error?.type === "InvalidSeedPhrase" && !edited ? error.content.message : null;
+    error?.type === "InvalidSeedPhrase" && !edited
+      ? error.content.message
+      : null;
   const choice = buildChoice(WalletSetupRoute.Existing, null, seed);
-  const seedWordCount = seed.trim() === "" ? 0 : seed.trim().split(/\s+/).length;
+  const seedWordCount =
+    seed.trim() === "" ? 0 : seed.trim().split(/\s+/).length;
   const seedInputRef = useRef<HTMLTextAreaElement>(null);
   const seedFieldRef = useRef<HTMLDivElement>(null);
 
@@ -552,7 +565,9 @@ export function RestoreFromPhrase({
       step={1}
       route={WalletSetupRoute.Existing}
       error={engineError ?? submitError}
-      errorTestId={engineError != null ? "setup-engine-error" : "setup-submit-error"}
+      errorTestId={
+        engineError != null ? "setup-engine-error" : "setup-submit-error"
+      }
       onBack={pending ? undefined : () => onAnswer({ type: "Back" })}
       main={
         <Button
@@ -661,7 +676,10 @@ function OpenSavedWallet({
                   timeStyle: "short",
                 })}{" "}
                 ·{" "}
-                <Box component="span" sx={{ fontFamily: "monospace", fontSize: 12 }}>
+                <Box
+                  component="span"
+                  sx={{ fontFamily: "monospace", fontSize: 12 }}
+                >
                   {wallet.id.slice(0, 8)}
                 </Box>
               </>
@@ -721,6 +739,11 @@ export function BackupSeedPage({
   onBack: () => void;
   onContinue: () => void;
 }) {
+  const [revealed, setRevealed] = useState(firstWalletSetup);
+  const confirmationRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (revealed) confirmationRef.current?.focus();
+  }, [revealed]);
   return (
     <WizardFrame
       screenTestId="setup-screen-backup"
@@ -740,6 +763,20 @@ export function BackupSeedPage({
           Create wallet
         </Button>
       }
+      belowMain={
+        <FormControlLabel
+          sx={{ mr: 0 }}
+          control={
+            <Checkbox
+              inputRef={confirmationRef}
+              checked={confirmed}
+              disabled={!revealed || pending}
+              onChange={(event) => onConfirmedChange(event.target.checked)}
+            />
+          }
+          label="I have written down my seed phrase"
+        />
+      }
     >
       <StepHeading>Save your recovery phrase</StepHeading>
       <BackupSeedStep
@@ -747,6 +784,8 @@ export function BackupSeedPage({
         initiallyRevealed={firstWalletSetup}
         confirmed={confirmed}
         onConfirmedChange={onConfirmedChange}
+        showConfirmation={false}
+        onReveal={() => setRevealed(true)}
         showDescription={false}
         warning={<SeedWarning firstWalletSetup={firstWalletSetup} />}
       />
@@ -945,7 +984,9 @@ function OptionRow({
         />
       }
       label={
-        <Box sx={{ display: "flex", alignItems: "center", gap: 1.75, minWidth: 0 }}>
+        <Box
+          sx={{ display: "flex", alignItems: "center", gap: 1.75, minWidth: 0 }}
+        >
           <Box
             sx={{
               width: 40,
@@ -963,7 +1004,11 @@ function OptionRow({
             <Typography fontWeight={500} sx={{ overflowWrap: "anywhere" }}>
               {title}
             </Typography>
-            <Typography variant="body2" color="text.secondary" sx={{ fontSize: 13 }}>
+            <Typography
+              variant="body2"
+              color="text.secondary"
+              sx={{ fontSize: 13 }}
+            >
               {detail}
             </Typography>
           </Box>
@@ -1001,6 +1046,7 @@ function WizardFrame({
   onBack,
   backTestId = "setup-route-back",
   main = null,
+  belowMain = null,
   children,
 }: {
   screenTestId: string;
@@ -1012,6 +1058,7 @@ function WizardFrame({
   onBack?: () => void;
   backTestId?: string;
   main?: ReactNode;
+  belowMain?: ReactNode;
   children: ReactNode;
 }) {
   const mainRef = useRef<HTMLElement>(null);
@@ -1119,6 +1166,17 @@ function WizardFrame({
             {main}
           </Box>
         </Tooltip>
+        {belowMain != null && (
+          <Box
+            sx={{
+              flexBasis: "100%",
+              display: "flex",
+              justifyContent: "flex-end",
+            }}
+          >
+            {belowMain}
+          </Box>
+        )}
       </Box>
     </Box>
   );

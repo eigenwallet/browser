@@ -1,4 +1,5 @@
 import WebsiteControlDialog from "./WebsiteControlDialog";
+import { walletName } from "./walletNames";
 import {
   subscribeWebsiteControl,
   websiteControlSnapshot,
@@ -21,6 +22,7 @@ import InfoOutlinedIcon from "@mui/icons-material/InfoOutlined";
 import SyncIcon from "@mui/icons-material/Sync";
 import DownloadOutlined from "@mui/icons-material/DownloadOutlined";
 import KeyOutlined from "@mui/icons-material/KeyOutlined";
+import MonitorHeartOutlined from "@mui/icons-material/MonitorHeartOutlined";
 import AddIcon from "@mui/icons-material/Add";
 import QrCode2Icon from "@mui/icons-material/QrCode2";
 import ChevronRightIcon from "@mui/icons-material/ChevronRight";
@@ -60,6 +62,7 @@ import {
   PiconeroAmount,
   PromiseInvokeButton,
   SatsAmount,
+  SeedPhraseDisplay,
   SwapStatePage,
   SwapContentBox,
   SWAP_CONTENT_MAX_WIDTH,
@@ -113,6 +116,7 @@ import {
   restartInRecovery,
   loadOlderPastSwaps,
   refreshResumableSwaps,
+  refreshWalletTransactions,
   requestAutoResume,
   requestBitcoinLockEstimate,
   requestSwapDrivers,
@@ -120,6 +124,7 @@ import {
   sendCommand,
 } from "./engine";
 import { PastSwapHistory } from "./pastSwapViews";
+import { WalletActivity } from "./WalletActivity";
 import MakerRedialCountdown from "./MakerRedialCountdown";
 import RetryBackoffAlert, { activeRetryDeadline } from "./RetryBackoffAlert";
 import LockBitcoinApprovalReceipt from "./LockBitcoinApprovalReceipt";
@@ -334,10 +339,6 @@ export default function BrowserTakerPage() {
         walletControls={!usesExtension}
         walletReady={engine.wallet != null}
         balance={<BitcoinBalance engine={engine} variant="inherit" />}
-        connectionStatus={connection.connection}
-        quoteStatus={connection.quote}
-        connectionColor={connection.color}
-        connectionDetail={connection.detail}
         headerNotice={<OpenSwapsNotice />}
         walletConnection={<ExtensionNotice />}
         belowHeader={
@@ -378,10 +379,13 @@ export default function BrowserTakerPage() {
               {import.meta.env.VITE_FIREFOX_EXTENSION === true && (
                 <ExtensionSiteSettings />
               )}
-              <BrowserSettingsPanel />
-              {import.meta.env.VITE_FIREFOX_EXTENSION === true && (
-                <ExtensionEngineControls />
-              )}
+              <BrowserSettingsPanel
+                actions={
+                  import.meta.env.VITE_FIREFOX_EXTENSION === true && (
+                    <ExtensionEngineControls />
+                  )
+                }
+              />
             </>
           )
         }
@@ -391,7 +395,14 @@ export default function BrowserTakerPage() {
               Detailed logs and diagnostics are available in the extension.
             </ExtensionAction>
           ) : (
-            <BrowserDiagnosticsPanel />
+            <BrowserDiagnosticsPanel
+              maker={connection}
+              faucet={
+                import.meta.env.VITE_NETWORK === "mainnet" ? null : (
+                  <GetBitcoinButton engine={engine} />
+                )
+              }
+            />
           )
         }
       >
@@ -532,9 +543,9 @@ function WalletPage({ engine }: { engine: EngineState }) {
         {engine.wallet?.mnemonic == null ? (
           <Empty>wallet not ready</Empty>
         ) : (
-          <ActionableMonospaceTextBox
-            content={engine.wallet.mnemonic}
-            enableQrCode={false}
+          <SeedPhraseDisplay
+            seed={engine.wallet.mnemonic}
+            spoilerText="Reveal recovery phrase"
           />
         )}
         <Button
@@ -564,10 +575,23 @@ function WalletPage({ engine }: { engine: EngineState }) {
       {walletSyncing ? "Scanning…" : "Full scan"}
     </EngineButton>
   );
-  const faucet =
-    import.meta.env.VITE_NETWORK === "mainnet" ? null : (
-      <GetBitcoinButton engine={engine} />
-    );
+  const fastSync = (
+    <EngineButton
+      engine={engine}
+      testId="wallet-fast-sync"
+      variant="text"
+      size="small"
+      disabled={engine.wallet == null}
+      loading={walletSyncing}
+      startIcon={<SyncIcon fontSize="small" />}
+      sx={{ minWidth: 0, px: 1, color: "text.secondary", fontWeight: 400 }}
+      command={() => ({ cmd: "sync_wallet" })}
+    >
+      {engine.bitcoin == null
+        ? "Sync"
+        : `Chain height: ${engine.bitcoin.chain_height}`}
+    </EngineButton>
+  );
   const secrets = (
     <>
       <Button
@@ -617,11 +641,20 @@ function WalletPage({ engine }: { engine: EngineState }) {
         <WalletPane
           engine={engine}
           fullScan={fullScan}
-          faucet={faucet}
+          fastSync={fastSync}
           secrets={secrets}
         />
       </Box>
-      <Box sx={{ gridArea: "history", minWidth: 0 }}>
+      <Box
+        sx={{
+          gridArea: "history",
+          minWidth: 0,
+          display: "flex",
+          flexDirection: "column",
+          gap: { xs: 3, md: 4 },
+        }}
+      >
+        {!usesExtension && <WalletActivityPane engine={engine} />}
         <PastSwaps engine={engine} />
       </Box>
     </Box>
@@ -639,7 +672,7 @@ const WALLET_LAYOUT_SX = {
   },
   gridTemplateAreas: {
     xs: '"balance" "receive" "secrets" "history"',
-    md: '"balance secrets" "receive receive" "history history"',
+    md: '"balance secrets" "receive secrets" "history history"',
   },
 } as const;
 
@@ -685,6 +718,27 @@ function SecretChip({ icon }: { icon: React.ReactNode }) {
       })}
     >
       {icon}
+    </Box>
+  );
+}
+
+function DiagnosticsChip() {
+  return (
+    <Box
+      component="span"
+      aria-hidden
+      sx={{
+        width: 40,
+        height: 40,
+        flexShrink: 0,
+        display: "grid",
+        placeItems: "center",
+        borderRadius: "50%",
+        color: "text.primary",
+        bgcolor: "action.selected",
+      }}
+    >
+      <MonitorHeartOutlined fontSize="small" />
     </Box>
   );
 }
@@ -798,9 +852,6 @@ function SwapPage({ engine }: { engine: EngineState }) {
         (challenge) => challenge.required,
       ) ?? null,
   );
-  const captchaError = useBrowserSelector(
-    (state) => state.browserTaker.captchaError,
-  );
   const makerSubscription = useBrowserSelector(
     (state) => state.browserTaker.makerSubscription,
   );
@@ -891,18 +942,23 @@ function SwapPage({ engine }: { engine: EngineState }) {
     offeredGeneration,
   });
   const captchaPane =
-    captchaChallenge != null || captchaError != null ? (
+    captchaChallenge != null ? (
       <Typography color="text.secondary">
         Complete the CAPTCHA in the dialog.
       </Typography>
     ) : null;
   const setupBox =
     setupVisibility !== "widget" ? null : (
-      <SwapFlowCard>
+      <SwapFlowCard
+        disabledReason={
+          offerView.type === "quoted" && offerView.quote.max_quantity === 0
+            ? "This maker has no available funds right now."
+            : undefined
+        }
+      >
         {offerView.type === "quoted" &&
         engine.wallet != null &&
-        captchaChallenge == null &&
-        captchaError == null ? (
+        captchaChallenge == null ? (
           <SwapSetupWidget
             mode="live"
             engine={engine}
@@ -1770,7 +1826,7 @@ function SwapSetupWidgetView({ live }: { live: LiveSwapSetupView | null }) {
         onClose={() => setValidationAnchor(null)}
         anchorOrigin={{ vertical: "top", horizontal: "center" }}
         transformOrigin={{ vertical: "bottom", horizontal: "center" }}
-        slotProps={{ paper: { sx: { maxWidth: 360, mb: 1 } } }}
+        slotProps={{ paper: { sx: { maxWidth: 360, mb: 1, borderRadius: 3 } } }}
       >
         <Alert severity="error" onClose={() => setValidationAnchor(null)}>
           {validationMessage}
@@ -3037,6 +3093,28 @@ function PastSwaps({ engine }: { engine: EngineState }) {
   );
 }
 
+function WalletActivityPane({ engine }: { engine: EngineState }) {
+  const transactions = useBrowserSelector(
+    (state) => state.browserTaker.walletTransactions,
+  );
+  const status = useBrowserSelector(
+    (state) => state.browserTaker.walletTransactionsStatus,
+  );
+
+  if (engine.wallet == null) {
+    return null;
+  }
+
+  return (
+    <WalletActivity
+      transactions={transactions}
+      status={status}
+      onRetry={refreshWalletTransactions}
+      engineDied={engine.died != null}
+    />
+  );
+}
+
 function SwapDriverRegistryFailure() {
   const status = useBrowserSelector(
     (state) => state.browserSwaps.driversStatus,
@@ -3533,34 +3611,50 @@ function GetBitcoinButton({ engine }: { engine: EngineState }) {
 function WalletPane({
   engine,
   fullScan,
-  faucet,
+  fastSync,
   secrets,
 }: {
   engine: EngineState;
   fullScan: React.ReactNode;
-  faucet: React.ReactNode;
+  fastSync: React.ReactNode;
   secrets: React.ReactNode;
 }) {
   const secretsList = (
-    <Box sx={{ gridArea: "secrets", minWidth: 0 }}>
+    <Box sx={{ gridArea: "secrets", minWidth: 0, alignSelf: "start" }}>
       <Box sx={{ display: { xs: "block", md: "none" }, mb: 1 }}>
         <SectionHeading>Backup and recovery</SectionHeading>
       </Box>
       <Box
         sx={{
-          height: { md: "100%" },
           borderRadius: 4,
           border: 1,
           borderColor: "divider",
           overflow: "hidden",
           display: "flex",
           flexDirection: "column",
-          justifyContent: "center",
           "& > span": { display: "flex" },
           "& > * + *": { borderTop: 1, borderColor: "divider" },
         }}
       >
         {secrets}
+        {!usesExtension && (
+          <Button
+            variant="text"
+            href="#diagnostics"
+            data-testid="wallet-diagnostics-open"
+            startIcon={<DiagnosticsChip />}
+            endIcon={<ChevronRightIcon />}
+            sx={{
+              ...SECRET_ROW_SX,
+              borderTop: 1,
+              borderColor: "divider",
+            }}
+          >
+            <Typography component="span" fontWeight={700}>
+              Diagnostics
+            </Typography>
+          </Button>
+        )}
       </Box>
     </Box>
   );
@@ -3578,12 +3672,14 @@ function WalletPane({
 
   return (
     <>
-      <Box sx={{ gridArea: "balance", minWidth: 0 }}>
+      <Box sx={{ gridArea: "balance", minWidth: 0, display: "grid", gap: 2 }}>
         <WalletBalanceCard
           engine={engine}
+          name={walletName(engine.wallet.fingerprint)}
           fullScan={fullScan}
-          faucet={faucet}
+          fastSync={fastSync}
         />
+        <WalletOperationFailurePane />
       </Box>
       <Box sx={{ gridArea: "receive", minWidth: 0 }}>
         <WalletAddressCard address={engine.wallet.address} />
@@ -3594,29 +3690,7 @@ function WalletPane({
 }
 
 function WalletAddressCard({ address }: { address: string }) {
-  return (
-    <Box
-      sx={{
-        p: { xs: 2, sm: 2.5 },
-        display: "grid",
-        gridTemplateColumns: {
-          xs: "minmax(0, 1fr)",
-          md: "auto minmax(0, 1fr)",
-        },
-        alignItems: "center",
-        columnGap: 3,
-        rowGap: 1.5,
-        borderRadius: 4,
-        border: 1,
-        borderColor: "divider",
-      }}
-    >
-      <Typography component="h2" variant="h6" fontWeight={700}>
-        Receive Bitcoin
-      </Typography>
-      <ActionableMonospaceTextBox content={address} />
-    </Box>
-  );
+  return <ActionableMonospaceTextBox content={address} />;
 }
 
 function BitcoinBalance({
@@ -3666,20 +3740,25 @@ function BitcoinBalance({
 
 function WalletBalanceCard({
   engine,
+  name,
   fullScan,
-  faucet,
+  fastSync,
 }: {
   engine: EngineState;
+  name: string;
   fullScan: React.ReactNode;
-  faucet: React.ReactNode;
+  fastSync: React.ReactNode;
 }) {
   const bitcoin = engine.bitcoin;
+  const gutter = { xs: 2.5, sm: 3 };
   return (
     <Box
       sx={(theme) => ({
         height: "100%",
         boxSizing: "border-box",
-        p: { xs: 2.5, sm: 3 },
+        display: "flex",
+        flexDirection: "column",
+        overflow: "hidden",
         borderRadius: 4,
         border: 1,
         borderColor: "divider",
@@ -3693,63 +3772,73 @@ function WalletBalanceCard({
             : "0 2px 12px rgba(0, 0, 0, 0.06)",
       })}
     >
-      <Typography fontWeight={500}>Bitcoin balance</Typography>
-      <Typography
-        component="div"
-        sx={{
-          mt: 1,
-          fontSize: { xs: "2.25rem", sm: "2.75rem" },
-          fontWeight: 700,
-          letterSpacing: "-0.03em",
-          lineHeight: 1.1,
-          fontVariantNumeric: "tabular-nums",
-          overflowWrap: "anywhere",
-        }}
-      >
-        <BitcoinBalance engine={engine} variant="inherit" spinnerAfter />
-      </Typography>
-      {bitcoin != null && (
-        <Box sx={{ mt: 2, display: "flex", flexDirection: "column", gap: 1 }}>
-          {bitcoin.pending_sats > 0 && (
-            <BalanceStatus icon={<InfoOutlinedIcon fontSize="small" />}>
-              <span data-testid="wallet-balance-unconfirmed">
-                <SatsAmount amount={bitcoin.pending_sats} /> of it is
-                unconfirmed
-              </span>
-            </BalanceStatus>
-          )}
-          <Box
-            sx={{
-              display: "flex",
-              alignItems: "center",
-              flexWrap: "wrap",
-              columnGap: 0.5,
-            }}
-          >
-            <BalanceStatus icon={<SyncIcon fontSize="small" />}>
-              Chain height: {bitcoin.chain_height}
-            </BalanceStatus>
-            {fullScan}
-          </Box>
-        </Box>
-      )}
-      {bitcoin == null && <Box sx={{ mt: 1.5 }}>{fullScan}</Box>}
-      {faucet != null && (
+      <Box sx={{ p: gutter, pb: { xs: 2.5, sm: 3 } }}>
         <Box
           sx={{
-            mt: 2,
             display: "flex",
-            alignItems: "center",
-            flexWrap: "wrap",
-            gap: 1.5,
+            alignItems: "baseline",
+            justifyContent: "space-between",
+            gap: 2,
           }}
         >
-          {faucet}
-          <Typography variant="body2" color="text.secondary">
-            Testnet only
+          <Typography fontWeight={500} color="text.secondary">
+            Bitcoin balance
+          </Typography>
+          <Typography
+            variant="caption"
+            data-testid="wallet-name"
+            sx={{ color: "grey.500", fontSize: 12 }}
+          >
+            {name}
           </Typography>
         </Box>
-      )}
+        <Typography
+          component="div"
+          sx={{
+            mt: 1,
+            fontSize: { xs: "2.25rem", sm: "2.75rem" },
+            fontWeight: 700,
+            letterSpacing: "-0.03em",
+            lineHeight: 1.1,
+            fontVariantNumeric: "tabular-nums",
+            overflowWrap: "anywhere",
+          }}
+        >
+          <BitcoinBalance engine={engine} variant="inherit" spinnerAfter />
+        </Typography>
+      </Box>
+      <Box
+        sx={{
+          flex: 1,
+          px: gutter,
+          py: 1.75,
+          display: "flex",
+          flexDirection: "column",
+          justifyContent: "center",
+          gap: 1,
+          bgcolor: "action.hover",
+        }}
+      >
+        {bitcoin != null && bitcoin.pending_sats > 0 && (
+          <BalanceStatus icon={<InfoOutlinedIcon fontSize="small" />}>
+            <span data-testid="wallet-balance-unconfirmed">
+              <SatsAmount amount={bitcoin.pending_sats} /> of it is unconfirmed
+            </span>
+          </BalanceStatus>
+        )}
+        <Box
+          sx={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            flexWrap: "wrap",
+            columnGap: 1,
+          }}
+        >
+          {fastSync}
+          {fullScan}
+        </Box>
+      </Box>
     </Box>
   );
 }

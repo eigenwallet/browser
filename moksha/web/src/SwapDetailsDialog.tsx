@@ -121,7 +121,13 @@ export default function SwapDetailsDialog({
   );
 }
 
-function Detail({ label, children }: { label: string; children: ReactNode }) {
+export function Detail({
+  label,
+  children,
+}: {
+  label: string;
+  children: ReactNode;
+}) {
   return (
     <>
       <Typography component="dt" variant="body2" color="text.secondary">
@@ -134,7 +140,7 @@ function Detail({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
-function InformationIcon() {
+export function InformationIcon() {
   return (
     <SvgIcon fontSize="small">
       <path d="M11 17h2v-6h-2v6Zm1-15a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm0 18a8 8 0 1 1 0-16 8 8 0 0 1 0 16ZM11 9h2V7h-2v2Z" />

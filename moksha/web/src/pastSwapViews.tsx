@@ -1,15 +1,30 @@
 import CheckRoundedIcon from "@mui/icons-material/CheckRounded";
 import SwapHorizIcon from "@mui/icons-material/SwapHoriz";
 import UndoRoundedIcon from "@mui/icons-material/UndoRounded";
-import { Box, CircularProgress, Skeleton, Typography } from "@mui/material";
-import { PiconeroAmount, SatsAmount } from "gui-shared/components";
+import {
+  Box,
+  Button,
+  CircularProgress,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
+  IconButton,
+  Skeleton,
+  Tooltip,
+  Typography,
+} from "@mui/material";
+import { ClickToCopy, PiconeroAmount, SatsAmount } from "gui-shared/components";
 import {
   BobStateName,
   bobStateNameToHumanReadable,
   type PastSwap,
+  SwapTransactionKind,
 } from "gui-shared/models";
+import { useState } from "react";
 import type { EngineQueryStatus } from "./engineQuery";
 import SectionHeading from "./SectionHeading";
+import { Detail, InformationIcon } from "./SwapDetailsDialog";
 import { EngineQueryFailureAlert } from "./storageSyncViews";
 
 const finishedDate = new Intl.DateTimeFormat(undefined, {
@@ -25,7 +40,7 @@ function formatFinishedAt(micros: number): string {
   return finishedDate.format(date);
 }
 
-const VISUALLY_HIDDEN_SX = {
+export const VISUALLY_HIDDEN_SX = {
   position: "absolute",
   width: "1px",
   height: "1px",
@@ -119,6 +134,141 @@ function ResultIcon({ result }: { result: PastSwapResult }) {
   }
 }
 
+export function exactAmount(base: number, decimals: number): string {
+  const digits = base.toString().padStart(decimals + 1, "0");
+  return `${digits.slice(0, -decimals)}.${digits.slice(-decimals)}`;
+}
+
+export const SWAP_TRANSACTION_LABEL: Record<SwapTransactionKind, string> = {
+  [SwapTransactionKind.BitcoinLock]: "Bitcoin lock",
+  [SwapTransactionKind.MoneroLock]: "Monero lock",
+  [SwapTransactionKind.MoneroRedeem]: "Monero redeem",
+  [SwapTransactionKind.BitcoinCancel]: "Bitcoin cancel",
+  [SwapTransactionKind.BitcoinRefund]: "Bitcoin refund",
+  [SwapTransactionKind.BitcoinPartialRefund]: "Bitcoin partial refund",
+  [SwapTransactionKind.BitcoinEarlyRefund]: "Bitcoin early refund",
+  [SwapTransactionKind.BitcoinAmnesty]: "Bitcoin amnesty",
+  [SwapTransactionKind.BitcoinWithhold]: "Bitcoin withhold",
+  [SwapTransactionKind.BitcoinMercy]: "Bitcoin mercy",
+};
+
+export type SwapRecordDetails = Omit<PastSwap, "finished_at_micros"> & {
+  finished_at_micros?: number;
+};
+
+function PastSwapDetailsDialog({ swap }: { swap: PastSwap }) {
+  const [open, setOpen] = useState(false);
+
+  return (
+    <>
+      <Tooltip title="Swap details">
+        <IconButton
+          size="small"
+          aria-label="Show swap details"
+          data-testid={`past-swap-details-open-${swap.swap_id}`}
+          onClick={() => setOpen(true)}
+        >
+          <InformationIcon />
+        </IconButton>
+      </Tooltip>
+      <SwapRecordDetailsDialog
+        swap={swap}
+        open={open}
+        onClose={() => setOpen(false)}
+      />
+    </>
+  );
+}
+
+export function SwapRecordDetailsDialog({
+  swap,
+  open,
+  onClose,
+}: {
+  swap: SwapRecordDetails;
+  open: boolean;
+  onClose: () => void;
+}) {
+  const titleId = `past-swap-details-title-${swap.swap_id}`;
+
+  return (
+    <Dialog
+      open={open}
+      onClose={onClose}
+      fullWidth
+      maxWidth="sm"
+      aria-labelledby={titleId}
+      data-testid={`past-swap-details-dialog-${swap.swap_id}`}
+      data-dialog-purpose="details"
+    >
+      <DialogTitle id={titleId}>Swap details</DialogTitle>
+      <DialogContent dividers>
+        <Box
+          component="dl"
+          sx={{
+            display: "grid",
+            gridTemplateColumns: { xs: "1fr", sm: "9rem minmax(0, 1fr)" },
+            columnGap: 2,
+            rowGap: { xs: 0.5, sm: 1.5 },
+            m: 0,
+            "& dd": { m: 0 },
+            "& dt:not(:first-of-type)": { mt: { xs: 1, sm: 0 } },
+          }}
+        >
+          <Detail label="Swap ID">
+            <MonospaceCopy value={swap.swap_id} />
+          </Detail>
+          <Detail label="State">
+            {bobStateNameToHumanReadable(swap.state_name as BobStateName)}
+          </Detail>
+          {swap.finished_at_micros !== undefined && (
+            <Detail label="Finished">
+              {formatFinishedAt(swap.finished_at_micros)}
+            </Detail>
+          )}
+          <Detail label="Bitcoin amount">
+            {exactAmount(swap.btc_amount, 8)} BTC ({swap.btc_amount} sats)
+          </Detail>
+          <Detail label="Monero amount">
+            {exactAmount(swap.xmr_amount, 12)} XMR ({swap.xmr_amount} piconero)
+          </Detail>
+          {swap.transactions.length === 0 ? (
+            <Detail label="Transactions">—</Detail>
+          ) : (
+            swap.transactions.map((transaction) => (
+              <Detail
+                key={`${transaction.kind}-${transaction.txid}`}
+                label={SWAP_TRANSACTION_LABEL[transaction.kind]}
+              >
+                <MonospaceCopy value={transaction.txid} />
+              </Detail>
+            ))
+          )}
+        </Box>
+      </DialogContent>
+      <DialogActions>
+        <Button variant="contained" onClick={onClose}>
+          Done
+        </Button>
+      </DialogActions>
+    </Dialog>
+  );
+}
+
+function MonospaceCopy({ value }: { value: string }) {
+  return (
+    <ClickToCopy content={value} showIcon>
+      <Typography
+        component="span"
+        variant="body2"
+        sx={{ fontFamily: "monospace", overflowWrap: "anywhere" }}
+      >
+        {value}
+      </Typography>
+    </ClickToCopy>
+  );
+}
+
 function PastSwapRows({ swaps }: { swaps: PastSwap[] }) {
   return (
     <Box
@@ -182,36 +332,47 @@ function PastSwapRows({ swaps }: { swaps: PastSwap[] }) {
                 {formatFinishedAt(swap.finished_at_micros)}
               </Typography>
             </Box>
-            <Box sx={{ textAlign: "right", whiteSpace: "nowrap" }}>
-              {result === "complete" ? (
-                <>
-                  <Typography component="div" fontWeight={500}>
-                    <PiconeroAmount amount={swap.xmr_amount} />
-                  </Typography>
-                  <Typography
-                    component="div"
-                    variant="body2"
-                    color="text.secondary"
-                  >
-                    for <SatsAmount amount={swap.btc_amount} />
-                  </Typography>
-                </>
-              ) : (
-                <>
-                  <Typography component="div" fontWeight={500}>
-                    <SatsAmount amount={swap.btc_amount} />
-                  </Typography>
-                  {result === "other" && (
+            <Box
+              sx={{
+                display: "flex",
+                alignItems: "center",
+                gap: 0.5,
+                textAlign: "right",
+                whiteSpace: "nowrap",
+              }}
+            >
+              <Box>
+                {result === "complete" ? (
+                  <>
+                    <Typography component="div" fontWeight={500}>
+                      <PiconeroAmount amount={swap.xmr_amount} />
+                    </Typography>
                     <Typography
                       component="div"
                       variant="body2"
                       color="text.secondary"
                     >
-                      → <PiconeroAmount amount={swap.xmr_amount} />
+                      for <SatsAmount amount={swap.btc_amount} />
                     </Typography>
-                  )}
-                </>
-              )}
+                  </>
+                ) : (
+                  <>
+                    <Typography component="div" fontWeight={500}>
+                      <SatsAmount amount={swap.btc_amount} />
+                    </Typography>
+                    {result === "other" && (
+                      <Typography
+                        component="div"
+                        variant="body2"
+                        color="text.secondary"
+                      >
+                        → <PiconeroAmount amount={swap.xmr_amount} />
+                      </Typography>
+                    )}
+                  </>
+                )}
+              </Box>
+              <PastSwapDetailsDialog swap={swap} />
             </Box>
           </Box>
         );

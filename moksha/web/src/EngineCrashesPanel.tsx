@@ -1,12 +1,4 @@
-import {
-  Alert,
-  Box,
-  Button,
-  Paper,
-  Tab,
-  Tabs,
-  Typography,
-} from "@mui/material";
+import { Alert, Box, Button, Typography } from "@mui/material";
 import { useState, useSyncExternalStore } from "react";
 import { writeClipboard } from "./clipboard";
 import {
@@ -15,6 +7,12 @@ import {
   type EngineCrash,
 } from "./engineCrashes";
 
+const ROWS_SX = {
+  borderRadius: 3,
+  bgcolor: "action.hover",
+  "& > * + *": { borderTop: "1px solid rgba(127, 127, 127, 0.25)" },
+} as const;
+
 export default function EngineCrashesPanel() {
   const { reports, historyError, saveError } = useSyncExternalStore(
     browserCrashes.subscribe,
@@ -22,36 +20,37 @@ export default function EngineCrashesPanel() {
     browserCrashes.getSnapshot,
   );
   return (
-    <Box>
-      <Tabs value={0} aria-label="Crash diagnostics">
-        <Tab
-          id="engine-crashes-tab"
-          aria-controls="engine-crashes-panel"
-          label={`Engine crashes (${reports.length})`}
-        />
-      </Tabs>
-      <Box
-        id="engine-crashes-panel"
-        role="tabpanel"
-        aria-labelledby="engine-crashes-tab"
-        sx={{ display: "flex", flexDirection: "column", gap: 2, mt: 2 }}
-      >
-        {historyError != null && <Alert severity="error">{historyError}</Alert>}
-        {saveError != null && <Alert severity="error">{saveError}</Alert>}
-        {(reports.length > 0 || historyError != null || saveError != null) && (
-          <Button onClick={() => browserCrashes.clear()}>
-            Clear crash history
-          </Button>
-        )}
-        {reports.length === 0 && (
-          <Typography color="text.secondary">
-            No engine crashes recorded.
-          </Typography>
-        )}
-        {reports.map((report) => (
-          <CrashReport key={report.id} report={report} />
-        ))}
-      </Box>
+    <Box
+      data-testid="engine-crashes"
+      sx={{ display: "flex", flexDirection: "column", gap: 2 }}
+    >
+      <Typography component="h2" variant="h6" fontWeight={700}>
+        Engine crashes ({reports.length})
+      </Typography>
+      {historyError != null && <Alert severity="error">{historyError}</Alert>}
+      {saveError != null && <Alert severity="error">{saveError}</Alert>}
+      {reports.length === 0 ? (
+        <Typography
+          color="text.secondary"
+          sx={{ ...ROWS_SX, p: 2, fontSize: "0.875rem" }}
+        >
+          No engine crashes recorded.
+        </Typography>
+      ) : (
+        <Box sx={ROWS_SX}>
+          {reports.map((report) => (
+            <CrashReport key={report.id} report={report} />
+          ))}
+        </Box>
+      )}
+      {(reports.length > 0 || historyError != null || saveError != null) && (
+        <Button
+          onClick={() => browserCrashes.clear()}
+          sx={{ alignSelf: "flex-end" }}
+        >
+          Clear crash history
+        </Button>
+      )}
     </Box>
   );
 }
@@ -72,11 +71,29 @@ function CrashReport({ report }: { report: EngineCrash }) {
     }
   }
   return (
-    <Paper variant="outlined" sx={{ p: 2, minWidth: 0 }}>
-      <Typography component="h3" variant="subtitle2">
-        {report.occurredAt} — {report.network}
-      </Typography>
-      <Button onClick={copy}>{copied ? "Copied" : "Copy crash report"}</Button>
+    <Box sx={{ p: 2, minWidth: 0, display: "grid", gap: 1 }}>
+      <Box sx={{ display: "flex", alignItems: "center", gap: 1.5 }}>
+        <Box
+          sx={{
+            width: 8,
+            height: 8,
+            flexShrink: 0,
+            borderRadius: "50%",
+            bgcolor: "warning.main",
+          }}
+        />
+        <Box sx={{ flex: 1, minWidth: 0 }}>
+          <Typography component="h3" fontWeight={500}>
+            {new Date(report.occurredAt).toLocaleString()}
+          </Typography>
+          <Typography variant="body2" color="text.secondary" noWrap>
+            {report.network} · {report.id}
+          </Typography>
+        </Box>
+        <Button variant="outlined" onClick={copy} sx={{ flexShrink: 0 }}>
+          {copied ? "Copied" : "Copy crash report"}
+        </Button>
+      </Box>
       <Typography role="status" variant="caption">
         {copied ? "Crash report copied" : ""}
       </Typography>
@@ -87,6 +104,10 @@ function CrashReport({ report }: { report: EngineCrash }) {
         aria-label={`Crash report from ${report.occurredAt}`}
         sx={{
           m: 0,
+          p: 1.5,
+          borderRadius: 2.5,
+          bgcolor: "background.default",
+          color: "text.secondary",
           whiteSpace: "pre-wrap",
           overflowWrap: "anywhere",
           userSelect: "text",
@@ -95,7 +116,7 @@ function CrashReport({ report }: { report: EngineCrash }) {
       >
         {text}
       </Box>
-    </Paper>
+    </Box>
   );
 }
 

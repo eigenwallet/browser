@@ -1,5 +1,6 @@
 import {
   SwapDriverKind,
+  SwapTransactionKind,
   SyncStartupTargetState,
   WalletOperationKind,
 } from "gui-shared/models";
@@ -10,6 +11,7 @@ import {
   websiteCommand,
   extensionSnapshot,
   PRIVATE_ENGINE_ERROR,
+  publicEngineError,
 } from "./extensionProtocol";
 import browserTakerReducer from "./browserTakerSlice";
 import browserSwapsReducer from "./browserSwapsSlice";
@@ -99,6 +101,68 @@ it.each([
   expect(() => websiteCommand({ cmd, args: { accept: true } }, [])).toThrow(
     "only available in the extension",
   );
+});
+
+it("keeps the wallet's transactions from a site", () => {
+  expect(() =>
+    websiteCommand({ cmd: "list_wallet_transactions" }, []),
+  ).toThrow();
+
+  const browserTaker = browserTakerReducer(undefined, { type: "init" });
+  const snapshot = extensionSnapshot({
+    browserTaker: {
+      ...browserTaker,
+      pastSwaps: [
+        {
+          swap_id: "swap",
+          btc_amount: 1,
+          xmr_amount: 1,
+          state_name: "done",
+          finished_at_micros: 1,
+          transactions: [
+            { kind: SwapTransactionKind.BitcoinLock, txid: "private-txid" },
+          ],
+        },
+      ],
+    },
+    browserSwaps: browserSwapsReducer(undefined, { type: "init" }),
+    rpc: { state: { approvalRequests: {} } },
+  } as never);
+
+  expect(snapshot.browserTaker).not.toHaveProperty("walletTransactions");
+  expect(JSON.stringify(snapshot)).not.toContain("private-txid");
+});
+
+it.each([
+  "The maker is unavailable after CAPTCHA authorization",
+  "The maker did not finish CAPTCHA verification in time",
+  "The maker connection closed before CAPTCHA verification finished",
+])("tells a site the maker's fixed error: %s", (message) => {
+  expect(publicEngineError(`Could not connect: ${message}: ${message}`)).toBe(
+    message,
+  );
+});
+
+it("keeps every other engine error from a site", () => {
+  expect(publicEngineError("Could not open /Users/me/wallet.db")).toBe(
+    PRIVATE_ENGINE_ERROR,
+  );
+});
+
+it("keeps dial errors from a site but not the connection state", () => {
+  const message = (change: object) =>
+    JSON.stringify({
+      channelName: "PeerConnection",
+      event: { peer_id: "peer", change },
+    });
+
+  expect(
+    publicEngineMessage(
+      message({ type: "DialError", content: "/dns4/private.example failed" }),
+    ),
+  ).toBeNull();
+  const connection = message({ type: "Connection", content: "Connected" });
+  expect(publicEngineMessage(connection)).toBe(connection);
 });
 
 it("uses the wallet's node configuration for a site's swap request", () => {

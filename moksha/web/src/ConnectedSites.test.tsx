@@ -54,12 +54,14 @@ it("changes the default separately from access permissions in the current window
     expect(
       element.querySelectorAll('[data-testid="swap-site-card"]'),
     ).toHaveLength(3);
-    expect(element.textContent).toContain("Default");
-    const choices = [...element.querySelectorAll("button")].filter(
-      (b) => b.textContent === "Use by default",
-    );
-    expect(choices).toHaveLength(1);
-    await act(async () => choices[0].click());
+    const radio = (origin: string, index: number) =>
+      element.querySelectorAll<HTMLInputElement>(
+        `input[type="radio"][aria-label="Use ${origin} by default"]`,
+      )[index];
+    expect(radio(origins[0], 0).checked).toBe(true);
+    expect(radio(origins[0], 1).disabled).toBe(true);
+    expect(radio(origins[1], 0).checked).toBe(false);
+    await act(async () => radio(origins[1], 0).click());
     expect(onDefault).toHaveBeenCalledWith(origins[1]);
     expect(sendMessage).toHaveBeenCalledTimes(1);
     const toggle = element.querySelector<HTMLInputElement>(

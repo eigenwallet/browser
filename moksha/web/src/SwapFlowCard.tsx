@@ -1,4 +1,4 @@
-import { Box, Paper } from "@mui/material";
+import { Box, Paper, Typography } from "@mui/material";
 import type { ReactNode } from "react";
 
 export const SWAP_FLOW_MAX_WIDTH = 512;
@@ -39,10 +39,34 @@ export const swapFlowActionsSx = {
   gap: 1,
 } as const;
 
-export default function SwapFlowCard({ children }: { children: ReactNode }) {
+export default function SwapFlowCard({
+  children,
+  disabledReason,
+}: {
+  children: ReactNode;
+  disabledReason?: string;
+}) {
   return (
     <Paper elevation={3} sx={swapFlowCardSx}>
-      <Box sx={{ display: "flex", flexDirection: "column", flex: 1 }}>
+      {disabledReason != null && (
+        <Typography role="status" color="text.secondary" fontWeight={500}>
+          {disabledReason}
+        </Typography>
+      )}
+      <Box
+        aria-disabled={disabledReason != null || undefined}
+        inert={disabledReason != null}
+        sx={{
+          display: "flex",
+          flexDirection: "column",
+          flex: 1,
+          ...(disabledReason != null && {
+            opacity: 0.45,
+            pointerEvents: "none",
+            userSelect: "none",
+          }),
+        }}
+      >
         {children}
       </Box>
     </Paper>

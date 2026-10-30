@@ -36,6 +36,22 @@ export function endpointLineProbes(
   );
 }
 
+export function endpointReachability(
+  kind: EndpointKind,
+  value: string,
+  probes: Record<string, EndpointProbe>,
+): { reachable: number; total: number; checking: boolean } {
+  const urls = endpointUrls(value);
+  const answers = urls.map(
+    (url) => probes[endpointProbeKey(kind, url)] ?? { type: "checking" },
+  );
+  return {
+    reachable: answers.filter((a) => a.type === "reachable").length,
+    total: urls.length,
+    checking: answers.some((a) => a.type === "checking"),
+  };
+}
+
 export async function probeEndpoint(
   kind: EndpointKind,
   url: string,
@@ -58,7 +74,6 @@ export async function probeEndpoint(
     case "monero-node": {
       const response = await fetch(`${base}/get_height`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
         body: "{}",
         signal,
       });

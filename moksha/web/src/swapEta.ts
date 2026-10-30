@@ -33,7 +33,6 @@ export function estimateSwapEtaMinutes(
 
   let remaining: number;
   switch (event.type) {
-    case "Resuming":
     case "ReceivedQuote":
     case "WaitingForBtcDeposit":
     case "SwapSetupInflight":

@@ -13,10 +13,23 @@ import type { BrowserSwapsState } from "./browserSwapsSlice";
 export const PRIVATE_ENGINE_ERROR =
   "The operation failed. Open the extension's logs for details.";
 
+const PUBLIC_MAKER_ERRORS = [
+  "The maker is unavailable after CAPTCHA authorization",
+  "The maker did not finish CAPTCHA verification in time",
+  "The maker connection closed before CAPTCHA verification finished",
+];
+
+export function publicEngineError(error: string): string {
+  return (
+    PUBLIC_MAKER_ERRORS.find((message) => error.includes(message)) ??
+    PRIVATE_ENGINE_ERROR
+  );
+}
+
 function publicQuery<T extends { type: string; error?: string }>(value: T): T {
   return value.error === undefined
     ? value
-    : { ...value, error: PRIVATE_ENGINE_ERROR };
+    : { ...value, error: publicEngineError(value.error) };
 }
 
 function publicOutcome<T extends { type: string }>(value: T): T {
@@ -85,7 +98,7 @@ export function extensionSnapshot(state: {
       nextRedialAttemptAtMs: taker.nextRedialAttemptAtMs,
       resumableSwaps: taker.resumableSwaps,
       resumableSwapsStatus: publicQuery(taker.resumableSwapsStatus),
-      pastSwaps: taker.pastSwaps,
+      pastSwaps: taker.pastSwaps.map((swap) => ({ ...swap, transactions: [] })),
       pastSwapsStatus: publicQuery(taker.pastSwapsStatus),
       pastSwapsNextOffset:
         taker.pastSwapsNextOffset === undefined
@@ -93,7 +106,10 @@ export function extensionSnapshot(state: {
           : taker.pastSwapsNextOffset,
       captchaAvailable: taker.captchaAvailable,
       captchaChallenges: taker.captchaChallenges,
-      captchaError: taker.captchaError === null ? null : PRIVATE_ENGINE_ERROR,
+      captchaError:
+        taker.captchaError === null
+          ? null
+          : publicEngineError(taker.captchaError),
       captchaRequest: publicQuery(taker.captchaRequest),
       memory: taker.memory,
       memoryStatus: publicQuery(taker.memoryStatus),
@@ -149,9 +165,10 @@ export function publicEngineMessage(data: string): string | null {
   switch (event.channelName) {
     case "BitcoinLockAmountEstimate":
     case "MakerSubscribed":
-    case "PeerConnection":
     case "QuotesProgress":
       return data;
+    case "PeerConnection":
+      return event.event.change.type === "DialError" ? null : data;
     default:
       return null;
   }

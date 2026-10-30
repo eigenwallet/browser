@@ -3,6 +3,7 @@ import { extensionSettings } from "./extension-settings";
 import { sourceCommit } from "./build-commit";
 import { copyFileSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { transformWithEsbuild, type Plugin } from "vite";
 import packageJson from "./package.json";
 import standardOrigins from "./firefox/default-origins.json";
@@ -11,9 +12,10 @@ import defaultMoneroNodes from "../default-monero-nodes.json";
 import { localhostNames, siteAllowed } from "./firefox/site-policy";
 
 const SITE_CONFIG = "virtual:moksha-site-config";
+const webRoot = path.dirname(fileURLToPath(import.meta.url));
 
 export async function extensionScript(file: string): Promise<string> {
-  const source = readFileSync(path.resolve(__dirname, file), "utf8");
+  const source = readFileSync(path.resolve(webRoot, file), "utf8");
   const { code } = await transformWithEsbuild(source, file, {
     loader: "ts",
     target: "es2022",
@@ -180,7 +182,7 @@ export function firefoxExtension(engineDirectory: string): Plugin {
         this.emitFile({
           type: "asset",
           fileName,
-          source: readFileSync(path.resolve(__dirname, source)),
+          source: readFileSync(path.resolve(webRoot, source)),
         });
       }
     },
@@ -192,7 +194,7 @@ export function firefoxExtension(engineDirectory: string): Plugin {
         );
       }
       copyFileSync(
-        path.resolve(__dirname, "../engine/www/worker.js"),
+        path.resolve(webRoot, "../engine/www/worker.js"),
         path.join(outputDirectory, "worker.js"),
       );
     },

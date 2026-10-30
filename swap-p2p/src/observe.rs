@@ -34,6 +34,7 @@ pub enum ConnectionChange {
     Connection(ConnectionStatus),
     /// Emitted when the address changes that we display to the user
     LastAddress(#[typeshare(serialized_as = "string")] Multiaddr),
+    DialError(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -113,6 +114,20 @@ impl NetworkBehaviour for Behaviour {
 
         if let Some(peer_id) = self.addresses.handle_swarm_event(event) {
             self.emit_last_seen_address(peer_id);
+        }
+
+        if let libp2p::swarm::FromSwarm::DialFailure(libp2p::swarm::DialFailure {
+            peer_id: Some(peer_id),
+            error,
+            ..
+        }) = event
+        {
+            if !matches!(error, libp2p::swarm::DialError::DialPeerConditionFalse(_)) {
+                self.to_swarm.push_back(Event {
+                    peer_id,
+                    update: ConnectionChange::DialError(error.to_string()),
+                });
+            }
         }
     }
 

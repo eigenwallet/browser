@@ -9,7 +9,8 @@ use self::conflict_policy::{
 use crate::{
     channel::{
         BlockedResumableSwap, PastSwap, PastSwapsPage, ReadyResumableSwap, ResumableSwap,
-        StorageIssueReason, StorageKeyClass, StorageWarning,
+        StorageIssueReason, StorageKeyClass, StorageWarning, SwapTransaction, SwapTransactionKind,
+        WalletTransactionSwap,
     },
     document::Document,
     document_keys::{StateEntryId, StateOrder, SwapDocumentKey, SwapField, WriteStamp},
@@ -20,7 +21,7 @@ use automerge::{transaction::Transactable, ActorId, AutoCommit, ReadDoc, ROOT};
 use libp2p::{Multiaddr, PeerId};
 use send_wrapper::SendWrapper;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     str::FromStr,
     sync::{Arc, Mutex},
 };
@@ -400,6 +401,15 @@ pub(crate) async fn past_swaps(limit: u32, offset: u32) -> Result<PastSwapsPage>
         .context("Failed to open the swap database for history")?
         .past_swaps_page(limit, offset)
         .context("Failed to read past swaps")
+}
+
+pub(crate) async fn swaps_by_bitcoin_txid() -> Result<HashMap<String, WalletTransactionSwap>> {
+    let records = AutomergeDatabase::open()
+        .await
+        .context("Failed to open the swap database for the wallet transactions")?
+        .ordered_swap_records()
+        .context("Failed to read the swaps")?;
+    wallet_transaction_swaps(records)
 }
 
 pub(crate) async fn set_auto_resume(swap_id: Uuid, auto_resume: bool) -> Result<()> {
@@ -1344,36 +1354,217 @@ fn paginate_finished_records(
 }
 
 fn past_swap_row(record: SwapRecord) -> Result<PastSwap> {
-    let State::Bob(last_state) = record.last_state else {
+    let State::Bob(last_state) = &record.last_state else {
         bail!(
             "Past swap {} does not contain a taker state",
             record.swap_id
         );
     };
-    let mut amounts = None;
-    for state in &record.states {
-        let State::Bob(state) = parse_state(&state.blob, record.swap_id)? else {
-            continue;
-        };
-        if let swap_machine::bob::BobState::SwapSetupCompleted(setup) = state {
-            amounts = Some((setup.tx_lock.lock_amount().to_sat(), setup.xmr.as_pico()));
-            break;
-        }
-    }
-    let (btc_amount, xmr_amount) = amounts.with_context(|| {
+    let states = bob_states(&record)?;
+    let (btc_amount, xmr_amount) = setup_amounts(&states).with_context(|| {
         format!(
             "Completed swap {} has no setup state containing its amounts",
             record.swap_id
         )
     })?;
-    let finished_at_micros = record.last_order.micros();
+    let transactions = swap_transactions(&states, last_state)
+        .with_context(|| format!("Failed to read the transactions of swap {}", record.swap_id))?;
 
     Ok(PastSwap {
         swap_id: record.swap_id.to_string(),
         btc_amount,
         xmr_amount,
         state_name: last_state.to_string(),
-        finished_at_micros,
+        finished_at_micros: record.last_order.micros(),
+        transactions,
+    })
+}
+
+fn bob_states(record: &SwapRecord) -> Result<Vec<swap_machine::bob::BobState>> {
+    let mut states = Vec::new();
+    for state in &record.states {
+        if let State::Bob(state) = parse_state(&state.blob, record.swap_id)? {
+            states.push(state);
+        }
+    }
+    Ok(states)
+}
+
+fn setup_amounts(states: &[swap_machine::bob::BobState]) -> Option<(u64, u64)> {
+    states.iter().find_map(|state| {
+        let swap_machine::bob::BobState::SwapSetupCompleted(setup) = state else {
+            return None;
+        };
+        Some((setup.tx_lock.lock_amount().to_sat(), setup.xmr.as_pico()))
+    })
+}
+
+fn wallet_transaction_swaps(
+    records: Vec<SwapRecord>,
+) -> Result<HashMap<String, WalletTransactionSwap>> {
+    let mut swaps = HashMap::new();
+    for record in records {
+        let State::Bob(last_state) = &record.last_state else {
+            continue;
+        };
+        let states = bob_states(&record)?;
+        let Some((btc_amount, xmr_amount)) = setup_amounts(&states) else {
+            continue;
+        };
+        let transactions = swap_transactions(&states, last_state).with_context(|| {
+            format!("Failed to read the transactions of swap {}", record.swap_id)
+        })?;
+        let finished_at_micros =
+            swap_machine::bob::is_complete(last_state).then(|| record.last_order.micros());
+        for transaction in transactions.iter().filter(|tx| tx.kind.is_bitcoin()) {
+            let swap = WalletTransactionSwap {
+                swap_id: record.swap_id.to_string(),
+                kind: transaction.kind,
+                btc_amount,
+                xmr_amount,
+                state_name: last_state.to_string(),
+                finished_at_micros,
+                transactions: transactions.clone(),
+            };
+            if let Some(other) = swaps.insert(transaction.txid.clone(), swap) {
+                bail!(
+                    "Bitcoin transaction {} belongs to swap {} and to swap {}",
+                    transaction.txid,
+                    other.swap_id,
+                    record.swap_id
+                );
+            }
+        }
+    }
+    Ok(swaps)
+}
+
+fn swap_transaction(kind: SwapTransactionKind, txid: impl ToString) -> SwapTransaction {
+    SwapTransaction {
+        kind,
+        txid: txid.to_string(),
+    }
+}
+
+fn swap_transactions(
+    states: &[swap_machine::bob::BobState],
+    last_state: &swap_machine::bob::BobState,
+) -> Result<Vec<SwapTransaction>> {
+    use swap_machine::bob::BobState;
+    use SwapTransactionKind as Kind;
+
+    let mut transactions = Vec::new();
+    if let Some(setup) = states.iter().find_map(|state| match state {
+        BobState::SwapSetupCompleted(setup) => Some(setup),
+        _ => None,
+    }) {
+        transactions.push(swap_transaction(Kind::BitcoinLock, setup.tx_lock.txid()));
+    }
+    if let Some(proof) = states.iter().find_map(|state| match state {
+        BobState::XmrLockTransactionSeen {
+            lock_transfer_proof,
+            ..
+        } => Some(lock_transfer_proof),
+        BobState::XmrRedeemConstructed { state, .. }
+        | BobState::XmrRedeemPublished { state, .. } => Some(&state.lock_transfer_proof),
+        _ => None,
+    }) {
+        transactions.push(swap_transaction(Kind::MoneroLock, &proof.tx_hash.0));
+    }
+    if let Some(tx) = states.iter().find_map(|state| match state {
+        BobState::XmrRedeemConstructed { xmr_redeem_tx, .. }
+        | BobState::XmrRedeemPublished { xmr_redeem_tx, .. } => Some(xmr_redeem_tx),
+        _ => None,
+    }) {
+        transactions.push(swap_transaction(
+            Kind::MoneroRedeem,
+            swap_core::monero::TxHash::from_tx(tx).0,
+        ));
+    }
+
+    let Some((state, published)) = std::iter::once(last_state)
+        .chain(states.iter().rev())
+        .find_map(published_after_lock)
+    else {
+        return Ok(transactions);
+    };
+    for &kind in published {
+        let txid = match kind {
+            Kind::BitcoinCancel => state
+                .construct_tx_cancel()
+                .context("Failed to rebuild the cancel transaction")?
+                .txid(),
+            Kind::BitcoinRefund => state
+                .construct_tx_refund()
+                .context("Failed to rebuild the refund transaction")?
+                .txid(),
+            Kind::BitcoinPartialRefund => state
+                .construct_tx_partial_refund()
+                .context("Failed to rebuild the partial refund transaction")?
+                .txid(),
+            Kind::BitcoinEarlyRefund => state.construct_tx_early_refund().txid(),
+            Kind::BitcoinAmnesty => state
+                .construct_tx_amnesty()
+                .context("Failed to rebuild the amnesty transaction")?
+                .txid(),
+            Kind::BitcoinWithhold => state
+                .construct_tx_withhold()
+                .context("Failed to rebuild the withhold transaction")?
+                .txid(),
+            Kind::BitcoinMercy => state
+                .construct_tx_mercy()
+                .context("Failed to rebuild the mercy transaction")?
+                .txid(),
+            Kind::BitcoinLock | Kind::MoneroLock | Kind::MoneroRedeem => {
+                bail!("A {kind:?} transaction is not rebuilt from the cancel state")
+            }
+        };
+        transactions.push(swap_transaction(kind, txid));
+    }
+
+    Ok(transactions)
+}
+
+fn published_after_lock(
+    state: &swap_machine::bob::BobState,
+) -> Option<(&swap_machine::bob::State6, &'static [SwapTransactionKind])> {
+    use swap_machine::bob::BobState;
+    use SwapTransactionKind::*;
+
+    Some(match state {
+        BobState::BtcCancelPublished(state)
+        | BobState::BtcCancelled(state)
+        | BobState::BtcPunished { state, .. } => (state, &[BitcoinCancel]),
+        BobState::BtcRefundPublished(state) | BobState::BtcRefunded(state) => {
+            (state, &[BitcoinCancel, BitcoinRefund])
+        }
+        BobState::BtcEarlyRefundPublished(state) | BobState::BtcEarlyRefunded(state) => {
+            (state, &[BitcoinEarlyRefund])
+        }
+        BobState::BtcPartialRefundPublished(state)
+        | BobState::BtcPartiallyRefunded(state)
+        | BobState::WaitingForReclaimTimelockExpiration(state)
+        | BobState::ReclaimTimelockExpired(state) => {
+            (state, &[BitcoinCancel, BitcoinPartialRefund])
+        }
+        BobState::BtcReclaimPublished(state) | BobState::BtcReclaimConfirmed(state) => (
+            state,
+            &[BitcoinCancel, BitcoinPartialRefund, BitcoinAmnesty],
+        ),
+        BobState::BtcWithholdPublished(state) | BobState::BtcWithheld(state) => (
+            state,
+            &[BitcoinCancel, BitcoinPartialRefund, BitcoinWithhold],
+        ),
+        BobState::BtcMercyPublished(state) | BobState::BtcMercyConfirmed(state) => (
+            state,
+            &[
+                BitcoinCancel,
+                BitcoinPartialRefund,
+                BitcoinWithhold,
+                BitcoinMercy,
+            ],
+        ),
+        _ => return None,
     })
 }
 
@@ -1693,6 +1884,18 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    #[wasm_bindgen_test::wasm_bindgen_test]
+    fn past_swap_transactions_omit_what_the_states_do_not_contain() {
+        let last = swap_machine::bob::BobState::XmrRedeemed {
+            tx_lock_id: bitcoin::Txid::from_raw_hash(bitcoin::hashes::Hash::from_byte_array(
+                [7; 32],
+            )),
+        };
+        let transactions =
+            swap_transactions(std::slice::from_ref(&last), &last).expect("read transactions");
+        assert_eq!(transactions, Vec::new());
     }
 
     #[wasm_bindgen_test::wasm_bindgen_test]

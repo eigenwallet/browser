@@ -15,7 +15,6 @@ import {
   ResumableSwapRows,
   EngineQueryFailureAlert,
   SYNC_ROWS_PER_PAGE,
-  SyncPeerIdBox,
   SyncSummaryFailureAlert,
   SyncSummaryTable,
 } from "./storageSyncViews";
@@ -29,24 +28,6 @@ vi.mock("gui-shared/components", () => ({
     <span>{amount} piconero</span>
   ),
 }));
-
-describe("SyncPeerIdBox", () => {
-  it("renders the peer ID reported by the engine in a copyable box", () => {
-    const markup = renderToStaticMarkup(
-      <SyncPeerIdBox peerId="12D3KooWalletPeer" />,
-    );
-
-    expect(markup).toContain("Peer Id");
-    expect(markup).toContain('data-testid="copyable-text"');
-    expect(markup).toContain("12D3KooWalletPeer");
-  });
-
-  it("renders nothing before the engine reports a peer ID", () => {
-    const markup = renderToStaticMarkup(<SyncPeerIdBox peerId={undefined} />);
-
-    expect(markup).toBe("");
-  });
-});
 
 describe("ResumableSwapRows", () => {
   it("renders ready and blocked decisions but only gives ready swaps an action", () => {
@@ -197,9 +178,7 @@ describe("SyncSummaryTable", () => {
       <SyncSummaryTable summary={summary} page={0} onPageChange={() => {}} />,
     );
 
-    expect(markup).toContain(
-      "Pending upload (1/4 uploaded, 1 unconfirmed)",
-    );
+    expect(markup).toContain("Pending upload (1/4 uploaded, 1 unconfirmed)");
     expect(markup).toContain("Uploading (1/4 uploaded, 1 unconfirmed)");
     expect(markup).toContain(
       "Replication unconfirmed (1/4 uploaded, 3 unconfirmed)",

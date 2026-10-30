@@ -33,6 +33,10 @@ describe("browser app navigation", () => {
       "Mui-disabled",
     );
   });
+  it("keeps the logo in the header of the wallet page", () => {
+    expect(renderShellAt("#wallet")).toContain('aria-label="eigenwallet"');
+  });
+
   it("links every persistent control to its page hash", () => {
     const markup = renderShellAt("");
 
@@ -65,13 +69,9 @@ describe("browser app navigation", () => {
     expect(markup).not.toContain('data-testid="browser-primary-surface"');
     expect(markup).not.toContain('data-testid="test-swap-surface"');
     expect(testElement(markup, "app-page-back")).toContain(backHref);
-    if (testId === "app-page-diagnostics") {
-      expect(testElement(markup, "app-connection-status")).toContain(
-        'role="status"',
-      );
-    } else {
-      expect(markup).not.toContain('data-testid="app-connection-status"');
-    }
+    expect(testElement(markup, "app-home-logo")).toContain('href="#"');
+    expect(testElement(markup, "app-home-wordmark")).toContain('href="#"');
+    expect(markup).not.toContain('data-testid="app-connection-status"');
     expect(markup).toContain('data-testid="app-wallet-open"');
     expect(markup).toContain('data-testid="app-settings-open"');
     if (testId === "app-page-settings") {
@@ -104,7 +104,11 @@ describe("browser app navigation", () => {
   });
 });
 
-function renderShellAt(hash: string, walletControls = true, walletReady = true) {
+function renderShellAt(
+  hash: string,
+  walletControls = true,
+  walletReady = true,
+) {
   Object.defineProperty(globalThis, "window", {
     configurable: true,
     value: { location: { hash } },
@@ -115,9 +119,6 @@ function renderShellAt(hash: string, walletControls = true, walletReady = true) 
       walletControls={walletControls}
       walletReady={walletReady}
       balance="21 sats"
-      connectionStatus="Connected"
-      quoteStatus="Received"
-      connectionColor="success"
       notices={<span>notices</span>}
       walletPanel={<span>wallet tools</span>}
       settingsPanel={<span>settings tools</span>}

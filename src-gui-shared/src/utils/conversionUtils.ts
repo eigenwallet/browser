@@ -26,7 +26,7 @@ export function isBtcAddressValid(address: string, testnet: boolean) {
 }
 
 export function getBitcoinTxExplorerUrl(txid: string, testnet: boolean) {
-  return `https://mempool.space/${testnet ? "/testnet" : ""}/tx/${txid}`;
+  return `https://mempool.space${testnet ? "/testnet" : ""}/tx/${txid}`;
 }
 
 export function getMoneroTxExplorerUrl(txid: string, stagenet: boolean) {

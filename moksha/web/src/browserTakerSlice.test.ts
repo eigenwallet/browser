@@ -836,6 +836,7 @@ function pastSwap(swapId: string, finishedAt: number): PastSwap {
     xmr_amount: 2_000_000_000_000,
     state_name: "xmr is redeemed",
     finished_at_micros: finishedAt,
+    transactions: [],
   };
 }
 

@@ -1,4 +1,5 @@
 import { Box, Button, Popover, Typography } from "@mui/material";
+import { InfoOutlined } from "@mui/icons-material";
 import { useEffect, useState } from "react";
 import { extensionApi } from "./extensionApi";
 
@@ -71,17 +72,27 @@ function SetupTips({
       <Button
         size="small"
         aria-label="Finish setting up"
+        data-hide-on-scroll
         aria-expanded={anchor !== null}
         aria-haspopup="dialog"
         onClick={(event) => setAnchor(event.currentTarget)}
+        startIcon={<InfoOutlined sx={{ fontSize: "14px !important" }} />}
         sx={{
-          color: "text.disabled",
+          color: "text.secondary",
           minWidth: 0,
+          minHeight: 0,
           whiteSpace: "nowrap",
           fontSize: 12,
-          alignSelf: "center",
-          px: 0.5,
-          "&:hover": { color: "text.secondary", bgcolor: "transparent" },
+          fontWeight: 500,
+          px: 1.25,
+          py: 0.5,
+          bgcolor: "background.paper",
+          border: 1,
+          borderTop: 0,
+          borderColor: "divider",
+          borderRadius: "0 0 12px 12px",
+          "& .MuiButton-startIcon": { mr: 0.5, ml: 0 },
+          "&:hover": { color: "text.primary", bgcolor: "background.paper" },
         }}
       >
         Finish setting up

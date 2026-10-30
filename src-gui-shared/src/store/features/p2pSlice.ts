@@ -43,6 +43,8 @@ export const p2pSlice = createSlice({
         case "LastAddress":
           slice.lastAddress[peer_id] = change.content;
           break;
+        case "DialError":
+          break;
         default:
           exhaustiveGuard(change);
       }

@@ -88,6 +88,7 @@ pub enum Command {
         limit: u32,
         offset: u32,
     },
+    ListWalletTransactions,
     ResumeSwap {
         swap_id: String,
         monero_nodes: Vec<MoneroNodeUrl>,
@@ -135,6 +136,7 @@ pub enum CommandName {
     ResolveSwapStart,
     ListResumableSwaps,
     ListPastSwaps,
+    ListWalletTransactions,
     ResumeSwap,
     ResumeAllSwaps,
     ListSwapDrivers,
@@ -164,6 +166,7 @@ impl Command {
             Self::ResolveSwapStart { .. } => CommandName::ResolveSwapStart,
             Self::ListResumableSwaps => CommandName::ListResumableSwaps,
             Self::ListPastSwaps { .. } => CommandName::ListPastSwaps,
+            Self::ListWalletTransactions => CommandName::ListWalletTransactions,
             Self::ResumeSwap { .. } => CommandName::ResumeSwap,
             Self::ResumeAllSwaps { .. } => CommandName::ResumeAllSwaps,
             Self::ListSwapDrivers => CommandName::ListSwapDrivers,
@@ -195,6 +198,7 @@ impl std::fmt::Display for CommandName {
             Self::ResolveSwapStart => "resolve_swap_start",
             Self::ListResumableSwaps => "list_resumable_swaps",
             Self::ListPastSwaps => "list_past_swaps",
+            Self::ListWalletTransactions => "list_wallet_transactions",
             Self::ResumeSwap => "resume_swap",
             Self::ResumeAllSwaps => "resume_all_swaps",
             Self::ListSwapDrivers => "list_swap_drivers",
@@ -457,6 +461,85 @@ pub struct PastSwap {
     pub state_name: String,
     #[typeshare(serialized_as = "number")]
     pub finished_at_micros: i64,
+    pub transactions: Vec<SwapTransaction>,
+}
+
+#[typeshare]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum SwapTransactionKind {
+    BitcoinLock,
+    MoneroLock,
+    MoneroRedeem,
+    BitcoinCancel,
+    BitcoinRefund,
+    BitcoinPartialRefund,
+    BitcoinEarlyRefund,
+    BitcoinAmnesty,
+    BitcoinWithhold,
+    BitcoinMercy,
+}
+
+impl SwapTransactionKind {
+    pub(crate) fn is_bitcoin(self) -> bool {
+        !matches!(self, Self::MoneroLock | Self::MoneroRedeem)
+    }
+}
+
+#[typeshare]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SwapTransaction {
+    pub kind: SwapTransactionKind,
+    pub txid: String,
+}
+
+#[typeshare]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct WalletTransaction {
+    pub txid: String,
+    #[typeshare(serialized_as = "number")]
+    pub received_sats: u64,
+    #[typeshare(serialized_as = "number")]
+    pub sent_sats: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[typeshare(serialized_as = "Option<number>")]
+    pub fee_sats: Option<u64>,
+    pub confirmation: WalletTransactionConfirmation,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub swap: Option<WalletTransactionSwap>,
+}
+
+#[typeshare]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "type", content = "content")]
+pub enum WalletTransactionConfirmation {
+    Confirmed {
+        height: u32,
+        #[typeshare(serialized_as = "number")]
+        time: u64,
+    },
+    Unconfirmed {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[typeshare(serialized_as = "Option<number>")]
+        last_seen: Option<u64>,
+    },
+}
+
+#[typeshare]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct WalletTransactionSwap {
+    pub swap_id: String,
+    pub kind: SwapTransactionKind,
+    #[typeshare(serialized_as = "number")]
+    pub btc_amount: u64,
+    #[typeshare(serialized_as = "number")]
+    pub xmr_amount: u64,
+    pub state_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[typeshare(serialized_as = "Option<number>")]
+    pub finished_at_micros: Option<i64>,
+    pub transactions: Vec<SwapTransaction>,
 }
 
 #[typeshare]
@@ -771,6 +854,7 @@ pub enum EngineEvent {
     },
     ResumableSwaps(Vec<ResumableSwap>),
     PastSwaps(PastSwapsPage),
+    WalletTransactions(Vec<WalletTransaction>),
     SwapDrivers(Vec<SwapDriverSnapshot>),
     SwapDriverTransition(SwapDriverTransition),
     WalletOperationStarted(WalletOperationStarted),
@@ -1061,12 +1145,13 @@ mod channel_tests {
         ReadyResumableSwap, ResumableSwap, SeedChoiceError, SeedPhrase, StorageIssueReason,
         StorageKeyClass, StorageWarning, SwapDriverKind, SwapDriverPhase, SwapDriverSnapshot,
         SwapDriverTransition, SwapDriverTransitionKind, SwapStartRequest, SwapStartStep,
-        SyncChangeset, SyncLastConfirmation, SyncLocalState, SyncReplicaCoverage, SyncReplicaState,
-        SyncReplicaTarget, SyncServerFailure, SyncServerFailureReason, SyncServerHealth,
-        SyncServerSummary, SyncStartupCoverage, SyncStartupTargetState, SyncSummary,
-        WalletOperationCompletion, WalletOperationKind, WalletOperationOutcome,
-        WalletOperationStarted, WalletSetupChoice, WalletSetupResponse, WalletSetupRoute,
-        WalletSetupStep, PENDING_CAPTCHAS,
+        SwapTransaction, SwapTransactionKind, SyncChangeset, SyncLastConfirmation, SyncLocalState,
+        SyncReplicaCoverage, SyncReplicaState, SyncReplicaTarget, SyncServerFailure,
+        SyncServerFailureReason, SyncServerHealth, SyncServerSummary, SyncStartupCoverage,
+        SyncStartupTargetState, SyncSummary, WalletOperationCompletion, WalletOperationKind,
+        WalletOperationOutcome, WalletOperationStarted, WalletSetupChoice, WalletSetupResponse,
+        WalletSetupRoute, WalletSetupStep, WalletTransaction, WalletTransactionConfirmation,
+        WalletTransactionSwap, PENDING_CAPTCHAS,
     };
 
     const SEED: &str = "sensitive seed words must never be logged";
@@ -1640,6 +1725,10 @@ mod channel_tests {
                 xmr_amount: 84,
                 state_name: "xmr is redeemed".to_owned(),
                 finished_at_micros: 1_786_207_822_978_000,
+                transactions: vec![SwapTransaction {
+                    kind: SwapTransactionKind::BitcoinLock,
+                    txid: "ab".repeat(32),
+                }],
             }],
             offset: 0,
             next_offset: Some(10),
@@ -1655,10 +1744,79 @@ mod channel_tests {
                         "xmr_amount": 84,
                         "state_name": "xmr is redeemed",
                         "finished_at_micros": 1_786_207_822_978_000_i64,
+                        "transactions": [{
+                            "kind": "BitcoinLock",
+                            "txid": "ab".repeat(32),
+                        }],
                     }],
                     "offset": 0,
                     "next_offset": 10,
                 },
+            })
+        );
+
+        let transactions = EngineEvent::WalletTransactions(vec![
+            WalletTransaction {
+                txid: "cd".repeat(32),
+                received_sats: 0,
+                sent_sats: 1_000,
+                fee_sats: Some(200),
+                confirmation: WalletTransactionConfirmation::Confirmed {
+                    height: 7,
+                    time: 1_786_207_822,
+                },
+                address: None,
+                swap: Some(WalletTransactionSwap {
+                    swap_id: "6c03d324-9666-4747-b8da-5aaea21c6df7".to_owned(),
+                    kind: SwapTransactionKind::BitcoinLock,
+                    btc_amount: 800,
+                    xmr_amount: 84,
+                    state_name: "btc is locked".to_owned(),
+                    finished_at_micros: None,
+                    transactions: Vec::new(),
+                }),
+            },
+            WalletTransaction {
+                txid: "ef".repeat(32),
+                received_sats: 5_000,
+                sent_sats: 0,
+                fee_sats: None,
+                confirmation: WalletTransactionConfirmation::Unconfirmed { last_seen: None },
+                address: Some("tb1qexample".to_owned()),
+                swap: None,
+            },
+        ]);
+        assert_eq!(
+            serde_json::to_value(transactions).expect("the wallet transactions should serialize"),
+            serde_json::json!({
+                "channelName": "WalletTransactions",
+                "event": [
+                    {
+                        "txid": "cd".repeat(32),
+                        "received_sats": 0,
+                        "sent_sats": 1_000,
+                        "fee_sats": 200,
+                        "confirmation": {
+                            "type": "Confirmed",
+                            "content": { "height": 7, "time": 1_786_207_822 },
+                        },
+                        "swap": {
+                            "swap_id": "6c03d324-9666-4747-b8da-5aaea21c6df7",
+                            "kind": "BitcoinLock",
+                            "btc_amount": 800,
+                            "xmr_amount": 84,
+                            "state_name": "btc is locked",
+                            "transactions": [],
+                        },
+                    },
+                    {
+                        "txid": "ef".repeat(32),
+                        "received_sats": 5_000,
+                        "sent_sats": 0,
+                        "confirmation": { "type": "Unconfirmed", "content": {} },
+                        "address": "tb1qexample",
+                    },
+                ],
             })
         );
 
