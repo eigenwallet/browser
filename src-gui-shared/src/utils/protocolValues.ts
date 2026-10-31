@@ -12,3 +12,13 @@ export function parseOfferExpiration(value: unknown): OfferExpiration {
 
   return { type: "valid", seconds: value };
 }
+
+export function refundShares(lockSats: number, amnestySats: number) {
+  const refundHundredths = Number(
+    (BigInt(lockSats - amnestySats) * 10_000n) / BigInt(lockSats),
+  );
+  return {
+    refund: refundHundredths / 100,
+    deposit: (10_000 - refundHundredths) / 100,
+  };
+}

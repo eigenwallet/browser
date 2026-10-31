@@ -30,7 +30,7 @@ const SWAP_TIMEOUT: Duration = Duration::from_secs(900);
 
 const REJECTION_PATIENCE: Duration = Duration::from_secs(15);
 
-const REJECTED_AMOUNT: bitcoin::Amount = bitcoin::Amount::from_sat(10_000);
+const REJECTED_AMOUNT: bitcoin::Amount = bitcoin::Amount::from_sat(1_000_000);
 
 #[derive(Clone, Copy, Debug)]
 pub struct Scenario {
@@ -74,7 +74,7 @@ impl Outcome {
     fn refund_policy(self) -> Option<RefundPolicy> {
         match self {
             Outcome::Rejected => Some(RefundPolicy {
-                anti_spam_deposit_ratio: Decimal::new(5, 2),
+                anti_spam_deposit_ratio: Decimal::new(1, 6),
                 always_withhold_deposit: false,
             }),
             Outcome::Redeemed
@@ -119,7 +119,7 @@ impl Outcome {
             (Outcome::Refunded, Some(swap)) => Ok(Some(
                 alice::run_until(swap, is_xmr_lock_transaction_sent, FixedRate::default()).await?,
             )),
-            (Outcome::Rejected, None) => {
+            (Outcome::Rejected | Outcome::Denied, None) => {
                 let taken = tokio::time::timeout(REJECTION_PATIENCE, ctx.alice_next_swap()).await;
 
                 ensure!(
@@ -129,7 +129,6 @@ impl Outcome {
 
                 Ok(None)
             }
-            (Outcome::Denied, Some(_swap)) => Ok(None),
             (Outcome::Concurrent, _) => {
                 bail!("the concurrent maker swaps must be run together")
             }
@@ -158,8 +157,22 @@ impl Outcome {
 
                 ctx.assert_bob_received_no_xmr().await;
             }
-            (Outcome::Rejected, None) => {}
-            (Outcome::Denied, None) => ctx.assert_bob_received_no_xmr().await,
+            (Outcome::Rejected | Outcome::Denied, None) => {
+                match ctx.alice_swap_handle.try_recv() {
+                    Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {}
+                    Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
+                        bail!("Alice stopped before the refused swap was checked")
+                    }
+                    Ok(swap) => bail!(
+                        "Alice registered swap {} although it was refused in setup",
+                        swap.swap_id,
+                    ),
+                }
+
+                if self == Outcome::Denied {
+                    ctx.assert_bob_received_no_xmr().await;
+                }
+            }
             (Outcome::Concurrent, _) => {
                 bail!("the concurrent maker outcome must be asserted for both swaps together")
             }
@@ -237,7 +250,7 @@ pub async fn run_swap(scenario: Scenario) {
         }
 
         let alice_swap = match scenario.outcome {
-            Outcome::Rejected => None,
+            Outcome::Rejected | Outcome::Denied => None,
             _ => Some(tokio::select! {
                 swap = ctx.alice_next_swap() => swap,
                 exit = browser.wait() => bail!(

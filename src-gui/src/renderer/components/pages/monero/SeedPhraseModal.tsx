@@ -12,7 +12,7 @@ import {
   GetMoneroSeedResponse,
   GetRestoreHeightResponse,
 } from "gui-shared/models";
-import { PrivateKeyScamAlert } from "gui-shared/components";
+import { RecoveryPhraseScamAlert } from "gui-shared/components";
 
 interface SeedPhraseModalProps {
   onClose: () => void;
@@ -31,7 +31,7 @@ export default function SeedPhraseModal({
     <Dialog open={true} onClose={onClose} maxWidth="md" fullWidth>
       <DialogTitle>Wallet Seed Phrase</DialogTitle>
       <DialogContent>
-        <PrivateKeyScamAlert />
+        <RecoveryPhraseScamAlert />
 
         <Box sx={{ display: "flex", flexDirection: "column", gap: 2 }}>
           <ActionableMonospaceTextBox

@@ -49,7 +49,7 @@ enum Outcome {
     Concurrent,
 }
 
-const REJECTION: [&str; 2] = ["Swap rejected", "Anti-spam deposit ratio"];
+const REJECTION: [&str; 2] = ["Swap rejected", "minimum required"];
 
 thread_local! {
     static MILESTONES: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };

@@ -37,6 +37,13 @@ impl CachedEsploraClient {
         }
 
         let estimates = self.inner.get_fee_estimates().await?;
+        if estimates
+            .values()
+            .any(|rate| !rate.is_finite() || *rate <= 0.0)
+        {
+            return Err(Error::InvalidResponse);
+        }
+
         *cache = Some(CachedFees {
             estimates: estimates.clone(),
             fetched_at: Instant::now(),

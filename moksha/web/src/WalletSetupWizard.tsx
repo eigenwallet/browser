@@ -48,18 +48,18 @@ export default function WalletSetupWizard({
     (state) => state.browserTaker.walletSetupInProgress,
   );
   const [existingSeedDraft, setExistingSeedDraft] = useState("");
-  const [lastRoute, setLastRoute] = useState<WalletSetupRoute | null>(null);
-
-  useEffect(() => {
+  const [lastRoute, setLastRoute] = useState(() => requestRoute(request));
+  const [seenRequest, setSeenRequest] = useState(request);
+  const [seenInProgress, setSeenInProgress] = useState(inProgress);
+  if (request !== seenRequest || inProgress !== seenInProgress) {
+    setSeenRequest(request);
+    setSeenInProgress(inProgress);
     if (!shouldRetainExistingSeedDraft(request, inProgress)) {
       setExistingSeedDraft("");
     }
-  }, [inProgress, request]);
-
-  useEffect(() => {
     const route = requestRoute(request);
     if (route != null) setLastRoute(route);
-  }, [request]);
+  }
 
   const content =
     request != null ? (

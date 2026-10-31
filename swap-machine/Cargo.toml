@@ -39,6 +39,7 @@ getrandom = { version = "0.2", features = ["js"] }
 uuid = { workspace = true, features = ["serde", "js"] }
 
 [dev-dependencies]
+bitcoin-wallet = { path = "../bitcoin-wallet", features = ["test-utils"] }
 serde_json = { workspace = true }
 tokio = { workspace = true }
 

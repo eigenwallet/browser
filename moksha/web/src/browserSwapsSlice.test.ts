@@ -19,6 +19,7 @@ import browserSwapsReducer, {
   swapSetupViewSaved,
   swapTerminalCardDismissed,
 } from "./browserSwapsSlice";
+import { resumableSwapsReceived } from "./browserTakerSlice";
 
 describe("browserSwapsReducer", () => {
   it("prompts once when a new swap publishes Bitcoin, not during setup or retries", () => {
@@ -340,6 +341,34 @@ describe("browserSwapsReducer", () => {
     });
   });
 
+  it("keeps the amounts of a resumable swap after the list drops it", () => {
+    let state = browserSwapsReducer(
+      undefined,
+      resumableSwapsReceived([
+        {
+          type: "Ready",
+          content: {
+            swap_id: "swap",
+            btc_amount: 123_456,
+            xmr_amount: 987_654_321_000,
+            btc_lock_fee: 1_000,
+            cancel_timelock: 12,
+            punish_timelock: 6,
+            state_name: "btc refund is published",
+            updated_at: "2026-10-27 00:00:00.0 +00:00:00",
+            warnings: [],
+          },
+        },
+      ]),
+    );
+    state = browserSwapsReducer(state, resumableSwapsReceived([]));
+
+    expect(state.approvedAmounts.swap).toEqual({
+      btc_amount: 123_456,
+      xmr_amount: 987_654_321_000,
+    });
+  });
+
   it("clears old-wallet drivers and progress on a wallet change", () => {
     let state = browserSwapsReducer(
       undefined,
@@ -481,6 +510,7 @@ describe("browserSwapsReducer", () => {
         content: { next_auto_resume_at_unix_ms: 44_000 },
       },
       prev: { type: "BtcLockPublishInflight" },
+      quote: null,
     });
     expect(state.drivers["retrying-swap"]).toEqual({
       kind: SwapDriverKind.Resume,

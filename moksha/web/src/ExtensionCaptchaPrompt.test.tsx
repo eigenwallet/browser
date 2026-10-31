@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot } from "react-dom/client";
+import { configureStore } from "@reduxjs/toolkit";
+import { Provider } from "react-redux";
 import { afterEach, expect, it, vi } from "vitest";
 import ExtensionCaptchaPrompt from "./ExtensionCaptchaPrompt";
 import { extensionCaptchas } from "./connectedCaptcha";
 import { websiteConnected } from "./extensionConnections";
+import browserTakerReducer, { setPreferredSwapSite } from "./browserTakerSlice";
 
 afterEach(() => {
   extensionCaptchas.sync([], async () => {});
@@ -29,12 +32,19 @@ it("shows a website prompt without an iframe and cancels through the shared regi
     ],
     answer,
   );
+  const store = configureStore({
+    reducer: { browserTaker: browserTakerReducer },
+  });
   const rootElement = document.createElement("div");
   const root = createRoot(rootElement);
   let disconnect: (() => void) | undefined;
   try {
     await act(async () =>
-      root.render(<ExtensionCaptchaPrompt requestId="pending" />),
+      root.render(
+        <Provider store={store}>
+          <ExtensionCaptchaPrompt requestId="pending" />
+        </Provider>,
+      ),
     );
     expect(rootElement.textContent).toContain(
       "Complete it on the swap website.",
@@ -45,6 +55,15 @@ it("shows a website prompt without an iframe and cancels through the shared regi
     expect(sendMessage).toHaveBeenLastCalledWith({
       type: "moksha-open-site",
       origin: "https://configured.test",
+    });
+    await act(async () => {
+      store.dispatch(setPreferredSwapSite("https://picked.test"));
+    });
+    expect(rootElement.textContent).toContain("Open picked.test");
+    await act(async () => rootElement.querySelector("button")!.click());
+    expect(sendMessage).toHaveBeenLastCalledWith({
+      type: "moksha-open-site",
+      origin: "https://picked.test",
     });
     await act(async () => {
       disconnect = websiteConnected("https://connected.test", false);

@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 pub mod alice;
 pub mod bob;
 mod vendor_from_fn;
+#[cfg(feature = "swap-setup-alice")]
 pub mod verification;
 
 /// Size limit of every swap setup message.

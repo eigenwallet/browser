@@ -191,11 +191,33 @@ it("uses the wallet's node configuration for a site's swap request", () => {
   });
 });
 
+it("sends the addresses that the review shows and the engine uses", () => {
+  const command = websiteCommand(
+    {
+      cmd: "start_swap",
+      args: {
+        maker: ["/maker"],
+        btc_sats: 10000,
+        monero_receive_address: " destination\n",
+        bitcoin_refund_address: "   ",
+      },
+    },
+    [],
+  );
+  expect(command).toMatchObject({
+    args: {
+      monero_receive_address: "destination",
+      bitcoin_refund_address: undefined,
+    },
+  });
+});
+
 it.each([
   undefined,
   {},
   { maker: "not-an-array" },
   { maker: ["maker"], btc_sats: -1, monero_receive_address: "xmr" },
+  { maker: ["maker"], btc_sats: 1, monero_receive_address: "  " },
 ])(
   "rejects malformed requests before they reach the extension review UI",
   (args) => {
@@ -242,6 +264,7 @@ it("keeps private diagnostics out of failed public snapshots without hiding fail
             content: { reason: secret },
           },
           prev: null,
+          quote: null,
         },
       },
     },

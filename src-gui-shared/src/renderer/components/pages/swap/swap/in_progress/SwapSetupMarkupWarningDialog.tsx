@@ -8,9 +8,9 @@ import {
 } from "@mui/material";
 import WarningAmberIcon from "@mui/icons-material/WarningAmber";
 import { useState } from "react";
-import PromiseInvokeButton from "renderer/components/PromiseInvokeButton";
-import { MoneroBitcoinExchangeRate } from "renderer/components/other/Units";
-import { SwapSetupRateWarning } from "utils/swapSetupMarkup";
+import PromiseInvokeButton from "#renderer/components/PromiseInvokeButton.tsx";
+import { MoneroBitcoinExchangeRate } from "#renderer/components/other/Units.tsx";
+import { SwapSetupRateWarning } from "#utils/swapSetupMarkup.ts";
 
 type SwapSetupMarkupWarningDialogProps = {
   open: boolean;
@@ -121,9 +121,10 @@ export default function SwapSetupMarkupWarningDialog({
           color="primary"
           onInvoke={onDeny}
           onPendingChange={setIsDenying}
+          contextRequirement={false}
           displayErrorSnackbar
         >
-          Deny
+          Cancel
         </PromiseInvokeButton>
         <Button
           variant="contained"

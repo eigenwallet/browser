@@ -3,6 +3,7 @@ use crate::emitter::EventLoopEmitter;
 use crate::quote::QuoteWithAddress;
 use crate::retry;
 use crate::state::has_already_processed_transfer_proof;
+use swap_p2p::protocols::swap_setup::bob::PendingCommit;
 use anyhow::{Context, Result, anyhow, bail};
 use futures::channel::oneshot;
 use futures::future::BoxFuture;
@@ -96,7 +97,7 @@ pub struct EventLoop {
     execution_setup_requests: Fuse<
         bmrng::unbounded::UnboundedRequestReceiverStream<
             (PeerId, NewSwap, tracing::Span),
-            Result<State2>,
+            Result<(State2, PendingCommit)>,
         >,
     >,
 
@@ -812,6 +813,7 @@ impl EventLoopHandle {
             swap_id,
             transfer_proof_receiver: Some(transfer_proof_receiver),
             disabled: self.disabled,
+            pending_commit: None,
         })
     }
 
@@ -833,8 +835,8 @@ impl EventLoopHandle {
             let request = self.execution_setup_sender.send_receive((peer_id, swap.clone(), span.clone()));
 
             match timer::timeout(EXECUTION_SETUP_MAX_ELAPSED_TIME, request).await {
-                Ok(Ok(Ok(state2))) => {
-                    Ok(state2)
+                Ok(Ok(Ok(negotiated))) => {
+                    Ok(negotiated)
                 }
                 // These are errors thrown by the swap_setup/bob behaviour
                 Ok(Ok(Err(err))) => {
@@ -990,6 +992,8 @@ pub struct SwapEventLoopHandle {
     transfer_proof_receiver:
         Option<bmrng::unbounded::UnboundedRequestReceiver<monero::TransferProof, ()>>,
     disabled: DisabledProtocols,
+    // The open swap setup until Bob commits to the swap or aborts it
+    pending_commit: Option<PendingCommit>,
 }
 
 impl SwapEventLoopHandle {
@@ -1239,6 +1243,23 @@ mod transfer_proof_tests {
                 .lock()
                 .expect("the test peer database lock must be available")
                 .contains_key(&swap_id))
+        }
+
+        async fn get_alice_swaps_with_pending_tx_lock(
+            &self,
+            _updated_since: i64,
+        ) -> Result<Vec<(Uuid, State)>> {
+            unused_database_call()
+        }
+
+        async fn insert_new_swap(
+            &self,
+            _swap_id: Uuid,
+            _peer_id: PeerId,
+            _state: State,
+            _timeout: std::time::Duration,
+        ) -> Result<()> {
+            unused_database_call()
         }
     }
 

@@ -1,3 +1,4 @@
+use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -76,14 +77,14 @@ async fn wait_for_monero_tx_confirmation(
 /// A reorg can evict a transaction: refunds of new swaps are only valid once
 /// tx_cancel is confirmed, so they are dropped while tx_cancel is unconfirmed again.
 pub(super) async fn keep_bitcoin_tx_published(
-    bitcoin_wallet: &dyn BitcoinWallet,
+    bitcoin_wallet: &dyn bitcoin_wallet::BitcoinWallet,
     swap_id: Uuid,
     kind: &str,
-    tx: ::bitcoin::Transaction,
+    tx: swap_core::bitcoin::Transaction,
     republish_interval: Duration,
 ) -> Infallible {
     loop {
-        tokio::time::sleep(republish_interval).await;
+        timer::sleep(republish_interval).await;
 
         if let Err(error) = bitcoin_wallet.ensure_broadcasted(tx.clone(), kind).await {
             tracing::warn!(%swap_id, kind, error = %format!("{error:#}"), "Failed to re-publish Bitcoin transaction");

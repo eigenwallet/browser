@@ -1,15 +1,23 @@
 import { Alert } from "@mui/material";
 
-export function RecoveryPhraseScamAlert() {
+function SecretScamAlert({ secret }: { secret: string }) {
   return (
     <Alert severity="warning">
-      <b>Warning!</b> This recovery phrase gives immediate access to all funds in
-      the wallet.
+      <b>Warning!</b> This {secret} gives immediate access to all funds in the
+      wallet.
       <br />
       <b>Never</b> share it with anyone.{" "}
-      <b>Even the devs will never ask for your recovery phrase.</b>
+      <b>Even the devs will never ask for your {secret}.</b>
       <br />
-      Anyone who asks for your recovery phrase is trying to <b>scam</b> you.
+      Anyone who asks for your {secret} is trying to <b>scam</b> you.
     </Alert>
   );
+}
+
+export function RecoveryPhraseScamAlert() {
+  return <SecretScamAlert secret="recovery phrase" />;
+}
+
+export function PrivateKeyScamAlert() {
+  return <SecretScamAlert secret="private key" />;
 }

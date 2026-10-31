@@ -8,6 +8,7 @@ import {
   connectedWebsiteSnapshot,
   subscribeConnectedWebsites,
 } from "./extensionConnections";
+import { usePreferredSwapSite } from "./useExtensionSite";
 
 export default function ExtensionCaptchaPrompt({
   requestId,
@@ -24,15 +25,13 @@ export default function ExtensionCaptchaPrompt({
     connectedWebsiteSnapshot,
     connectedWebsiteSnapshot,
   );
+  const preferred = usePreferredSwapSite();
   const [opening, setOpening] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const request = requests.get(requestId);
   if (!request) return null;
 
-  const origins =
-    connected.length === 0
-      ? [new URL(import.meta.env.VITE_SITE_URL).origin]
-      : connected;
+  const origins = connected.length === 0 ? [preferred] : connected;
   const open = async (origin: string) => {
     setOpening(true);
     setError(null);

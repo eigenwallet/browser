@@ -1,7 +1,11 @@
 use crate::bitcoin_address;
+use crate::coin_selection;
 use crate::wallet::DUST_AMOUNT;
 use anyhow::{Context, Result, bail};
 use bdk_wallet::KeychainKind;
+use crate::ApolloOutputShape;
+use bitcoin::bip32::Xpriv;
+use bitcoin::transaction::{InputWeightPrediction, predict_weight};
 use bitcoin::{Address, Amount, Network, OutPoint, Psbt, ScriptBuf, Transaction, Weight};
 use std::collections::HashSet;
 
@@ -12,6 +16,7 @@ pub fn build_psbt(
     amount: Amount,
     spending_fee: Amount,
     change_override: Option<Address>,
+    max_inputs: Option<usize>,
     unspendable: &HashSet<OutPoint>,
 ) -> Result<Psbt> {
     let address = bitcoin_address::revalidate_network(address, network)?;
@@ -23,14 +28,14 @@ pub fn build_psbt(
 
     let script = address.script_pubkey();
 
-    let mut tx_builder = wallet.build_tx();
-    for outpoint in unspendable {
-        tx_builder.add_unspendable(*outpoint);
-    }
+    let mut tx_builder = coin_selection::build_tx(wallet, max_inputs, false)?;
+    exclude_unspendable(&mut tx_builder, unspendable);
     tx_builder.add_recipient(script.clone(), amount);
     tx_builder.fee_absolute(spending_fee);
 
-    let mut psbt = tx_builder.finish()?;
+    let mut psbt = tx_builder
+        .finish()
+        .context("Failed to select transaction inputs")?;
 
     match psbt.unsigned_tx.output.as_mut_slice() {
         [_, second_txout] if second_txout.script_pubkey == script => {
@@ -61,42 +66,81 @@ pub fn weight_of_send_to(
     wallet: &mut bdk_wallet::Wallet,
     script: ScriptBuf,
     amount: Amount,
+    max_inputs: Option<usize>,
+    unspendable: &HashSet<OutPoint>,
 ) -> Result<Weight> {
-    let mut tx_builder = wallet.build_tx();
+    let mut tx_builder = coin_selection::build_tx(wallet, max_inputs, false)?;
+    exclude_unspendable(&mut tx_builder, unspendable);
     tx_builder.add_recipient(script, amount);
     tx_builder.fee_absolute(Amount::ZERO);
 
     let psbt = tx_builder
         .finish()
-        .context("Failed to build a transaction to figure out its weight")?;
+        .context("Failed to select transaction inputs")?;
 
-    Ok(psbt.unsigned_tx.weight())
+    estimated_signed_wallet_weight(&psbt)
 }
 
 pub fn dummy_drain(
     wallet: &mut bdk_wallet::Wallet,
     locking_script_size: usize,
+    max_inputs: Option<usize>,
+    apollo: Option<ApolloOutputShape>,
+    unspendable: &HashSet<OutPoint>,
 ) -> Result<(Option<Amount>, Weight)> {
     let dummy_script = ScriptBuf::from(vec![0u8; locking_script_size]);
+    let apollo_dummy_script = apollo.map(|shape| ScriptBuf::from(vec![1u8; shape.script_size]));
+    let change_weight = apollo
+        .map(|shape| {
+            bitcoin::TxOut {
+                value: Amount::ZERO,
+                script_pubkey: ScriptBuf::from(vec![0u8; shape.change_script_size]),
+            }
+            .weight()
+        })
+        .unwrap_or(Weight::ZERO);
 
-    let mut tx_builder = wallet.build_tx();
+    let mut tx_builder = coin_selection::build_tx(wallet, max_inputs, true)?;
+    exclude_unspendable(&mut tx_builder, unspendable);
     tx_builder.drain_to(dummy_script.clone());
     tx_builder.fee_absolute(Amount::ZERO);
     tx_builder.drain_wallet();
+    if let (Some(shape), Some(script)) = (apollo, &apollo_dummy_script) {
+        tx_builder.add_recipient(script.clone(), shape.amount);
+    }
 
     match tx_builder.finish() {
         Ok(psbt) => {
-            let [output] = psbt.unsigned_tx.output.as_slice() else {
-                bail!("Expected a single output in the dummy transaction");
-            };
+            let drain_output = psbt
+                .unsigned_tx
+                .output
+                .iter()
+                .find(|output| output.script_pubkey == dummy_script);
+            let expected_outputs =
+                usize::from(apollo.is_some()) + usize::from(drain_output.is_some());
+            if psbt.unsigned_tx.output.len() != expected_outputs {
+                bail!("Expected {expected_outputs} outputs in the dummy transaction");
+            }
 
-            Ok((Some(output.value), psbt.unsigned_tx.weight()))
+            let weight = estimated_signed_wallet_weight(&psbt)? + change_weight;
+            match drain_output {
+                Some(output) => Ok((Some(output.value), weight)),
+                None if apollo.is_some() => {
+                    let drain_weight = bitcoin::TxOut {
+                        value: Amount::ZERO,
+                        script_pubkey: dummy_script.clone(),
+                    }
+                    .weight();
+                    Ok((None, weight + drain_weight))
+                }
+                None => bail!("Dummy transaction has no drain output"),
+            }
         }
         Err(bdk_wallet::error::CreateTxError::CoinSelection(_)) => {
             let dummy_deposit_address = wallet.peek_address(KeychainKind::External, 0);
 
             let fake_deposit_txout = bitcoin::TxOut {
-                value: DUST_AMOUNT * 5,
+                value: DUST_AMOUNT * 5 + apollo.map_or(Amount::ZERO, |shape| shape.amount),
                 script_pubkey: dummy_deposit_address.script_pubkey(),
             };
             let fake_deposit_tx = Transaction {
@@ -120,22 +164,29 @@ pub fn dummy_drain(
                 ..Default::default()
             };
 
-            const DUMMY_SATISFACTION_WEIGHT: Weight = Weight::from_wu(107 * 10);
+            let satisfaction_weight = wallet
+                .public_descriptor(KeychainKind::External)
+                .max_weight_to_satisfy()
+                .context("Failed to compute the satisfaction weight of our descriptor")?;
 
-            let mut tx_builder = wallet.build_tx();
+            let mut tx_builder = coin_selection::build_tx(wallet, max_inputs, true)?;
+            exclude_unspendable(&mut tx_builder, unspendable);
             tx_builder.drain_to(dummy_script);
             tx_builder.fee_absolute(Amount::ZERO);
             tx_builder.drain_wallet();
+            if let (Some(shape), Some(script)) = (apollo, &apollo_dummy_script) {
+                tx_builder.add_recipient(script.clone(), shape.amount);
+            }
             tx_builder
                 .add_foreign_utxo(
                     fake_deposit_outpoint,
                     fake_deposit_input,
-                    DUMMY_SATISFACTION_WEIGHT,
+                    satisfaction_weight,
                 )
                 .context("Failed to add dummy foreign utxo to calculate fee for max_giveable if we had one more utxo")?;
 
             let psbt = tx_builder.finish()?;
-            let weight = psbt.unsigned_tx.weight();
+            let weight = estimated_signed_wallet_weight(&psbt)? + change_weight;
 
             tracing::trace!(
                 weight = weight.to_wu(),
@@ -147,6 +198,15 @@ pub fn dummy_drain(
         Err(e) => Err(e),
     }
     .context("Failed to build transaction to figure out max giveable")
+}
+
+pub(crate) fn exclude_unspendable<Cs>(
+    tx_builder: &mut bdk_wallet::TxBuilder<'_, Cs>,
+    unspendable: &HashSet<OutPoint>,
+) {
+    for outpoint in unspendable {
+        tx_builder.add_unspendable(*outpoint);
+    }
 }
 
 pub fn max_giveable_from(dummy_max_giveable: Option<Amount>, fee: Amount) -> (Amount, Amount) {
@@ -174,4 +234,59 @@ pub fn sign_and_finalize(wallet: &bdk_wallet::Wallet, mut psbt: Psbt) -> Result<
 
     psbt.extract_tx()
         .context("Failed to extract the transaction from the PSBT")
+}
+
+pub fn prove_utxo_ownership(
+    xprivkey: &Xpriv,
+    psbt: &Psbt,
+    challenge: utxo_ownership_proof::Challenge,
+) -> Result<Vec<utxo_ownership_proof::OwnershipProof>> {
+    let secp = bitcoin::secp256k1::Secp256k1::new();
+    let root_fingerprint = xprivkey.fingerprint(&secp);
+
+    psbt.inputs
+        .iter()
+        .enumerate()
+        .map(|(index, input)| {
+            let (public_key, (_, path)) = input
+                .bip32_derivation
+                .iter()
+                .find(|(_, (fingerprint, _))| *fingerprint == root_fingerprint)
+                .with_context(|| {
+                    format!("Input {index} has no derivation entry for our wallet root")
+                })?;
+
+            let derived = xprivkey
+                .derive_priv(&secp, path)
+                .with_context(|| format!("Failed to derive key for input {index}"))?;
+
+            if derived.private_key.public_key(&secp) != *public_key {
+                bail!("Derived key for input {index} does not match its derivation entry");
+            }
+
+            Ok(utxo_ownership_proof::sign(&derived.private_key, challenge))
+        })
+        .collect()
+}
+
+pub fn estimated_signed_p2wpkh_weight(tx: &Transaction) -> Weight {
+    let weight = predict_weight(
+        tx.input.iter().map(|_| InputWeightPrediction::P2WPKH_MAX),
+        tx.script_pubkey_lens(),
+    );
+    Weight::from_vb_unchecked(weight.to_vbytes_ceil())
+}
+
+fn estimated_signed_wallet_weight(psbt: &Psbt) -> Result<Weight> {
+    for input in &psbt.inputs {
+        let utxo = input
+            .witness_utxo
+            .as_ref()
+            .context("Wallet transaction input has no witness UTXO")?;
+        anyhow::ensure!(
+            utxo.script_pubkey.is_p2wpkh(),
+            "Wallet transaction input does not spend a P2WPKH output"
+        );
+    }
+    Ok(estimated_signed_p2wpkh_weight(&psbt.unsigned_tx))
 }

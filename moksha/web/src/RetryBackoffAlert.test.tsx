@@ -29,6 +29,7 @@ describe("RetryBackoffAlert", () => {
         content: { next_auto_resume_at_unix_ms: 43_000 },
       },
       prev: { type: "Resuming" },
+      quote: null,
     };
 
     const markup = renderToStaticMarkup(<SwapStatePage state={state} />);
@@ -45,6 +46,7 @@ describe("RetryBackoffAlert", () => {
         content: { next_auto_resume_at_unix_ms: 43_000 },
       },
       prev: { type: "Resuming" },
+      quote: null,
     };
     const waiting: BrowserSwapDriver = {
       kind: SwapDriverKind.Resume,

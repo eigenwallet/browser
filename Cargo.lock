@@ -6337,7 +6337,7 @@ dependencies = [
 
 [[package]]
 name = "moksha-orchestrator"
-version = "0.9.11"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "clap 4.6.0",
@@ -6352,7 +6352,7 @@ dependencies = [
 
 [[package]]
 name = "moksha-sync-server"
-version = "0.9.11"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -10942,6 +10942,7 @@ dependencies = [
  "typeshare",
  "uuid",
  "void",
+ "web-time",
  "zeroize",
 ]
 
@@ -11143,6 +11144,7 @@ dependencies = [
  "arti-client",
  "async-trait",
  "asynchronous-codec",
+ "backoff",
  "bitcoin 0.32.8",
  "bitcoin-wallet",
  "bmrng",

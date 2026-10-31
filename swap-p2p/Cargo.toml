@@ -9,6 +9,7 @@ bitcoin-wallet = { path = "../bitcoin-wallet", default-features = false, optiona
 swap-core = { path = "../swap-core", optional = true }
 swap-env = { path = "../swap-env", default-features = false, optional = true }
 swap-feed = { path = "../swap-feed", optional = true }
+backoff = { workspace = true, optional = true }
 swap-machine = { path = "../swap-machine", optional = true }
 swap-serde = { path = "../swap-serde" }
 
@@ -73,7 +74,15 @@ swap-setup = [
     "dep:swap-machine",
     "dep:unsigned-varint",
 ]
-swap-setup-alice = ["swap-setup", "dep:swap-feed"]
+swap-setup-alice = [
+    "swap-setup",
+    "dep:swap-feed",
+    "dep:backoff",
+    "dep:tokio",
+    "tokio/rt",
+    "tokio/sync",
+    "tokio/time",
+]
 fetch-quotes-example = []
 test-support = ["libp2p/noise", "libp2p/tcp", "libp2p/yamux", "libp2p/tokio", "libp2p/dns", "dep:async-trait", "dep:tokio"]
 relay = ["libp2p/relay"]

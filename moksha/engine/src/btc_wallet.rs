@@ -100,6 +100,7 @@ impl BrowserWallet {
         amount: Amount,
         spending_fee: Amount,
         change_override: Option<Address>,
+        max_inputs: Option<usize>,
     ) -> Result<Psbt> {
         with_wallet(|wallet| {
             bitcoin_wallet::build_psbt(
@@ -109,6 +110,7 @@ impl BrowserWallet {
                 amount,
                 spending_fee,
                 change_override,
+                max_inputs,
             )
         })?
     }
@@ -163,6 +165,72 @@ pub(crate) fn max_giveable_from_snapshot(
     let fee = estimate_fee(weight, dummy_max_giveable, fee_rate, FeeRate::BROADCAST_MIN)?;
 
     Ok(max_giveable_from(dummy_max_giveable, fee))
+}
+
+pub(crate) async fn swap_lock_fee(
+    network: Network,
+    lock: Amount,
+    change: Address,
+) -> Result<Amount> {
+    use bdk_wallet::bitcoin::hashes::Hash;
+    use bdk_wallet::bitcoin::WScriptHash;
+    use swap_core::bitcoin::{TxLock, MAX_TX_LOCK_INPUTS};
+
+    let fee_rate = status_fee_rate().await?;
+
+    let (spendable, _) = with_wallet(|wallet| {
+        dummy_drain(wallet, TxLock::script_size(), Some(MAX_TX_LOCK_INPUTS))
+    })??;
+    let Some(available) = spendable else {
+        bail!("The wallet has no Bitcoin that a lock can spend");
+    };
+
+    let lock_address =
+        Address::from_script(&ScriptBuf::new_p2wsh(&WScriptHash::all_zeros()), network)
+            .context("Could not make the placeholder lock address")?;
+
+    let needed_fee = |fee: Amount| -> Result<Amount> {
+        let psbt = with_wallet(|w| {
+            bitcoin_wallet::build_psbt(
+                w,
+                network,
+                lock_address.clone(),
+                lock,
+                fee,
+                Some(change.clone()),
+                Some(MAX_TX_LOCK_INPUTS),
+            )
+        })??;
+        let weight = bitcoin_wallet::estimated_signed_p2wpkh_weight(&psbt.unsigned_tx);
+
+        estimate_fee(weight, Some(lock), fee_rate, FeeRate::BROADCAST_MIN)
+    };
+
+    let mut fee = Amount::ZERO;
+    for _ in 0..=MAX_TX_LOCK_INPUTS {
+        let total = lock
+            .checked_add(fee)
+            .context("The lock amount and its fee overflow")?;
+        if total > available {
+            let rest = available
+                .checked_sub(lock)
+                .with_context(|| format!("The wallet can spend {available}, not {lock}"))?;
+            let needed = needed_fee(rest)?;
+            if needed > rest {
+                bail!("The lock of {lock} needs a fee of {needed}, but only {rest} is left");
+            }
+
+            return Ok(rest);
+        }
+
+        let needed = needed_fee(fee)?;
+        if needed <= fee {
+            return Ok(fee);
+        }
+        fee = needed;
+    }
+
+    bail!("The lock fee did not settle after {MAX_TX_LOCK_INPUTS} rounds")
 }
 
 pub(crate) async fn estimate_lock_amount(
@@ -371,8 +439,12 @@ impl BitcoinWallet for BrowserWallet {
         amount: Amount,
         spending_fee: Amount,
         change_override: Option<Address>,
+        max_inputs: Option<usize>,
     ) -> Result<Psbt> {
-        fenced(async move { self.build_psbt(address, amount, spending_fee, change_override) }).await
+        fenced(async move {
+            self.build_psbt(address, amount, spending_fee, change_override, max_inputs)
+        })
+        .await
     }
 
     async fn send_to_address_dynamic_fee(
@@ -380,16 +452,18 @@ impl BitcoinWallet for BrowserWallet {
         address: Address,
         amount: Amount,
         change_override: Option<Address>,
+        max_inputs: Option<usize>,
     ) -> Result<Psbt> {
         fenced(async move {
             let address = bitcoin_address::revalidate_network(address, self.network)?;
 
-            let weight =
-                with_wallet(|wallet| weight_of_send_to(wallet, address.script_pubkey(), amount))??;
+            let weight = with_wallet(|wallet| {
+                weight_of_send_to(wallet, address.script_pubkey(), amount, max_inputs)
+            })??;
 
             let fee = self.estimate_fee_inner(weight, Some(amount)).await?;
 
-            self.build_psbt(address, amount, fee, change_override)
+            self.build_psbt(address, amount, fee, change_override, max_inputs)
         })
         .await
     }
@@ -397,10 +471,10 @@ impl BitcoinWallet for BrowserWallet {
     async fn sweep_balance_to_address_dynamic_fee(&self, address: Address) -> Result<Psbt> {
         fenced(async move {
             let (max_giveable, fee) = self
-                .max_giveable_inner(address.script_pubkey().len())
+                .max_giveable_inner(address.script_pubkey().len(), None)
                 .await?;
 
-            self.build_psbt(address, max_giveable, fee, None)
+            self.build_psbt(address, max_giveable, fee, None, None)
         })
         .await
     }
@@ -410,6 +484,14 @@ impl BitcoinWallet for BrowserWallet {
             async move { with_wallet(|wallet| bitcoin_wallet::sign_and_finalize(wallet, psbt))? },
         )
         .await
+    }
+
+    fn prove_utxo_ownership(
+        &self,
+        psbt: &Psbt,
+        challenge: utxo_ownership_proof::Challenge,
+    ) -> Result<Vec<utxo_ownership_proof::OwnershipProof>> {
+        wallet::prove_utxo_ownership(psbt, challenge)
     }
 
     async fn ensure_broadcasted(
@@ -543,8 +625,12 @@ impl BitcoinWallet for BrowserWallet {
         .await
     }
 
-    async fn max_giveable(&self, locking_script_size: usize) -> Result<(Amount, Amount)> {
-        fenced(async move { self.max_giveable_inner(locking_script_size).await }).await
+    async fn max_giveable(
+        &self,
+        locking_script_size: usize,
+        max_inputs: Option<usize>,
+    ) -> Result<(Amount, Amount)> {
+        fenced(async move { self.max_giveable_inner(locking_script_size, max_inputs).await }).await
     }
 
     async fn estimate_fee(
@@ -553,6 +639,16 @@ impl BitcoinWallet for BrowserWallet {
         transfer_amount: Option<Amount>,
     ) -> Result<Amount> {
         fenced(async move { self.estimate_fee_inner(weight, transfer_amount).await }).await
+    }
+
+    async fn swap_fee_rate(&self) -> Result<FeeRate> {
+        fenced(async move {
+            let client = wallet::client()?;
+            Ok(fee_rate(&client, self.target_block)
+                .await?
+                .max(FeeRate::BROADCAST_MIN))
+        })
+        .await
     }
 
     fn network(&self) -> Network {
@@ -577,9 +673,13 @@ impl BitcoinWallet for BrowserWallet {
 }
 
 impl BrowserWallet {
-    async fn max_giveable_inner(&self, locking_script_size: usize) -> Result<(Amount, Amount)> {
+    async fn max_giveable_inner(
+        &self,
+        locking_script_size: usize,
+        max_inputs: Option<usize>,
+    ) -> Result<(Amount, Amount)> {
         let (dummy_max_giveable, dummy_weight) =
-            with_wallet(|wallet| dummy_drain(wallet, locking_script_size))??;
+            with_wallet(|wallet| dummy_drain(wallet, locking_script_size, max_inputs))??;
 
         let fee = self
             .estimate_fee_inner(dummy_weight, dummy_max_giveable)

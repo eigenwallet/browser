@@ -17,7 +17,7 @@ pub mod swarm;
 pub mod wormhole;
 
 pub use behaviour::{Behaviour, OutEvent};
-pub use driver::{Swap, run, run_until};
+pub use driver::{Swap, run, run_swap_until, run_until};
 pub use emitter::EventLoopEmitter;
 pub use event_loop::{DisabledProtocols, EventLoop, EventLoopHandle, SwapEventLoopHandle};
 pub use logging::TauriLogEvent;

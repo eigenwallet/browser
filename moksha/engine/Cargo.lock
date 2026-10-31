@@ -484,6 +484,7 @@ dependencies = [
  "thiserror 1.0.69",
  "tokio",
  "tracing",
+ "utxo-ownership-proof",
 ]
 
 [[package]]
@@ -2761,7 +2762,7 @@ dependencies = [
 
 [[package]]
 name = "moksha-engine"
-version = "0.9.11"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2807,6 +2808,7 @@ dependencies = [
  "tracing-subscriber",
  "typeshare",
  "url",
+ "utxo-ownership-proof",
  "uuid",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -4502,6 +4504,7 @@ dependencies = [
  "tracing-subscriber",
  "typeshare",
  "uuid",
+ "web-time",
  "zeroize",
 ]
 
@@ -4593,6 +4596,7 @@ dependencies = [
  "swap-serde",
  "thiserror 1.0.69",
  "tracing",
+ "utxo-ownership-proof",
  "uuid",
 ]
 
@@ -4625,6 +4629,7 @@ dependencies = [
  "tracing",
  "typeshare",
  "unsigned-varint 0.8.0",
+ "utxo-ownership-proof",
  "uuid",
  "void",
 ]
@@ -5145,6 +5150,15 @@ name = "utf8_iter"
 version = "1.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6c140620e7ffbb22c2dee59cafe6084a59b5ffc27a8859a5f0d494b5d52b6be"
+
+[[package]]
+name = "utxo-ownership-proof"
+version = "0.1.0"
+dependencies = [
+ "bitcoin",
+ "serde",
+ "thiserror 1.0.69",
+]
 
 [[package]]
 name = "uuid"

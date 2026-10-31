@@ -12,14 +12,15 @@ use swap::protocol::{alice, bob};
 #[tokio::test]
 async fn given_bob_declines_swap_setup_then_alice_releases_it_and_next_swap_succeeds() {
     harness::setup_test(SlowCancelConfig, None, None, |mut ctx| async move {
-        let (mut bob_swap, bob_join_handle) = ctx.bob_swap().await;
-        let bob_state = bob::run_swap_until(&mut bob_swap, is_swap_setup_completed).await?;
+        let (bob_swap, bob_join_handle) = ctx.bob_swap().await;
+        let mut bob_swap = bob::swap::into_driver_swap(bob_swap);
+        let bob_state = swap_bob::run_swap_until(&mut bob_swap, is_swap_setup_completed).await?;
         assert!(matches!(bob_state, BobState::SwapSetupCompleted(..)));
 
         // Returns once Alice was told that we decline the swap
         bob_swap.event_loop_handle.abort_swap_setup().await?;
 
-        let bob_state = bob::run(bob_swap).await?;
+        let bob_state = swap_bob::run(bob_swap).await?;
         assert!(matches!(bob_state, BobState::SafelyAborted));
         bob_join_handle.abort();
 

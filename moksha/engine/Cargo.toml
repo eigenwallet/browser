@@ -1,6 +1,6 @@
 [package]
 name = "moksha-engine"
-version = "0.9.11"
+version = "0.10.0"
 edition = "2021"
 publish = false
 description = "A browser-based taker (Bob), compiled to WebAssembly"
@@ -64,6 +64,7 @@ crc32fast = "1"
 zip = { version = "4.6.1", default-features = false }
 
 bitcoin-wallet = { path = "../../bitcoin-wallet", default-features = false }
+utxo-ownership-proof = { path = "../../utxo-ownership-proof" }
 
 tokio = { version = "1", default-features = false, features = ["sync"] }
 

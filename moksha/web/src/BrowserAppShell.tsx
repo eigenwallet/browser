@@ -77,25 +77,21 @@ export default function BrowserAppShell({
       : appPageFromHash(window.location.hash, walletControls),
   );
   const previousPageRef = useRef(page);
-  const walletWasReadyRef = useRef(walletReady);
+  const [walletWasReady, setWalletWasReady] = useState(walletReady);
+  if (walletReady !== walletWasReady) {
+    setWalletWasReady(walletReady);
+    if (walletReady) setPage("swap");
+  }
 
   useEffect(() => {
-    if (!walletReady) {
-      walletWasReadyRef.current = false;
-      return;
-    }
-    if (walletWasReadyRef.current) {
-      return;
-    }
+    if (page !== "swap" || window.location.hash === "") return;
 
-    walletWasReadyRef.current = true;
     window.history.replaceState(
       null,
       "",
       `${window.location.pathname}${window.location.search}`,
     );
-    setPage("swap");
-  }, [walletReady]);
+  }, [page]);
 
   useEffect(() => {
     const handleHashChange = () => {

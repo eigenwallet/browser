@@ -12,6 +12,7 @@ import {
   type TauriSwapProgressEventWrapper,
 } from "gui-shared/models";
 import { exhaustiveGuard } from "gui-shared/utils";
+import { resumableSwapsReceived } from "./browserTakerSlice";
 import {
   engineQueryFailed,
   engineQueryResponseReceived,
@@ -199,8 +200,13 @@ const browserSwapsSlice = createSlice({
           curr: event,
           prev: null,
           swapId: swap_id,
+          quote: event.type === "ReceivedQuote" ? event.content : null,
         };
         return;
+      }
+
+      if (event.type === "ReceivedQuote") {
+        current.quote = event.content;
       }
 
       if (!isDriverEvent(current.curr)) {
@@ -435,6 +441,15 @@ const browserSwapsSlice = createSlice({
           exhaustiveGuard(transition);
       }
     },
+  },
+  extraReducers: (builder) => {
+    builder.addCase(resumableSwapsReceived, (slice, action) => {
+      for (const entry of action.payload) {
+        if (entry.type !== "Ready") continue;
+        const { swap_id, btc_amount, xmr_amount } = entry.content;
+        slice.approvedAmounts[swap_id] ??= { btc_amount, xmr_amount };
+      }
+    });
   },
 });
 

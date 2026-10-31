@@ -1,6 +1,7 @@
 import { Box, SxProps, Tooltip, Typography } from "@mui/material";
 import { useAppSelector, useSettings } from "#store/hooks.ts";
 import {
+  getExchangeRate,
   getMarkup,
   piconerosToXmr,
   satsToBtc,

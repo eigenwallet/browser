@@ -24,16 +24,18 @@ import {
   useAppSelector,
 } from "#store/hooks.ts";
 import {
+  getExchangeRate,
   getMarkup,
   satsToBtc,
-  piconerosToXmr,
 } from "#utils/conversionUtils.ts";
+import { getSwapSetupRateWarning } from "#utils/swapSetupMarkup.ts";
 import PromiseInvokeButton from "#renderer/components/PromiseInvokeButton.tsx";
 import CircularProgressWithSubtitle from "../components/CircularProgressWithSubtitle";
 import CheckIcon from "@mui/icons-material/Check";
 import ArrowRightAltIcon from "@mui/icons-material/ArrowRightAlt";
 import TruncatedText from "#renderer/components/other/TruncatedText.tsx";
 import { parseOfferExpiration } from "#utils/protocolValues.ts";
+import SwapSetupMarkupWarningDialog from "./SwapSetupMarkupWarningDialog";
 
 /// A hook that returns the LockBitcoin confirmation request for the active swap
 /// Returns null if no confirmation request is found
@@ -118,8 +120,10 @@ export function lockBitcoinApprovalTerms(
   xmrBtcRate: number | null,
 ) {
   const { btc_lock_amount, xmr_receive_amount, btc_amnesty_amount } = details;
-  const makerRate =
-    satsToBtc(btc_lock_amount) / piconerosToXmr(Number(xmr_receive_amount));
+  const makerRate = getExchangeRate(
+    btc_lock_amount,
+    Number(xmr_receive_amount),
+  );
 
   return {
     markupPercent: xmrBtcRate != null ? getMarkup(makerRate, xmrBtcRate) : null,
@@ -147,6 +151,9 @@ export function LockBitcoinApprovalContent({
   showProtocolDetails?: boolean;
 }) {
   const xmrBtcRate = useAppSelector((state) => state.rates.xmrBtcRate);
+  const quote = useAppSelector((state) => state.swap.state?.quote ?? null);
+  const [acknowledgedWarningRequestId, setAcknowledgedWarningRequestId] =
+    useState<string | null>(null);
   const { expiration, timeLeft } = useOfferCountdown(request);
 
   const actionsRef = useRef<HTMLDivElement | null>(null);
@@ -167,6 +174,23 @@ export function LockBitcoinApprovalContent({
   } = request.request.content;
   const { markupPercent, guaranteedRefundPercent, depositPercent, hasDeposit } =
     lockBitcoinApprovalTerms(request.request.content, xmrBtcRate);
+  const makerRate = getExchangeRate(
+    btc_lock_amount,
+    Number(xmr_receive_amount),
+  );
+
+  const quotedRate = quote != null ? satsToBtc(quote.price) : null;
+  // Add one piconero to remove the maker's truncation error.
+  const rateForWarning = getExchangeRate(
+    btc_lock_amount,
+    Number(xmr_receive_amount) + 1,
+  );
+  const rateWarning = getSwapSetupRateWarning({
+    quotedRate,
+    offeredRate: rateForWarning,
+    marketRate: xmrBtcRate,
+  });
+  const deny = () => resolveLockBitcoinApproval(request.request_id, false);
 
   return (
     <Box
@@ -317,7 +341,8 @@ export function LockBitcoinApprovalContent({
                 color="text.secondary"
                 sx={{ display: "block", mt: 0.5 }}
               >
-                └ Rarely not released for suspected spam; never goes to the maker
+                └ Rarely not released for suspected spam; never goes to the
+                maker
               </Typography>
               <Typography
                 variant="caption"
@@ -373,6 +398,7 @@ export function LockBitcoinApprovalContent({
             size="large"
             sx={(theme) => ({ color: theme.palette.text.secondary })}
             onInvoke={deny}
+            contextRequirement={false}
             displayErrorSnackbar
           >
             Cancel

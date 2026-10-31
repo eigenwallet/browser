@@ -46,8 +46,8 @@ tokio = { version = "1", default-features = false, features = ["sync"] }
 tracing = { workspace = true }
 utxo-ownership-proof = { path = "../utxo-ownership-proof" }
 
-
 [dev-dependencies]
+bdk_wallet = { workspace = true, features = ["test-utils"] }
 bitcoin-harness = { git = "https://github.com/eigenwallet/bitcoin-harness-rs", branch = "master" }
 rand = { workspace = true }
 testcontainers = { workspace = true }

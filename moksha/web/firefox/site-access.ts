@@ -338,11 +338,14 @@ export function installSiteAccess(
       throw new Error("Invalid website connection request");
     if (message.probe === true) {
       const all = await api.storage.session.get(null);
-      if (!granted(all, origin, senderTab(sender).incognito === true)) {
+      const privateWindow = senderTab(sender).incognito === true;
+      if (!granted(all, origin, privateWindow)) {
         const pending = all[pendingKey] as PendingRequest | undefined;
         return {
           state:
-            pending?.origin === origin && pending.expires > Date.now()
+            pending?.origin === origin &&
+            pending.privateWindow === privateWindow &&
+            pending.expires > Date.now()
               ? "permission_pending"
               : "permission_required",
         };

@@ -23,7 +23,10 @@ export { default as DialogHeader } from "./renderer/components/modal/DialogHeade
 export { default as BackupSeedStep } from "./renderer/components/modal/seed-selection/BackupSeedStep";
 export { default as SeedPhraseDisplay } from "./renderer/components/modal/seed-selection/SeedPhraseDisplay";
 export { default as Jdenticon } from "./renderer/components/other/Jdenticon";
-export { RecoveryPhraseScamAlert } from "./renderer/components/other/RecoveryPhraseWarning";
+export {
+  PrivateKeyScamAlert,
+  RecoveryPhraseScamAlert,
+} from "./renderer/components/other/RecoveryPhraseWarning";
 export { default as InfoBox } from "./renderer/components/pages/swap/swap/components/InfoBox";
 export { default as BitcoinTransactionInfoBox } from "./renderer/components/pages/swap/swap/components/BitcoinTransactionInfoBox";
 export { default as CircularProgressWithSubtitle } from "./renderer/components/pages/swap/swap/components/CircularProgressWithSubtitle";

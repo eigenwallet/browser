@@ -769,6 +769,23 @@ impl Database for AutomergeDatabase {
     async fn has_swap(&self, swap_id: Uuid) -> Result<bool> {
         Ok(!self.state_records(swap_id)?.is_empty())
     }
+
+    async fn get_alice_swaps_with_pending_tx_lock(
+        &self,
+        _updated_since: i64,
+    ) -> Result<Vec<(Uuid, State)>> {
+        bail!("The browser database stores no maker swaps")
+    }
+
+    async fn insert_new_swap(
+        &self,
+        _swap_id: Uuid,
+        _peer_id: PeerId,
+        _state: State,
+        _timeout: std::time::Duration,
+    ) -> Result<()> {
+        bail!("The browser database stores no maker swaps")
+    }
 }
 
 async fn insert_once(

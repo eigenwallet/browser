@@ -11,15 +11,12 @@ use bitcoin_wallet::{BitcoinWallet, Watchable};
 use common::{
     InfallibleVerifyXmrLockTransaction, InfallibleXmrRedeemable, RecvTransferProof, WaitForBtcRedeem,
     WaitForIncomingXmrLockTransaction, XmrLockTransactionValidity, XmrRedeemable,
-    infallible_wait_for_monero_tx_confirmation,
+    infallible_wait_for_monero_tx_confirmation, keep_bitcoin_tx_published,
 };
 use std::sync::Arc;
 use std::time::Duration;
 use swap_core::bitcoin;
-use swap_core::bitcoin::{
-    ExpiredTimelocks, TxCancel, TxFullRefund, TxMercy, TxPartialRefund, TxPunish, TxReclaim,
-    TxRedeem, TxWithhold,
-};
+use swap_core::bitcoin::ExpiredTimelocks;
 use swap_core::monero;
 use swap_core::monero::BlockHeight;
 use swap_core::monero::MoneroAddressPool;
@@ -31,9 +28,22 @@ use swap_p2p::protocols::swap_setup::bob::NewSwap;
 use tokio::select;
 use uuid::Uuid;
 
-const PRE_BTC_LOCK_APPROVAL_TIMEOUT_SECS: u64 = 60 * 3;
+const PRE_BTC_LOCK_APPROVAL_TIMEOUT_SECS: u64 = 90;
+
+const _: () = assert!(
+    PRE_BTC_LOCK_APPROVAL_TIMEOUT_SECS < swap_p2p::defaults::SWAP_SETUP_DECISION_TIMEOUT.as_secs()
+);
+
+fn now_unix_secs() -> Result<i64> {
+    let elapsed = web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
+        .context("The wall clock is before the Unix epoch")?;
+    i64::try_from(elapsed.as_secs()).context("The wall clock does not fit into i64 Unix seconds")
+}
 
 const XMR_REDEEM_REPUBLISH_INTERVAL: Duration = Duration::from_secs(60);
+
+const BTC_REFUND_REPUBLISH_INTERVAL: Duration = Duration::from_secs(60);
 
 const BTC_REDEEM_FORCE_LOOKUP_INTERVAL_SECS: u64 = 120;
 
@@ -58,6 +68,13 @@ pub async fn run_until(
     mut swap: Swap,
     is_target_state: fn(&BobState) -> bool,
 ) -> Result<BobState> {
+    run_swap_until(&mut swap, is_target_state).await
+}
+
+pub async fn run_swap_until(
+    swap: &mut Swap,
+    is_target_state: fn(&BobState) -> bool,
+) -> Result<BobState> {
     let mut current_state = swap.state.clone();
 
     while !is_target_state(&current_state) {
@@ -78,10 +95,11 @@ pub async fn run_until(
             "Persisting latest Bob state",
             || {
                 let db = swap.db.clone();
+                let swap_id = swap.id;
                 let state = next_state.clone();
 
                 async move {
-                    db.insert_latest_state(swap.id, state.into())
+                    db.insert_latest_state(swap_id, state.into())
                         .await
                         .map_err(backoff::Error::transient)
                 }
@@ -98,6 +116,8 @@ pub async fn run_until(
 
         current_state = next_state;
     }
+
+    swap.state = current_state.clone();
 
     Ok(current_state)
 }
@@ -144,31 +164,8 @@ async fn next_state(
             .await
             .context("Monero daemon RPC health check failed; cannot start swap")?;
 
-            let tx_cancel_fee = bitcoin_wallet
-                .estimate_fee(TxCancel::weight(), Some(btc_amount))
-                .await?;
-            let tx_refund_fee = bitcoin_wallet
-                .estimate_fee(TxFullRefund::weight(), Some(btc_amount))
-                .await?;
-
-            let tx_partial_refund_fee = bitcoin_wallet
-                .estimate_fee(TxPartialRefund::weight(), Some(btc_amount))
-                .await?;
-            let tx_reclaim_fee = bitcoin_wallet
-                .estimate_fee(TxReclaim::weight(), Some(btc_amount))
-                .await?;
-            let tx_mercy_fee = bitcoin_wallet
-                .estimate_fee(TxMercy::weight(), Some(btc_amount))
-                .await?;
-            let tx_redeem_fee = bitcoin_wallet
-                .estimate_fee(TxRedeem::weight(), Some(btc_amount))
-                .await?;
-            let tx_punish_fee = bitcoin_wallet
-                .estimate_fee(TxPunish::weight(), Some(btc_amount))
-                .await?;
-            let tx_withhold_fee = bitcoin_wallet
-                .estimate_fee(TxWithhold::weight(), Some(btc_amount))
-                .await?;
+            let rate = bitcoin::SwapFeeRate::from_estimate(bitcoin_wallet.swap_fee_rate().await?)?;
+            let fee_limits = swap_machine::common::swap_fee_limits(rate, btc_amount)?;
 
             event_emitter.emit_swap_progress_event(
                 swap_id,
@@ -182,14 +179,7 @@ async fn next_state(
                     swap_id,
                     btc: btc_amount,
                     tx_lock_fee,
-                    tx_refund_fee,
-                    tx_partial_refund_fee,
-                    tx_reclaim_fee,
-                    tx_mercy_fee,
-                    tx_cancel_fee,
-                    tx_redeem_fee,
-                    tx_punish_fee,
-                    tx_withhold_fee,
+                    fee_limits,
                     bitcoin_refund_address: change_address,
                 })
                 .await?;
@@ -199,6 +189,11 @@ async fn next_state(
             BobState::SwapSetupCompleted(state2)
         }
         BobState::SwapSetupCompleted(state2) => {
+            if !event_loop_handle.has_pending_swap_setup() {
+                tracing::warn!("The swap setup with Alice is no longer open. Aborting the swap.");
+                return Ok(BobState::SafelyAborted);
+            }
+
             let xmr_receive_amount = state2.xmr;
             let btc_amnesty_amount = state2
                 .btc_amnesty_amount
@@ -235,6 +230,18 @@ async fn next_state(
 
             match approval_result {
                 Ok(true) => {
+                    if let Err(error) = event_loop_handle.commit_swap_setup().await {
+                        tracing::warn!(
+                            ?error,
+                            "Alice did not confirm the swap. We will not lock the Bitcoin."
+                        );
+                        return Ok(BobState::SafelyAborted);
+                    }
+
+                    let publish_deadline = now_unix_secs()?
+                        + i64::try_from((env_config.bitcoin_lock_mempool_timeout / 2).as_secs())
+                            .context("The Bitcoin lock mempool timeout does not fit into i64 seconds")?;
+
                     tracing::debug!(
                         "User approved swap offer. Fetching current Monero blockheight."
                     );
@@ -269,15 +276,23 @@ async fn next_state(
                         monero_wallet_restore_blockheight: BlockHeight {
                             height: monero_wallet_restore_blockheight,
                         },
+                        publish_deadline: Some(publish_deadline),
+                        broadcast_attempted: false,
                     }
                 }
                 Ok(false) => {
                     tracing::warn!("User denied or timed out on swap offer approval");
+                    if let Err(error) = event_loop_handle.abort_swap_setup().await {
+                        tracing::warn!(?error, "Failed to tell Alice that we declined the swap");
+                    }
 
                     BobState::SafelyAborted
                 }
                 Err(err) => {
                     tracing::warn!(%err, "Failed to get user approval for swap offer. Assuming swap was aborted.");
+                    if let Err(error) = event_loop_handle.abort_swap_setup().await {
+                        tracing::warn!(?error, "Failed to tell Alice that we declined the swap");
+                    }
 
                     BobState::SafelyAborted
                 }
@@ -287,6 +302,31 @@ async fn next_state(
             btc_lock_tx_signed,
             state3,
             monero_wallet_restore_blockheight,
+            publish_deadline,
+            broadcast_attempted: false,
+        } => {
+            let now = now_unix_secs()?;
+            if publish_deadline.is_some_and(|deadline| now > deadline) {
+                tracing::warn!(
+                    "Too late to publish the Bitcoin lock transaction, Alice no longer waits for it. It was never broadcast, so we abort the swap."
+                );
+                return Ok(BobState::SafelyAborted);
+            }
+
+            BobState::BtcLockReadyToPublish {
+                btc_lock_tx_signed,
+                state3,
+                monero_wallet_restore_blockheight,
+                publish_deadline,
+                broadcast_attempted: true,
+            }
+        }
+        BobState::BtcLockReadyToPublish {
+            btc_lock_tx_signed,
+            state3,
+            monero_wallet_restore_blockheight,
+            broadcast_attempted: true,
+            ..
         } => {
             event_emitter
                 .emit_swap_progress_event(swap_id, TauriSwapProgressEvent::BtcLockPublishInflight);
@@ -1008,10 +1048,12 @@ async fn next_state(
             .expect("we never stop retrying to refund")
         }
         BobState::BtcRefundPublished(state) => {
+            let signed_tx_refund = state.signed_full_refund_transaction()?;
+
             event_emitter.emit_swap_progress_event(
                 swap_id,
                 TauriSwapProgressEvent::BtcRefundPublished {
-                    btc_refund_txid: state.signed_full_refund_transaction()?.compute_txid(),
+                    btc_refund_txid: signed_tx_refund.compute_txid(),
                 },
             );
 
@@ -1049,6 +1091,7 @@ async fn next_state(
 
                     BobState::BtcEarlyRefunded(state)
                 },
+                infallible = keep_bitcoin_tx_published(&*bitcoin_wallet, swap_id, "full btc refund", signed_tx_refund, BTC_REFUND_REPUBLISH_INTERVAL) => match infallible {},
             }
         }
         BobState::BtcEarlyRefundPublished(state) => {
@@ -1099,6 +1142,7 @@ async fn next_state(
             );
 
             let tx_partial_refund = state.construct_tx_partial_refund()?;
+            let signed_tx_partial_refund = state.signed_partial_refund_transaction()?;
             let tx_early_refund = state.construct_tx_early_refund();
 
             let (tx_partial_refund_status, tx_early_refund_status) = tokio::join!(
@@ -1115,6 +1159,7 @@ async fn next_state(
                     tracing::info!("TxEarlyRefund has been confirmed");
                     BobState::BtcEarlyRefunded(state)
                 }
+                infallible = keep_bitcoin_tx_published(&*bitcoin_wallet, swap_id, "partial btc refund", signed_tx_partial_refund, BTC_REFUND_REPUBLISH_INTERVAL) => match infallible {},
             }
         }
         BobState::BtcPartiallyRefunded(state) => {

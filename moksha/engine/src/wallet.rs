@@ -17,7 +17,7 @@ use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::rc::Rc;
-use swap_core::bitcoin::TxLock;
+use swap_core::bitcoin::{MAX_TX_LOCK_INPUTS, TxLock};
 
 const STOP_GAP: usize = 20;
 
@@ -32,6 +32,7 @@ thread_local! {
 
 struct WalletState {
     wallet: Wallet,
+    master: Xpriv,
     client: esplora::Client,
     key: String,
     identity: identity::Keypair,
@@ -57,6 +58,20 @@ pub(crate) fn with_wallet<R>(f: impl FnOnce(&mut Wallet) -> R) -> Result<R> {
         };
 
         Ok(f(&mut state.wallet))
+    })
+}
+
+pub(crate) fn prove_utxo_ownership(
+    psbt: &bdk_wallet::bitcoin::Psbt,
+    challenge: utxo_ownership_proof::Challenge,
+) -> Result<Vec<utxo_ownership_proof::OwnershipProof>> {
+    WALLET.with(|slot| {
+        let slot = slot.borrow();
+        let Some(state) = slot.as_ref() else {
+            bail!(NO_WALLET);
+        };
+
+        bitcoin_wallet::prove_utxo_ownership(&state.master, psbt, challenge)
     })
 }
 
@@ -253,6 +268,7 @@ where
     WALLET.with(|slot| {
         slot.borrow_mut().replace(WalletState {
             wallet,
+            master,
             client: client.clone(),
             key,
             identity,
@@ -392,7 +408,7 @@ struct WalletStatusSnapshot {
 fn wallet_status_snapshot(wallet: &mut Wallet) -> Result<WalletStatusSnapshot> {
     let balance = wallet.balance();
     let (dummy_max_giveable, max_giveable_weight) =
-        bitcoin_wallet::dummy_drain(wallet, TxLock::script_size())
+        bitcoin_wallet::dummy_drain(wallet, TxLock::script_size(), Some(MAX_TX_LOCK_INPUTS))
             .context("Failed to calculate the shared lock output's maximum")?;
 
     Ok(WalletStatusSnapshot {

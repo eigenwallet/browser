@@ -19,7 +19,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use swap_bob::{Behaviour, DisabledProtocols, EventLoop, EventLoopHandle, SwapProgressEmitter};
-use swap_core::bitcoin::TxLock;
 use swap_core::monero::MoneroAddressPool;
 use swap_env::env::{self, GetConfig};
 use swap_machine::bob::BobState;
@@ -251,7 +250,7 @@ pub async fn subscribe_maker(
                 futures::pin_mut!(changed);
 
                 futures::select_biased! {
-                    _ = &mut stopped => None,
+                    _ = (&mut stopped).fuse() => None,
                     result = changed => Some(result),
                 }
             };
@@ -278,7 +277,7 @@ fn poll_http_quotes<E: Emitter + 'static>(
                 let fetch = crate::http_quote::fetch(&url, maker).fuse();
                 futures::pin_mut!(fetch);
                 futures::select_biased! {
-                    _ = &mut stopped => return,
+                    _ = (&mut stopped).fuse() => return,
                     fetched = fetch => fetched,
                 }
             };
@@ -300,7 +299,7 @@ fn poll_http_quotes<E: Emitter + 'static>(
             let sleep = swap_p2p::timer::sleep(swap_p2p::defaults::QUOTE_INTERVAL).fuse();
             futures::pin_mut!(sleep);
             futures::select_biased! {
-                _ = &mut stopped => return,
+                _ = (&mut stopped).fuse() => return,
                 () = sleep => {}
             }
         }
@@ -887,12 +886,6 @@ async fn run_started_swap(
             .context("Could not record the maker's address for this swap")?;
     }
 
-    let tx_lock_fee = session
-        .wallet
-        .estimate_fee(TxLock::weight(), Some(btc))
-        .await
-        .context("Could not estimate the lock transaction fee")?;
-
     let change_address = match bitcoin_refund_address {
         Some(address) => address,
         None => session
@@ -901,6 +894,11 @@ async fn run_started_swap(
             .await
             .context("Could not derive a refund address")?,
     };
+
+    let tx_lock_fee =
+        crate::btc_wallet::swap_lock_fee(session.wallet.network(), btc, change_address.clone())
+            .await
+            .context("Could not estimate the lock transaction fee")?;
 
     let state = BobState::Started {
         btc_amount: btc,

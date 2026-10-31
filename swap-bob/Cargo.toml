@@ -26,6 +26,7 @@ async-trait = { workspace = true }
 bmrng = { workspace = true }
 futures = { workspace = true }
 futures-timer = "3"
+web-time = "1"
 tokio = { version = "1", default-features = false, features = ["sync", "macros"] }
 
 bincode = "1"

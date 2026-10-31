@@ -17,7 +17,7 @@ pub async fn run_until(
     swap_bob::run_until(into_driver_swap(swap), is_target_state).await
 }
 
-fn into_driver_swap(swap: bob::Swap) -> swap_bob::Swap {
+pub fn into_driver_swap(swap: bob::Swap) -> swap_bob::Swap {
     swap_bob::Swap {
         state: swap.state,
         event_loop_handle: swap.event_loop_handle,

@@ -1,12 +1,23 @@
-use crate::coin_selection;
-use crate::primitives::{Confirmed, EstimateFeeRate, ScriptStatus, Subscription, Watchable};
+#[cfg(feature = "native")]
+use crate::bitcoin_address;
+use crate::primitives::ScriptStatus;
+#[cfg(feature = "native")]
+use crate::primitives::{Confirmed, EstimateFeeRate, Subscription, Watchable};
+#[cfg(feature = "native")]
+use crate::psbt::{
+    build_psbt, dummy_drain, max_giveable_from, sign_and_finalize, weight_of_send_to,
+};
+#[cfg(feature = "native")]
+use crate::subscription::{SubscriptionBackend, poll_subscription};
+#[cfg(feature = "native")]
 use crate::{
     BitcoinWallet, BlockHeight, PsbtPrevoutVerificationError, RpcErrorCode, VerifyPsbtPrevouts,
-    bitcoin_address, parse_rpc_error_code,
+    parse_rpc_error_code,
 };
-use anyhow::{Context, Result, anyhow, bail};
 #[cfg(feature = "native")]
-use anyhow::ensure;
+use anyhow::{anyhow, ensure};
+use anyhow::{Context, Result, bail};
+#[cfg(feature = "native")]
 use bdk_chain::CheckPoint;
 #[cfg(feature = "native")]
 use bdk_chain::ChainPosition;
@@ -1440,33 +1451,7 @@ impl<T, C> Wallet<T, C> {
         psbt: &Psbt,
         challenge: utxo_ownership_proof::Challenge,
     ) -> Result<Vec<utxo_ownership_proof::OwnershipProof>> {
-        let secp = bitcoin::secp256k1::Secp256k1::new();
-        let root_fingerprint = self.xprivkey.fingerprint(&secp);
-
-        psbt.inputs
-            .iter()
-            .enumerate()
-            .map(|(index, input)| {
-                let (public_key, (_, path)) = input
-                    .bip32_derivation
-                    .iter()
-                    .find(|(_, (fingerprint, _))| *fingerprint == root_fingerprint)
-                    .with_context(|| {
-                        format!("Input {index} has no derivation entry for our wallet root")
-                    })?;
-
-                let derived = self
-                    .xprivkey
-                    .derive_priv(&secp, path)
-                    .with_context(|| format!("Failed to derive key for input {index}"))?;
-
-                if derived.private_key.public_key(&secp) != *public_key {
-                    bail!("Derived key for input {index} does not match its derivation entry");
-                }
-
-                Ok(utxo_ownership_proof::sign(&derived.private_key, challenge))
-            })
-            .collect()
+        crate::psbt::prove_utxo_ownership(&self.xprivkey, psbt, challenge)
     }
 }
 
@@ -1635,6 +1620,13 @@ where
             .remove(outpoint);
     }
 
+    fn reserved_outpoints(&self) -> HashSet<bitcoin::OutPoint> {
+        self.unspendable
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
     fn exclude_reserved_outpoints<Cs>(&self, tx_builder: &mut bdk_wallet::TxBuilder<'_, Cs>) {
         for outpoint in self
             .unspendable
@@ -1729,21 +1721,15 @@ where
         let weight = {
             let mut wallet = self.wallet.lock().await;
 
-            // Build the transaction with a dummy fee rate
-            // just to figure out the final weight of the transaction
-            // send_to_address(...) takes an absolute fee
-            let mut tx_builder = coin_selection::build_tx(&mut wallet, max_inputs, false)?;
-            self.exclude_reserved_outpoints(&mut tx_builder);
-
-            tx_builder.add_recipient(script.clone(), amount);
-            tx_builder.fee_absolute(Amount::ZERO);
-
-            tx_builder
-                .finish()
-                .context("Failed to select transaction inputs")?
+            weight_of_send_to(
+                &mut wallet,
+                address.script_pubkey(),
+                amount,
+                max_inputs,
+                &self.reserved_outpoints(),
+            )?
         };
 
-        let weight = estimated_signed_wallet_weight(&psbt)?;
         let fee = self.estimate_fee(weight, Some(amount)).await?;
 
         self.send_to_address(address, amount, fee, change_override, max_inputs)
@@ -1796,6 +1782,7 @@ where
             amount,
             spending_fee,
             change_override,
+            max_inputs,
             &unspendable,
         )
     }
@@ -1947,153 +1934,15 @@ where
         apollo: Option<ApolloOutputShape>,
     ) -> Result<(Amount, Amount)> {
         let mut wallet = self.wallet.lock().await;
+        let unspendable = self.reserved_outpoints();
 
-        // Construct a dummy drain transaction
-        let dummy_script = ScriptBuf::from(vec![0u8; locking_script_size]);
-        // The content differs from the drain script, so the drain output stays identifiable.
-        let apollo_dummy_script = apollo.map(|shape| ScriptBuf::from(vec![1u8; shape.script_size]));
-        // A drain has no change output, but the real transaction can have one.
-        // Add its weight to the fee estimate.
-        let change_weight = apollo
-            .map(|shape| {
-                bitcoin::TxOut {
-                    value: Amount::ZERO,
-                    script_pubkey: ScriptBuf::from(vec![0u8; shape.change_script_size]),
-                }
-                .weight()
-            })
-            .unwrap_or(Weight::ZERO);
-
-        let mut tx_builder = coin_selection::build_tx(&mut wallet, max_inputs, true)?;
-        self.exclude_reserved_outpoints(&mut tx_builder);
-
-        tx_builder.drain_to(dummy_script.clone());
-        tx_builder.fee_absolute(Amount::ZERO);
-        tx_builder.drain_wallet();
-        if let (Some(shape), Some(script)) = (apollo, &apollo_dummy_script) {
-            tx_builder.add_recipient(script.clone(), shape.amount);
-        }
-
-        // The weight WILL NOT change, even if we change the fee
-        // because we are draining the wallet (using all inputs) and
-        // always have one output of constant size
-        //
-        // The only changeable part is the amount of the output.
-        // If we increase the fee, the output amount simply will decrease
-        //
-        // The inputs are constant, so only the output amount changes.
-        let (dummy_max_giveable, dummy_weight) = match tx_builder.finish() {
-            Ok(psbt) => {
-                let drain_output = psbt
-                    .unsigned_tx
-                    .output
-                    .iter()
-                    .find(|output| output.script_pubkey == dummy_script);
-                let expected_outputs =
-                    usize::from(apollo.is_some()) + usize::from(drain_output.is_some());
-                if psbt.unsigned_tx.output.len() != expected_outputs {
-                    bail!("Expected {expected_outputs} outputs in the dummy transaction");
-                }
-
-                let weight = estimated_signed_wallet_weight(&psbt)? + change_weight;
-                match drain_output {
-                    Some(output) => Ok((Some(output.value), weight)),
-                    // With another recipient, BDK drops a drain output below dust instead of failing.
-                    // Nothing is giveable then, but the fee must cover the real transaction,
-                    // which has an output for the locked amount.
-                    None if apollo.is_some() => {
-                        let drain_weight = bitcoin::TxOut {
-                            value: Amount::ZERO,
-                            script_pubkey: dummy_script.clone(),
-                        }
-                        .weight();
-                        Ok((None, weight + drain_weight))
-                    }
-                    None => bail!("Dummy transaction has no drain output"),
-                }
-            },
-            Err(bdk_wallet::error::CreateTxError::CoinSelection(_)) => {
-                // We don't have enough funds to create a transaction (below dust limit)
-                //
-                // We still want to to return a valid fee.
-                // Callers of this function might want to calculate *how* large
-                // the next UTXO needs to be such that we can spend any funds
-                //
-                // To be able to calculate an accurate fee, we need to figure out
-                // the weight our drain transaction if we received another UTXO
-
-                // We create fake deposit UTXO
-                // Our dummy drain transaction will spend this deposit UTXO
-                let mut fake_deposit_input = bitcoin::psbt::Input::default();
-
-                let dummy_deposit_address = wallet.peek_address(KeychainKind::External, 0);
-                let fake_deposit_script = dummy_deposit_address.script_pubkey();
-                let fake_deposit_txout = bitcoin::blockdata::transaction::TxOut {
-                    // The exact deposit amount does not matter
-                    // because we only care about the weight of the transaction
-                    // which does not depend on the amount of the input
-                    value: DUST_AMOUNT * 5 + apollo.map_or(Amount::ZERO, |shape| shape.amount),
-                    script_pubkey: fake_deposit_script,
-                };
-                let fake_deposit_tx = bitcoin::Transaction {
-                    version: bitcoin::blockdata::transaction::Version::TWO,
-                    lock_time: bitcoin::blockdata::locktime::absolute::LockTime::ZERO,
-                    input: vec![bitcoin::TxIn {
-                        previous_output: bitcoin::OutPoint::null(), // or some dummy outpoint
-                        script_sig: Default::default(),
-                        sequence: bitcoin::Sequence::ENABLE_RBF_NO_LOCKTIME,
-                        witness: Default::default(),
-                    }],
-                    output: vec![fake_deposit_txout.clone()],
-                };
-
-                let fake_deposit_txid = fake_deposit_tx.compute_txid();
-
-                fake_deposit_input.witness_utxo = Some(fake_deposit_txout);
-                fake_deposit_input.non_witness_utxo = Some(fake_deposit_tx);
-
-                // Create outpoint that points to our fake transaction's output 0
-                let fake_deposit_outpoint = bitcoin::OutPoint {
-                    txid: fake_deposit_txid,
-                    vout: 0,
-                };
-
-                let satisfaction_weight = wallet
-                    .public_descriptor(KeychainKind::External)
-                    .max_weight_to_satisfy()
-                    .context("Failed to compute the satisfaction weight of our descriptor")?;
-
-                let mut tx_builder = coin_selection::build_tx(&mut wallet, max_inputs, true)?;
-                self.exclude_reserved_outpoints(&mut tx_builder);
-
-                tx_builder.drain_to(dummy_script.clone());
-                tx_builder.fee_absolute(Amount::ZERO);
-                tx_builder.drain_wallet();
-                if let (Some(shape), Some(script)) = (apollo, &apollo_dummy_script) {
-                    tx_builder.add_recipient(script.clone(), shape.amount);
-                }
-
-                tx_builder
-                    .add_foreign_utxo(
-                        fake_deposit_outpoint,
-                        fake_deposit_input,
-                        satisfaction_weight,
-                    ).context("Failed to add dummy foreign utxo to calculate fee for max_giveable if we had one more utxo")?;
-
-                // Try building the dummy drain transaction with the new fake UTXO
-                // If we fail now, we propagate the error to the caller
-                let psbt = tx_builder.finish()?;
-                let weight = estimated_signed_wallet_weight(&psbt)? + change_weight;
-
-                tracing::trace!(
-                    weight = weight.to_wu(),
-                    "Built dummy drain transaction with fake UTXO, max giveable is 0"
-                );
-
-                Ok((None, weight))
-            }
-            Err(e) => Err(e)
-        }.context("Failed to build transaction to figure out max giveable")?;
+        let (dummy_max_giveable, dummy_weight) = dummy_drain(
+            &mut wallet,
+            locking_script_size,
+            max_inputs,
+            apollo,
+            &unspendable,
+        )?;
 
         // Estimate the fee rate using our real fee rate estimation
         let fee = self.estimate_fee(dummy_weight, dummy_max_giveable).await?;
@@ -2698,6 +2547,7 @@ impl Client {
 }
 
 /// Whether the lock input check was cancelled, or its canceller is gone.
+#[cfg(feature = "native")]
 fn is_cancelled(cancel: &watch::Receiver<bool>) -> bool {
     *cancel.borrow() || cancel.has_changed().is_err()
 }
@@ -2751,6 +2601,7 @@ impl VerifyPsbtPrevouts for Wallet {
     }
 }
 
+#[cfg(feature = "native")]
 #[async_trait::async_trait]
 impl BitcoinWallet for Wallet {
     async fn balance(&self) -> Result<Amount> {
@@ -3175,32 +3026,6 @@ pub fn trace_status_change(
     new
 }
 
-/// Upper bound on the weight of `tx` once signed, rounded up to whole virtual
-/// bytes. Assumes every input spends a P2WPKH output and is signed with a
-/// maximum-size signature.
-pub fn estimated_signed_p2wpkh_weight(tx: &Transaction) -> Weight {
-    let weight = predict_weight(
-        tx.input.iter().map(|_| InputWeightPrediction::P2WPKH_MAX),
-        tx.script_pubkey_lens(),
-    );
-    Weight::from_vb_unchecked(weight.to_vbytes_ceil())
-}
-
-/// Weight of a transaction built by our wallet once we sign every input.
-fn estimated_signed_wallet_weight(psbt: &Psbt) -> Result<Weight> {
-    for input in &psbt.inputs {
-        let utxo = input
-            .witness_utxo
-            .as_ref()
-            .context("Wallet transaction input has no witness UTXO")?;
-        anyhow::ensure!(
-            utxo.script_pubkey.is_p2wpkh(),
-            "Wallet transaction input does not spend a P2WPKH output"
-        );
-    }
-    Ok(estimated_signed_p2wpkh_weight(&psbt.unsigned_tx))
-}
-
 /// Estimate the absolute fee for a transaction.
 ///
 /// This function takes the following parameters:
@@ -3545,14 +3370,14 @@ impl<T> IntoArcMutex<T> for T {
 }
 
 /// For tests
-#[cfg(feature = "test-utils")]
+#[cfg(any(all(test, feature = "native"), feature = "test-utils"))]
 #[derive(Clone)]
 pub struct StaticFeeRate {
     fee_rate: FeeRate,
     min_relay_fee: bitcoin::Amount,
 }
 
-#[cfg(feature = "test-utils")]
+#[cfg(any(all(test, feature = "native"), feature = "test-utils"))]
 impl StaticFeeRate {
     pub fn new(fee_rate: FeeRate, min_relay_fee: bitcoin::Amount) -> Self {
         Self {
@@ -3562,7 +3387,7 @@ impl StaticFeeRate {
     }
 }
 
-#[cfg(feature = "test-utils")]
+#[cfg(any(all(test, feature = "native"), feature = "test-utils"))]
 impl EstimateFeeRate for StaticFeeRate {
     async fn estimate_feerate(&self, _target_block: u32) -> Result<FeeRate> {
         Ok(self.fee_rate)
@@ -3573,7 +3398,7 @@ impl EstimateFeeRate for StaticFeeRate {
     }
 }
 
-#[cfg(feature = "test-utils")]
+#[cfg(any(all(test, feature = "native"), feature = "test-utils"))]
 #[derive(Debug)]
 pub struct TestWalletBuilder {
     utxo_amount: u64,
@@ -3583,7 +3408,7 @@ pub struct TestWalletBuilder {
     num_utxos: u8,
 }
 
-#[cfg(feature = "test-utils")]
+#[cfg(any(all(test, feature = "native"), feature = "test-utils"))]
 impl TestWalletBuilder {
     /// Creates a new, funded wallet with sane default fees.
     ///
@@ -3700,7 +3525,7 @@ impl TestWalletBuilder {
 }
 
 /// Implement BitcoinWallet trait for a stub wallet and panic when the function is not implemented
-#[cfg(feature = "test-utils")]
+#[cfg(any(all(test, feature = "native"), feature = "test-utils"))]
 #[async_trait::async_trait]
 #[allow(unused)]
 impl BitcoinWallet for Wallet<Connection, StaticFeeRate> {
@@ -3886,7 +3711,7 @@ impl BitcoinWallet for Wallet<Connection, StaticFeeRate> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "native"))]
 mod input_limit_tests {
     use super::*;
     const INPUT_LIMIT: usize = 25;

@@ -625,6 +625,20 @@ it("probes permission and connects a granted site without opening anything", asy
   expect(f.openWallet).not.toHaveBeenCalled();
   expect(f.api.tabs.query).not.toHaveBeenCalled();
 });
+
+it("reports a waiting request only to the window kind that made it", async () => {
+  const f = fixture();
+  const probe = (incognito: boolean) =>
+    f.connect(
+      "http://localhost:8888",
+      { tab: { id: 2, incognito } },
+      { probe: true },
+    );
+  await f.connect("http://localhost:8888");
+  expect(await probe(false)).toEqual({ state: "permission_pending" });
+  expect(await probe(true)).toEqual({ state: "permission_required" });
+});
+
 it("lets a disabled site open management without granting access to the wallet", async () => {
   const f = fixture();
   const sender = {

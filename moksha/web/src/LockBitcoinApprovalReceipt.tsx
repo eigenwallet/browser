@@ -1,3 +1,4 @@
+import { refundShares } from "gui-shared/utils";
 import { swapFlowActionSx, swapFlowActionsSx } from "./SwapFlowCard";
 import useFocusedApproval, { approvalIsFocused } from "./useFocusedApproval";
 import CheckIcon from "@mui/icons-material/Check";
@@ -312,16 +313,6 @@ export default function LockBitcoinApprovalReceipt({
       </Box>
     </Box>
   );
-}
-
-function refundShares(lockSats: number, amnestySats: number) {
-  const refundHundredths = Number(
-    (BigInt(lockSats - amnestySats) * 10_000n) / BigInt(lockSats),
-  );
-  return {
-    refund: refundHundredths / 100,
-    deposit: (10_000 - refundHundredths) / 100,
-  };
 }
 
 function ReceiptRow({

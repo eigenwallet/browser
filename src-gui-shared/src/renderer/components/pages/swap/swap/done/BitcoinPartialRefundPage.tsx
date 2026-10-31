@@ -21,6 +21,7 @@ import {
   Link,
   Typography,
 } from "@mui/material";
+import { refundShares } from "#utils/protocolValues.ts";
 import { TauriSwapProgressEventContent } from "#models/tauriModelExt.ts";
 import {
   useActiveSwapId,
@@ -73,8 +74,9 @@ export function WaitingForEarnestDepositTimelockExpirationPage({
   blocks_until_expiry,
 }: TauriSwapProgressEventContent<"WaitingForEarnestDepositTimelockExpiration">) {
   const blocksConfirmed = target_blocks - blocks_until_expiry;
-  const atRiskPercent = Math.round(
-    (btc_amnesty_amount / btc_lock_amount) * 100,
+  const { deposit: atRiskPercent } = refundShares(
+    btc_lock_amount,
+    btc_amnesty_amount,
   );
 
   return (
@@ -107,10 +109,10 @@ function PartialRefundPage({
 }) {
   const swap = useActiveSwapInfo();
 
-  const guaranteedPercent = Math.round(
-    ((btcLockAmount - btcAmnestyAmount) / btcLockAmount) * 100,
+  const { refund: guaranteedPercent, deposit: atRiskPercent } = refundShares(
+    btcLockAmount,
+    btcAmnestyAmount,
   );
-  const atRiskPercent = Math.round((btcAmnestyAmount / btcLockAmount) * 100);
 
   const additionalContent = swap ? (
     <>
@@ -288,7 +290,7 @@ function WithholdPage({
   const peerId =
     swapInfo?.seller.peer_id ??
     (isMock ? "12D3KooWF1rGmFnqJhNrHhEMPVbMM3eRnuf3XPG3JcvedAMdSHkj" : null);
-  const atRiskPercent = Math.round((btcAmnestyAmount / btcLockAmount) * 100);
+  const { deposit: atRiskPercent } = refundShares(btcLockAmount, btcAmnestyAmount);
 
   return (
     <Box sx={{ display: "flex", flexDirection: "column", gap: 2 }}>

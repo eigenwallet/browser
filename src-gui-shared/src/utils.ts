@@ -16,7 +16,7 @@ export { swapIdColor } from "./utils/swapColor";
 
 export { conservativeBitcoinSyncProgress } from "./utils/syncProgress";
 
-export { parseOfferExpiration } from "./utils/protocolValues";
+export { parseOfferExpiration, refundShares } from "./utils/protocolValues";
 export type { OfferExpiration } from "./utils/protocolValues";
 
 export { serializeCliLog } from "./utils/logIdentity";

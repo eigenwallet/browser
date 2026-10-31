@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { BitcoinNetwork, Command } from "gui-shared/models";
 import type { EngineState } from "./useEngine";
 
@@ -15,6 +15,7 @@ export default function useAddressValidation(
   network: BitcoinNetwork | undefined,
 ): Result {
   const address = input.trim();
+  const pending = useRef(Promise.resolve());
   const [result, setResult] = useState<{
     run: EngineState["run"];
     command: AddressCommand;
@@ -29,11 +30,15 @@ export default function useAddressValidation(
     const finish = (error: string | null) => {
       if (current) setResult({ run, command, address, network, error });
     };
-    run({ cmd: command, args: { address, network } })
-      .then(() => finish(null))
-      .catch((error: unknown) =>
-        finish(error instanceof Error ? error.message : String(error)),
-      );
+    pending.current = pending.current.then(async () => {
+      if (!current) return;
+      try {
+        await run({ cmd: command, args: { address, network } });
+        finish(null);
+      } catch (error: unknown) {
+        finish(error instanceof Error ? error.message : String(error));
+      }
+    });
     return () => {
       current = false;
     };

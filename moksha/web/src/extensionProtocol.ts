@@ -207,7 +207,7 @@ export function websiteCommand(input: unknown, moneroNodes: string[]): Command {
         !Number.isSafeInteger(args.btc_sats) ||
         args.btc_sats <= 0 ||
         typeof args.monero_receive_address !== "string" ||
-        args.monero_receive_address.length === 0 ||
+        args.monero_receive_address.trim().length === 0 ||
         (args.bitcoin_refund_address !== undefined &&
           typeof args.bitcoin_refund_address !== "string")
       ) {
@@ -218,8 +218,9 @@ export function websiteCommand(input: unknown, moneroNodes: string[]): Command {
         args: {
           maker: args.maker,
           btc_sats: args.btc_sats,
-          monero_receive_address: args.monero_receive_address,
-          bitcoin_refund_address: args.bitcoin_refund_address,
+          monero_receive_address: args.monero_receive_address.trim(),
+          bitcoin_refund_address:
+            args.bitcoin_refund_address?.trim() || undefined,
           monero_nodes: moneroNodes,
         },
       };
