@@ -20,6 +20,9 @@ function stubBrowser(tabs: { id: number; windowId: number }[]) {
       update: vi.fn(async () => ({})),
     },
     windows: {
+      create: vi.fn(async () => ({ id: 9 })),
+      get: vi.fn(async () => ({ focused: false })),
+      getLastFocused: vi.fn(async () => ({ left: 0, top: 0, width: 1000 })),
       update: vi.fn(async () => ({})),
       onRemoved: { addListener: vi.fn() },
     },
@@ -52,6 +55,34 @@ it.each([false, true])(
     expect(browser.windows.update).toHaveBeenCalledWith(2, { focused: true });
   },
 );
+
+it("brings an open popup that is behind other windows to the front", async () => {
+  const browser = stubBrowser([]);
+  const { openPrompt } = await import("../firefox/background");
+  await openPrompt();
+  browser.windows.update.mockClear();
+
+  await openPrompt();
+
+  expect(browser.windows.update.mock.calls).toEqual([
+    [9, { state: "minimized" }],
+    [9, { state: "normal", focused: true }],
+  ]);
+  expect(browser.windows.create).toHaveBeenCalledTimes(1);
+});
+
+it("leaves an open popup alone when it is already in front", async () => {
+  const browser = stubBrowser([]);
+  const { openPrompt } = await import("../firefox/background");
+  await openPrompt();
+  browser.windows.update.mockClear();
+  browser.windows.get.mockResolvedValue({ focused: true });
+
+  await openPrompt();
+
+  expect(browser.windows.update).not.toHaveBeenCalled();
+  expect(browser.windows.create).toHaveBeenCalledTimes(1);
+});
 
 it("honors a focus request arriving during a passive wallet open", async () => {
   const browser = stubBrowser([]);

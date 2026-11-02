@@ -1,6 +1,6 @@
 [package]
 name = "moksha-sync-server"
-version = "0.10.0"
+version = "0.11.0"
 edition = "2024"
 publish = false
 
@@ -12,7 +12,7 @@ test = false
 [dependencies]
 anyhow = { workspace = true }
 axum = "0.8"
-backoff = { workspace = true }
+clap = { version = "4", features = ["derive"] }
 base64 = "0.22"
 libp2p-identity = { version = "0.2", features = ["ed25519", "peerid"] }
 reqwest = { workspace = true, features = ["http2", "rustls-tls-webpki-roots"] }

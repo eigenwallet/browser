@@ -2,11 +2,13 @@ import { Box, Paper, Typography } from "@mui/material";
 import type { ReactNode } from "react";
 
 export const SWAP_FLOW_MAX_WIDTH = 512;
+export const SWAP_CARD_MAX_WIDTH = 666;
+export const SWAP_BOX_HEIGHT = 731;
+export const SWAP_CARD_HEIGHT = 446;
 
 export const swapFlowCardSx = {
   width: "100%",
   maxWidth: SWAP_FLOW_MAX_WIDTH,
-  minHeight: { xs: "auto", sm: "40rem" },
   mx: "auto",
   p: { xs: 2, sm: 3 },
   borderRadius: 3,
@@ -47,12 +49,7 @@ export default function SwapFlowCard({
   disabledReason?: string;
 }) {
   return (
-    <Paper elevation={3} sx={swapFlowCardSx}>
-      {disabledReason != null && (
-        <Typography role="status" color="text.secondary" fontWeight={500}>
-          {disabledReason}
-        </Typography>
-      )}
+    <Paper elevation={3} sx={{ ...swapFlowCardSx, position: "relative" }}>
       <Box
         aria-disabled={disabledReason != null || undefined}
         inert={disabledReason != null}
@@ -61,7 +58,8 @@ export default function SwapFlowCard({
           flexDirection: "column",
           flex: 1,
           ...(disabledReason != null && {
-            opacity: 0.45,
+            filter: "blur(2.5px)",
+            opacity: 0.72,
             pointerEvents: "none",
             userSelect: "none",
           }),
@@ -69,6 +67,33 @@ export default function SwapFlowCard({
       >
         {children}
       </Box>
+      {disabledReason != null && (
+        <Box
+          sx={{
+            position: "absolute",
+            inset: 0,
+            zIndex: 1,
+            display: "grid",
+            placeItems: "center",
+            p: { xs: 2, sm: 3 },
+          }}
+        >
+          <Paper
+            elevation={0}
+            role="status"
+            sx={{
+              width: "100%",
+              maxWidth: "28rem",
+              p: { xs: 2, sm: 2.5 },
+              borderRadius: 4,
+              boxShadow: "0 8px 40px rgba(0, 0, 0, 0.18)",
+              textAlign: "center",
+            }}
+          >
+            <Typography fontWeight={500}>{disabledReason}</Typography>
+          </Paper>
+        </Box>
+      )}
     </Paper>
   );
 }

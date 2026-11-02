@@ -3,8 +3,11 @@ import { createExtensionEngineHost } from "./extensionEngineHost";
 import { extensionSnapshot, PRIVATE_ENGINE_ERROR } from "./extensionProtocol";
 import { extensionCaptchas } from "./connectedCaptcha";
 import { websiteControlSnapshot } from "./websiteControl";
+import { websiteStartSnapshot } from "./websiteStart";
 import type { ExtensionMessage, ExtensionPort } from "./extensionApi";
-import browserTakerReducer from "./browserTakerSlice";
+import browserTakerReducer, {
+  type BrowserTakerState,
+} from "./browserTakerSlice";
 import browserSwapsReducer from "./browserSwapsSlice";
 import { subscribeWebsiteRequests } from "./extensionActivity";
 
@@ -20,6 +23,10 @@ function fixture() {
   const execute = vi.fn(async () => undefined);
   const reportFailure = vi.fn();
   const focus = vi.fn(async () => ({ ok: true }));
+  const swapAddresses = vi.fn(() => ({
+    monero_receive_address: "extension-monero",
+    bitcoin_refund_address: undefined as string | undefined,
+  }));
   const onMessage = { addListener: vi.fn() };
   const connect = vi.fn(
     (_tabId: number, _options: { name: string; frameId: number }) => nextPort,
@@ -36,7 +43,7 @@ function fixture() {
     worker: worker as Worker,
     execute,
     reportFailure,
-    focusWallet: focus,
+    focusPrompt: focus,
     snapshot: () => extensionSnapshot(state),
     subscribe: (fn) => {
       subscribers.add(fn);
@@ -45,6 +52,7 @@ function fixture() {
       };
     },
     moneroNodes: () => ["https://configured-node.test"],
+    swapAddresses,
   });
   const attach = (privateWindow = false, origin = "https://orange.test") => {
     const messages: unknown[] = [];
@@ -97,6 +105,7 @@ function fixture() {
     publish,
     subscribers,
     focus,
+    swapAddresses,
     reportFailure,
     host,
     onMessage,
@@ -106,6 +115,7 @@ function fixture() {
 
 afterEach(() => {
   void websiteControlSnapshot()?.answer(false);
+  void websiteStartSnapshot()?.close();
   vi.unstubAllGlobals();
 });
 
@@ -261,6 +271,110 @@ it("requires extension-owned review before a website can suspend a swap", async 
     id: "stop",
     command: "cancel_swap",
   });
+});
+
+function requestStart(site: ReturnType<ReturnType<typeof fixture>["attach"]>) {
+  site.receive({
+    type: "command",
+    id: "start",
+    command: {
+      cmd: "start_swap",
+      args: {
+        maker: ["/dns4/maker/p2p/peer"],
+        btc_sats: 10_000,
+        website_origin: "https://spoofed.test",
+      },
+    },
+  });
+}
+
+const makerQuote = {
+  peer: { price: 1, min_quantity: 1_000, max_quantity: 100_000 },
+} as unknown as BrowserTakerState["quotes"];
+
+const fundedWallet = {
+  confirmed_sats: 100_000,
+  pending_sats: 0,
+  max_giveable_sats: 90_000,
+  max_giveable_fee_sats: 1_000,
+} as BrowserTakerState["bitcoin"];
+
+it("adds the extension's addresses and the verified origin after the answer", async () => {
+  const f = fixture();
+  f.state.browserTaker = {
+    ...f.state.browserTaker,
+    bitcoin: fundedWallet,
+    quotes: makerQuote,
+  };
+  requestStart(f.attach());
+
+  await vi.waitFor(() => expect(websiteStartSnapshot()?.step).toBe("details"));
+  expect(f.focus).toHaveBeenCalled();
+  expect(f.execute).not.toHaveBeenCalled();
+
+  f.swapAddresses.mockReturnValue({
+    monero_receive_address: "edited-monero",
+    bitcoin_refund_address: "edited-refund",
+  });
+  await websiteStartSnapshot()!.confirm();
+
+  await vi.waitFor(() =>
+    expect(f.execute).toHaveBeenCalledWith({
+      cmd: "start_swap",
+      args: {
+        maker: ["/dns4/maker/p2p/peer"],
+        btc_sats: 10_000,
+        monero_receive_address: "edited-monero",
+        bitcoin_refund_address: "edited-refund",
+        monero_nodes: ["https://configured-node.test"],
+        website_origin: "https://orange.test",
+      },
+    }),
+  );
+  await vi.waitFor(() => expect(websiteStartSnapshot()).toBeNull());
+});
+
+it("refuses a website's start that names an address, with the reason", async () => {
+  const f = fixture();
+  const site = f.attach();
+  site.receive({
+    type: "command",
+    id: "start",
+    command: {
+      cmd: "start_swap",
+      args: {
+        maker: ["/dns4/maker/p2p/peer"],
+        btc_sats: 10_000,
+        monero_receive_address: "attacker",
+      },
+    },
+  });
+
+  await vi.waitFor(() =>
+    expect(site.messages).toContainEqual({
+      type: "rejected",
+      id: "start",
+      error:
+        "A website cannot choose swap addresses. Enter them in the wallet extension.",
+    }),
+  );
+  expect(websiteStartSnapshot()).toBeNull();
+  expect(f.execute).not.toHaveBeenCalled();
+});
+
+it("does not treat a wallet without a known balance as funded", async () => {
+  const f = fixture();
+  f.state.browserTaker = { ...f.state.browserTaker, quotes: makerQuote };
+  requestStart(f.attach());
+  await vi.waitFor(() => expect(websiteStartSnapshot()?.step).toBe("details"));
+
+  await websiteStartSnapshot()!.confirm();
+  await vi.waitFor(() => expect(websiteStartSnapshot()?.step).toBe("checking"));
+  expect(f.execute).not.toHaveBeenCalled();
+
+  f.state.browserTaker = { ...f.state.browserTaker, bitcoin: fundedWallet };
+  f.publish();
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalled());
 });
 
 it("disconnecting a site cancels its pending review without stopping the wallet", async () => {

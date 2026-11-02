@@ -6,6 +6,8 @@ import BrowserAppShell from "./BrowserAppShell";
 import WebsiteControlDialog from "./WebsiteControlDialog";
 import { websiteControlReceived } from "./websiteControl";
 
+vi.mock("./store", () => ({ useBrowserSelector: () => false }));
+
 it.each(["", "#wallet", "#settings", "#diagnostics"])(
   "keeps website approval accessible when the extension is on %s",
   async (hash) => {

@@ -61,6 +61,7 @@ impl Swap {
                 tx_lock_fee,
                 tx_apollo_fee,
                 change_address: bitcoin_change_address,
+                refund_address: None,
             },
             event_loop_handle,
             db,

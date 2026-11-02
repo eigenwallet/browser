@@ -227,10 +227,10 @@ export function SwapRecordDetailsDialog({
             </Detail>
           )}
           <Detail label="Bitcoin amount">
-            {exactAmount(swap.btc_amount, 8)} BTC ({swap.btc_amount} sats)
+            {exactAmount(swap.btc_amount, 8)} BTC
           </Detail>
           <Detail label="Monero amount">
-            {exactAmount(swap.xmr_amount, 12)} XMR ({swap.xmr_amount} piconero)
+            {exactAmount(swap.xmr_amount, 12)} XMR
           </Detail>
           {swap.transactions.length === 0 ? (
             <Detail label="Transactions">—</Detail>

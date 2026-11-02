@@ -1,5 +1,5 @@
 import { Box } from "@mui/material";
-import eigenwalletLogo from "./assets/eigen-orangefren-hug-rounded.svg";
+import eigenwalletLogo from "./assets/orangefren-face.png";
 
 export default function EigenwalletLogo() {
   return (

@@ -12,6 +12,7 @@ import { swapIdColor } from "gui-shared/utils";
 import { useSnackbar } from "notistack";
 import type { ReactNode } from "react";
 import { writeClipboard } from "./clipboard";
+import { SWAP_CARD_HEIGHT } from "./SwapFlowCard";
 
 export default function SwapCardFrame({
   swapId,
@@ -21,6 +22,7 @@ export default function SwapCardFrame({
   identityAction,
   headerStatus,
   headerAction,
+  frameless = false,
   children,
 }: {
   swapId: string;
@@ -30,6 +32,7 @@ export default function SwapCardFrame({
   identityAction?: ReactNode;
   headerStatus?: ReactNode;
   headerAction?: ReactNode;
+  frameless?: boolean;
   children: ReactNode;
 }) {
   const color = swapIdColor(swapId);
@@ -43,7 +46,8 @@ export default function SwapCardFrame({
         flexDirection: "column",
         gap: 1,
         width: "100%",
-        maxWidth,
+        height: frameless ? "100%" : undefined,
+        maxWidth: frameless ? "none" : maxWidth,
         marginX: "auto",
         "& a": {
           textDecorationColor: color,
@@ -56,11 +60,16 @@ export default function SwapCardFrame({
         sx={(theme) => ({
           display: "flex",
           flexDirection: "column",
-          borderRadius: 4,
-          border: "1px solid",
+          height: collapsed
+            ? undefined
+            : frameless
+              ? "100%"
+              : { sm: SWAP_CARD_HEIGHT },
+          borderRadius: frameless ? 0 : 4,
+          border: frameless ? 0 : "1px solid",
           borderColor: "divider",
           boxShadow:
-            theme.palette.mode === "dark"
+            frameless || theme.palette.mode === "dark"
               ? "none"
               : "0 4px 20px rgba(0, 0, 0, 0.06)",
           overflow: "hidden",
@@ -69,8 +78,22 @@ export default function SwapCardFrame({
             borderRadius: 0,
           },
           "& > .MuiPaper-root + .MuiPaper-root": {
+            flex: 1,
+            minHeight: 0,
+            overflow: "hidden",
             borderTop: "1px solid",
             borderColor: "divider",
+            ...(collapsed && { gap: 0 }),
+            "& > :first-of-type": {
+              flex: 1,
+              minHeight: 0,
+              overflow: "auto",
+              mx: -2,
+              mt: -2,
+              px: 2,
+              pt: 2,
+              justifyContent: "safe center",
+            },
           },
         })}
       >
@@ -98,7 +121,7 @@ export default function SwapCardFrame({
               gap: 0.5,
             }}
           >
-            {!collapsed && headerAction}
+            {headerAction}
             {onCollapsedChange && (
               <Tooltip title={collapsed ? "Expand swap" : "Collapse swap"}>
                 <IconButton
@@ -113,7 +136,7 @@ export default function SwapCardFrame({
             )}
           </Box>
         </Paper>
-        {!collapsed && children}
+        {children}
       </Box>
     </Box>
   );

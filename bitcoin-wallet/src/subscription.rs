@@ -13,6 +13,10 @@ pub trait SubscriptionBackend {
 
     async fn status_of(&self, tx: &dyn Watchable) -> Result<ScriptStatus>;
 
+    fn poll_interval(&self) -> Duration {
+        SUBSCRIPTION_POLL_INTERVAL
+    }
+
     async fn sleep(&self, duration: Duration);
 
     fn now(&self) -> Self::Instant;
@@ -58,6 +62,64 @@ pub async fn poll_subscription<B: SubscriptionBackend>(
             idle_since = None;
         }
 
-        backend.sleep(SUBSCRIPTION_POLL_INTERVAL).await;
+        backend.sleep(backend.poll_interval()).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bitcoin::hashes::Hash;
+    use std::cell::RefCell;
+
+    struct Backend {
+        events: RefCell<Vec<&'static str>>,
+        receiver: RefCell<Option<watch::Receiver<ScriptStatus>>>,
+    }
+
+    impl SubscriptionBackend for &Backend {
+        type Instant = ();
+
+        async fn status_of(&self, _: &dyn Watchable) -> Result<ScriptStatus> {
+            self.events.borrow_mut().push("status");
+            Ok(ScriptStatus::InMempool)
+        }
+
+        fn poll_interval(&self) -> Duration {
+            Duration::from_secs(30)
+        }
+
+        async fn sleep(&self, duration: Duration) {
+            assert_eq!(duration, Duration::from_secs(30));
+            self.events.borrow_mut().push("sleep");
+            self.receiver.borrow_mut().take();
+        }
+
+        fn now(&self) {}
+
+        fn elapsed(&self, _: ()) -> Duration {
+            Duration::ZERO
+        }
+
+        async fn drop_if_unwanted(&self, _: Txid, _: &ScriptBuf) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn first_status_is_immediate_and_later_checks_use_the_backend_interval() {
+        let (sender, receiver) = watch::channel(ScriptStatus::Unseen);
+        let backend = Backend {
+            events: RefCell::new(Vec::new()),
+            receiver: RefCell::new(Some(receiver)),
+        };
+        futures::executor::block_on(poll_subscription(
+            &backend,
+            Box::new((Txid::all_zeros(), ScriptBuf::new())),
+            sender,
+            None,
+            Duration::ZERO,
+        ));
+        assert_eq!(*backend.events.borrow(), ["status", "sleep", "status"]);
     }
 }

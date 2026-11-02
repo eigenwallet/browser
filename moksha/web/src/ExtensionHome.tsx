@@ -21,6 +21,10 @@ import {
   subscribeWebsiteControl,
   websiteControlSnapshot,
 } from "./websiteControl";
+import {
+  subscribeWebsiteStart,
+  websiteStartSnapshot,
+} from "./websiteStart";
 
 export default function ExtensionHome({
   swaps,
@@ -35,6 +39,11 @@ export default function ExtensionHome({
     subscribeWebsiteControl,
     websiteControlSnapshot,
     websiteControlSnapshot,
+  );
+  const deposit = useSyncExternalStore(
+    subscribeWebsiteStart,
+    websiteStartSnapshot,
+    websiteStartSnapshot,
   );
   const promptActive = useBrowserSelector(
     (state) =>
@@ -69,6 +78,7 @@ export default function ExtensionHome({
       {swaps}
       {!promptActive &&
         review === null &&
+        deposit === null &&
         !hasSwaps &&
         resumable.length === 0 && <ExtensionDashboard balance={balance} />}
     </Box>

@@ -15,6 +15,15 @@ export function usePreferredSwapSite() {
     : preferred;
 }
 
+export async function openExtensionSite(origin: string) {
+  const reply = (await extensionApi().runtime.sendMessage({
+    type: "moksha-open-site",
+    origin,
+  })) as { ok?: boolean } | undefined;
+  if (reply?.ok !== true)
+    throw new Error("The extension did not open this website");
+}
+
 export default function useExtensionSite() {
   const preferred = usePreferredSwapSite();
   const sites = useSyncExternalStore(
@@ -31,10 +40,7 @@ export default function useExtensionSite() {
     setOpening(true);
     setError(null);
     try {
-      await extensionApi().runtime.sendMessage({
-        type: "moksha-open-site",
-        origin,
-      });
+      await openExtensionSite(origin);
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure));
     } finally {

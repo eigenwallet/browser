@@ -168,11 +168,14 @@ export function lockWithinWalletBudget(
   estimate: BitcoinLockAmountEstimate | null,
   status: BitcoinWalletStatus,
 ): boolean {
-  return (
-    estimate != null &&
-    status.max_giveable_sats > 0 &&
-    estimate.lock_sats <= status.max_giveable_sats
-  );
+  return estimate != null && lockFitsWallet(estimate.lock_sats, status);
+}
+
+export function lockFitsWallet(
+  lockSats: number,
+  status: BitcoinWalletStatus,
+): boolean {
+  return status.max_giveable_sats > 0 && lockSats <= status.max_giveable_sats;
 }
 
 export function bitcoinDepositSats(
@@ -185,29 +188,4 @@ export function bitcoinDepositSats(
 export function bitcoinDepositUri(address: string, sats: number): string {
   const uri = `bitcoin:${address}`;
   return sats === 0 ? uri : `${uri}?amount=${formatSatsForBtcInput(sats)}`;
-}
-
-export interface BitcoinDepositRange {
-  minDepositSats: number | null;
-  maxDepositSats: number | null;
-}
-
-export function bitcoinDepositRange(
-  status: BitcoinWalletStatus,
-  quote: BidQuote,
-  minEstimate: BitcoinLockAmountEstimate | null,
-  makerMaximum: BitcoinLockAmountEstimate | null,
-): BitcoinDepositRange {
-  const bound = (
-    estimate: BitcoinLockAmountEstimate | null,
-    lockSats: number,
-  ): number | null =>
-    estimate != null && estimate.lock_sats === lockSats
-      ? bitcoinDepositSats(estimate.entered_sats, status)
-      : null;
-
-  return {
-    minDepositSats: bound(minEstimate, quote.min_quantity),
-    maxDepositSats: bound(makerMaximum, quote.max_quantity),
-  };
 }

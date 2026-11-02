@@ -7,7 +7,6 @@ import os
 from pathlib import Path
 import re
 import subprocess
-import sys
 import tempfile
 import zipfile
 
@@ -95,8 +94,7 @@ echo '{sha}  out/packages/moksha-{network}-{version}-unsigned.xpi' | sha256sum -
         archive.writestr("build-for-review.sh", build)
         archive.writestr("REVIEWER-BUILD.md", f"# Rebuild Eigenwallet {version}\n\nSource commit: {commit}.\nRun `sh build-for-review.sh` with Docker BuildKit on Linux.\nNetwork access is required for pinned dependencies; credentials are not required.\nThe extension uses committed release-settings.json, independent of website deployment settings.\n")
     metadata = attempt / "metadata.json"
-    notes = subprocess.check_output([sys.executable, "moksha/deploy/release.py", "notes", version], cwd=ROOT, text=True)
-    metadata.write_text(json.dumps({"version": {"approval_notes": "Eigenwallet is a Bitcoin–Monero atomic-swap wallet. All executable code and the Rust/WASM engine are bundled. The attached source contains build-for-review.sh and REVIEWER-BUILD.md. Test without funds by creating an empty wallet. Release notes:\n" + notes}}))
+    metadata.write_text(json.dumps({"version": {"approval_notes": f"Eigenwallet is a Bitcoin–Monero atomic-swap wallet. All executable code and the Rust/WASM engine are bundled. The attached source contains build-for-review.sh and REVIEWER-BUILD.md. Test without funds by creating an empty wallet. The release notes are in the {version} section of moksha/CHANGELOG.md in the attached source."}}))
     keys = keychain_credentials()
     env = os.environ.copy()
     env.update(WEB_EXT_API_KEY=keys["jwt_issuer"], WEB_EXT_API_SECRET=keys["jwt_secret"])

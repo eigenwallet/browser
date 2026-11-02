@@ -14,7 +14,10 @@ import {
   type WalletTransaction,
   type WalletTransactionSwap,
 } from "gui-shared/models";
-import { getBitcoinTxExplorerUrl } from "gui-shared/utils";
+import {
+  getBitcoinTxExplorerUrl,
+  getMoneroTxExplorerUrl,
+} from "gui-shared/utils";
 import { useState, type ReactNode } from "react";
 import type { EngineQueryStatus } from "./engineQuery";
 import {
@@ -127,17 +130,115 @@ function signedBitcoin(sats: number): string {
   return `${sats < 0 ? "−" : "+"}${exactAmount(Math.abs(sats), 8)} BTC`;
 }
 
-function matchesFilter(
-  transaction: WalletTransaction,
-  filter: ActivityFilter,
-): boolean {
+const TESTNET = import.meta.env.VITE_NETWORK !== "mainnet";
+
+type ActivityEntry = {
+  txid: string;
+  title: string;
+  tile: Tile;
+  detail: ReactNode;
+  amount: ReactNode;
+  credit: boolean;
+  pending: boolean;
+  seconds: number | undefined;
+  swap: WalletTransactionSwap | undefined;
+  explorerUrl: string;
+};
+
+function bitcoinEntry(transaction: WalletTransaction): ActivityEntry {
+  const { swap, txid } = transaction;
+  const spends = transaction.sent_sats > 0;
+  const address =
+    transaction.address === undefined
+      ? null
+      : spends
+        ? `to ${shortAddress(transaction.address)}`
+        : shortAddress(transaction.address);
+  const net = transaction.received_sats - transaction.sent_sats;
+  return {
+    txid,
+    ...(swap === undefined
+      ? spends
+        ? { title: "Sent", tile: "out" as const }
+        : { title: "Received", tile: "in" as const }
+      : SWAP_ROW[swap.kind]),
+    detail:
+      swap?.kind === SwapTransactionKind.BitcoinLock ? (
+        <span>
+          → <PiconeroAmount amount={swap.xmr_amount} />
+        </span>
+      ) : (
+        address !== null && <span>{address}</span>
+      ),
+    amount: signedBitcoin(net),
+    credit: net > 0,
+    pending: transaction.confirmation.type === "Unconfirmed",
+    seconds: seenAt(transaction),
+    swap,
+    explorerUrl: getBitcoinTxExplorerUrl(txid, TESTNET),
+  };
+}
+
+function moneroRedeemEntry(
+  swap: WalletTransactionSwap,
+  txid: string,
+): ActivityEntry {
+  const finished = swap.finished_at_micros;
+  return {
+    txid,
+    ...SWAP_ROW[SwapTransactionKind.MoneroRedeem],
+    detail: null,
+    amount: (
+      <>
+        +<PiconeroAmount amount={swap.xmr_amount} />
+      </>
+    ),
+    credit: true,
+    pending: finished === undefined,
+    seconds:
+      finished === undefined ? undefined : Math.floor(finished / 1_000_000),
+    swap,
+    explorerUrl: getMoneroTxExplorerUrl(txid, TESTNET),
+  };
+}
+
+function activityEntries(transactions: WalletTransaction[]): ActivityEntry[] {
+  const entries = transactions.map(bitcoinEntry);
+  for (const { swap } of transactions) {
+    const redeem = swap?.transactions.find(
+      ({ kind }) => kind === SwapTransactionKind.MoneroRedeem,
+    );
+    if (
+      swap === undefined ||
+      redeem === undefined ||
+      entries.some(({ txid }) => txid === redeem.txid)
+    ) {
+      continue;
+    }
+    const entry = moneroRedeemEntry(swap, redeem.txid);
+    const { seconds } = entry;
+    const older =
+      seconds === undefined
+        ? 0
+        : entries.findIndex(
+            (other) =>
+              !other.pending &&
+              other.seconds !== undefined &&
+              other.seconds <= seconds,
+          );
+    entries.splice(older === -1 ? entries.length : older, 0, entry);
+  }
+  return entries;
+}
+
+function matchesFilter(entry: ActivityEntry, filter: ActivityFilter): boolean {
   switch (filter) {
     case "all":
       return true;
     case "deposits":
-      return transaction.swap === undefined && transaction.sent_sats === 0;
+      return entry.tile === "in";
     case "swaps":
-      return transaction.swap !== undefined;
+      return entry.swap !== undefined;
   }
 }
 
@@ -172,17 +273,18 @@ function dayLabel(date: Date, now: Date): string {
 }
 
 function groupByDay(
-  transactions: WalletTransaction[],
+  entries: ActivityEntry[],
   now: Date,
-): { label: string; transactions: WalletTransaction[] }[] {
-  const groups: { label: string; transactions: WalletTransaction[] }[] = [];
-  for (const transaction of transactions) {
-    const seconds = seenAt(transaction);
+): { label: string; entries: ActivityEntry[] }[] {
+  const groups: { label: string; entries: ActivityEntry[] }[] = [];
+  for (const entry of entries) {
     const label =
-      seconds === undefined ? "Pending" : dayLabel(dateOf(seconds), now);
+      entry.seconds === undefined
+        ? "Pending"
+        : dayLabel(dateOf(entry.seconds), now);
     const last = groups.at(-1);
-    if (last?.label === label) last.transactions.push(transaction);
-    else groups.push({ label, transactions: [transaction] });
+    if (last?.label === label) last.entries.push(entry);
+    else groups.push({ label, entries: [entry] });
   }
   return groups;
 }
@@ -212,29 +314,14 @@ function Tag({ children, tone }: { children: ReactNode; tone: Tile }) {
 }
 
 function ActivityRow({
-  transaction,
+  entry,
   onOpenSwap,
 }: {
-  transaction: WalletTransaction;
+  entry: ActivityEntry;
   onOpenSwap: (swap: WalletTransactionSwap) => void;
 }) {
-  const { swap } = transaction;
-  const spends = transaction.sent_sats > 0;
-  const { title, tile } =
-    swap === undefined
-      ? spends
-        ? { title: "Sent", tile: "out" as const }
-        : { title: "Received", tile: "in" as const }
-      : SWAP_ROW[swap.kind];
-  const address =
-    transaction.address === undefined
-      ? null
-      : spends
-        ? `to ${shortAddress(transaction.address)}`
-        : shortAddress(transaction.address);
-  const net = transaction.received_sats - transaction.sent_sats;
-  const pending = transaction.confirmation.type === "Unconfirmed";
-  const seconds = seenAt(transaction);
+  const { amount, credit, detail, pending, seconds, swap, tile, title, txid } =
+    entry;
 
   const content = (
     <>
@@ -259,7 +346,12 @@ function ActivityRow({
         <Typography
           component="div"
           fontWeight={500}
-          sx={{ display: "flex", alignItems: "center", gap: 0.75 }}
+          sx={{
+            display: "flex",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: 0.75,
+          }}
         >
           {title}
           {swap !== undefined && <Tag tone="swap">Swap</Tag>}
@@ -276,13 +368,7 @@ function ActivityRow({
             overflowWrap: "anywhere",
           }}
         >
-          {swap?.kind === SwapTransactionKind.BitcoinLock ? (
-            <span>
-              → <PiconeroAmount amount={swap.xmr_amount} />
-            </span>
-          ) : (
-            address !== null && <span>{address}</span>
-          )}
+          {detail}
           {pending && <Tag tone="refund">Pending</Tag>}
         </Typography>
       </Box>
@@ -301,10 +387,10 @@ function ActivityRow({
           data-testid="wallet-activity-amount"
           sx={{
             fontVariantNumeric: "tabular-nums",
-            color: net > 0 ? "success.main" : "text.primary",
+            color: credit ? "success.main" : "text.primary",
           }}
         >
-          {signedBitcoin(net)}
+          {amount}
         </Typography>
         {seconds !== undefined && (
           <Typography variant="body2" color="text.secondary">
@@ -330,13 +416,13 @@ function ActivityRow({
   return (
     <Box component="li" sx={{ display: "flex", alignItems: "center" }}>
       {swap === undefined ? (
-        <Box data-testid={`wallet-activity-${transaction.txid}`} sx={rowSx}>
+        <Box data-testid={`wallet-activity-${txid}`} sx={rowSx}>
           {content}
         </Box>
       ) : (
         <ButtonBase
           component="div"
-          data-testid={`wallet-activity-${transaction.txid}`}
+          data-testid={`wallet-activity-${txid}`}
           aria-label={`${title}: show swap details`}
           onClick={() => onOpenSwap(swap)}
           sx={[rowSx, { "&:hover": { bgcolor: "action.selected" } }]}
@@ -347,10 +433,7 @@ function ActivityRow({
       <Tooltip title="Open in block explorer">
         <IconButton
           component="a"
-          href={getBitcoinTxExplorerUrl(
-            transaction.txid,
-            import.meta.env.VITE_NETWORK !== "mainnet",
-          )}
+          href={entry.explorerUrl}
           target="_blank"
           rel="noopener noreferrer"
           size="small"
@@ -460,8 +543,8 @@ export function WalletActivity({
 }) {
   const [filter, setFilter] = useState<ActivityFilter>("all");
   const [openSwap, setOpenSwap] = useState<WalletTransactionSwap | null>(null);
-  const shown = transactions.filter((transaction) =>
-    matchesFilter(transaction, filter),
+  const shown = activityEntries(transactions).filter((entry) =>
+    matchesFilter(entry, filter),
   );
   const loading = status.type === "pending" && transactions.length === 0;
 
@@ -525,10 +608,10 @@ export function WalletActivity({
               },
             }}
           >
-            {group.transactions.map((transaction) => (
+            {group.entries.map((entry) => (
               <ActivityRow
-                key={transaction.txid}
-                transaction={transaction}
+                key={entry.txid}
+                entry={entry}
                 onOpenSwap={setOpenSwap}
               />
             ))}

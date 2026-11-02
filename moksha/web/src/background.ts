@@ -1,5 +1,10 @@
 import siteConfig from "virtual:moksha-site-config";
-import { installBackground, openMoksha } from "../firefox/background";
+import {
+  installBackground,
+  openMoksha,
+  openPrompt,
+  setPromptPending,
+} from "../firefox/background";
 import { extensionRole } from "./extensionRole";
 import { installBootstrap } from "./backgroundBootstrap";
 
@@ -10,9 +15,16 @@ if (extensionRole !== "owner") {
 }
 
 const focusWallet = () => openMoksha(true) as Promise<unknown>;
+const focusPrompt = async () => {
+  await openMoksha(false);
+  await openPrompt();
+};
 
-const websites = import("./engine").then(({ startExtensionOwner }) =>
-  startExtensionOwner({ focusWallet }),
+const websites = import("./engine").then(
+  ({ promptPending, startExtensionOwner }) => {
+    setPromptPending(promptPending);
+    return startExtensionOwner({ focusWallet, focusPrompt });
+  },
 );
 websites.catch((error: unknown) => {
   console.error("The wallet engine failed to start", error);

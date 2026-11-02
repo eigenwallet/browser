@@ -55,10 +55,18 @@ pub fn start() -> Result<(), JsValue> {
     Ok(())
 }
 
+const ENGINE_BUSY: &str = "EngineBusy";
+
 #[wasm_bindgen]
 pub fn send(request: JsValue) -> Result<(), JsValue> {
     let request: CommandRequest = serde_wasm_bindgen::from_value(request)
         .map_err(|e| JsValue::from_str(&format!("Not a valid command: {e}")))?;
 
-    engine::submit(request).map_err(|e| JsValue::from_str(&format!("{e:#}")))
+    engine::submit(request).map_err(|error| {
+        let value = js_sys::Error::new(&format!("{error:#}"));
+        if error.is::<engine::Busy>() {
+            value.set_name(ENGINE_BUSY);
+        }
+        value.into()
+    })
 }

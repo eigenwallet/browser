@@ -48,8 +48,10 @@ describe("PastSwapHistory", () => {
         .click(),
     );
     const text = document.body.textContent;
-    expect(text).toContain("0.00100000 BTC (100000 sats)");
-    expect(text).toContain("2.000000000000 XMR (2000000000000 piconero)");
+    expect(text).toContain("0.00100000 BTC");
+    expect(text).toContain("2.000000000000 XMR");
+    expect(text).not.toContain("(100000 sats)");
+    expect(text).not.toContain("(2000000000000 piconero)");
     expect(text).toContain("ab".repeat(32));
     expect(text).toContain("cd".repeat(32));
     expect(text).toContain("Monero redeem");

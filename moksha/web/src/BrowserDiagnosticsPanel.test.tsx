@@ -2,11 +2,13 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { Provider } from "react-redux";
+import type { SyncSummary } from "gui-shared/models";
 import { configureStore } from "@reduxjs/toolkit";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import browserTakerReducer, {
   dialErrorReceived,
   makerSubscribed,
+  syncSummaryReceived,
 } from "./browserTakerSlice";
 import browserSwapsReducer from "./browserSwapsSlice";
 import BrowserDiagnosticsPanel from "./BrowserDiagnosticsPanel";
@@ -88,8 +90,23 @@ it("names the build in its own section", async () => {
 
   await act(async () => section("build").click());
 
-  for (const id of ["moksha-version", "moksha-commit", "moksha-engine-hash"])
+  for (const id of [
+    "moksha-version",
+    "moksha-core-version",
+    "moksha-commit",
+    "moksha-engine-hash",
+  ])
     expect(container.querySelector(`[data-testid="${id}"]`)).not.toBeNull();
+});
+
+it("names the eigenwallet/core release of this tree", async () => {
+  await render();
+
+  await act(async () => section("build").click());
+
+  expect(
+    container.querySelector('[data-testid="moksha-core-version"]')?.textContent,
+  ).toMatch(/^\d+\.\d+\.\d+$/);
 });
 
 it("shows the last dial error of the subscribed maker", async () => {
@@ -128,4 +145,51 @@ it("shows the last dial error of the subscribed maker", async () => {
   );
   expect(lastError()).toContain("5 minutes ago");
   expect(lastError()).not.toContain("not the maker");
+});
+
+it("shows Synced only when the wallet and the server have each change", async () => {
+  const store = await render();
+  const summary = (local: object, confirmed_targets: number) =>
+    ({
+      type: "Configured",
+      content: {
+        servers: [{ health: { type: "Healthy" } }],
+        rows: [
+          { local, replicas: { confirmed_targets, configured_targets: 1 } },
+        ],
+      },
+    }) as unknown as SyncSummary;
+  const status = async (local: object, confirmed: number) => {
+    await act(async () => {
+      store.dispatch(syncSummaryReceived(summary(local, confirmed)));
+    });
+    return section("sync").textContent;
+  };
+
+  expect(await status({ type: "Applied" }, 0)).toContain("Syncing");
+  expect(await status({ type: "Downloading" }, 1)).toContain("Syncing");
+  expect(await status({ type: "Applied" }, 1)).toContain("Synced");
+  expect(await status({ type: "Skipped" }, 0)).toContain("Synced");
+});
+
+it("marks upload refusals as needing attention even while reads remain healthy", async () => {
+  const store = await render();
+  for (const flags of [
+    { quota_exceeded: true, whitelist_pending: false },
+    { quota_exceeded: false, whitelist_pending: true },
+  ]) {
+    await act(async () => {
+      store.dispatch(
+        syncSummaryReceived({
+          type: "Configured",
+          content: {
+            servers: [{ health: { type: "Healthy" }, ...flags }],
+            rows: [],
+          },
+        } as unknown as SyncSummary),
+      );
+    });
+    expect(section("sync").textContent).toContain("Needs attention");
+    expect(section("sync").textContent).not.toContain("Syncing");
+  }
 });

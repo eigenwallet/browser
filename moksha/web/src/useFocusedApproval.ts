@@ -4,9 +4,13 @@ export function approvalIsFocused() {
   return document.hasFocus() && document.visibilityState === "visible";
 }
 
-export default function useFocusedApproval(request: string | object) {
+export default function useFocusedApproval(
+  request: string | object,
+  visible = true,
+) {
   const [reviewed, setReviewed] = useState<string | object | null>(null);
   useEffect(() => {
+    if (!visible) return;
     let timeout: ReturnType<typeof setTimeout> | undefined;
     const arm = () => {
       clearTimeout(timeout);
@@ -27,7 +31,8 @@ export default function useFocusedApproval(request: string | object) {
       window.removeEventListener("focus", reset);
       window.removeEventListener("blur", reset);
       document.removeEventListener("visibilitychange", reset);
+      setReviewed(null);
     };
-  }, [request]);
-  return reviewed === request;
+  }, [request, visible]);
+  return visible && reviewed === request;
 }

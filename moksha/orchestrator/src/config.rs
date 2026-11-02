@@ -9,10 +9,16 @@ use url::Url;
 pub struct Config {
     pub source: Source,
     pub page: Page,
-    #[serde(default)]
-    pub sync_server: SyncServer,
     pub cloudflare: Cloudflare,
+    pub sync_server: SyncServer,
     pub promtail: Option<PromtailConfig>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SyncServer {
+    pub whitelist_url: Url,
+    pub max_peer_bytes: i64,
 }
 
 #[derive(Deserialize)]
@@ -47,12 +53,6 @@ pub struct Page {
     pub local_port: Option<u16>,
 }
 
-#[derive(Deserialize, Default)]
-#[serde(deny_unknown_fields)]
-pub struct SyncServer {
-    pub trusted_peers_token: Option<String>,
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Cloudflare {
@@ -73,6 +73,18 @@ impl Config {
     }
 
     fn validate(&self) -> Result<()> {
+        let url = &self.sync_server.whitelist_url;
+        ensure!(
+            url.scheme() == "https"
+                && url.host_str().is_some()
+                && url.username().is_empty()
+                && url.password().is_none(),
+            "[sync_server] whitelist_url must be an HTTPS URL without credentials"
+        );
+        ensure!(
+            self.sync_server.max_peer_bytes > 0,
+            "[sync_server] max_peer_bytes must be positive"
+        );
         let repository = &self.source.repository;
         ensure!(
             repository.scheme() == "https" && repository.host_str().is_some(),

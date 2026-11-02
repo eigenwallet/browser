@@ -125,6 +125,8 @@ pub enum BobState {
         tx_apollo_fee: Option<bitcoin::Amount>,
         #[serde(with = "address_serde")]
         change_address: bitcoin::Address,
+        #[serde(default, with = "address_serde::option")]
+        refund_address: Option<bitcoin::Address>,
     },
     SwapSetupCompleted(State2),
     BtcLockReadyToPublish {
@@ -465,6 +467,7 @@ pub struct State0 {
     punish_timelock: PunishTimelock,
     remaining_refund_timelock: Option<RemainingRefundTimelock>,
     refund_address: bitcoin::Address,
+    change_address: bitcoin::Address,
     fee_limits: bitcoin::SwapFeeLimits,
     tx_lock_fee: bitcoin::Amount,
     /// `None` means the swap has no Apollo.
@@ -483,6 +486,7 @@ impl State0 {
         punish_timelock: PunishTimelock,
         remaining_refund_timelock: RemainingRefundTimelock,
         refund_address: bitcoin::Address,
+        change_address: bitcoin::Address,
         fee_limits: bitcoin::SwapFeeLimits,
         tx_lock_fee: bitcoin::Amount,
         tx_apollo_fee: Option<bitcoin::Amount>,
@@ -507,6 +511,7 @@ impl State0 {
             punish_timelock,
             remaining_refund_timelock: Some(remaining_refund_timelock),
             refund_address,
+            change_address,
             fee_limits,
             tx_lock_fee,
             tx_apollo_fee,
@@ -565,7 +570,7 @@ impl State0 {
             self.tx_lock_fee,
             msg.A,
             self.b.public(),
-            self.refund_address.clone(),
+            self.change_address.clone(),
             apollo,
         )
         .await?;

@@ -101,6 +101,7 @@ pub(crate) async fn test_state3(wallet: &dyn BitcoinWallet) -> anyhow::Result<St
         PunishTimelock::new(env_config.bitcoin_punish_timelock),
         RemainingRefundTimelock::new(env_config.bitcoin_remaining_refund_timelock),
         wallet.new_address().await?,
+        wallet.new_address().await?,
         fee_limits,
         Amount::from_sat(1_000),
         Some(Amount::from_sat(1_000)),

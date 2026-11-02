@@ -77,16 +77,40 @@ const transactions: WalletTransaction[] = [
   },
 ];
 
+const redeemTxid = "cc".repeat(32);
+const redeemTransactions = [
+  { kind: SwapTransactionKind.BitcoinLock, txid: "aa".repeat(32) },
+  { kind: SwapTransactionKind.MoneroRedeem, txid: redeemTxid },
+];
+
+function withRedeem(finished_at_micros?: number): WalletTransaction[] {
+  const redeemed = (transaction: WalletTransaction) => ({
+    ...transaction,
+    swap: {
+      ...transaction.swap!,
+      swap_id: "swap-1",
+      finished_at_micros,
+      transactions: redeemTransactions,
+    },
+  });
+  return [
+    transactions[0],
+    redeemed(transactions[1]),
+    redeemed(transactions[2]),
+    transactions[3],
+  ];
+}
+
 let root: Root | null = null;
 
-async function render() {
+async function render(shown = transactions) {
   const element = document.createElement("div");
   document.body.append(element);
   root = createRoot(element);
   await act(async () =>
     root!.render(
       <WalletActivity
-        transactions={transactions}
+        transactions={shown}
         status={{ type: "ready" }}
         onRetry={() => {}}
         now={now}
@@ -171,10 +195,63 @@ describe("WalletActivity", () => {
     const dialog = document.querySelector(
       '[data-testid="past-swap-details-dialog-swap-1"]',
     );
-    expect(dialog?.textContent).toContain("0.00109000 BTC (109000 sats)");
+    expect(dialog?.textContent).toContain("0.00109000 BTC");
     expect(dialog?.textContent).toContain("Bitcoin lock");
     expect(dialog?.textContent).toContain("aa".repeat(32));
     expect(dialog?.textContent).not.toContain("Finished");
+  });
+
+  it("shows a swap's Monero redeem once, at the time the swap finished", async () => {
+    const finished = new Date(2026, 9, 30, 12, 30);
+    await render(withRedeem(finished.getTime() * 1_000));
+
+    const rows = [...document.querySelectorAll("li")].map((item) =>
+      item.firstElementChild?.getAttribute("data-testid"),
+    );
+    expect(rows).toEqual([
+      "wallet-activity-pending",
+      `wallet-activity-${redeemTxid}`,
+      `wallet-activity-${"aa".repeat(32)}`,
+      "wallet-activity-refund",
+      "wallet-activity-sent",
+    ]);
+
+    const redeem = row(redeemTxid).textContent;
+    expect(redeem).toContain("Monero redeemed");
+    expect(redeem).toContain("Swap");
+    expect(redeem).toContain("+141671940000 piconero");
+    expect(redeem).not.toContain("Pending");
+
+    const link = row(redeemTxid)
+      .closest("li")!
+      .querySelector<HTMLAnchorElement>(
+        '[data-testid="wallet-activity-explorer"]',
+      )!;
+    expect(link.href).toMatch(
+      new RegExp(`^https://(stagenet\\.)?xmrchain\\.net/tx/${redeemTxid}$`),
+    );
+
+    await click(`wallet-activity-${redeemTxid}`);
+    expect(
+      document.querySelector('[data-testid="past-swap-details-dialog-swap-1"]'),
+    ).not.toBeNull();
+  });
+
+  it("marks the Monero redeem of a running swap as pending", async () => {
+    await render(withRedeem());
+
+    expect(document.querySelector("h3")?.textContent).toBe("Pending");
+    expect(row(redeemTxid).textContent).toContain("Pending");
+  });
+
+  it("files a Monero redeem under swaps, not deposits", async () => {
+    await render(withRedeem(now.getTime() * 1_000));
+
+    await click("wallet-activity-filter-deposits");
+    expect(row(redeemTxid)).toBeNull();
+
+    await click("wallet-activity-filter-swaps");
+    expect(row(redeemTxid)).not.toBeNull();
   });
 
   it("links every transaction to the block explorer, beside its row", async () => {

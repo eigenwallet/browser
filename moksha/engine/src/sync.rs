@@ -348,6 +348,8 @@ fn server_summary(
     Ok(SyncServerSummary {
         server_id: format_server_id(server.configured.id),
         url: server.configured.url.clone(),
+        whitelist_pending: server.whitelist_pending,
+        quota_exceeded: server.quota_exceeded,
         health,
         startup,
     })
@@ -615,6 +617,9 @@ struct ServerState {
     configured: ConfiguredServer,
     inventory: Option<RemoteInventory>,
     health: ServerHealth,
+    whitelist_pending: bool,
+    quota_exceeded: bool,
+    upload_retry_at: Option<Instant>,
     checked: bool,
     needs_list: bool,
     listing: bool,
@@ -631,6 +636,9 @@ impl ServerState {
             configured,
             inventory: None,
             health: ServerHealth::Checking,
+            whitelist_pending: false,
+            quota_exceeded: false,
+            upload_retry_at: None,
             checked: false,
             needs_list: false,
             listing: false,
@@ -665,12 +673,17 @@ impl ServerState {
         });
     }
 
-    fn record_unavailable(&mut self, failure: SyncServerFailure, now: Instant) -> Result<()> {
+    fn record_unavailable(
+        &mut self,
+        failure: SyncServerFailure,
+        now: Instant,
+        delay: Duration,
+    ) -> Result<()> {
         self.retry_attempt = self
             .retry_attempt
             .checked_add(1)
             .context("The sync retry counter overflowed")?;
-        let retry_at = now + RETRY_RECHECK_INTERVAL;
+        let retry_at = now + delay;
         self.retry_at = Some(retry_at);
         self.next_list_at = Some(retry_at);
         self.health = ServerHealth::Unavailable(failure);
@@ -681,6 +694,9 @@ impl ServerState {
     }
 
     fn record_untrusted(&mut self, failure: SyncServerFailure) {
+        self.whitelist_pending = false;
+        self.quota_exceeded = false;
+        self.upload_retry_at = None;
         self.health = ServerHealth::Untrusted(failure);
         self.checked = true;
         self.needs_list = false;
@@ -964,6 +980,12 @@ impl<E: Emitter, T: SyncTransport> SyncActor<E, T> {
                 continue;
             }
             if server
+                .upload_retry_at
+                .is_some_and(|deadline| deadline <= now)
+            {
+                server.upload_retry_at = None;
+            }
+            if server
                 .next_list_at
                 .is_some_and(|next_list_at| next_list_at > now)
             {
@@ -1124,7 +1146,8 @@ impl<E: Emitter, T: SyncTransport> SyncActor<E, T> {
         let listed = self.current_inventories();
         for server in &self.servers {
             let server_id = server.configured.id;
-            if server.current_inventory().is_none()
+            if server.upload_retry_at.is_some()
+                || server.current_inventory().is_none()
                 || self.in_flight_for(server_id) >= MAX_CONCURRENT_REQUESTS_PER_SERVER
             {
                 continue;
@@ -1199,7 +1222,18 @@ impl<E: Emitter, T: SyncTransport> SyncActor<E, T> {
                     Ok(NetworkOutput::Upload) => self.finish_upload(server_id, blob_id)?,
                     Ok(_) => bail!("An upload request completed with the wrong response type"),
                     Err(error) => {
-                        self.handle_transport_failure(server_id, transport_failure(error)?, now)?
+                        let failure = transport_failure(error)?;
+                        if let SyncServerFailureReason::Http { status: 403 | 413 } = failure.reason
+                        {
+                            let server = self.server_mut(server_id)?;
+                            server.whitelist_pending =
+                                failure.reason == (SyncServerFailureReason::Http { status: 403 });
+                            server.quota_exceeded =
+                                failure.reason == (SyncServerFailureReason::Http { status: 413 });
+                            server.upload_retry_at = Some(now + SYNC_INTERVAL);
+                        } else {
+                            self.handle_transport_failure(server_id, failure, now)?;
+                        }
                     }
                 }
             }
@@ -1269,8 +1303,18 @@ impl<E: Emitter, T: SyncTransport> SyncActor<E, T> {
                 return Ok(());
             }
         };
-        self.server_mut(server_id)?
-            .record_success(listed, now_millis()?, now);
+        let fully_backed_up = self.inventory.blobs.iter().all(|(id, blob)| {
+            listed
+                .get(id)
+                .is_some_and(|remote| remote.size_bytes == blob.encrypted.len() as u64)
+        });
+        let server = self.server_mut(server_id)?;
+        if fully_backed_up {
+            server.whitelist_pending = false;
+            server.quota_exceeded = false;
+            server.upload_retry_at = None;
+        }
+        server.record_success(listed, now_millis()?, now);
         Ok(())
     }
 
@@ -1283,7 +1327,14 @@ impl<E: Emitter, T: SyncTransport> SyncActor<E, T> {
         let created_at_ms = now_millis()?;
         let size_bytes = u64::try_from(blob.encrypted.len())
             .context("An encrypted Automerge change is too large to summarize")?;
+        let local_sizes: Vec<_> = self
+            .inventory
+            .blobs
+            .iter()
+            .map(|(id, blob)| (*id, blob.encrypted.len() as u64))
+            .collect();
         let server = self.server_mut(server_id)?;
+        server.whitelist_pending = false;
         server.last_confirmed_at_ms = Some(created_at_ms);
         let listed = server
             .inventory
@@ -1297,6 +1348,14 @@ impl<E: Emitter, T: SyncTransport> SyncActor<E, T> {
                 size_bytes,
             },
         );
+        if local_sizes.iter().all(|(id, size)| {
+            listed
+                .get(id)
+                .is_some_and(|remote| remote.size_bytes == *size)
+        }) {
+            server.quota_exceeded = false;
+            server.upload_retry_at = None;
+        }
         Ok(())
     }
 
@@ -1381,6 +1440,7 @@ impl<E: Emitter, T: SyncTransport> SyncActor<E, T> {
                 message: failure.message,
             },
             now,
+            RETRY_RECHECK_INTERVAL,
         )?;
         Ok(())
     }
@@ -1643,7 +1703,11 @@ impl<E: Emitter, T: SyncTransport> SyncActor<E, T> {
     fn next_tick_delay(&self, now: Instant) -> Duration {
         self.servers
             .iter()
-            .filter_map(|server| server.next_list_at)
+            .flat_map(|server| {
+                [server.next_list_at, server.upload_retry_at]
+                    .into_iter()
+                    .flatten()
+            })
             .map(|next_list_at| next_list_at.saturating_duration_since(now))
             .min()
             .unwrap_or(SYNC_INTERVAL)
@@ -2017,6 +2081,7 @@ mod tests {
                     message: "disconnected".to_owned(),
                 },
                 now,
+                RETRY_RECHECK_INTERVAL,
             )
             .expect("record transient failure");
         let retry_at = actor.servers[0].retry_at.expect("retry deadline");
@@ -2256,6 +2321,112 @@ mod tests {
         ));
         assert_eq!(actor.servers[0].retry_attempt, 0);
         assert_eq!(actor.servers[0].retry_at, None);
+    }
+
+    async fn assert_upload_refusals_keep_reads_active(status: u16, another_device: bool) {
+        let key = [31_u8; 32];
+        let document = Document::temporary(ActorId::from([10_u8; 16]))
+            .await
+            .unwrap();
+        document
+            .change(|document| document.put(ROOT, "local", "change").map_err(Into::into))
+            .await
+            .unwrap();
+        let local = inventory(&document.log_records().unwrap(), &key).unwrap();
+        let blob_id = *local.blobs.keys().next().unwrap();
+        let server = ConfiguredServer::new("https://whitelist.example".to_owned());
+        let transport = FakeTransport::default();
+        transport.list(server.id, Ok("[]".to_owned()));
+        transport.upload(
+            server.id,
+            blob_id,
+            Err(TransportFailure::new(
+                SyncServerFailureReason::Http { status },
+                "not whitelisted",
+            )),
+        );
+        let mut actor = test_actor(document, vec![server.clone()], key, transport.clone()).await;
+        let before = Instant::now();
+        actor.drive_cycle().await.unwrap();
+        assert_eq!(
+            actor.configured_summary().unwrap().servers[0].whitelist_pending,
+            status == 403
+        );
+        assert_eq!(
+            actor.configured_summary().unwrap().servers[0].quota_exceeded,
+            status == 413
+        );
+        let retry_at = actor.servers[0].upload_retry_at.unwrap();
+        assert!(retry_at >= before + SYNC_INTERVAL);
+        assert!(actor.next_request().unwrap().is_none());
+        assert!(matches!(actor.servers[0].health, ServerHealth::Healthy));
+
+        let remote_id = [99_u8; 32];
+        actor
+            .finish_list(server.id, &list_json(&[(remote_id, 10, 12)]), before)
+            .unwrap();
+        assert!(
+            matches!(actor.next_request().unwrap(), Some(NetworkRequest::Download { blob_id, .. }) if blob_id == remote_id)
+        );
+        actor.downloading.clear();
+
+        if another_device {
+            let size = local.blobs[&blob_id].encrypted.len() as u64;
+            actor
+                .finish_list(server.id, &list_json(&[(blob_id, 10, size)]), retry_at)
+                .unwrap();
+            let summary = actor.configured_summary().unwrap();
+            assert!(!summary.servers[0].whitelist_pending);
+            assert!(!summary.servers[0].quota_exceeded);
+            assert!(actor.next_request().unwrap().is_none());
+            assert_eq!(summary.rows[0].replicas.confirmed_targets, 1);
+            return;
+        }
+        let first_list_at = retry_at - Duration::from_millis(1);
+        actor.servers[0].next_list_at = Some(first_list_at);
+        actor.begin_cycle(first_list_at);
+        let list = actor.next_request().unwrap().unwrap();
+        assert!(matches!(list, NetworkRequest::List { .. }));
+        actor
+            .handle_completion(
+                NetworkCompletion {
+                    request: list,
+                    result: Ok(NetworkOutput::List("[]".to_owned())),
+                },
+                first_list_at,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            actor.configured_summary().unwrap().servers[0].whitelist_pending,
+            status == 403
+        );
+        assert_eq!(
+            actor.configured_summary().unwrap().servers[0].quota_exceeded,
+            status == 413
+        );
+        assert!(actor.next_request().unwrap().is_none());
+        assert_eq!(
+            actor.next_tick_delay(first_list_at),
+            retry_at.saturating_duration_since(first_list_at)
+        );
+        actor.begin_cycle(retry_at);
+        let upload = actor.next_request().unwrap().unwrap();
+        assert!(matches!(upload, NetworkRequest::Upload { .. }));
+        actor
+            .handle_completion(
+                NetworkCompletion {
+                    request: upload,
+                    result: Ok(NetworkOutput::Upload),
+                },
+                retry_at,
+            )
+            .await
+            .unwrap();
+        let summary = actor.configured_summary().unwrap();
+        assert!(!summary.servers[0].whitelist_pending);
+        assert!(!summary.servers[0].quota_exceeded);
+        assert_eq!(summary.rows[0].replicas.confirmed_targets, 1);
     }
 
     async fn assert_the_actor_fails_over_one_download_and_fans_it_out() {
@@ -2581,6 +2752,7 @@ mod tests {
                     message: "request timed out".to_owned(),
                 },
                 now,
+                RETRY_RECHECK_INTERVAL,
             )
             .expect("record unavailable target");
 
@@ -3130,6 +3302,16 @@ mod tests {
         #[ignore = "requires browser storage fixture"]
         async fn a_rejected_upload_is_not_retried_as_a_transient_outage() {
             assert_a_rejected_upload_is_not_retried_as_a_transient_outage().await;
+        }
+
+        #[wasm_bindgen_test::wasm_bindgen_test]
+        #[ignore = "requires browser storage fixture"]
+        async fn upload_refusals_keep_reads_active_and_clear_after_backup() {
+            for status in [403, 413] {
+                for another_device in [false, true] {
+                    assert_upload_refusals_keep_reads_active(status, another_device).await;
+                }
+            }
         }
 
         #[wasm_bindgen_test::wasm_bindgen_test]

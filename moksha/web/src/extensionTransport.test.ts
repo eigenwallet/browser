@@ -1,7 +1,10 @@
 import { websiteCaptchaSnapshot } from "./websiteCaptcha";
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
-import { ExtensionTransport } from "./extensionTransport";
+import {
+  ExtensionTransport,
+  subscribeExtensionOpenFailure,
+} from "./extensionTransport";
 import packageJson from "../package.json";
 import {
   extensionConnectionSnapshot,
@@ -37,6 +40,19 @@ function fixture() {
     );
   return { post, transport, received, receive };
 }
+it("reports a failed open without changing the connection state", () => {
+  const f = fixture();
+  f.receive({ type: "status", state: "connected" });
+  const before = extensionConnectionSnapshot();
+  const failed = vi.fn();
+  const unsubscribe = subscribeExtensionOpenFailure(failed);
+  f.receive({ type: "open-failed" });
+  expect(failed).toHaveBeenCalledTimes(1);
+  expect(extensionConnectionSnapshot()).toBe(before);
+  unsubscribe();
+  f.receive({ type: "open-failed" });
+  expect(failed).toHaveBeenCalledTimes(1);
+});
 it("keeps detecting an absent extension instead of reporting an engine crash", () => {
   const f = fixture();
   vi.advanceTimersByTime(10_000);

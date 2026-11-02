@@ -11,12 +11,17 @@ import {
   rpcReducer,
   settingsReducer,
 } from "gui-shared/store";
+import {
+  isPendingLockBitcoinApprovalEvent,
+  type SwapDriverTransition,
+} from "gui-shared/models";
 import { useSelector, type TypedUseSelectorHook } from "react-redux";
 import { persistReducer, persistStore } from "redux-persist";
 import localStorage from "redux-persist/lib/storage";
 import { loadExtensionSettingsStorage } from "./extensionSettingsStorage";
 import browserSwapsReducer, {
   PERSISTED_BROWSER_SWAPS_FIELDS,
+  swapDriverTransitionReceived,
 } from "./browserSwapsSlice";
 import browserTakerReducer, {
   bitcoinWalletStatusReceived,
@@ -152,6 +157,27 @@ function replaceStable(
   return next;
 }
 
+function withoutOfferOfEndedDriver(
+  state: CombinedState,
+  { swap_id, transition }: SwapDriverTransition,
+): CombinedState {
+  if (!["Completed", "Cancelled", "Failed"].includes(transition.type)) {
+    return state;
+  }
+
+  const approvalRequests = Object.fromEntries(
+    Object.entries(state.rpc.state.approvalRequests).filter(
+      ([, request]) =>
+        !isPendingLockBitcoinApprovalEvent(request) ||
+        request.request.content.swap_id !== swap_id,
+    ),
+  );
+  return {
+    ...state,
+    rpc: { ...state.rpc, state: { ...state.rpc.state, approvalRequests } },
+  };
+}
+
 export const store = configureStore({
   reducer: (
     state: CombinedState | undefined,
@@ -172,6 +198,9 @@ export const store = configureStore({
       return next;
     }
     const next = combinedReducer(state, action);
+    if (swapDriverTransitionReceived.match(action)) {
+      return withoutOfferOfEndedDriver(next, action.payload);
+    }
     if (!extensionSnapshotReceived.match(action)) return next;
     const bitcoin = action.payload.browserTaker.bitcoin;
     const taker = bitcoin !== null &&

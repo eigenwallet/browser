@@ -364,6 +364,7 @@ pub struct NewSwap {
     /// `None` means the swap has no Apollo.
     pub tx_apollo_fee: Option<bitcoin::Amount>,
     pub bitcoin_refund_address: bitcoin::Address,
+    pub bitcoin_change_address: bitcoin::Address,
 }
 
 #[derive(Debug)]
@@ -723,6 +724,7 @@ async fn run_swap_setup(
         env_config.bitcoin_punish_timelock.into(),
         env_config.bitcoin_remaining_refund_timelock.into(),
         new_swap_request.bitcoin_refund_address.clone(),
+        new_swap_request.bitcoin_change_address.clone(),
         new_swap_request.fee_limits,
         new_swap_request.tx_lock_fee,
         new_swap_request.tx_apollo_fee,

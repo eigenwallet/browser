@@ -6,7 +6,6 @@ use crate::images::{CLOUDFLARED_IMAGE, DOCKER_SOCKET_PROXY_IMAGE, PROMTAIL_IMAGE
 
 pub const SECRETS_DIR: &str = "secrets";
 pub const TUNNEL_TOKEN_SECRET: &str = "cloudflare-tunnel-token";
-pub const SYNC_TOKEN_SECRET: &str = "sync-trusted-peers-token";
 pub const LOKI_TOKEN_SECRET: &str = "loki-push-token";
 pub const GITHUB_TOKEN_BUILD_SECRET: &str = "github_token";
 pub const PROMTAIL_CONFIG_FILE: &str = "promtail.yml";
@@ -38,27 +37,17 @@ pub fn render(config: &Config, commit: &str) -> Result<String> {
         Network::Testnet => "VITE_TESTNET_SYNC_SERVER_URLS",
     };
     let sync_urls = config.page.all_sync_server_urls().join("\\n");
+    let whitelist_url = config
+        .sync_server
+        .whitelist_url
+        .as_str()
+        .replace('\'', "''")
+        .replace('$', "$$");
+    let max_peer_bytes = config.sync_server.max_peer_bytes;
 
     let web_ports = match config.page.local_port {
         Some(port) => format!("    ports:\n      - \"127.0.0.1:{port}:{WEB_PORT}\"\n"),
         None => String::new(),
-    };
-
-    let has_sync_token = config.sync_server.trusted_peers_token.is_some();
-    let sync_token_env = if has_sync_token {
-        format!("      MOKSHA_SYNC_TRUSTED_PEERS_TOKEN_FILE: /run/secrets/{SYNC_TOKEN_SECRET}\n")
-    } else {
-        String::new()
-    };
-    let sync_token_secrets = if has_sync_token {
-        format!("    secrets:\n      - {SYNC_TOKEN_SECRET}\n")
-    } else {
-        String::new()
-    };
-    let sync_token_secret_def = if has_sync_token {
-        format!("  {SYNC_TOKEN_SECRET}:\n    file: ./{SECRETS_DIR}/{SYNC_TOKEN_SECRET}\n")
-    } else {
-        String::new()
     };
 
     let (promtail_services, promtail_volumes, promtail_secrets, promtail_networks) =
@@ -164,8 +153,10 @@ services:
     environment:
       MOKSHA_SYNC_BIND_ADDRESS: 0.0.0.0:8110
       MOKSHA_SYNC_DATABASE: /data/sync.sqlite3
+      MOKSHA_SYNC_WHITELIST_URL: '{whitelist_url}'
+      MOKSHA_SYNC_MAX_PEER_BYTES: '{max_peer_bytes}'
       RUST_LOG: info
-{sync_token_env}{sync_token_secrets}    volumes:
+    volumes:
       - sync-data:/data
 
   cloudflared:
@@ -191,7 +182,7 @@ secrets:
     file: ./{SECRETS_DIR}/{TUNNEL_TOKEN_SECRET}
   {GITHUB_TOKEN_BUILD_SECRET}:
     environment: GITHUB_TOKEN
-{sync_token_secret_def}{promtail_secrets}{promtail_networks}"
+{promtail_secrets}{promtail_networks}"
     );
 
     serde_yaml::from_str::<Compose>(&compose)

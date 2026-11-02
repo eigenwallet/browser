@@ -1,28 +1,48 @@
-import {
-  swapFlowCardSx,
-  swapFlowActionSx,
-  swapFlowActionsSx,
-} from "./SwapFlowCard";
+import { SWAP_BOX_HEIGHT, SWAP_FLOW_MAX_WIDTH } from "./SwapFlowCard";
 import useFocusedApproval, { approvalIsFocused } from "./useFocusedApproval";
-import { alpha } from "@mui/material/styles";
-import PublicOutlined from "@mui/icons-material/PublicOutlined";
-import {
-  Alert,
-  Box,
-  Button,
-  Dialog,
-  DialogActions,
-  DialogContent,
-  DialogTitle,
-  Typography,
-} from "@mui/material";
-import { SatsAmount } from "gui-shared/components";
+import { Alert, Box, Button, Dialog, Typography } from "@mui/material";
 import { useState, useSyncExternalStore, type ReactNode } from "react";
+import { selectSwapStopsBeforeLock } from "./browserSwapsSlice";
+import { PROMPT_WINDOW } from "./promptWindow";
+import { useBrowserSelector } from "./store";
+import SwapStepFrame from "./SwapStepFrame";
 import {
   subscribeWebsiteControl,
   websiteControlSnapshot,
   type WebsiteControl,
 } from "./websiteControl";
+import WebsiteOrigin from "./WebsiteOrigin";
+
+const PROMPT_PAPER_SX = {
+  m: 0,
+  width: "100%",
+  maxWidth: "none",
+  height: "100%",
+  maxHeight: "none",
+  borderRadius: 0,
+  overflow: "hidden",
+} as const;
+
+const PAGE_PAPER_SX = {
+  m: 0,
+  mx: "auto",
+  width: "100%",
+  maxWidth: SWAP_FLOW_MAX_WIDTH,
+  height: SWAP_BOX_HEIGHT,
+  maxHeight: "none",
+  border: 1,
+  borderColor: "divider",
+  borderRadius: 3,
+  overflow: "hidden",
+} as const;
+
+function reviewTitle(
+  command: WebsiteControl["command"],
+  stopsBeforeLock: boolean,
+) {
+  if (command.cmd === "resume_swap") return "Resume this swap?";
+  return stopsBeforeLock ? "Cancel this swap?" : "Stop this swap's driver?";
+}
 
 export default function WebsiteControlDialog() {
   const [container, setContainer] = useState<HTMLDivElement | null>(null);
@@ -30,6 +50,14 @@ export default function WebsiteControlDialog() {
     subscribeWebsiteControl,
     websiteControlSnapshot,
     websiteControlSnapshot,
+  );
+  const stopsBeforeLock = useBrowserSelector(
+    (root) =>
+      request?.command.cmd === "cancel_swap" &&
+      selectSwapStopsBeforeLock(
+        root.browserSwaps,
+        request.command.args.swap_id,
+      ),
   );
   const [failure, setFailure] = useState<{ id: string; error: string } | null>(
     null,
@@ -55,24 +83,26 @@ export default function WebsiteControlDialog() {
           disableScrollLock
           maxWidth={false}
           fullWidth
-          sx={{
-            position: "relative",
-            "& .MuiDialog-container": {
-              height: "auto",
-              alignItems: "flex-start",
-            },
-          }}
+          aria-label={reviewTitle(request.command, stopsBeforeLock)}
+          sx={
+            PROMPT_WINDOW
+              ? undefined
+              : {
+                  position: "relative",
+                  "& .MuiDialog-container": {
+                    height: "auto",
+                    alignItems: "flex-start",
+                  },
+                }
+          }
           slotProps={{
             backdrop: { invisible: true },
             paper: {
               elevation: 3,
               sx: {
-                "&.MuiDialog-paper": {
-                  ...swapFlowCardSx,
-                  my: 0,
-                  maxHeight: "none",
-                  overflow: "visible",
-                },
+                "&.MuiDialog-paper": PROMPT_WINDOW
+                  ? PROMPT_PAPER_SX
+                  : PAGE_PAPER_SX,
               },
             },
           }}
@@ -80,6 +110,7 @@ export default function WebsiteControlDialog() {
           <WebsiteControlReview
             request={request}
             respond={respond}
+            stopsBeforeLock={stopsBeforeLock}
             error={failure?.id === request.id ? failure.error : null}
           />
         </Dialog>
@@ -91,195 +122,64 @@ export default function WebsiteControlDialog() {
 export function WebsiteControlReview({
   request,
   respond,
+  stopsBeforeLock = false,
   error,
 }: {
   request: WebsiteControl;
   respond: (allow: boolean) => void;
+  stopsBeforeLock?: boolean;
   error: string | null;
 }) {
   const { command, origin } = request;
-  const start = command.cmd === "start_swap";
   const reviewed = useFocusedApproval(request);
   return (
-    <>
-      <DialogTitle
-        component="h2"
-        variant="h5"
-        sx={{
-          fontWeight: 700,
-          p: 0,
-          fontSize: "1.5rem",
-          overflowWrap: "anywhere",
-        }}
-      >
-        {start
-          ? "Request an offer from the maker"
-          : command.cmd === "cancel_swap"
-            ? "Stop this swap's driver?"
-            : "Resume this swap?"}
-      </DialogTitle>
-      <DialogContent
-        sx={{
-          display: "flex",
-          flexDirection: "column",
-          gap: 2,
-          p: 0,
-          flex: "0 0 auto",
-          overflow: "visible",
-        }}
-      >
-        <Box
-          data-testid="website-control-origin"
-          sx={{
-            p: 2,
-            borderRadius: 3,
-            bgcolor: (theme) => alpha(theme.palette.primary.main, 0.1),
-            display: "grid",
-            gridTemplateColumns: "24px minmax(0, 1fr)",
-            columnGap: 1.5,
-          }}
-        >
-          <Box sx={{ pt: 0.25, display: "flex", color: "primary.main" }}>
-            <PublicOutlined fontSize="small" />
-          </Box>
-          <Box>
-            <Typography variant="body2" color="text.secondary">
-              Initiated on
-            </Typography>
-            <Typography
-              sx={{
-                fontFamily: "monospace",
-                fontWeight: 700,
-                overflowWrap: "anywhere",
-              }}
-            >
-              {origin}
-            </Typography>
-          </Box>
-        </Box>
-
-        {command.cmd === "start_swap" ? (
-          <>
-            <Box component="dl" sx={{ m: 0 }}>
-              <ReceiptRow label="You send">
-                <span data-testid="website-control-send">
-                  <SatsAmount amount={command.args.btc_sats} />
-                </span>
-              </ReceiptRow>
-            </Box>
-            <AddressBlock
-              label="Monero receiving address"
-              testId="website-control-monero-address"
-            >
-              {command.args.monero_receive_address}
-            </AddressBlock>
-            {command.args.bitcoin_refund_address && (
-              <AddressBlock
-                label="Bitcoin refund address"
-                testId="website-control-refund-address"
-              >
-                {command.args.bitcoin_refund_address}
-              </AddressBlock>
-            )}
-            <AddressBlock
-              label="Maker address"
-              testId="website-control-maker-address"
-            >
-              {command.args.maker.map((address) => (
-                <div key={address}>{address}</div>
-              ))}
-            </AddressBlock>
-            <Typography variant="body2" color="text.secondary">
-              Next, the maker sends its final offer. You confirm that offer
-              before any Bitcoin is locked.
-            </Typography>
-          </>
-        ) : (
-          <>
-            <AddressBlock label="Swap" testId="website-control-swap-id">
-              {command.args.swap_id}
-            </AddressBlock>
-            {command.cmd === "cancel_swap" && (
-              <Alert severity="warning">
-                This stops the driver. It does not refund or undo the swap.{" "}
-                {command.args.disable_auto_resume
-                  ? "Automatic resume will also be disabled."
-                  : "Automatic resume remains enabled."}
-              </Alert>
-            )}
-          </>
-        )}
-        {error !== null && <Alert severity="error">{error}</Alert>}
-      </DialogContent>
-      <DialogActions
-        sx={{
-          ...swapFlowActionsSx,
-          "& .MuiButton-root": { ...swapFlowActionSx, m: 0, flex: 1 },
-          "& .MuiButton-root:last-child": { flex: 2 },
-        }}
-      >
-        <Button
-          data-testid="website-control-decline"
-          variant="outlined"
-          color="inherit"
-          onClick={() => respond(false)}
-        >
-          {start ? "Cancel" : "Decline"}
-        </Button>
-        <Button
-          data-testid="website-control-accept"
-          variant="contained"
-          sx={{
-            bgcolor: "primary.main",
-            color: "#000",
-            "&:hover": { bgcolor: "primary.light" },
-          }}
-          disabled={!reviewed}
-          onClick={() => {
-            if (reviewed && approvalIsFocused()) {
-              respond(true);
-            }
-          }}
-        >
-          {start ? "Get final offer" : "Continue"}
-        </Button>
-      </DialogActions>
-    </>
-  );
-}
-
-function ReceiptRow({
-  label,
-  children,
-}: {
-  label: string;
-  children: ReactNode;
-}) {
-  return (
-    <Box
-      sx={{
-        display: "flex",
-        alignItems: "baseline",
-        justifyContent: "space-between",
-        gap: 2,
-      }}
+    <SwapStepFrame
+      embedded
+      step={3}
+      title={reviewTitle(command, stopsBeforeLock)}
+      footer={
+        <>
+          <Button
+            data-testid="website-control-decline"
+            variant="outlined"
+            color="inherit"
+            onClick={() => respond(false)}
+          >
+            {stopsBeforeLock ? "Keep swap" : "Decline"}
+          </Button>
+          <Button
+            data-testid="website-control-accept"
+            variant="contained"
+            disabled={!reviewed}
+            onClick={() => {
+              if (reviewed && approvalIsFocused()) {
+                respond(true);
+              }
+            }}
+          >
+            {stopsBeforeLock ? "Cancel swap" : "Continue"}
+          </Button>
+        </>
+      }
     >
-      <Typography component="dt" variant="body1" color="text.secondary">
-        {label}
-      </Typography>
-      <Typography
-        component="dd"
-        variant="body1"
-        sx={{
-          m: 0,
-          textAlign: "right",
-          whiteSpace: "nowrap",
-          fontVariantNumeric: "tabular-nums",
-        }}
-      >
-        {children}
-      </Typography>
-    </Box>
+      <WebsiteOrigin origin={origin} testId="website-control-origin" />
+      <AddressBlock label="Swap" testId="website-control-swap-id">
+        {command.args.swap_id}
+      </AddressBlock>
+      {stopsBeforeLock ? (
+        <Alert severity="info">No Bitcoin was locked.</Alert>
+      ) : (
+        command.cmd === "cancel_swap" && (
+          <Alert severity="warning">
+            This stops the driver. It does not refund or undo the swap.{" "}
+            {command.args.disable_auto_resume
+              ? "Automatic resume will also be disabled."
+              : "Automatic resume remains enabled."}
+          </Alert>
+        )
+      )}
+      {error !== null && <Alert severity="error">{error}</Alert>}
+    </SwapStepFrame>
   );
 }
 

@@ -18,8 +18,9 @@ import {
   type MouseEvent,
   type ReactNode,
 } from "react";
+import { alpha } from "@mui/material/styles";
 import ContentFrame, { ContentFrameBackdrop } from "./ContentFrame";
-import EigenwalletLogo from "./EigenwalletLogo";
+import orangefrenLogo from "./assets/orangefren-eigenwallet-logo.png";
 import eigenwalletWordmark from "./assets/eigenwallet-wordmark.svg";
 import { swapTutorialAnchor } from "./swapTutorial";
 
@@ -28,7 +29,7 @@ export type AppPage = "swap" | "wallet" | "settings" | "diagnostics";
 export function appPageFromHash(hash: string, walletControls = true): AppPage {
   switch (hash) {
     case "#wallet":
-      return "wallet";
+      return walletControls ? "wallet" : "swap";
     case "#settings":
       return walletControls ? "settings" : "swap";
     case "#diagnostics":
@@ -41,6 +42,7 @@ export function appPageFromHash(hash: string, walletControls = true): AppPage {
 interface BrowserAppShellProps {
   walletControls?: boolean;
   walletReady: boolean;
+  reopeningWallet?: boolean;
   balance: ReactNode;
   headerNotice?: ReactNode;
   walletConnection?: ReactNode;
@@ -48,6 +50,7 @@ interface BrowserAppShellProps {
   approvalPanel?: ReactNode;
   notices: ReactNode;
   walletPanel: ReactNode;
+  onOpenWallet?: () => void;
   settingsPanel: ReactNode;
   diagnosticsPanel: ReactNode;
   children: ReactNode;
@@ -58,6 +61,7 @@ export const PAGE_MAX_WIDTH = 820;
 export default function BrowserAppShell({
   walletControls = true,
   walletReady,
+  reopeningWallet = false,
   balance,
   headerNotice = null,
   walletConnection = null,
@@ -65,6 +69,7 @@ export default function BrowserAppShell({
   approvalPanel = null,
   notices,
   walletPanel,
+  onOpenWallet,
   settingsPanel,
   diagnosticsPanel,
   children,
@@ -77,9 +82,12 @@ export default function BrowserAppShell({
       : appPageFromHash(window.location.hash, walletControls),
   );
   const previousPageRef = useRef(page);
-  const [walletWasReady, setWalletWasReady] = useState(walletReady);
-  if (walletReady !== walletWasReady) {
-    setWalletWasReady(walletReady);
+  const walletIsReadyOrReopening = walletReady || reopeningWallet;
+  const [walletWasReady, setWalletWasReady] = useState(
+    walletIsReadyOrReopening,
+  );
+  if (walletIsReadyOrReopening !== walletWasReady) {
+    setWalletWasReady(walletIsReadyOrReopening);
     if (walletReady) setPage("swap");
   }
 
@@ -159,6 +167,39 @@ export default function BrowserAppShell({
   const headerMaxWidth =
     import.meta.env.VITE_FIREFOX_EXTENSION === true ? 1080 : "60rem";
   const backTo: AppPage = page === "diagnostics" ? "settings" : "swap";
+  const walletButton = (
+    <Button
+      {...swapTutorialAnchor("wallet")}
+      color="inherit"
+      data-testid="app-wallet-open"
+      aria-label="Open wallet"
+      href={onOpenWallet == null ? "#wallet" : undefined}
+      onClick={(event) =>
+        onOpenWallet == null ? navigate(event, "wallet") : onOpenWallet()
+      }
+      disabled={!walletReady && onOpenWallet == null}
+      startIcon={<WalletIcon />}
+      sx={{
+        minWidth: 0,
+        maxWidth: { xs: 152, sm: 220 },
+        px: { xs: 1, sm: 1.5 },
+        "@media (max-width: 419px)": {
+          "& .MuiButton-startIcon": { display: "none" },
+        },
+        minHeight: 40,
+        bgcolor: "action.hover",
+        borderRadius: 999,
+        textTransform: "none",
+        "&:hover": { bgcolor: "action.selected" },
+      }}
+    >
+      <Box sx={{ minWidth: 0, textAlign: "left" }}>
+        <Typography variant="caption" component="div" fontWeight={700} noWrap>
+          {walletReady ? balance : "No wallet"}
+        </Typography>
+      </Box>
+    </Button>
+  );
   const backLabel =
     backTo === "settings"
       ? "Back to settings"
@@ -191,7 +232,13 @@ export default function BrowserAppShell({
           display: "flex",
           alignItems: "center",
           borderBottom: "1px solid",
-          borderColor: "divider",
+          ...(walletControls
+            ? { borderColor: "divider" }
+            : {
+                bgcolor: (theme) => alpha(theme.palette.text.primary, 0.055),
+                borderColor: (theme) => alpha(theme.palette.text.primary, 0.12),
+                backgroundImage: "none",
+              }),
           zIndex: 2,
         }}
       >
@@ -217,34 +264,45 @@ export default function BrowserAppShell({
           <Box
             sx={{ display: "flex", alignItems: "center", gap: 1, minWidth: 0 }}
           >
+            {headerNotice}
+          </Box>
+          {walletControls ? (
             <Box
               component="a"
               href="#"
-              data-testid="app-home-logo"
-              aria-label="Go to the dashboard"
+              data-testid="app-home-wordmark"
+              aria-label="eigenwallet"
               onClick={(event) => navigate(event, "swap")}
-              sx={{ display: "block", flexShrink: 0 }}
+              sx={{
+                display: "block",
+                height: { xs: 28, sm: 32 },
+                aspectRatio: "90.38 / 40.33",
+                bgcolor: "text.primary",
+                mask: `url(${eigenwalletWordmark}) center / contain no-repeat`,
+                "@media (max-width: 359px)": { display: "none" },
+              }}
+            />
+          ) : (
+            <Box
+              component="a"
+              href="#"
+              data-testid="app-site-logo"
+              aria-label="Orange Fren and eigenwallet"
+              onClick={(event) => navigate(event, "swap")}
+              sx={{ display: "block" }}
             >
-              <EigenwalletLogo />
+              <Box
+                component="img"
+                src={orangefrenLogo}
+                alt=""
+                sx={{
+                  display: "block",
+                  height: { xs: 22, sm: 32 },
+                  width: "auto",
+                }}
+              />
             </Box>
-            {headerNotice}
-            {walletConnection}
-          </Box>
-          <Box
-            component="a"
-            href="#"
-            data-testid="app-home-wordmark"
-            aria-label="eigenwallet"
-            onClick={(event) => navigate(event, "swap")}
-            sx={{
-              display: "block",
-              height: { xs: 28, sm: 32 },
-              aspectRatio: "90.38 / 40.33",
-              bgcolor: "text.primary",
-              mask: `url(${eigenwalletWordmark}) center / contain no-repeat`,
-              "@media (max-width: 359px)": { display: "none" },
-            }}
-          />
+          )}
           <Box
             sx={{
               display: "flex",
@@ -254,40 +312,26 @@ export default function BrowserAppShell({
               minWidth: 0,
             }}
           >
-            <Button
-              {...swapTutorialAnchor("wallet")}
-              color="inherit"
-              data-testid="app-wallet-open"
-              aria-label="Open wallet"
-              href="#wallet"
-              onClick={(event) => navigate(event, "wallet")}
-              disabled={!walletReady}
-              startIcon={<WalletIcon />}
-              sx={{
-                minWidth: 0,
-                maxWidth: { xs: 152, sm: 220 },
-                px: { xs: 1, sm: 1.5 },
-                "@media (max-width: 419px)": {
-                  "& .MuiButton-startIcon": { display: "none" },
-                },
-                minHeight: 40,
-                bgcolor: "action.hover",
-                borderRadius: 999,
-                textTransform: "none",
-                "&:hover": { bgcolor: "action.selected" },
-              }}
-            >
-              <Box sx={{ minWidth: 0, textAlign: "left" }}>
-                <Typography
-                  variant="caption"
-                  component="div"
-                  fontWeight={700}
-                  noWrap
-                >
-                  {walletReady ? balance : "No wallet"}
-                </Typography>
+            {walletControls ? (
+              walletButton
+            ) : (
+              <Box
+                sx={{
+                  display: "flex",
+                  alignItems: "center",
+                  minWidth: 0,
+                  borderRadius: 999,
+                  bgcolor: "action.hover",
+                  "& .MuiButton-root": {
+                    bgcolor: "transparent",
+                    "&:hover": { bgcolor: "action.selected" },
+                  },
+                }}
+              >
+                {walletConnection}
+                {walletButton}
               </Box>
-            </Button>
+            )}
 
             {walletControls && (
               <Tooltip title="Settings">
@@ -325,7 +369,9 @@ export default function BrowserAppShell({
           flexDirection: "column",
         }}
       >
-        <ContentFrameBackdrop maxWidth={PAGE_MAX_WIDTH} />
+        {import.meta.env.VITE_FIREFOX_EXTENSION === true && (
+          <ContentFrameBackdrop maxWidth={PAGE_MAX_WIDTH} />
+        )}
         <Box
           component="main"
           ref={mainScrollRef}

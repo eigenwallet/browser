@@ -15,7 +15,11 @@ import {
   type ReactNode,
 } from "react";
 import { ChevronRight } from "@mui/icons-material";
-import type { MoneroScanJob, SyncSummary } from "gui-shared/models";
+import type {
+  MoneroScanJob,
+  SyncChangeset,
+  SyncSummary,
+} from "gui-shared/models";
 import { useAppSelector, useLogScrollback } from "gui-shared/store";
 import {
   requestMemoryUsage,
@@ -46,7 +50,12 @@ export interface MakerDiagnostics {
 }
 
 type DiagnosticsSection =
-  "Overview" | "Maker" | "Sync" | "Log" | "Crashes" | "Build";
+  | "Overview"
+  | "Maker"
+  | "Sync"
+  | "Log"
+  | "Crashes"
+  | "Build";
 type Tone = "success" | "warning" | "error" | "disabled";
 
 const TONE_COLOR: Record<Tone, string> = {
@@ -230,6 +239,14 @@ export default function BrowserDiagnosticsPanel({
   );
 }
 
+function changeSynced({ local, replicas }: SyncChangeset): boolean {
+  if (local.type === "Skipped") return true;
+  return (
+    local.type === "Applied" &&
+    replicas.confirmed_targets === replicas.configured_targets
+  );
+}
+
 function syncStatus(summary: SyncSummary | null): {
   tone: Tone;
   summary: string;
@@ -244,11 +261,18 @@ function syncStatus(summary: SyncSummary | null): {
     case "Failed":
       return { tone: "error", summary: "Failed" };
     case "Configured":
-      return summary.content.servers.every(
-        (server) => server.health.type === "Healthy",
+      if (
+        !summary.content.servers.every(
+          (server) =>
+            server.health.type === "Healthy" &&
+            !server.quota_exceeded &&
+            !server.whitelist_pending,
+        )
       )
+        return { tone: "warning", summary: "Needs attention" };
+      return summary.content.rows.every(changeSynced)
         ? { tone: "success", summary: "Synced" }
-        : { tone: "warning", summary: "Needs attention" };
+        : { tone: "warning", summary: "Syncing" };
   }
 }
 
@@ -336,6 +360,11 @@ function BuildPane() {
           label="Release"
           value={import.meta.env.VITE_MOKSHA_VERSION}
           testId="moksha-version"
+        />
+        <BuildRow
+          label="eigenwallet/core"
+          value={import.meta.env.VITE_CORE_VERSION}
+          testId="moksha-core-version"
         />
         <BuildRow
           label="Git commit"

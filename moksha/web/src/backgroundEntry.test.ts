@@ -10,10 +10,12 @@ vi.mock("./extensionRole", async (original) => ({
     return role.value;
   },
 }));
-vi.mock("./engine", () => ({ startExtensionOwner }));
+vi.mock("./engine", () => ({ promptPending: vi.fn(), startExtensionOwner }));
 vi.mock("../firefox/background", () => ({
   installBackground,
   openMoksha: vi.fn(),
+  openPrompt: vi.fn(),
+  setPromptPending: vi.fn(),
 }));
 vi.mock("virtual:moksha-site-config", () => ({
   default: {

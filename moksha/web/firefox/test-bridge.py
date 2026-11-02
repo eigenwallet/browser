@@ -357,6 +357,11 @@ def run(browser, site, extension, screenshots, network, permissions_only=False, 
     browser.script("document.querySelector('[aria-label=\"How the extension works\"]').click()")
     wait_for(lambda: browser.script("return document.body.innerText.includes('Your wallet, connected to swap sites')"))
     browser.select(new_tab)
+    browser.request("POST", "/actions", {"actions": [{"type": "pointer", "id": "mouse", "actions": [
+        {"type": "pointerMove", "x": 5, "y": 5, "origin": "viewport"},
+        {"type": "pointerDown", "button": 0},
+        {"type": "pointerUp", "button": 0},
+    ]}]})
     session = browser.script("return bridgeMessages.find(m=>m.channel==='moksha-page'&&m.type==='connect').session")
     browser.script("const s=document.createElement('script');s.textContent='window.postMessage('+JSON.stringify(arguments[0])+',location.origin)';document.head.append(s);s.remove()", {
         "channel": "moksha-page", "network": network, "session": session, "buildCommit": browser.script("return bridgeMessages.find(m=>m.channel==='moksha-page'&&m.type==='connect').buildCommit"),

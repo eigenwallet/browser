@@ -158,7 +158,8 @@ self.onmessage = ({ data }) => {
       return;
     }
 
-    report(String(err));
+    const detail = err instanceof Error ? err.message : String(err);
+    report(detail);
     if (
       typeof data === "object" &&
       data !== null &&
@@ -168,7 +169,8 @@ self.onmessage = ({ data }) => {
         JSON.stringify({
           commandRejected: {
             request_id: data.request_id,
-            error: String(err),
+            error: detail,
+            busy: err?.name === "EngineBusy",
           },
         }),
       );

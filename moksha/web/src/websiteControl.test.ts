@@ -49,10 +49,9 @@ it("gives a wallet tab a copy whose answer goes to the owner", async () => {
 it("tells the website why a review did not allow its request", async () => {
   vi.useFakeTimers();
   try {
-    const start = { ...command, cmd: "start_swap" as const } as never;
     const declined = approveWebsiteControl(
       "https://site.test",
-      start,
+      command,
       new AbortController().signal,
       async () => undefined,
     );
@@ -60,7 +59,7 @@ it("tells the website why a review did not allow its request", async () => {
     answerWebsiteControl(websiteControlSnapshot()!.id, false);
     await expect(declined).rejects.toThrow(
       new WebsiteRequestRefused(
-        "You did not allow this website to start a swap in the wallet extension.",
+        "You did not allow this website to resume a swap in the wallet extension.",
       ),
     );
 

@@ -109,7 +109,10 @@ async function startOwner() {
   const { store } = await import("./store");
   const worker = FakeWorker.created.at(-1)!;
   const focusWallet = vi.fn(async () => undefined);
-  const websites = await engine.startExtensionOwner({ focusWallet });
+  const websites = await engine.startExtensionOwner({
+    focusWallet,
+    focusPrompt: focusWallet,
+  });
   const emit = (message: object) =>
     worker.onmessage!(
       new MessageEvent("message", { data: JSON.stringify(message) }),
@@ -254,6 +257,27 @@ it("starts setup without a selected wallet, naming no wallet", async () => {
     ),
   );
   expect(setupCommand(sent).args).not.toHaveProperty("remembered_wallet");
+});
+
+it("counts a website's held start as a step for the popup window", async () => {
+  const { promptPending } = await import("./engine");
+  const { websiteStartReceived } = await import("./websiteStart");
+  const answer = async () => {};
+
+  expect(promptPending()).toBe(false);
+  websiteStartReceived(
+    {
+      id: "start",
+      origin: "https://swap.example",
+      lockSats: 1_000,
+      step: "deposit",
+    },
+    answer,
+    answer,
+  );
+  expect(promptPending()).toBe(true);
+  websiteStartReceived(null, answer, answer);
+  expect(promptPending()).toBe(false);
 });
 
 it("never starts a worker in a background.html opened manually in a tab", async () => {

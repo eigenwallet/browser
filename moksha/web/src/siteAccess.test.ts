@@ -43,7 +43,10 @@ function fixture(standardOrigins: string[] = [], development = true) {
         > => [{ id: 3, windowId: 7 }],
       ),
       update: vi.fn(async (_id: number, _options: object) => ({})),
-      create: vi.fn(async (_options: object) => ({})),
+      create: vi.fn(async ({ windowId = 30 }: { windowId?: number }) => ({
+        id: 20,
+        windowId,
+      })),
       sendMessage: vi.fn(async (_id: number, _message: object) => ({
         ready: true,
       })),
@@ -268,6 +271,7 @@ it("keeps private-window grants separate and revokes them from the wallet tab", 
     {
       id: "moksha",
       url: "moz-extension://wallet/index.html#wallet",
+      frameId: 0,
       tab: { id: 3 },
     },
   );
@@ -295,6 +299,7 @@ it("rejects subframes and senders outside the extension", () => {
 const walletSender = {
   id: "moksha",
   url: "moz-extension://wallet/index.html",
+  frameId: 0,
   tab: { id: 3, windowId: 7 },
 };
 it.each([
@@ -700,7 +705,12 @@ it("orders revocation after attach dispatch without waiting for the attach reply
       privateWindow: false,
       enabled: false,
     },
-    { id: "moksha", url: "moz-extension://wallet/index.html", tab: { id: 3 } },
+    {
+      id: "moksha",
+      url: "moz-extension://wallet/index.html",
+      frameId: 0,
+      tab: { id: 3 },
+    },
   );
   release();
   await revoke;
@@ -741,11 +751,101 @@ it("opens a missing known site in the wallet window and refuses arbitrary origin
       walletSender,
     ),
   ).rejects.toThrow("does not allow");
-  await f.send(
-    { type: "moksha-open-site", origin: "https://swap.test" },
-    { ...walletSender, url: "https://swap.test" },
-  );
   expect(f.api.tabs.create).toHaveBeenCalledOnce();
+});
+
+const promptSender = {
+  id: "moksha",
+  url: "moz-extension://wallet/index.html?prompt",
+  frameId: 0,
+  tab: { id: 5, windowId: 9, incognito: false },
+};
+
+it("opens a missing site from the popup window in a browser window", async () => {
+  const f = fixture(["https://swap.test"]);
+  f.api.tabs.query.mockResolvedValue([]);
+  expect(
+    await f.send(
+      { type: "moksha-open-site", origin: "https://swap.test" },
+      promptSender,
+    ),
+  ).toEqual({ ok: true });
+  expect(f.api.tabs.create).toHaveBeenCalledWith({
+    url: "https://swap.test",
+    active: true,
+  });
+  expect(f.api.windows.update).toHaveBeenCalledWith(30, { focused: true });
+});
+
+it("focuses an open site from the popup window", async () => {
+  const f = fixture(["https://swap.test"]);
+  f.api.tabs.query.mockResolvedValue([
+    { id: 3, windowId: 7, url: "https://swap.test/offer" },
+  ]);
+  expect(
+    await f.send(
+      { type: "moksha-open-site", origin: "https://swap.test" },
+      promptSender,
+    ),
+  ).toEqual({ ok: true });
+  expect(f.api.tabs.update).toHaveBeenCalledWith(3, { active: true });
+  expect(f.api.windows.update).toHaveBeenCalledWith(7, { focused: true });
+  expect(f.api.tabs.create).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["a website", { ...walletSender, url: "https://swap.test/" }],
+  [
+    "a website with the same query",
+    { ...walletSender, url: "https://swap.test/index.html?prompt" },
+  ],
+  ["another extension", { ...promptSender, id: "other" }],
+  ["a framed wallet page", { ...walletSender, frameId: 3 }],
+  ["a framed popup window", { ...promptSender, frameId: 3 }],
+  ["a sender with no tab", { ...promptSender, tab: undefined }],
+  [
+    "the site permission page",
+    { ...walletSender, url: "moz-extension://wallet/site-permission.html" },
+  ],
+  [
+    "the background page",
+    { ...walletSender, url: "moz-extension://wallet/background.html" },
+  ],
+  [
+    "another query on the wallet page",
+    { ...walletSender, url: "moz-extension://wallet/index.html?other" },
+  ],
+  [
+    "a longer popup query",
+    { ...walletSender, url: "moz-extension://wallet/index.html?prompt&x=1" },
+  ],
+])("refuses to open a site for %s, and says so", async (_name, sender) => {
+  const f = fixture(["https://swap.test"]);
+  f.api.tabs.query.mockResolvedValue([
+    { id: 3, windowId: 7, url: "https://swap.test/offer" },
+  ]);
+  await expect(
+    f.send({ type: "moksha-open-site", origin: "https://swap.test" }, sender),
+  ).rejects.toThrow("Only the extension's wallet");
+  expect(f.api.tabs.update).not.toHaveBeenCalled();
+  expect(f.api.tabs.create).not.toHaveBeenCalled();
+  expect(await f.send({ type: "moksha-list-sites" }, sender)).toBeUndefined();
+  expect(
+    await f.send(
+      {
+        type: "moksha-set-site",
+        origin: "https://swap.test",
+        privateWindow: false,
+        enabled: false,
+      },
+      sender,
+    ),
+  ).toBeUndefined();
+  expect(
+    await f.send({ type: "moksha-disconnect-sites" }, sender),
+  ).toBeUndefined();
+  expect(f.session).toEqual({});
+  expect(f.websites.closeSites).not.toHaveBeenCalled();
 });
 
 it("opens only an enabled copy of the site across normal and private windows", async () => {

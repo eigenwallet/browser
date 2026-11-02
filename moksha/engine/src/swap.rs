@@ -1,6 +1,6 @@
 use crate::channel::{
     await_swap_start_approval, emit_swap_start_step, Emitter, EngineEvent, MakerMultiaddr,
-    MoneroNodeUrl, SwapStartStep,
+    MoneroNodeUrl, SwapStartContext, SwapStartStep,
 };
 use crate::database::AutomergeDatabase;
 use crate::monero_wallet::BrowserMoneroWallet;
@@ -33,6 +33,7 @@ const MAKER_ADMISSION_NETWORK_DEADLINE: Duration = Duration::from_secs(60);
 struct StartFlowEmitter<E> {
     inner: E,
     flow_id: String,
+    context: SwapStartContext,
     initiation: InitiationFinisher,
     crossed_run: Arc<AtomicBool>,
 }
@@ -112,7 +113,14 @@ where
         timeout_secs: u64,
     ) -> Result<bool> {
         let swap_id = details.swap_id;
-        let accept = await_swap_start_approval(self, &self.flow_id, details, timeout_secs).await?;
+        let accept = await_swap_start_approval(
+            self,
+            &self.flow_id,
+            details,
+            self.context.clone(),
+            timeout_secs,
+        )
+        .await?;
 
         if accept {
             self.initiation
@@ -733,6 +741,7 @@ pub async fn start_flow<E>(
     monero_nodes: &[MoneroNodeUrl],
     monero_receive_address: &str,
     bitcoin_refund_address: Option<&str>,
+    website_origin: Option<&str>,
     emitter: &E,
 ) -> Result<DriverExit>
 where
@@ -743,6 +752,13 @@ where
     let flow_emitter = StartFlowEmitter {
         inner: emitter.clone(),
         flow_id: flow_id.to_string(),
+        context: SwapStartContext {
+            website_origin: website_origin.map(str::to_owned),
+            bitcoin_refund_address: bitcoin_refund_address
+                .map(str::trim)
+                .filter(|address| !address.is_empty())
+                .map(str::to_owned),
+        },
         initiation: initiation_finisher(driver_handle),
         crossed_run: crossed_run.clone(),
     };
@@ -886,14 +902,11 @@ async fn run_started_swap(
             .context("Could not record the maker's address for this swap")?;
     }
 
-    let change_address = match bitcoin_refund_address {
-        Some(address) => address,
-        None => session
-            .wallet
-            .new_address()
-            .await
-            .context("Could not derive a refund address")?,
-    };
+    let change_address = session
+        .wallet
+        .new_address()
+        .await
+        .context("Could not derive a change address")?;
 
     let tx_lock_fee =
         crate::btc_wallet::swap_lock_fee(session.wallet.network(), btc, change_address.clone())
@@ -903,6 +916,7 @@ async fn run_started_swap(
     let state = BobState::Started {
         btc_amount: btc,
         change_address,
+        refund_address: bitcoin_refund_address,
         tx_lock_fee,
     };
 

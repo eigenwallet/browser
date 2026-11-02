@@ -63,10 +63,13 @@ export function extensionApi() {
           };
         };
         tabs: {
+          query(query: {
+            url: string;
+          }): Promise<{ id: number; windowId: number }[]>;
           create(options: {
             url: string;
             active: boolean;
-          }): Promise<{ id: number }>;
+          }): Promise<{ id: number; windowId: number }>;
           update(
             tabId: number,
             options: { url?: string; active?: boolean },
@@ -80,6 +83,12 @@ export function extensionApi() {
             tabId: number,
             options: { name: string; frameId: number },
           ): ExtensionPort;
+        };
+        windows: {
+          update(
+            windowId: number,
+            options: { focused: boolean },
+          ): Promise<unknown>;
         };
         runtime: {
           id: string;

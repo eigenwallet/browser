@@ -15,10 +15,12 @@ import {
   swapTutorialFinished,
   swapTutorialPostponed,
 } from "./browserTakerSlice";
+import { usesExtension } from "./extensionTransport";
 import { useBrowserSelector } from "./store";
 import {
   SWAP_TUTORIAL_DESKTOP_MEDIA_QUERY,
   SWAP_TUTORIAL_STEPS,
+  WEBSITE_SWAP_TUTORIAL_STEPS,
   swapTutorialAnchorSelector,
   swapTutorialIsDue,
 } from "./swapTutorial";
@@ -59,8 +61,11 @@ export default function SwapTutorial({ active }: { active: boolean }) {
     !modalOpen &&
     rehydrated &&
     swapTutorialIsDue(record, mountedAtMs);
-  const step = SWAP_TUTORIAL_STEPS[stepIndex];
-  const last = stepIndex === SWAP_TUTORIAL_STEPS.length - 1;
+  const steps = usesExtension
+    ? WEBSITE_SWAP_TUTORIAL_STEPS
+    : SWAP_TUTORIAL_STEPS;
+  const step = steps[stepIndex];
+  const last = stepIndex === steps.length - 1;
 
   useEffect(() => {
     if (!open) return;
@@ -156,7 +161,7 @@ export default function SwapTutorial({ active }: { active: boolean }) {
     >
       <Box sx={{ display: "flex", alignItems: "center", gap: 1.5 }}>
         <Box aria-hidden sx={{ flex: 1, display: "flex", gap: 0.75 }}>
-          {SWAP_TUTORIAL_STEPS.map((tutorialStep, index) => (
+          {steps.map((tutorialStep, index) => (
             <Box
               key={tutorialStep.target}
               sx={{
@@ -169,7 +174,7 @@ export default function SwapTutorial({ active }: { active: boolean }) {
           ))}
         </Box>
         <Typography variant="caption" color="text.secondary">
-          {stepIndex + 1} of {SWAP_TUTORIAL_STEPS.length}
+          {stepIndex + 1} of {steps.length}
         </Typography>
       </Box>
       <Typography id={titleId} variant="subtitle1" fontWeight={700}>

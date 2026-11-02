@@ -3,13 +3,13 @@ import { useState } from "react";
 import { useBrowserSelector } from "./store";
 import { reloadEngine, sendCommand } from "./engine";
 import type { BrowserTakerState } from "./browserTakerSlice";
+import type { WebsiteStartCommand } from "./extensionProtocol";
 
-export interface EngineState
-  extends Pick<
-    BrowserTakerState,
-    "wallet" | "bitcoin" | "activeWalletOperation" | "load" | "died"
-  > {
-  run: (command: Command) => Promise<void>;
+export interface EngineState extends Pick<
+  BrowserTakerState,
+  "wallet" | "bitcoin" | "activeWalletOperation" | "load" | "died"
+> {
+  run: (command: Command | WebsiteStartCommand) => Promise<void>;
 }
 
 export function useEngine(): EngineState {

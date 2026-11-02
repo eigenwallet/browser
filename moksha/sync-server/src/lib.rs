@@ -22,18 +22,21 @@ use sqlx::{
 };
 use tower_http::cors::CorsLayer;
 
-mod trusted_peers;
-pub use trusted_peers::{TOKEN_VARIABLE, TrustedPeerConfig, TrustedPeers};
+mod whitelist;
+pub use whitelist::Whitelist;
 
+use clap as _;
 use tracing_subscriber as _;
 
 const SIGNATURE_LEN: usize = 64;
 const MAX_BODY_LEN: usize = 1024 * 1024;
+pub const DEFAULT_MAX_PEER_BYTES: i64 = 10_000_000;
 
 #[derive(Clone)]
 pub struct AppState {
     database: SqlitePool,
-    trusted_peers: Option<TrustedPeers>,
+    whitelist: Whitelist,
+    max_peer_bytes: i64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -61,8 +64,13 @@ struct StoredSequence {
 
 pub async fn open_database(
     path: &str,
-    trusted_peers: Option<TrustedPeerConfig>,
+    whitelist: Whitelist,
+    max_peer_bytes: i64,
 ) -> Result<AppState> {
+    anyhow::ensure!(
+        max_peer_bytes > 0,
+        "The peer storage limit must be positive"
+    );
     let database = SqlitePoolOptions::new()
         .max_connections(1)
         .connect_with(
@@ -77,19 +85,10 @@ pub async fn open_database(
         .await
         .context("Could not migrate the sync database")?;
 
-    let trusted_peers = if let Some(config) = trusted_peers {
-        Some(
-            TrustedPeers::spawn(config, database.clone())
-                .await
-                .context("Could not start the trusted-peer registration")?,
-        )
-    } else {
-        None
-    };
-
     Ok(AppState {
         database,
-        trusted_peers,
+        whitelist,
+        max_peer_bytes,
     })
 }
 
@@ -118,6 +117,21 @@ async fn post_blob(
     }
 
     let verified = verify(&peer_id, signature, blob)?;
+    let has_stored_data = sqlx::query_scalar!(
+        r#"SELECT EXISTS(SELECT 1 FROM sync_blobs WHERE peer_id = ?1) AS "stored!: bool""#,
+        peer_id,
+    )
+    .fetch_one(&state.database)
+    .await
+    .map_err(ApiError::internal)?;
+    if !has_stored_data
+        && !state.whitelist.contains(&verified).await.map_err(|error| {
+            tracing::warn!(%error, "Cannot authorize sync upload");
+            ApiError::PeerListUnavailable
+        })?
+    {
+        return Err(ApiError::Forbidden);
+    }
     let blob_id = blob_id(blob);
     let created_at_ms = now_millis().map_err(ApiError::internal)?;
 
@@ -125,19 +139,18 @@ async fn post_blob(
         r#"INSERT INTO sync_blobs (peer_id, seq, blob_id, blob, created_at_ms)
            SELECT ?1, COALESCE(MAX(seq), 0) + 1, ?2, ?3, ?4
            FROM sync_blobs WHERE peer_id = ?1
+           HAVING COALESCE(SUM(length(blob)), 0) + length(?3) <= ?5
            RETURNING seq AS "seq!: i64""#,
         peer_id,
         blob_id,
         blob,
         created_at_ms,
+        state.max_peer_bytes,
     )
-    .fetch_one(&state.database)
+    .fetch_optional(&state.database)
     .await
-    .map_err(ApiError::internal)?;
-
-    if let Some(trusted_peers) = &state.trusted_peers {
-        trusted_peers.record(verified);
-    }
+    .map_err(ApiError::internal)?
+    .ok_or(ApiError::QuotaExceeded)?;
 
     Ok(Json(StoredSequence { seq }))
 }
@@ -268,6 +281,9 @@ enum ApiError {
     BadRequest(&'static str),
     NotFound,
     Unauthorized,
+    Forbidden,
+    PeerListUnavailable,
+    QuotaExceeded,
     Internal(anyhow::Error),
 }
 
@@ -281,6 +297,19 @@ impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         match self {
             Self::BadRequest(message) => (StatusCode::BAD_REQUEST, message).into_response(),
+            Self::Forbidden => {
+                (StatusCode::FORBIDDEN, "The peer is not on the whitelist").into_response()
+            }
+            Self::PeerListUnavailable => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "The whitelist is unavailable",
+            )
+                .into_response(),
+            Self::QuotaExceeded => (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "The peer storage limit has been reached",
+            )
+                .into_response(),
             Self::NotFound => StatusCode::NOT_FOUND.into_response(),
             Self::Unauthorized => {
                 (StatusCode::UNAUTHORIZED, "The signature is not valid").into_response()
@@ -295,23 +324,14 @@ impl IntoResponse for ApiError {
 
 #[cfg(test)]
 mod tests {
-    use super::{AppState, StoredBlob, TrustedPeerConfig, app, blob_id, open_database};
+    use super::{StoredBlob, Whitelist, app, blob_id, open_database};
     use axum::{
         body::Body,
-        extract::State,
-        http::{HeaderMap, Request, StatusCode},
+        http::{Request, StatusCode},
     };
     use http_body_util::BodyExt as _;
     use libp2p_identity::Keypair;
-    use std::{
-        sync::{Arc, Mutex},
-        time::Duration,
-    };
     use tower::ServiceExt as _;
-
-    const TEST_TOKEN: &str = "not-a-real-token";
-    const NEVER: Duration = Duration::from_secs(3600);
-    const SOON: Duration = Duration::from_millis(50);
 
     #[tokio::test]
     async fn a_good_signature_stores_the_blob() {
@@ -452,201 +472,214 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_registration_batch_stops_at_a_hundred_peers() {
-        let (endpoint, registrations) = trusted_peer_api(StatusCode::CREATED).await;
-        let (server, _, _, _) = registering_app(":memory:", registering(&endpoint, NEVER)).await;
-
-        for _ in 0..150 {
-            let key = Keypair::generate_ed25519();
-            let peer_id = key.public().to_peer_id().to_string();
-            let response = server
-                .clone()
-                .oneshot(post(&key, &peer_id, b"encrypted changeset"))
-                .await
-                .expect("post blob");
-            assert_eq!(response.status(), StatusCode::OK);
-        }
-
-        let recorded = wait_for_registrations(&registrations, 1).await;
-        assert_eq!(recorded.len(), 1);
-        assert_eq!(recorded[0].peer_ids.len(), 100);
-    }
-
-    #[tokio::test]
-    async fn a_peer_is_registered_once_however_often_it_writes() {
-        let (endpoint, registrations) = trusted_peer_api(StatusCode::CREATED).await;
-        let (server, state, key, peer_id) =
-            registering_app(":memory:", registering(&endpoint, SOON)).await;
-
-        for _ in 0..5 {
-            let response = server
-                .clone()
-                .oneshot(post(&key, &peer_id, b"encrypted changeset"))
-                .await
-                .expect("post blob");
-            assert_eq!(response.status(), StatusCode::OK);
-        }
-
-        let recorded = wait_for_registrations(&registrations, 1).await;
-        assert_eq!(recorded[0].token, format!("Bearer {TEST_TOKEN}"));
-        assert_eq!(recorded[0].peer_ids, [peer_id.clone()]);
-        assert_eq!(registered_peers(&state).await, [peer_id]);
-
-        tokio::time::sleep(SOON * 10).await;
-        assert_eq!(registrations.lock().expect("registration lock").len(), 1);
-    }
-
-    #[tokio::test]
-    async fn a_restart_does_not_register_a_known_peer_again() {
-        let (endpoint, registrations) = trusted_peer_api(StatusCode::CREATED).await;
-        let directory = tempfile::tempdir().expect("temporary directory");
-        let database = directory.path().join("sync.sqlite3");
-        let database = database.to_str().expect("a unicode database path");
-
-        let (server, _, key, peer_id) =
-            registering_app(database, registering(&endpoint, SOON)).await;
-        let response = server
-            .oneshot(post(&key, &peer_id, b"before the restart"))
-            .await
-            .expect("post blob");
-        assert_eq!(response.status(), StatusCode::OK);
-        let recorded = wait_for_registrations(&registrations, 1).await;
-        assert_eq!(recorded[0].peer_ids, [peer_id.clone()]);
-
-        let state = open_database(database, registering(&endpoint, SOON))
-            .await
-            .expect("reopen database");
-        let response = app(state)
-            .oneshot(post(&key, &peer_id, b"after the restart"))
-            .await
-            .expect("post blob");
-        assert_eq!(response.status(), StatusCode::OK);
-
-        tokio::time::sleep(SOON * 10).await;
-        assert_eq!(registrations.lock().expect("registration lock").len(), 1);
-    }
-
-    #[tokio::test]
-    async fn a_rejected_registration_leaves_the_blob_write_alone() {
-        let (endpoint, registrations) = trusted_peer_api(StatusCode::UNAUTHORIZED).await;
-        let (server, state, key, peer_id) =
-            registering_app(":memory:", registering(&endpoint, SOON)).await;
-
-        let response = server
+    async fn an_unlisted_peer_cannot_write_with_a_valid_signature() {
+        let (router, _, _) = test_app().await;
+        let key = Keypair::generate_ed25519();
+        let peer = key.public().to_peer_id().to_string();
+        let response = router
             .clone()
-            .oneshot(post(&key, &peer_id, b"encrypted changeset"))
+            .oneshot(post(&key, &peer, b"ciphertext"))
             .await
-            .expect("post blob");
-        assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(json(response).await, serde_json::json!({ "seq": 1 }));
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert!(get(router, &peer, 0).await.is_empty());
+    }
 
-        wait_for_registrations(&registrations, 1).await;
-        let blobs = get(server, &peer_id, 0).await;
-        assert_eq!(blobs.len(), 1);
-        assert_eq!(blobs[0].seq, 1);
-        assert!(
-            registered_peers(&state).await.is_empty(),
-            "a refused peer must stay unregistered, so that a restart tries again"
+    #[tokio::test]
+    async fn stored_peers_remain_admitted_after_restart_and_omission_but_keep_signature_and_quota_checks()
+     {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("sync.sqlite3");
+        let path = path.to_str().unwrap();
+        let key = Keypair::generate_ed25519();
+        let peer = key.public().to_peer_id();
+        let state = open_database(path, Whitelist::from_peers([peer].into()), 6)
+            .await
+            .unwrap();
+        let peer = peer.to_string();
+        assert_eq!(
+            app(state.clone())
+                .oneshot(post(&key, &peer, b"abc"))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        state.database.close().await;
+        let state = open_database(path, Whitelist::from_peers(Default::default()), 6)
+            .await
+            .unwrap();
+        let router = app(state);
+        let other = Keypair::generate_ed25519();
+        assert_eq!(
+            router
+                .clone()
+                .oneshot(post(
+                    &other,
+                    &other.public().to_peer_id().to_string(),
+                    b"abc"
+                ))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            router
+                .clone()
+                .oneshot(post(&other, &peer, b"abc"))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            router
+                .clone()
+                .oneshot(post(&key, &peer, b"abc"))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            router
+                .oneshot(post(&key, &peer, b"x"))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::PAYLOAD_TOO_LARGE
         );
     }
 
-    async fn test_app() -> (axum::Router, Keypair, String) {
-        let (server, _, key, peer_id) = registering_app(":memory:", None).await;
-
-        (server, key, peer_id)
+    #[tokio::test]
+    async fn rejects_nonpositive_storage_limits() {
+        for limit in [0, -1] {
+            assert!(
+                open_database(":memory:", Whitelist::Bypassed, limit)
+                    .await
+                    .is_err()
+            );
+        }
     }
 
-    async fn registering_app(
-        database: &str,
-        trusted_peers: Option<TrustedPeerConfig>,
-    ) -> (axum::Router, AppState, Keypair, String) {
-        let state = open_database(database, trusted_peers)
+    #[tokio::test]
+    async fn quota_survives_restart_and_serializes_independent_writers() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("sync.sqlite3");
+        let path = path.to_str().unwrap();
+        let key = Keypair::generate_ed25519();
+        let other = Keypair::generate_ed25519();
+        let peer = key.public().to_peer_id();
+        let allowed = Whitelist::from_peers([peer, other.public().to_peer_id()].into());
+        let peer = peer.to_string();
+        let state = open_database(path, allowed.clone(), 17).await.unwrap();
+        sqlx::query("INSERT INTO sync_blobs VALUES (?1, 1, ?2, zeroblob(?3), 0)")
+            .bind(&peer)
+            .bind("00".repeat(32))
+            .bind(17 - 3)
+            .execute(&state.database)
+            .await
+            .unwrap();
+        state.database.close().await;
+        let first = open_database(path, allowed.clone(), 17).await.unwrap();
+        let second = open_database(path, allowed, 17).await.unwrap();
+        let router = app(first.clone());
+        let (a, b) = tokio::join!(
+            router.clone().oneshot(post(&key, &peer, b"abc")),
+            app(second).oneshot(post(&key, &peer, b"abc")),
+        );
+        let statuses = [a.unwrap().status(), b.unwrap().status()];
+        assert!(statuses.contains(&StatusCode::OK));
+        assert!(statuses.contains(&StatusCode::PAYLOAD_TOO_LARGE));
+        let (size, rows, seq): (i64, i64, i64) = sqlx::query_as(
+            "SELECT SUM(length(blob)), COUNT(*), MAX(seq) FROM sync_blobs WHERE peer_id = ?1",
+        )
+        .bind(&peer)
+        .fetch_one(&first.database)
+        .await
+        .unwrap();
+        assert_eq!((size, rows, seq), (17, 2, 2));
+        let response = router
+            .clone()
+            .oneshot(post(&key, &peer, b"x"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        let other_peer = other.public().to_peer_id().to_string();
+        let response = router
+            .oneshot(post(&other, &other_peer, b"abc"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn the_request_limit_still_includes_the_signature() {
+        let (router, key, peer) = test_app().await;
+        let blob = vec![0; super::MAX_BODY_LEN - super::SIGNATURE_LEN];
+        let response = router
+            .clone()
+            .oneshot(post(&key, &peer, &blob))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let oversized = vec![0; blob.len() + 1];
+        let response = router
+            .clone()
+            .oneshot(post(&key, &peer, &oversized))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(get(router, &peer, 0).await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn bypass_keeps_signature_checks_and_the_storage_quota() {
+        let state = open_database(
+            ":memory:",
+            Whitelist::Bypassed,
+            super::DEFAULT_MAX_PEER_BYTES,
+        )
+        .await
+        .unwrap();
+        let key = Keypair::generate_ed25519();
+        let peer = key.public().to_peer_id().to_string();
+        let router = app(state.clone());
+        let response = router
+            .clone()
+            .oneshot(post(&key, &peer, b"allowed without a whitelist"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let wrong = Keypair::generate_ed25519();
+        let response = router
+            .clone()
+            .oneshot(post(&wrong, &peer, b"bad signature"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        sqlx::query("UPDATE sync_blobs SET blob = zeroblob(?1) WHERE peer_id = ?2")
+            .bind(super::DEFAULT_MAX_PEER_BYTES)
+            .bind(&peer)
+            .execute(&state.database)
+            .await
+            .unwrap();
+        let response = router
+            .oneshot(post(&key, &peer, b"over quota"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
+    async fn test_app() -> (axum::Router, Keypair, String) {
+        let key = Keypair::generate_ed25519();
+        let peer = key.public().to_peer_id();
+        let whitelist = Whitelist::from_peers([peer].into());
+        let state = open_database(":memory:", whitelist, super::DEFAULT_MAX_PEER_BYTES)
             .await
             .expect("open database");
-        let key = Keypair::generate_ed25519();
-        let peer_id = key.public().to_peer_id().to_string();
-
-        (app(state.clone()), state, key, peer_id)
-    }
-
-    fn registering(endpoint: &str, flush_interval: Duration) -> Option<TrustedPeerConfig> {
-        Some(TrustedPeerConfig::new(
-            endpoint.to_owned(),
-            TEST_TOKEN.to_owned(),
-            flush_interval,
-            Duration::from_millis(200),
-        ))
-    }
-
-    #[derive(Clone, Debug)]
-    struct Registration {
-        token: String,
-        peer_ids: Vec<String>,
-    }
-
-    type Registrations = Arc<Mutex<Vec<Registration>>>;
-
-    async fn trusted_peer_api(status: StatusCode) -> (String, Registrations) {
-        let registrations: Registrations = Arc::new(Mutex::new(Vec::new()));
-        let router = axum::Router::new()
-            .route("/api/peers", axum::routing::post(record_registration))
-            .with_state((registrations.clone(), status));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("bind the trusted-peer API");
-        let address = listener.local_addr().expect("trusted-peer API address");
-        tokio::spawn(async move {
-            axum::serve(listener, router)
-                .await
-                .expect("serve the trusted-peer API");
-        });
-
-        (format!("http://{address}/api/peers"), registrations)
-    }
-
-    async fn record_registration(
-        State((registrations, status)): State<(Registrations, StatusCode)>,
-        headers: HeaderMap,
-        axum::Json(body): axum::Json<serde_json::Value>,
-    ) -> StatusCode {
-        let token = headers["authorization"]
-            .to_str()
-            .expect("an ascii authorization header")
-            .to_owned();
-        let peer_ids = body["peerIds"]
-            .as_array()
-            .expect("the request lists peer ids")
-            .iter()
-            .map(|peer_id| peer_id.as_str().expect("a peer id is a string").to_owned())
-            .collect();
-        registrations
-            .lock()
-            .expect("registration lock")
-            .push(Registration { token, peer_ids });
-
-        status
-    }
-
-    async fn wait_for_registrations(
-        registrations: &Registrations,
-        count: usize,
-    ) -> Vec<Registration> {
-        for _ in 0..100 {
-            let recorded = registrations.lock().expect("registration lock").clone();
-            if recorded.len() >= count {
-                return recorded;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-
-        panic!("the trusted-peer API did not receive {count} requests");
-    }
-
-    async fn registered_peers(state: &AppState) -> Vec<String> {
-        sqlx::query_scalar!("SELECT peer_id FROM trusted_peers")
-            .fetch_all(&state.database)
-            .await
-            .expect("read the registered peers")
+        (app(state), key, peer.to_string())
     }
 
     fn post(key: &Keypair, peer_id: &str, blob: &[u8]) -> Request<Body> {

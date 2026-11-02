@@ -481,6 +481,14 @@ function retryDelay(milliseconds: number): string {
 }
 
 function SyncServerHealthLabel({ server }: { server: SyncServerSummary }) {
+  if (server.health.type === "Healthy" && server.quota_exceeded) {
+    return (
+      <Status color="warning.main">Upload or storage limit reached</Status>
+    );
+  }
+  if (server.health.type === "Healthy" && server.whitelist_pending) {
+    return <Status color="warning.main">Waiting for whitelist</Status>;
+  }
   switch (server.health.type) {
     case "Checking":
       return (
@@ -526,72 +534,54 @@ function startupTargetLabel(server: SyncServerSummary): string {
   }
 }
 
-function StartupCoverage({ summary }: { summary: ConfiguredSyncSummary }) {
-  const { startup } = summary;
-  if (startup.configured_targets === 1) {
-    if (startup.confirmed_targets === 1) {
-      return <Status color="success.main">Startup set replicated</Status>;
-    }
-    if (startup.unconfirmed_targets === 1) {
-      return <Status color="warning.main">Startup set unconfirmed</Status>;
-    }
-    return <Status color="warning.main">Startup set pending upload</Status>;
-  }
-  const unconfirmed =
-    startup.unconfirmed_targets === 0
-      ? ""
-      : `, ${startup.unconfirmed_targets} unconfirmed`;
-  return (
-    <Status
-      color={
-        startup.confirmed_targets === startup.configured_targets
-          ? "success.main"
-          : "warning.main"
-      }
-    >
-      Startup set replicated to {startup.confirmed_targets} of{" "}
-      {startup.configured_targets} targets{unconfirmed}
-    </Status>
-  );
-}
-
-function SyncServerHealthSummary({
-  servers,
-}: {
-  servers: SyncServerSummary[];
-}) {
-  const degraded = servers.some(
-    (server) =>
-      server.health.type === "Unavailable" ||
-      server.health.type === "Untrusted",
-  );
+function SyncServerHealthSummary({ servers }: { servers: SyncServerSummary[] }) {
   return (
     <Box
       data-testid="sync-server-health"
-      sx={{ display: "flex", flexDirection: "column", gap: 1, marginTop: 1 }}
+      sx={{ display: "flex", flexDirection: "column", gap: 1.5 }}
     >
-      {degraded && (
-        <Alert severity="warning">
-          Local wallet changes remain durable. Replication to every configured
-          target is not currently confirmed.
-        </Alert>
-      )}
       {servers.map((server) => (
         <Box
+          component="article"
           key={server.server_id}
           data-testid={`sync-server-${server.server_id}`}
+          sx={{
+            border: 1,
+            borderColor: "divider",
+            borderRadius: 2,
+            bgcolor: "background.paper",
+            overflow: "hidden",
+          }}
         >
-          <Typography
-            variant="body2"
-            title={server.url}
-            sx={{ overflowWrap: "anywhere" }}
-          >
-            {server.url}
-          </Typography>
-          <SyncServerHealthLabel server={server} />
-          <Typography variant="caption" color="text.secondary" display="block">
-            {startupTargetLabel(server)}
-          </Typography>
+          <Box sx={{ p: 2, display: "flex", flexDirection: "column", gap: 0.75 }}>
+            <Typography
+              variant="body2"
+              title={server.url}
+              sx={{ overflowWrap: "anywhere", fontWeight: 600 }}
+            >
+              {server.url}
+            </Typography>
+            <SyncServerHealthLabel server={server} />
+            <Typography variant="caption" color="text.secondary">
+              {startupTargetLabel(server)}
+            </Typography>
+          </Box>
+          {(server.whitelist_pending || server.quota_exceeded) && (
+            <Box sx={{ px: 2, py: 1.5, borderTop: 1, borderColor: "divider", bgcolor: "action.hover" }}>
+              {server.whitelist_pending && (
+                <Typography variant="body2" data-testid="sync-whitelist-pending">
+                  This sync server will likely admit your wallet to the whitelist
+                  once you’ve started a swap. Uploads will retry automatically.
+                </Typography>
+              )}
+              {server.quota_exceeded && (
+                <Typography variant="body2" data-testid="sync-quota-exceeded" sx={{ mt: server.whitelist_pending ? 1 : 0 }}>
+                  This sync server refused a change because it exceeds an upload
+                  or storage limit. Some changes are not stored on this server.
+                </Typography>
+              )}
+            </Box>
+          )}
         </Box>
       ))}
     </Box>
@@ -695,7 +685,6 @@ export function SyncSummaryTable({
       sx={{ borderRadius: 3, bgcolor: "action.hover", overflow: "hidden" }}
     >
       <Box sx={{ padding: 1.5 }}>
-        <StartupCoverage summary={summary} />
         <SyncServerHealthSummary servers={summary.servers} />
       </Box>
       <TableContainer>

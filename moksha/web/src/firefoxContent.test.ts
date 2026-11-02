@@ -295,11 +295,80 @@ it("requires user activation before a site can focus the extension", async () =>
   f.runtime.sendMessage.mockClear();
   f.page("open");
   expect(f.runtime.sendMessage).not.toHaveBeenCalled();
+  expect(f.window.postMessage).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: "open-failed" }),
+    "https://site.test",
+  );
   vi.stubGlobal("navigator", { userActivation: { isActive: true } });
   f.page("open");
   expect(f.runtime.sendMessage).toHaveBeenCalledWith({
     type: "moksha-open-wallet",
   });
+});
+
+it("tells the page when the extension could not open, without its error", async () => {
+  const f = await bridgeFixture();
+  vi.stubGlobal("navigator", { userActivation: { isActive: true } });
+  f.page("probe");
+  await Promise.resolve();
+  f.runtime.sendMessage.mockRejectedValueOnce(new Error("private detail"));
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  f.page("open");
+  await vi.waitFor(() =>
+    expect(f.window.postMessage).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: "open-failed" }),
+      "https://site.test",
+    ),
+  );
+  expect(f.window.postMessage.mock.lastCall?.[0]).not.toHaveProperty("error");
+  error.mockRestore();
+});
+
+it.each(["start_swap", "resume_swap", "cancel_swap"])(
+  "sends %s only after a click, and says so when there was none",
+  async (cmd) => {
+    const f = await bridgeFixture();
+    f.page("connect");
+    await Promise.resolve();
+    const channel = f.attach();
+    channel.port.postMessage.mockClear();
+    const send = (id: string) =>
+      f.page("command", "current", { id, command: { cmd, args: {} } });
+
+    vi.stubGlobal("navigator", { userActivation: { isActive: false } });
+    send("scripted");
+    expect(channel.port.postMessage).not.toHaveBeenCalled();
+    expect(f.window.postMessage).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        type: "rejected",
+        id: "scripted",
+        error: "This needs a click on the page. Your request was not sent.",
+      }),
+      "https://site.test",
+    );
+
+    vi.stubGlobal("navigator", { userActivation: { isActive: true } });
+    send("clicked");
+    expect(channel.port.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "command", id: "clicked" }),
+    );
+  },
+);
+
+it("sends other commands without a click, because they run on their own", async () => {
+  const f = await bridgeFixture();
+  vi.stubGlobal("navigator", { userActivation: { isActive: false } });
+  f.page("connect");
+  await Promise.resolve();
+  const channel = f.attach();
+  channel.port.postMessage.mockClear();
+  f.page("command", "current", {
+    id: "auto-sync",
+    command: { cmd: "sync_wallet" },
+  });
+  expect(channel.port.postMessage).toHaveBeenCalledWith(
+    expect.objectContaining({ type: "command", id: "auto-sync" }),
+  );
 });
 
 it.each([

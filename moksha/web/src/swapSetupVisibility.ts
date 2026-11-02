@@ -31,12 +31,12 @@ export function swapCardHidesSetup({
   startedHere,
   driverRunning,
   choosingOffer,
-  awaitingDeposit,
+  holdingStart,
 }: {
   startedHere: boolean;
   driverRunning: boolean;
   choosingOffer: boolean;
-  awaitingDeposit: boolean;
+  holdingStart: boolean;
 }): boolean {
-  return startedHere || (driverRunning && !choosingOffer && !awaitingDeposit);
+  return startedHere || (driverRunning && !choosingOffer && !holdingStart);
 }

@@ -8,6 +8,7 @@ import {
   storeHydrated,
 } from "./store";
 import { extensionRole } from "./extensionRole";
+import { engineBusyError, reportEngineBusy } from "./engineBusy";
 import { extensionApi } from "./extensionApi";
 import { extensionStorageBridge } from "./extensionStorage";
 import { connectWalletUi } from "./walletUiClient";
@@ -22,6 +23,13 @@ import {
   websiteControlReceived,
   websiteControlSnapshot,
 } from "./websiteControl";
+import {
+  closeWebsiteStart,
+  confirmWebsiteStart,
+  subscribeWebsiteStart,
+  websiteStartReceived,
+  websiteStartSnapshot,
+} from "./websiteStart";
 import {
   connectedSiteSnapshot,
   connectedSitesReceived,
@@ -50,6 +58,7 @@ import {
   extensionSnapshot,
   extensionSnapshotReceived,
   type ExtensionSnapshot,
+  type WebsiteStartCommand,
 } from "./extensionProtocol";
 import type { EngineQueryStatus } from "./engineQuery";
 import {
@@ -181,6 +190,15 @@ const uiClient =
           websiteControlReceived(extras.websiteControl, async (id, allow) => {
             await delegate("answerWebsiteControl", [id, allow]);
           });
+          websiteStartReceived(
+            extras.websiteStart,
+            async (id) => {
+              await delegate("confirmWebsiteStart", [id]);
+            },
+            async (id) => {
+              await delegate("closeWebsiteStart", [id]);
+            },
+          );
           connectedSitesReceived(extras.connectedSites);
           websiteRequestCountReceived(extras.websiteRequests);
           extensionCaptchas.received(extras.captchas, async (id) => {
@@ -239,6 +257,7 @@ interface CommandRejectedMessage {
   commandRejected: {
     request_id: string;
     error: string;
+    busy?: boolean;
   };
 }
 
@@ -735,7 +754,12 @@ function handleEngineMessage(data: string): void {
     }
 
     outstanding.delete(rejection.request_id);
-    pending.reject(new Error(rejection.error));
+    const error =
+      rejection.busy === true
+        ? engineBusyError(rejection.error)
+        : new Error(rejection.error);
+    reportEngineBusy(error);
+    pending.reject(error);
     return;
   }
 
@@ -1072,7 +1096,9 @@ function ensureEngineIsAlive(): void {
   }
 }
 
-export async function sendCommand(command: Command): Promise<void> {
+export async function sendCommand(
+  command: Command | WebsiteStartCommand,
+): Promise<void> {
   if (uiClient !== null) {
     await delegate("sendCommand", [command]);
     return;
@@ -1085,7 +1111,32 @@ export async function sendCommand(command: Command): Promise<void> {
     throw new Error(
       "The wallet engine is in recovery mode. Reopen the selected wallet before opening a wallet or a swap.",
     );
+  if (
+    usesExtension &&
+    (command.cmd === "resume_swap" || command.cmd === "cancel_swap")
+  ) {
+    publishExtensionReviews(extensionReviews + 1);
+    try {
+      return await postCommand(command);
+    } finally {
+      publishExtensionReviews(extensionReviews - 1);
+    }
+  }
   return postCommand(command);
+}
+
+let extensionReviews = 0;
+const extensionReviewListeners = new Set<() => void>();
+function publishExtensionReviews(count: number) {
+  extensionReviews = count;
+  for (const listener of extensionReviewListeners) listener();
+}
+export const extensionReviewsSnapshot = () => extensionReviews;
+export function subscribeExtensionReviews(listener: () => void) {
+  extensionReviewListeners.add(listener);
+  return () => {
+    extensionReviewListeners.delete(listener);
+  };
 }
 
 const RECOVERY_BLOCKED: readonly CommandDiscriminant[] = [
@@ -1097,14 +1148,14 @@ const RECOVERY_BLOCKED: readonly CommandDiscriminant[] = [
   "resolve_swap_start",
 ];
 
-function postCommand(command: Command): Promise<void> {
+function postCommand(command: Command | WebsiteStartCommand): Promise<void> {
   ensureEngineIsAlive();
 
   return new Promise((resolve, reject) => {
     const requestId = crypto.randomUUID();
     const request: CommandRequest = {
       request_id: requestId,
-      command,
+      command: command as Command,
     };
     outstanding.set(requestId, { command: command.cmd, resolve, reject });
 
@@ -1535,22 +1586,25 @@ async function startWalletSetup(): Promise<void> {
   });
   if (!loaded) return;
 
-  const unsubscribe = fingerprint === null ? () => {} : store.subscribe(() => {
-    const taker = store.getState().browserTaker;
-    if (taker.died !== null || taker.wallet !== null) {
-      unsubscribe();
-      return;
-    }
-    const request = taker.walletSetup;
-    if (request === null || request.answered) return;
-    unsubscribe();
-    if (request.step.type === "ChooseSeed")
-      store.dispatch(
-        activeWalletMissing(
-          "The wallet opened last time is no longer stored in this browser. Choose how to continue.",
-        ),
-      );
-  });
+  const unsubscribe =
+    fingerprint === null
+      ? () => {}
+      : store.subscribe(() => {
+          const taker = store.getState().browserTaker;
+          if (taker.died !== null || taker.wallet !== null) {
+            unsubscribe();
+            return;
+          }
+          const request = taker.walletSetup;
+          if (request === null || request.answered) return;
+          unsubscribe();
+          if (request.step.type === "ChooseSeed")
+            store.dispatch(
+              activeWalletMissing(
+                "The wallet opened last time is no longer stored in this browser. Choose how to continue.",
+              ),
+            );
+        });
   const state = store.getState();
   try {
     await sendCommand(
@@ -1568,11 +1622,14 @@ async function startWalletSetup(): Promise<void> {
   }
 }
 
-function announceQuestions(focusWallet: () => Promise<unknown>): void {
+function announceQuestions(
+  focusWallet: () => Promise<unknown>,
+  focusPrompt: () => Promise<unknown>,
+): void {
   const announced = new Set<string>();
-  const announce = (id: string) => {
+  const announce = (id: string, focus: () => Promise<unknown>) => {
     announced.add(id);
-    focusWallet().catch((error: unknown) => {
+    focus().catch((error: unknown) => {
       console.error(`Could not open the wallet for request ${id}`, error);
     });
   };
@@ -1587,19 +1644,32 @@ function announceQuestions(focusWallet: () => Promise<unknown>): void {
         .map((flow) => flow.request.request_id),
     ];
     for (const id of approvals)
-      if (id != null && !announced.has(id)) announce(id);
+      if (id != null && !announced.has(id)) announce(id, focusPrompt);
     if (connectedWebsiteSnapshot().length > 0) return;
     for (const { request_id } of browserTaker.captchaChallenges)
-      if (!announced.has(request_id)) announce(request_id);
+      if (!announced.has(request_id)) announce(request_id, focusWallet);
   };
   store.subscribe(check);
   subscribeConnectedWebsites(check);
 }
 
+export function promptPending(): boolean {
+  const { browserSwaps } = store.getState();
+  return (
+    websiteControlSnapshot() !== null ||
+    websiteStartSnapshot() !== null ||
+    Object.values(browserSwaps.startFlows).some(
+      (flow) => flow.request.step.type !== "Run",
+    )
+  );
+}
+
 export async function startExtensionOwner({
   focusWallet,
+  focusPrompt,
 }: {
   focusWallet: () => Promise<unknown>;
+  focusPrompt: () => Promise<unknown>;
 }) {
   if (extensionRole !== "owner" || !(worker instanceof Worker))
     throw new Error("Only the extension's background page owns the engine");
@@ -1622,18 +1692,36 @@ export async function startExtensionOwner({
     execute: executeWebsiteCommand,
     moneroNodes: configuredMoneroNodes,
     reportFailure: reportWebsiteFailure,
-    focusWallet,
+    focusPrompt,
+    swapAddresses: () => {
+      const { endpoints, network } = store.getState().browserTaker;
+      const { moneroAddress, bitcoinRefundAddress } = endpoints[network];
+      return {
+        monero_receive_address: moneroAddress.trim(),
+        bitcoin_refund_address: bitcoinRefundAddress?.trim() || undefined,
+      };
+    },
   });
-  announceQuestions(focusWallet);
+  announceQuestions(focusWallet, focusPrompt);
   ({ announceRestart } = installWalletUiHost({
     store,
     extras: () => {
       const review = websiteControlSnapshot();
+      const start = websiteStartSnapshot();
       return {
         websiteControl:
           review === null
             ? null
             : { id: review.id, origin: review.origin, command: review.command },
+        websiteStart:
+          start === null
+            ? null
+            : {
+                id: start.id,
+                origin: start.origin,
+                lockSats: start.lockSats,
+                step: start.step,
+              },
         connectedSites: connectedSiteSnapshot(),
         websiteRequests: websiteRequestCount(),
         captchas: [...extensionCaptchas.snapshot().values()],
@@ -1644,6 +1732,7 @@ export async function startExtensionOwner({
     subscribeExtras: (listener) => {
       const stops = [
         subscribeWebsiteControl(listener),
+        subscribeWebsiteStart(listener),
         subscribeConnectedWebsites(listener),
         subscribeWebsiteRequests(listener),
         extensionCaptchas.subscribe(listener),
@@ -1669,6 +1758,8 @@ export async function startExtensionOwner({
       loadOlderPastSwaps,
       refreshWalletTransactions,
       answerWebsiteControl,
+      confirmWebsiteStart,
+      closeWebsiteStart,
       cancelCaptcha,
       clearCrashes: () => browserCrashes.clear(),
       closeWallet,

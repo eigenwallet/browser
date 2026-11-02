@@ -13,6 +13,7 @@ import {
 } from "gui-shared/models";
 import { exhaustiveGuard } from "gui-shared/utils";
 import { resumableSwapsReceived } from "./browserTakerSlice";
+import { extensionSnapshotReceived } from "./extensionProtocol";
 import {
   engineQueryFailed,
   engineQueryResponseReceived,
@@ -81,6 +82,7 @@ export interface BrowserSwapsState {
   startFlows: Record<string, BrowserStartFlow>;
   dismissedCards: Record<string, DismissedSwapCard>;
   swapSetupView: SwapSetupView;
+  websiteStart: { held: boolean; error: string | null };
   collapsedCards: Record<string, true>;
   approvedAmounts: Record<string, SwapAmounts>;
   approvedDetails: Record<string, LockBitcoinDetails>;
@@ -133,7 +135,23 @@ export function inSetup(progress: SwapState | null | undefined): boolean {
   }
   const last =
     progress.curr.type === "Released" ? progress.prev : progress.curr;
-  return last == null || last.type === "SwapSetupInflight";
+  return (
+    last == null ||
+    last.type === "CheckingMoneroNodeConnectivity" ||
+    last.type === "SwapSetupInflight"
+  );
+}
+
+export function selectSwapStopsBeforeLock(
+  state: BrowserSwapsState,
+  swapId: string,
+): boolean {
+  return Object.values(state.startFlows).some(
+    ({ swap_id, request: { step } }) =>
+      swap_id === swapId &&
+      (step.type === "Starting" ||
+        (step.type === "Approve" && step.content.answer !== true)),
+  );
 }
 
 export function selectAnySwapDriverLive(state: BrowserSwapsState): boolean {
@@ -148,6 +166,7 @@ function initialState(): BrowserSwapsState {
     autoResumeStatus: idleEngineQuery(),
     startFlows: {},
     dismissedCards: {},
+    websiteStart: { held: false, error: null },
     swapSetupView: {
       seenSwapCardIds: [],
       hiddenGeneration: 0,
@@ -344,10 +363,21 @@ const browserSwapsSlice = createSlice({
     browserWalletChanged(slice) {
       const dismissedCards = { ...slice.dismissedCards };
       const collapsedCards = { ...slice.collapsedCards };
-      return { ...initialState(), dismissedCards, collapsedCards };
+      return {
+        ...initialState(),
+        dismissedCards,
+        collapsedCards,
+        websiteStart: slice.websiteStart,
+      };
     },
     swapSetupViewSaved(slice, action: PayloadAction<SwapSetupView>) {
       slice.swapSetupView = action.payload;
+    },
+    websiteStartHeld(slice, action: PayloadAction<boolean>) {
+      slice.websiteStart.held = action.payload;
+    },
+    swapStartErrorChanged(slice, action: PayloadAction<string | null>) {
+      slice.websiteStart.error = action.payload;
     },
     swapCardCollapsed(slice, action: PayloadAction<string>) {
       slice.collapsedCards[action.payload] = true;
@@ -450,6 +480,14 @@ const browserSwapsSlice = createSlice({
         slice.approvedAmounts[swap_id] ??= { btc_amount, xmr_amount };
       }
     });
+    builder.addCase(extensionSnapshotReceived, (slice, action) => {
+      const { drivers } = action.payload.browserSwaps;
+      for (const [swapId, driver] of Object.entries(drivers)) {
+        if (driver.phase != null) {
+          delete slice.dismissedCards[swapId];
+        }
+      }
+    });
   },
 });
 
@@ -467,6 +505,8 @@ export const {
   autoResumeFailed,
   browserWalletChanged,
   swapSetupViewSaved,
+  websiteStartHeld,
+  swapStartErrorChanged,
   swapCardCollapsed,
   swapCardExpanded,
   swapTerminalCardDismissed,

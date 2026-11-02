@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
-import { act } from "react";
+import { act, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { resolveLockBitcoinApproval } from "gui-shared/components";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { PendingLockBitcoinApprovalRequest } from "gui-shared/models";
 import LockBitcoinApprovalReceipt from "./LockBitcoinApprovalReceipt";
+import { websiteControlReceived } from "./websiteControl";
 
 vi.mock("gui-shared/components", async (importOriginal) => {
   const actual = await importOriginal<typeof import("gui-shared/components")>();
@@ -86,6 +87,32 @@ describe("LockBitcoinApprovalReceipt", () => {
     expect(markup).toContain("Total from your wallet");
     expect(markup).toContain("2500000 sats");
     expect(markup).toContain("Offer ends in 42 s");
+  });
+
+  it("names the requesting site and the refund address it chose", () => {
+    const markup = renderToStaticMarkup(
+      <LockBitcoinApprovalReceipt
+        request={offer({})}
+        context={{
+          website_origin: "https://shop.example",
+          bitcoin_refund_address: "tb1qrefund",
+        }}
+      />,
+    );
+
+    expect(markup).toContain("Initiated on");
+    expect(markup).toContain("https://shop.example");
+    expect(markup).toContain("Bitcoin refund address");
+    expect(markup).toContain("tb1qrefund");
+  });
+
+  it("shows neither when the wallet started the swap and refunds to itself", () => {
+    const markup = renderToStaticMarkup(
+      <LockBitcoinApprovalReceipt request={offer({})} context={{}} />,
+    );
+
+    expect(markup).not.toContain("Initiated on");
+    expect(markup).not.toContain("Bitcoin refund address");
   });
 
   it("states no market rate and no refund guarantee", () => {
@@ -182,6 +209,110 @@ it("does not approve final spending until the offer has been focused for a secon
     vi.unstubAllGlobals();
     vi.useRealTimers();
   }
+});
+
+describe("the approval guard", () => {
+  async function mounted(ui: ReactNode) {
+    vi.useFakeTimers();
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    HTMLElement.prototype.scrollIntoView = vi.fn();
+    vi.mocked(resolveLockBitcoinApproval).mockClear();
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    await act(async () => root.render(ui));
+    return {
+      container,
+      confirm: () =>
+        container.querySelector<HTMLButtonElement>(
+          '[data-testid="lock-bitcoin-confirm"]',
+        )!,
+      stop: async () => {
+        await act(async () => root.unmount());
+        vi.useRealTimers();
+        vi.restoreAllMocks();
+        vi.unstubAllGlobals();
+      },
+    };
+  }
+
+  function ContinueThenOffer() {
+    const [offered, setOffered] = useState(false);
+    return offered ? (
+      <LockBitcoinApprovalReceipt request={offer({})} />
+    ) : (
+      <button data-testid="continue" onClick={() => setOffered(true)}>
+        Continue
+      </button>
+    );
+  }
+
+  it("does not let a fast double click on Continue approve the offer", async () => {
+    const page = await mounted(<ContinueThenOffer />);
+    try {
+      await act(async () =>
+        page.container
+          .querySelector<HTMLButtonElement>('[data-testid="continue"]')!
+          .click(),
+      );
+      await act(async () => vi.advanceTimersByTime(200));
+      await act(async () => page.confirm().click());
+      expect(resolveLockBitcoinApproval).not.toHaveBeenCalled();
+      expect(page.confirm().disabled).toBe(true);
+
+      await act(async () => vi.advanceTimersByTime(799));
+      expect(page.confirm().disabled).toBe(true);
+      await act(async () => vi.advanceTimersByTime(1));
+      expect(page.confirm().disabled).toBe(false);
+    } finally {
+      await page.stop();
+    }
+  });
+
+  it("does not run down behind a website's request, and restarts after it", async () => {
+    const answer = async () => {};
+    const review = {
+      id: "review",
+      origin: "https://site.test",
+      command: {
+        cmd: "cancel_swap",
+        args: { swap_id: "swap", disable_auto_resume: true },
+      },
+    } as const;
+    await act(async () => websiteControlReceived(review, answer));
+    const page = await mounted(
+      <LockBitcoinApprovalReceipt request={offer({})} />,
+    );
+    try {
+      await act(async () => vi.advanceTimersByTime(5_000));
+      expect(page.confirm().disabled).toBe(true);
+
+      await act(async () => websiteControlReceived(null, answer));
+      expect(page.confirm().disabled).toBe(true);
+      await act(async () => vi.advanceTimersByTime(999));
+      expect(page.confirm().disabled).toBe(true);
+      await act(async () => vi.advanceTimersByTime(1));
+      expect(page.confirm().disabled).toBe(false);
+
+      await act(async () => websiteControlReceived(review, answer));
+      expect(page.confirm().disabled).toBe(true);
+    } finally {
+      await act(async () => websiteControlReceived(null, answer));
+      await page.stop();
+    }
+  });
+});
+
+it("shows a website the whole amount without any address", () => {
+  host.usesExtension = true;
+  const markup = renderToStaticMarkup(
+    <LockBitcoinApprovalReceipt
+      request={offer({ monero_receive_pool: [], xmr_receive_amount: 7_000 })}
+    />,
+  );
+  host.usesExtension = false;
+  expect(markup).not.toContain("Monero receiving addresses");
+  expect(markup).toContain("7000 piconero");
 });
 
 it("opens the extension from the white offer button without approving on the website", async () => {

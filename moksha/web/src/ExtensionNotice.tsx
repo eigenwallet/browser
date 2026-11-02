@@ -1,4 +1,4 @@
-import walletLogo from "./assets/eigen-orangefren-hug-rounded.svg";
+import walletLogo from "./assets/orangefren-face.png";
 import {
   extensionConnectionSnapshot,
   subscribeExtensionConnection,
@@ -49,8 +49,7 @@ export function ExtensionNotice() {
   const wallet = useBrowserSelector((state) => state.browserTaker.wallet);
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   if (!usesExtension) return null;
-  const label =
-    died !== null ? "Extension Disconnected" : "Extension Connected";
+  const label = died !== null ? "Disconnected" : "Connected";
   return (
     <>
       <Button
@@ -75,7 +74,12 @@ export function ExtensionNotice() {
             mr: 1,
           }}
         />
-        {label}
+        <Box
+          component="span"
+          sx={{ "@media (max-width: 419px)": { display: "none" } }}
+        >
+          {label}
+        </Box>
       </Button>
       <Popover
         open={anchor !== null}
@@ -96,7 +100,7 @@ export function ExtensionNotice() {
             {died
               ? "Open your wallet to check its status, then reconnect this page."
               : wallet
-                ? "The swap runs in the extension, and you approve it there. Once the swap has started, you can close this website and the wallet tab. Keep Firefox running until the swap is complete."
+                ? "You enter your addresses and approve the offer in the extension. The swap runs there, so after you accept the offer you can close this website and the wallet tab. Keep Firefox running until the swap is complete."
                 : "Open the extension to create or restore your wallet. This page will update automatically."}
           </Typography>
           <Button variant="contained" onClick={openExtensionWallet}>

@@ -49,12 +49,16 @@ describe("selectOpenSwaps", () => {
         ],
       }),
     ).toEqual([
-      { swapId: "live", running: true, stateName: "BtcLockTxInMempool" },
-      { swapId: "stopped", running: false, stateName: "xmr is locked" },
+      { swapId: "live", running: true, step: "Waiting for the Bitcoin lock" },
+      {
+        swapId: "stopped",
+        running: false,
+        step: "Monero locked and fully confirmed",
+      },
       {
         swapId: "waiting",
         running: false,
-        stateName: "encrypted signature is sent",
+        step: "Encrypted signature sent",
       },
     ]);
   });
@@ -78,7 +82,7 @@ describe("selectOpenSwaps", () => {
       {
         swapId: "publishing",
         running: true,
-        stateName: "BtcLockPublishInflight",
+        step: "Publishing the Bitcoin lock",
       },
     ]);
   });
@@ -98,9 +102,9 @@ describe("selectOpenSwaps", () => {
       {
         swapId: "ready",
         running: false,
-        stateName: "btc lock ready to publish",
+        step: "Bitcoin lock ready to publish",
       },
-      { swapId: "locked", running: false, stateName: "btc is locked" },
+      { swapId: "locked", running: false, step: "Bitcoin locked" },
     ]);
   });
 
@@ -125,8 +129,46 @@ describe("selectOpenSwaps", () => {
       {
         swapId: "accepted",
         running: true,
-        stateName: "CooperativeRedeemAccepted",
+        step: "Trying a cooperative redeem",
       },
+    ]);
+  });
+
+  it("shows the Monero lock confirmations of a live swap", () => {
+    const lock = {
+      type: "XmrLockTxInMempool",
+      content: { xmr_lock_tx_target_confirmations: 10 },
+    } as TauriSwapProgressEvent;
+    const seen = {
+      type: "XmrLockTxInMempool",
+      content: {
+        xmr_lock_tx_confirmations: 6,
+        xmr_lock_tx_target_confirmations: 10,
+      },
+    } as TauriSwapProgressEvent;
+
+    expect(
+      selectOpenSwaps({
+        drivers: {
+          waiting: driver(SwapDriverPhase.Running),
+          seen: driver(SwapDriverPhase.Running),
+          resuming: driver(SwapDriverPhase.Running),
+        },
+        progress: { waiting: { curr: lock }, seen: { curr: seen } },
+        resumableSwaps: [ready("resuming", "btc is locked")],
+      }),
+    ).toEqual([
+      {
+        swapId: "waiting",
+        running: true,
+        step: "Waiting for the Monero lock",
+      },
+      {
+        swapId: "seen",
+        running: true,
+        step: "Monero lock, 6 of 10 confirmations",
+      },
+      { swapId: "resuming", running: true, step: "Resuming" },
     ]);
   });
 

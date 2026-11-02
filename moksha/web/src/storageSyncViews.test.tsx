@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import {
   StorageIssueReason,
   StorageKeyClass,
@@ -210,12 +211,16 @@ describe("SyncSummaryTable", () => {
     const servers: SyncServerSummary[] = [
       {
         server_id: "healthy",
+        whitelist_pending: false,
+        quota_exceeded: false,
         url: "https://healthy.example/",
         health: { type: "Healthy", content: { confirmed_at_ms: 1 } },
         startup: SyncStartupTargetState.Confirmed,
       },
       {
         server_id: "offline",
+        whitelist_pending: true,
+        quota_exceeded: true,
         url: "https://offline.example/",
         health: {
           type: "Unavailable",
@@ -233,6 +238,8 @@ describe("SyncSummaryTable", () => {
       },
       {
         server_id: "corrupt",
+        whitelist_pending: false,
+        quota_exceeded: false,
         url: "https://corrupt.example/",
         health: {
           type: "Untrusted",
@@ -270,23 +277,23 @@ describe("SyncSummaryTable", () => {
     expect(markup).toContain("Request timeout: request timed out");
     expect(markup).toContain("Untrusted · Integrity failure");
     expect(markup).toContain("body hash did not match");
-    expect(markup).toContain("overflow-wrap:anywhere");
-    expect(markup).toContain(
-      "Startup set replicated to 1 of 3 targets, 2 unconfirmed",
-    );
-    expect(markup).toContain("Local wallet changes remain durable");
+    expect(markup).not.toContain("Local wallet changes remain durable");
   });
 
   it("renders expandable per-server replica evidence", () => {
     const servers: SyncServerSummary[] = [
       {
         server_id: "a",
+        whitelist_pending: false,
+        quota_exceeded: false,
         url: "https://a.example/",
         health: { type: "Healthy", content: { confirmed_at_ms: 3 } },
         startup: SyncStartupTargetState.Confirmed,
       },
       {
         server_id: "b",
+        whitelist_pending: false,
+        quota_exceeded: false,
         url: "https://b.example/",
         health: { type: "Healthy", content: { confirmed_at_ms: 4 } },
         startup: SyncStartupTargetState.Missing,
@@ -421,3 +428,50 @@ function syncRow(
     servers: [],
   };
 }
+
+describe("Sync server cards", () => {
+  const server: SyncServerSummary = {
+    server_id: "waiting",
+    url: "https://sync.example",
+    whitelist_pending: true,
+    quota_exceeded: false,
+    health: { type: "Healthy", content: { confirmed_at_ms: 1 } },
+    startup: SyncStartupTargetState.Missing,
+  };
+
+  const render = (overrides: Partial<SyncServerSummary> = {}) => {
+    const markup = renderToStaticMarkup(
+      <SyncSummaryTable
+        summary={configuredSummary([], { servers: [
+          { ...server, server_id: "healthy", whitelist_pending: false },
+          { ...server, ...overrides },
+        ] })}
+        page={0}
+        onPageChange={() => {}}
+      />,
+    );
+    return new DOMParser().parseFromString(markup, "text/html");
+  };
+
+  it("attaches the whitelist explanation only to the affected server", () => {
+    const document = render();
+    const card = document.querySelector('[data-testid="sync-server-waiting"]')!;
+    expect(card.tagName).toBe("ARTICLE");
+    expect(card.textContent).toContain("will likely admit your wallet to the whitelist once you’ve started a swap");
+    expect(card.querySelector('[data-testid="sync-whitelist-pending"]')).not.toBeNull();
+    expect(document.querySelector('[data-testid="sync-server-healthy"]')!.textContent).not.toContain("whitelist");
+    expect(document.querySelector('[role="alert"]')).toBeNull();
+    expect(document.body.textContent).not.toContain("Your keys stay on this device");
+  });
+
+  it("attaches upload limits to the affected card and clears resolved notices", () => {
+    const document = render({ whitelist_pending: false, quota_exceeded: true });
+    const notice = document.querySelector('[data-testid="sync-quota-exceeded"]')!;
+    expect(notice.closest("article")!.getAttribute("data-testid")).toBe("sync-server-waiting");
+    expect(notice.textContent).toContain("This sync server refused a change");
+    expect(document.querySelector('[role="alert"]')).toBeNull();
+    const resolved = render({ whitelist_pending: false });
+    expect(resolved.querySelector('[data-testid="sync-quota-exceeded"]')).toBeNull();
+    expect(resolved.querySelector('[data-testid="sync-whitelist-pending"]')).toBeNull();
+  });
+});

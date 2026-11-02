@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use moksha_orchestrator::compose::{
-    LOKI_TOKEN_SECRET, PROMTAIL_CONFIG_FILE, SECRETS_DIR, SYNC_TOKEN_SECRET, TUNNEL_TOKEN_SECRET,
-    WEB_PORT, render, render_promtail,
+    LOKI_TOKEN_SECRET, PROMTAIL_CONFIG_FILE, SECRETS_DIR, TUNNEL_TOKEN_SECRET, WEB_PORT, render,
+    render_promtail,
 };
 use moksha_orchestrator::config::Config;
 use moksha_orchestrator::images::{COMMIT, VERSION};
@@ -74,9 +74,6 @@ fn generate(config_path: &Path, out: &Path) -> Result<()> {
     std::fs::create_dir_all(&secrets)?;
     std::fs::set_permissions(&secrets, std::fs::Permissions::from_mode(0o700))?;
     write_private(&secrets.join(TUNNEL_TOKEN_SECRET), tunnel_token, 0o644)?;
-    if let Some(token) = &config.sync_server.trusted_peers_token {
-        write_private(&secrets.join(SYNC_TOKEN_SECRET), token, 0o644)?;
-    }
     if let Some(promtail) = &config.promtail {
         std::fs::write(
             out.join(PROMTAIL_CONFIG_FILE),

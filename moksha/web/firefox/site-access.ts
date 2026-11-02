@@ -1,3 +1,4 @@
+import { fromWalletTab, PROMPT_PAGE } from "../src/walletTab";
 import { siteAllowed } from "./site-policy";
 
 export interface SiteFilter {
@@ -91,14 +92,14 @@ export function installSiteAccess(
     return result;
   };
   const permissionPage = api.runtime.getURL("site-permission.html");
-  const walletPage = api.runtime.getURL("index.html");
+  const promptPage = api.runtime.getURL(PROMPT_PAGE);
   const scope = (privateWindow: boolean) =>
     privateWindow ? "private" : "normal";
   const seenKey = (origin: string, privateWindow: boolean) =>
     `moksha-site-seen:${scope(privateWindow)}:${origin}`;
   const disabledKey = (origin: string, privateWindow: boolean) =>
     `moksha-site-disabled:${scope(privateWindow)}:${origin}`;
-  const fromManager = (sender: ExtensionSender) => fromWallet(sender);
+  const fromWallet = (sender: ExtensionSender) => fromWalletTab(sender, api);
   const pendingRequest = async () =>
     (await api.storage.session.get(pendingKey))[pendingKey] as
       PendingRequest | undefined;
@@ -170,8 +171,12 @@ export function installSiteAccess(
         entry.origin === origin && entry.privateWindow === privateWindow,
     );
     const url = site ? site.url : origin;
-    await api.tabs.create({ url, windowId, active: true });
-    await api.windows.update(windowId, { focused: true });
+    const opened = await api.tabs.create(
+      sender.url?.split("#")[0] === promptPage
+        ? { url, active: true }
+        : { url, windowId, active: true },
+    );
+    await api.windows.update(opened.windowId, { focused: true });
     return { ok: true };
   }
   async function closeConnections(filter: SiteFilter = {}) {
@@ -214,10 +219,6 @@ export function installSiteAccess(
   }
   const grantKey = (origin: string, privateWindow: boolean) =>
     `moksha-site:${privateWindow ? "private" : "normal"}:${origin}`;
-  const fromWallet = (sender: ExtensionSender) =>
-    sender.id === api.runtime.id &&
-    sender.url?.split("#")[0] === walletPage &&
-    sender.tab?.id !== undefined;
   const isGranted = async (origin: string, sender: ExtensionSender) =>
     granted(
       await api.storage.session.get(null),
@@ -375,11 +376,16 @@ export function installSiteAccess(
   }
 
   api.runtime.onMessage.addListener((message: SiteMessage, sender) => {
-    if (message?.type === "moksha-open-site" && fromWallet(sender))
+    if (message?.type === "moksha-open-site") {
+      if (!fromWallet(sender))
+        return Promise.reject(
+          new Error("Only the extension's wallet can open a website"),
+        );
       return openSite(message.origin, sender);
-    if (message?.type === "moksha-list-sites" && fromManager(sender))
+    }
+    if (message?.type === "moksha-list-sites" && fromWallet(sender))
       return listSites();
-    if (message?.type === "moksha-set-site" && fromManager(sender))
+    if (message?.type === "moksha-set-site" && fromWallet(sender))
       return updatePermissions(() => setSite(message));
     if (message?.type === "moksha-site-connect")
       return connect(message, sender);
@@ -402,7 +408,7 @@ export function installSiteAccess(
         await openWallet();
       })();
     }
-    if (message?.type === "moksha-disconnect-sites" && fromManager(sender)) {
+    if (message?.type === "moksha-disconnect-sites" && fromWallet(sender)) {
       return updatePermissions(async () => {
         const all = await api.storage.session.get(null);
         await api.storage.session.remove(

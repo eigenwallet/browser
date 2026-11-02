@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   SWAP_TUTORIAL_POSTPONE_MS,
   SWAP_TUTORIAL_STEPS,
+  WEBSITE_SWAP_TUTORIAL_STEPS,
   SWAP_TUTORIAL_TARGETS,
   swapTutorialAnchor,
   swapTutorialAnchorSelector,
@@ -25,6 +26,19 @@ describe("swapTutorialIsDue", () => {
   it("never comes back once finished", () => {
     expect(swapTutorialIsDue({ status: "finished" }, Number.MAX_VALUE)).toBe(
       false,
+    );
+  });
+});
+
+describe("WEBSITE_SWAP_TUTORIAL_STEPS", () => {
+  it("skips the address, which the extension asks for", () => {
+    expect(WEBSITE_SWAP_TUTORIAL_STEPS.map((step) => step.target)).toEqual([
+      "wallet",
+      "amount",
+      "start",
+    ]);
+    expect(WEBSITE_SWAP_TUTORIAL_STEPS.at(-1)?.title).toBe(
+      "Continue in extension",
     );
   });
 });

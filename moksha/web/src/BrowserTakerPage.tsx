@@ -1,11 +1,21 @@
+import { PROMPT_WINDOW } from "./promptWindow";
+import SwapStepFrame, { SwapStepBox } from "./SwapStepFrame";
 import WebsiteControlDialog from "./WebsiteControlDialog";
+import WebsiteOrigin from "./WebsiteOrigin";
+import {
+  subscribeWebsiteStart,
+  websiteStartSnapshot,
+  type WebsiteStart,
+} from "./websiteStart";
+import type { WebsiteStartCommand } from "./extensionProtocol";
 import { walletName } from "./walletNames";
+import { openMoksha } from "./walletTab";
 import {
   subscribeWebsiteControl,
   websiteControlSnapshot,
 } from "./websiteControl";
 import useAddressValidation from "./useAddressValidation";
-import { useSyncExternalStore } from "react";
+import { useSyncExternalStore, type ReactNode } from "react";
 import {
   extensionConnectionSnapshot,
   subscribeExtensionConnection,
@@ -18,6 +28,7 @@ import RecoveryModeNotice from "./RecoveryModeNotice";
 import { recoveryModeSnapshot, subscribeRecoveryMode } from "./recoveryMode";
 import WalletSetupWizard from "./WalletSetupWizard";
 import { CrashStorageWarning } from "./EngineCrashesPanel";
+import ContentCopyIcon from "@mui/icons-material/ContentCopy";
 import InfoOutlinedIcon from "@mui/icons-material/InfoOutlined";
 import SyncIcon from "@mui/icons-material/Sync";
 import DownloadOutlined from "@mui/icons-material/DownloadOutlined";
@@ -46,6 +57,8 @@ import {
   IconButton,
   Paper,
   Popover,
+  Radio,
+  RadioGroup,
   SvgIcon,
   TextField,
   Tooltip,
@@ -77,7 +90,9 @@ import {
   Command,
   effectiveSwapProgressEvent,
   type PendingLockBitcoinApprovalRequest,
+  type SwapStartContext,
   SwapDriverKind,
+  SwapDriverPhase,
   SwapState,
 } from "gui-shared/models";
 import { useAppDispatch } from "gui-shared/store";
@@ -93,8 +108,6 @@ import {
   setMoneroAddress,
   setBitcoinRefundAddress,
   bitcoinQuickAmountSelected,
-  bitcoinDepositLeft,
-  bitcoinDepositTargeted,
   makerDialAddresses,
   makerQuoteUrl,
   setBitcoinAmountInput,
@@ -107,13 +120,17 @@ import {
   selectSwapCardIds,
   selectSwapPlaybackAction,
   swapSetupViewSaved,
+  swapStartErrorChanged,
+  websiteStartHeld,
   swapTerminalCardDismissed,
   type BrowserStartFlow,
   type BrowserSwapDriver,
 } from "./browserSwapsSlice";
 import {
   cancelSwap,
+  extensionReviewsSnapshot,
   restartInRecovery,
+  subscribeExtensionReviews,
   loadOlderPastSwaps,
   refreshResumableSwaps,
   refreshWalletTransactions,
@@ -140,14 +157,15 @@ import {
   type MakerOfferView,
 } from "./makerOffer";
 import { useBrowserSelector } from "./store";
-import { EngineQueryFailureAlert, ResumableSwapRows } from "./storageSyncViews";
+import {
+  EngineQueryFailureAlert,
+  ResumableSwapRows,
+} from "./storageSyncViews";
 import { EngineState, useEngine, useReloadEngine } from "./useEngine";
 import { useWalletAutoSync } from "./useWalletAutoSync";
 import {
   amountEstimateIsValid,
   amountEstimateValidationError,
-  bitcoinDepositRange,
-  type BitcoinDepositRange,
   bitcoinDepositSats,
   bitcoinDepositUri,
   BITCOIN_DUST_SATS,
@@ -185,13 +203,21 @@ import { swapTutorialAnchor, type SwapTutorialTarget } from "./swapTutorial";
 import SwapDetailsDialog from "./SwapDetailsDialog";
 import SwapSetupFailureDialog from "./SwapSetupFailureDialog";
 import SwapLogsDialog from "./SwapLogsDialog";
-import { openExtensionWallet, usesExtension } from "./extensionTransport";
+import {
+  openExtensionWallet,
+  subscribeExtensionOpenFailure,
+  usesExtension,
+} from "./extensionTransport";
 import {
   ExtensionAction,
   ExtensionConnectPage,
   ExtensionNotice,
 } from "./ExtensionNotice";
+import SwapSetupLabel, { swapSetupPhase } from "./SwapSetupLabel";
 import SwapFlowCard, {
+  swapFlowCardSx,
+  SWAP_BOX_HEIGHT,
+  SWAP_CARD_MAX_WIDTH,
   SWAP_FLOW_MAX_WIDTH,
   swapFlowActionSx,
 } from "./SwapFlowCard";
@@ -211,6 +237,13 @@ export default function BrowserTakerPage() {
     extensionConnectionSnapshot,
   );
   const engine = useEngine();
+  const reopeningWallet = useBrowserSelector(
+    (state) =>
+      !usesExtension &&
+      state.browserTaker.activeWallet !== null &&
+      state.browserTaker.walletSetup === null &&
+      !state.browserTaker.walletSetupInProgress,
+  );
   const restart = useReloadEngine();
   const recovering = useSyncExternalStore(
     subscribeRecoveryMode,
@@ -313,6 +346,8 @@ export default function BrowserTakerPage() {
 
   if (usesExtension && extensionConnection.state !== "connected")
     return <ExtensionConnectPage died={engine.died} />;
+  if (PROMPT_WINDOW && (engine.died != null || engine.load.phase === "ready"))
+    return <PromptWindow engine={engine} />;
   if (engine.load.phase !== "ready") {
     if (usesExtension) return <ExtensionConnectPage died={engine.died} />;
     return (
@@ -328,6 +363,9 @@ export default function BrowserTakerPage() {
   return (
     <>
       <CaptchaDialogs />
+      {usesExtension && <ExtensionReviewPopup />}
+      {usesExtension && <ExtensionOpenFailureNotice />}
+      {usesExtension && <WebsiteStartSync engine={engine} />}
       {!usesExtension && <SwapBackupNotice />}
       <BrowserAppShell
         approvalPanel={
@@ -338,6 +376,7 @@ export default function BrowserTakerPage() {
         }
         walletControls={!usesExtension}
         walletReady={engine.wallet != null}
+        reopeningWallet={reopeningWallet}
         balance={<BitcoinBalance engine={engine} variant="inherit" />}
         headerNotice={<OpenSwapsNotice />}
         walletConnection={<ExtensionNotice />}
@@ -364,11 +403,13 @@ export default function BrowserTakerPage() {
               </ExtensionAction>
             )}
             {!usesExtension && <EngineDeathPane engine={engine} />}
+            <DeclinedOfferNotice />
             <WalletSetupFailurePane />
             <WalletOperationFailurePane />
           </Box>
         }
         walletPanel={<WalletPage engine={engine} />}
+        onOpenWallet={usesExtension ? openExtensionWallet : undefined}
         settingsPanel={
           usesExtension ? (
             <ExtensionAction>
@@ -597,9 +638,7 @@ function WalletPage({ engine }: { engine: EngineState }) {
       <Button
         variant="text"
         disabled={engine.wallet == null}
-        onClick={() =>
-          usesExtension ? openExtensionWallet() : setView("recovery")
-        }
+        onClick={() => setView("recovery")}
         data-testid="wallet-recovery-open"
         startIcon={<SecretChip icon={<KeyOutlined fontSize="small" />} />}
         endIcon={<ChevronRightIcon />}
@@ -615,10 +654,6 @@ function WalletPage({ engine }: { engine: EngineState }) {
         contextRequirement={false}
         disabled={engine.wallet == null}
         onInvoke={async () => {
-          if (usesExtension) {
-            openExtensionWallet();
-            return;
-          }
           if (engine.wallet == null) throw new Error("Open a wallet first");
           await downloadWalletBackup(network, engine.wallet.fingerprint);
         }}
@@ -654,7 +689,7 @@ function WalletPage({ engine }: { engine: EngineState }) {
           gap: { xs: 3, md: 4 },
         }}
       >
-        {!usesExtension && <WalletActivityPane engine={engine} />}
+        <WalletActivityPane engine={engine} />
         <PastSwaps engine={engine} />
       </Box>
     </Box>
@@ -826,11 +861,136 @@ function PreRunSwaps({ engine }: { engine: EngineState }) {
   ));
 }
 
+const PROMPT_CLOSE_DELAY_MS = 1_500;
+
+function PromptWindow({ engine }: { engine: EngineState }) {
+  const review = useSyncExternalStore(
+    subscribeWebsiteControl,
+    websiteControlSnapshot,
+    websiteControlSnapshot,
+  );
+  const deposit = useSyncExternalStore(
+    subscribeWebsiteStart,
+    websiteStartSnapshot,
+    websiteStartSnapshot,
+  );
+  const setup = useBrowserSelector((state) =>
+    Object.values(state.browserSwaps.startFlows).some(
+      (flow) => flow.request.step.type !== "Run",
+    ),
+  );
+  const pending = review !== null || deposit !== null || setup;
+  const stopped = engine.died != null;
+  const [opened, setOpened] = useState(false);
+  if (pending && !opened) setOpened(true);
+  useEffect(() => {
+    if (pending || stopped) return;
+    const timer = setTimeout(() => window.close(), PROMPT_CLOSE_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [pending, stopped]);
+
+  return (
+    <Box
+      data-testid="prompt-window"
+      sx={{
+        height: "100dvh",
+        overflow: "hidden",
+        bgcolor: "background.default",
+        display: "flex",
+        flexDirection: "column",
+      }}
+    >
+      {engine.died != null ? (
+        <PromptEngineStopped
+          reason={engine.died.reason}
+          step={deposit?.step === "deposit" ? 2 : deposit === null ? 3 : 1}
+        />
+      ) : (
+        <>
+          <CaptchaDialogs />
+          {review !== null && <WebsiteControlDialog />}
+          <Box
+            hidden={review !== null}
+            sx={{ display: review !== null ? "none" : "contents" }}
+          >
+            <WebsiteStartPane engine={engine} />
+            <PreRunSwaps engine={engine} />
+          </Box>
+          {!pending && (
+            <Box
+              data-testid="prompt-window-status"
+              sx={{
+                flex: 1,
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "center",
+                justifyContent: "center",
+                gap: 2,
+              }}
+            >
+              <CircularProgress size={28} color="inherit" />
+              <Typography fontWeight={500}>
+                {opened
+                  ? "Closing extension dialog..."
+                  : "Opening extension dialog..."}
+              </Typography>
+            </Box>
+          )}
+        </>
+      )}
+    </Box>
+  );
+}
+
+function PromptEngineStopped({
+  reason,
+  step,
+}: {
+  reason: string;
+  step: 1 | 2 | 3;
+}) {
+  const [openError, setOpenError] = useState<string | null>(null);
+  const open = () => {
+    setOpenError(null);
+    openMoksha().catch((failure: unknown) =>
+      setOpenError(
+        failure instanceof Error ? failure.message : String(failure),
+      ),
+    );
+  };
+  return (
+    <SwapStepFrame
+      testId="prompt-engine-stopped"
+      step={step}
+      title={ENGINE_STOPPED_TITLE}
+      footer={
+        <Button
+          variant="contained"
+          data-testid="prompt-open-wallet"
+          onClick={open}
+        >
+          Open wallet
+        </Button>
+      }
+    >
+      <CrashStorageWarning />
+      <Alert severity="error">
+        <EngineDeathReason reason={reason} />
+      </Alert>
+      <Typography color="text.secondary">{ENGINE_STOPPED_SWAPS}</Typography>
+      {openError !== null && <Alert severity="error">{openError}</Alert>}
+    </SwapStepFrame>
+  );
+}
+
 export function ExtensionActivity({ engine }: { engine: EngineState }) {
   return (
-    <Box sx={{ display: "grid", gap: 3 }}>
+    <Box
+      sx={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 3 }}
+    >
       <AutoResumeFailure />
       <SwapDriverRegistryFailure />
+      <WebsiteStartPane engine={engine} />
       <PreRunSwaps engine={engine} />
       <SwapCards engine={engine} ref={null} />
       <ResumableSwaps engine={engine} />
@@ -838,10 +998,14 @@ export function ExtensionActivity({ engine }: { engine: EngineState }) {
   );
 }
 
-function SwapPage({ engine }: { engine: EngineState }) {
+export function SwapPage({ engine }: { engine: EngineState }) {
   const { maker } = useBrowserSelector(selectEndpoints);
   const dispatch = useAppDispatch();
-  const [startError, setStartError] = useState<string | null>(null);
+  const startError = useBrowserSelector(
+    (state) => state.browserSwaps.websiteStart.error,
+  );
+  const setStartError = (error: string | null) =>
+    dispatch(swapStartErrorChanged(error));
   const requestedEstimatesRef = useRef<
     Partial<Record<BitcoinLockEstimatePurpose, string>>
   >({});
@@ -860,9 +1024,6 @@ function SwapPage({ engine }: { engine: EngineState }) {
       ? offerView
       : null;
   const swaps = useBrowserSelector((state) => state.browserSwaps);
-  const depositTarget = useBrowserSelector(
-    (state) => state.browserTaker.bitcoinDepositTarget,
-  );
   const swapCardIds = useMemo(() => selectSwapCardIds(swaps), [swaps]);
   const swapCardsRef = useRef<HTMLDivElement>(null);
   const savedSetupView = useBrowserSelector(
@@ -899,7 +1060,7 @@ function SwapPage({ engine }: { engine: EngineState }) {
           startedHere: startedHere.has(swapId),
           driverRunning: swaps.drivers[swapId]?.phase != null,
           choosingOffer: startView != null,
-          awaitingDeposit: depositTarget != null,
+          holdingStart: swaps.websiteStart.held,
         }),
     )
   ) {
@@ -952,7 +1113,7 @@ function SwapPage({ engine }: { engine: EngineState }) {
       <SwapFlowCard
         disabledReason={
           offerView.type === "quoted" && offerView.quote.max_quantity === 0
-            ? "This maker has no available funds right now."
+            ? "This maker has no available funds right now. Check back in a few hours"
             : undefined
         }
       >
@@ -974,7 +1135,13 @@ function SwapPage({ engine }: { engine: EngineState }) {
                 <Alert
                   severity="info"
                   action={
-                    <Button color="inherit" size="small" href="#wallet">
+                    <Button
+                      color="inherit"
+                      size="small"
+                      {...(usesExtension
+                        ? { onClick: openExtensionWallet }
+                        : { href: "#wallet" })}
+                    >
                       Open wallet
                     </Button>
                   }
@@ -1101,14 +1268,10 @@ type FractionEstimate = {
 
 type DepositView = {
   depositSats: number;
-  targetSats: number;
   balanceSats: number;
   pendingSats: number;
-  availableSats: number;
-  lockSats: number | null;
-  feeSats: number | null;
-  receivePiconero: number | null;
-  range: BitcoinDepositRange;
+  lockSats: number;
+  feeSats: number;
   address: string;
   canContinue: boolean;
 };
@@ -1126,8 +1289,8 @@ type LiveSwapSetupView = {
   amountEstimateIsPending: boolean;
   swapIsValid: boolean;
   depositNeeded: boolean;
-  depositView: DepositView | null;
-  autoStarting: boolean;
+  startPending: boolean;
+  setStartPending: (pending: boolean) => void;
   estimatedReceivePiconero: number | null;
   minEstimate: BitcoinLockAmountEstimate | null;
   makerMaximum: BitcoinLockAmountEstimate | null;
@@ -1143,8 +1306,6 @@ type LiveSwapSetupView = {
   setBitcoinAmount: (amount: string) => void;
   setReceiveAddress: (address: string) => void;
   setRefundAddress: (address: string) => void;
-  openDepositPage: () => void;
-  leaveDepositPage: () => void;
 };
 
 function SwapSetupWidget(props: SwapSetupWidgetProps) {
@@ -1193,8 +1354,8 @@ function LiveSwapSetupWidget({
   const selectedAmount = useBrowserSelector(
     (state) => state.browserTaker.selectedBitcoinLockAmount,
   );
-  const depositTarget = useBrowserSelector(
-    (state) => state.browserTaker.bitcoinDepositTarget,
+  const startPending = useBrowserSelector(
+    (state) => state.browserSwaps.websiteStart.held,
   );
   const amountEstimates = useBrowserSelector(
     (state) => state.browserTaker.bitcoinLockEstimates,
@@ -1242,7 +1403,8 @@ function LiveSwapSetupWidget({
     enteredSats > BITCOIN_DUST_SATS &&
     amountEstimate == null &&
     amountEstimateStatus.type === "pending";
-  const swapIsValid = amountIsValid && moneroAddress.trim() !== "";
+  const swapIsValid =
+    amountIsValid && (usesExtension || moneroAddress.trim() !== "");
   const withinBalance =
     walletStatus != null &&
     lockWithinWalletBudget(amountEstimate, walletStatus);
@@ -1256,31 +1418,6 @@ function LiveSwapSetupWidget({
   const makerMaximum =
     makerMaximumEstimate?.lock_sats === quote.max_quantity
       ? makerMaximumEstimate
-      : null;
-  const depositView: DepositView | null =
-    depositTarget != null &&
-    depositTarget === enteredSats &&
-    walletStatus != null
-      ? {
-          depositSats: withinBalance
-            ? 0
-            : bitcoinDepositSats(depositTarget, walletStatus),
-          targetSats: depositTarget,
-          balanceSats: walletStatus.confirmed_sats + walletStatus.pending_sats,
-          pendingSats: walletStatus.pending_sats,
-          availableSats: walletStatus.max_giveable_sats,
-          lockSats: amountEstimate?.lock_sats ?? null,
-          feeSats: amountEstimate?.fee_sats ?? null,
-          receivePiconero: estimatedReceivePiconero,
-          range: bitcoinDepositRange(
-            walletStatus,
-            quote,
-            minEstimate,
-            makerMaximum,
-          ),
-          address: walletStatus.address,
-          canContinue: withinBalance && swapIsValid,
-        }
       : null;
   const maxEstimate =
     walletStatus == null
@@ -1321,7 +1458,7 @@ function LiveSwapSetupWidget({
   const swapRunning = useBrowserSelector((state) =>
     selectAnySwapDriverLive(state.browserSwaps),
   );
-  useWalletAutoSync({ engine, depositOpen: depositView != null, swapRunning });
+  useWalletAutoSync({ engine, depositOpen: false, swapRunning });
 
   useEffect(() => {
     requestedEstimatesRef.current = {};
@@ -1420,9 +1557,6 @@ function LiveSwapSetupWidget({
     selectedAmount,
   ]);
 
-  const autoStartedTargetRef = useRef<number | null>(null);
-  const [autoStarting, setAutoStarting] = useState(false);
-
   const live: LiveSwapSetupView = {
     engine,
     quote,
@@ -1436,8 +1570,8 @@ function LiveSwapSetupWidget({
     amountEstimateIsPending,
     swapIsValid,
     depositNeeded,
-    depositView,
-    autoStarting,
+    startPending,
+    setStartPending: (held) => dispatch(websiteStartHeld(held)),
     estimatedReceivePiconero,
     minEstimate,
     makerMaximum,
@@ -1463,39 +1597,7 @@ function LiveSwapSetupWidget({
     },
     setReceiveAddress: (address) => dispatch(setMoneroAddress(address)),
     setRefundAddress: (address) => dispatch(setBitcoinRefundAddress(address)),
-    openDepositPage: () => {
-      if (enteredSats != null) {
-        dispatch(bitcoinDepositTargeted(enteredSats));
-      }
-    },
-    leaveDepositPage: () => dispatch(bitcoinDepositLeft()),
   };
-
-  const autoStartable =
-    depositView?.canContinue === true &&
-    maker.trim() !== "" &&
-    moneroNode.trim() !== "" &&
-    engine.died == null;
-  useEffect(() => {
-    if (
-      !autoStartable ||
-      depositTarget == null ||
-      autoStartedTargetRef.current === depositTarget
-    ) {
-      return;
-    }
-    autoStartedTargetRef.current = depositTarget;
-    setAutoStarting(true);
-    setStartError(null);
-    engine
-      .run(startSwapCommand(live))
-      .then(() => dispatch(bitcoinDepositLeft()))
-      .catch((error: unknown) => {
-        setStartError(error instanceof Error ? error.message : String(error));
-      })
-      .finally(() => setAutoStarting(false));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoStartable, depositTarget]);
 
   return <SwapSetupWidgetView live={live} />;
 }
@@ -1508,13 +1610,13 @@ function SwapSetupWidgetView({ live }: { live: LiveSwapSetupView | null }) {
   const moneroValidation = useAddressValidation(
     live?.engine.run,
     "validate_monero_address",
-    live?.moneroAddress ?? "",
+    usesExtension ? "" : (live?.moneroAddress ?? ""),
     live?.network,
   );
   const refundValidation = useAddressValidation(
     live?.engine.run,
     "validate_bitcoin_address",
-    live?.bitcoinRefundAddress ?? "",
+    usesExtension ? "" : (live?.bitcoinRefundAddress ?? ""),
     live?.network,
   );
   const moneroAddressValid = moneroValidation.valid;
@@ -1525,23 +1627,34 @@ function SwapSetupWidgetView({ live }: { live: LiveSwapSetupView | null }) {
   const [refundInfoOpen, setRefundInfoOpen] = useState(false);
   const amountMissing = highlightMissing && live != null && !live.amountIsValid;
   const moneroAddressMissing =
-    highlightMissing && live != null && live.moneroAddress.trim() === "";
+    !usesExtension &&
+    highlightMissing &&
+    live != null &&
+    live.moneroAddress.trim() === "";
   const moneroAddressInvalid =
+    !usesExtension &&
     live != null &&
     live.moneroAddress.trim() !== "" &&
     moneroAddressValid === false;
-  const formIsValid =
-    live?.swapIsValid === true &&
-    moneroAddressValid === true &&
-    !moneroAddressValidating &&
-    bitcoinRefundAddressValid &&
-    !bitcoinRefundAddressValidating;
+  const addressesAreValid =
+    usesExtension ||
+    (moneroAddressValid === true &&
+      !moneroAddressValidating &&
+      bitcoinRefundAddressValid &&
+      !bitcoinRefundAddressValidating);
+  const formIsValid = live?.swapIsValid === true && addressesAreValid;
+  const startLabel = usesExtension
+    ? "Continue in extension"
+    : "Swap BTC for XMR";
+  const held = useBrowserSelector(
+    (state) => state.browserSwaps.websiteStart.held,
+  );
   const validationMessage =
     live == null
       ? null
       : live.bitcoinAmountInput.trim() === ""
         ? "Enter the Bitcoin amount you want to swap."
-        : live.moneroAddress.trim() === ""
+        : !usesExtension && live.moneroAddress.trim() === ""
           ? "Enter the Monero address you want to receive your XMR at."
           : moneroAddressInvalid
             ? moneroValidation.error
@@ -1555,14 +1668,6 @@ function SwapSetupWidgetView({ live }: { live: LiveSwapSetupView | null }) {
                     ? "Waiting for the Bitcoin wallet balance…"
                     : "Estimating the Bitcoin network fee…"));
 
-  if (live?.depositView != null) {
-    return (
-      <SwapSetupForm>
-        <SwapDepositPane live={live} deposit={live.depositView} />
-      </SwapSetupForm>
-    );
-  }
-
   return (
     <SwapSetupForm>
       <Box
@@ -1574,7 +1679,7 @@ function SwapSetupWidgetView({ live }: { live: LiveSwapSetupView | null }) {
         }}
       >
         <Typography component="h1" variant="h5" fontWeight={700}>
-          Swap
+          Atomic Swap
         </Typography>
         <Typography variant="body2" color="text.secondary">
           Bitcoin to Monero
@@ -1697,81 +1802,108 @@ function SwapSetupWidgetView({ live }: { live: LiveSwapSetupView | null }) {
             </Typography>
             <AssetBadge asset="XMR" />
           </Box>
-          <Typography variant="caption" color="text.secondary">
-            You will see the final amount before the swap starts.
-          </Typography>
         </AssetPanel>
 
-        <Box sx={{ display: "flex", flexDirection: "column", gap: 1, pt: 2 }}>
-          <Typography variant="subtitle1" component="h2" fontWeight={700}>
-            To this address
-          </Typography>
-          <TextField
-            {...swapTutorialAnchor("monero-address")}
-            fullWidth
-            hiddenLabel
-            placeholder="Monero payout address"
-            value={live?.moneroAddress ?? ""}
-            disabled={live == null}
-            error={moneroAddressMissing || moneroAddressInvalid}
-            helperText={
-              moneroAddressInvalid ? "Enter a valid Monero address" : undefined
-            }
-            onChange={
-              live == null
-                ? undefined
-                : (event) => live.setReceiveAddress(event.target.value)
-            }
-            slotProps={{
-              htmlInput: live == null ? {} : { "data-testid": "xmr-address" },
-            }}
-          />
-          <Tooltip
-            title="If the swap is refunded, the Bitcoin returns to this wallet. You can optionally set a different Bitcoin address to receive it instead."
-            open={refundInfoOpen}
-            onOpen={() => setRefundInfoOpen(true)}
-            onClose={() => setRefundInfoOpen(false)}
-          >
-            <Button
-              variant="text"
-              size="small"
-              color="inherit"
-              onClick={() => setRefundInfoOpen(true)}
-              endIcon={<InfoOutlinedIcon sx={{ fontSize: 14 }} />}
-              sx={{
-                alignSelf: "flex-start",
-                minWidth: 0,
-                p: 0,
-                color: "text.secondary",
-                fontSize: (theme) => theme.typography.caption.fontSize,
-                fontWeight: (theme) => theme.typography.caption.fontWeight,
-                textTransform: "none",
-              }}
-            >
-              Or, in case of a refund:
-            </Button>
-          </Tooltip>
-          <TextField
-            fullWidth
-            hiddenLabel
-            placeholder="Bitcoin refund address (optional)"
-            value={live?.bitcoinRefundAddress ?? ""}
-            disabled={live == null}
-            error={refundValidation.valid === false}
-            helperText={refundValidation.error ?? undefined}
-            onChange={
-              live == null
-                ? undefined
-                : (event) => live.setRefundAddress(event.target.value)
-            }
-            slotProps={{
-              htmlInput:
+        {!usesExtension && (
+          <Box sx={{ display: "flex", flexDirection: "column", gap: 1, pt: 2 }}>
+            <Typography variant="subtitle1" component="h2" fontWeight={700}>
+              To this address
+            </Typography>
+            <TextField
+              {...swapTutorialAnchor("monero-address")}
+              fullWidth
+              hiddenLabel
+              placeholder="Monero payout address"
+              value={live?.moneroAddress ?? ""}
+              disabled={live == null}
+              error={moneroAddressMissing || moneroAddressInvalid}
+              helperText={
+                moneroAddressInvalid
+                  ? "Enter a valid Monero address"
+                  : undefined
+              }
+              onChange={
                 live == null
-                  ? {}
-                  : { "data-testid": "swap-bitcoin-refund-address" },
-            }}
-          />
-        </Box>
+                  ? undefined
+                  : (event) => live.setReceiveAddress(event.target.value)
+              }
+              slotProps={{
+                htmlInput: live == null ? {} : { "data-testid": "xmr-address" },
+              }}
+            />
+            <Tooltip
+              title="If the swap is refunded, the Bitcoin returns to this wallet. You can optionally set a different Bitcoin address to receive it instead."
+              open={refundInfoOpen}
+              onOpen={() => setRefundInfoOpen(true)}
+              onClose={() => setRefundInfoOpen(false)}
+            >
+              <Button
+                variant="text"
+                size="small"
+                color="inherit"
+                onClick={() => setRefundInfoOpen(true)}
+                endIcon={<InfoOutlinedIcon sx={{ fontSize: 14 }} />}
+                sx={{
+                  alignSelf: "flex-start",
+                  minWidth: 0,
+                  p: 0,
+                  color: "text.secondary",
+                  fontSize: (theme) => theme.typography.caption.fontSize,
+                  fontWeight: (theme) => theme.typography.caption.fontWeight,
+                  textTransform: "none",
+                }}
+              >
+                Or, in case of a refund:
+              </Button>
+            </Tooltip>
+            <TextField
+              fullWidth
+              hiddenLabel
+              placeholder="Bitcoin refund address (optional)"
+              value={live?.bitcoinRefundAddress ?? ""}
+              disabled={live == null}
+              error={refundValidation.valid === false}
+              helperText={refundValidation.error ?? undefined}
+              onChange={
+                live == null
+                  ? undefined
+                  : (event) => live.setRefundAddress(event.target.value)
+              }
+              slotProps={{
+                htmlInput:
+                  live == null
+                    ? {}
+                    : { "data-testid": "swap-bitcoin-refund-address" },
+              }}
+            />
+          </Box>
+        )}
+      </Box>
+      <Box
+        sx={{
+          display: "flex",
+          flexDirection: "column",
+          gap: 0.5,
+          mt: "auto",
+          px: 0.5,
+          color: "text.secondary",
+          typography: "caption",
+        }}
+      >
+        {live != null && (
+          <Box
+            data-testid="swap-lock-fee"
+            sx={{ display: "flex", justifyContent: "space-between", gap: 1 }}
+          >
+            <span>Bitcoin Network fee, included in &quot;You pay&quot;</span>
+            {live.amountEstimate != null ? (
+              <SatsAmount amount={live.amountEstimate.fee_sats} />
+            ) : (
+              <span>Estimating…</span>
+            )}
+          </Box>
+        )}
+        <span>You will see the final amount before the swap starts.</span>
       </Box>
       <Box
         {...swapTutorialAnchor("start")}
@@ -1781,10 +1913,14 @@ function SwapSetupWidgetView({ live }: { live: LiveSwapSetupView | null }) {
         }}
       >
         {live == null ? (
-          <Button variant="contained" fullWidth disabled>
-            Swap BTC for XMR
-          </Button>
-        ) : live.depositNeeded || !formIsValid ? (
+          held ? (
+            <HeldStartButton />
+          ) : (
+            <Button variant="contained" fullWidth disabled>
+              {startLabel}
+            </Button>
+          )
+        ) : !formIsValid && !live.startPending ? (
           <Button
             variant="contained"
             fullWidth
@@ -1794,16 +1930,12 @@ function SwapSetupWidgetView({ live }: { live: LiveSwapSetupView | null }) {
               live.moneroNode.trim() === "" ||
               live.engine.died != null
             }
-            onClick={
-              formIsValid
-                ? live.openDepositPage
-                : (event) => {
-                    setHighlightMissing(true);
-                    setValidationAnchor(event.currentTarget);
-                  }
-            }
+            onClick={(event) => {
+              setHighlightMissing(true);
+              setValidationAnchor(event.currentTarget);
+            }}
           >
-            Swap BTC for XMR
+            {startLabel}
           </Button>
         ) : usesExtension ? (
           <ExtensionStartButton live={live} />
@@ -1853,73 +1985,428 @@ function startSwapCommand(live: LiveSwapSetupView): Command {
   };
 }
 
-function SwapDepositPane({
-  live,
-  deposit,
-}: {
-  live: LiveSwapSetupView;
-  deposit: DepositView;
-}) {
-  const waiting = deposit.depositSats > 0;
-  const [addressHintOpen, setAddressHintOpen] = useState(false);
-  const [qrOpen, setQrOpen] = useState(false);
-  const [startHintOpen, setStartHintOpen] = useState(false);
-  const needsDeposit = waiting && !live.autoStarting;
-  const title = live.autoStarting
-    ? "Starting swap"
-    : deposit.canContinue
-      ? "Ready to swap"
-      : "Send the deposit now";
-  const syncing = walletIsSyncing(
-    live.engine.wallet != null,
-    live.engine.activeWalletOperation,
+function websiteStartCommand(live: LiveSwapSetupView): WebsiteStartCommand {
+  if (live.amountEstimate == null) {
+    throw new Error("The Bitcoin amount has not been estimated");
+  }
+
+  return {
+    cmd: "start_swap",
+    args: {
+      maker: makerDialAddresses(live.network),
+      btc_sats: live.amountEstimate.lock_sats,
+    },
+  };
+}
+
+function WebsiteStartPane({ engine }: { engine: EngineState }) {
+  const request = useSyncExternalStore(
+    subscribeWebsiteStart,
+    websiteStartSnapshot,
+    websiteStartSnapshot,
   );
-  const { minDepositSats } = deposit.range;
-  const rangeFrom =
-    minDepositSats != null && minDepositSats > deposit.depositSats
-      ? minDepositSats
-      : null;
+  const setup = useBrowserSelector((state) =>
+    Object.values(state.browserSwaps.startFlows).some(
+      (flow) => flow.request.step.type !== "Run",
+    ),
+  );
+  if (request === null) return null;
+  switch (request.step) {
+    case "details":
+    case "checking":
+      return (
+        <WebsiteAddressesStep
+          key={request.id}
+          engine={engine}
+          request={request}
+        />
+      );
+    case "deposit":
+      return (
+        <OpenWebsiteDeposit
+          key={request.id}
+          engine={engine}
+          request={request}
+        />
+      );
+    case "starting":
+      return setup ? null : <WebsiteStartWait />;
+  }
+}
+
+function WebsiteAddressesStep({
+  engine,
+  request,
+}: {
+  engine: EngineState;
+  request: WebsiteStart;
+}) {
+  const dispatch = useAppDispatch();
+  const { enqueueSnackbar } = useSnackbar();
+  const { moneroAddress, bitcoinRefundAddress = "" } =
+    useBrowserSelector(selectEndpoints);
+  const network = useBrowserSelector((state) => state.browserTaker.network);
+  const monero = useAddressValidation(
+    engine.run,
+    "validate_monero_address",
+    moneroAddress,
+    network,
+  );
+  const refund = useAddressValidation(
+    engine.run,
+    "validate_bitcoin_address",
+    bitcoinRefundAddress,
+    network,
+  );
+  const [refundToAddress, setRefundToAddress] = useState(
+    bitcoinRefundAddress.trim() !== "",
+  );
+  const checking = request.step === "checking";
+  const valid =
+    monero.valid === true &&
+    !monero.pending &&
+    (!refundToAddress || (refund.valid === true && !refund.pending));
+  const chooseRefund = (destination: string) => {
+    const toAddress = destination === "address";
+    setRefundToAddress(toAddress);
+    if (!toAddress) dispatch(setBitcoinRefundAddress(""));
+  };
+  const close = () => {
+    request.close().catch((error: unknown) => {
+      console.error("Could not close the swap", error);
+    });
+  };
+  const confirm = () => {
+    request.confirm().catch((error: unknown) => {
+      enqueueSnackbar(
+        `Could not continue: ${error instanceof Error ? error.message : String(error)}`,
+        { variant: "error" },
+      );
+    });
+  };
 
   return (
-    <Box
-      data-testid="swap-deposit-pane"
-      sx={{ display: "flex", flexDirection: "column", gap: 2.5, flex: 1 }}
-    >
-      <Box
-        sx={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 1,
-          px: 0.5,
-        }}
-      >
-        <Box sx={{ display: "flex", alignItems: "center", gap: 1.5 }}>
-          <Typography component="h1" variant="h5" fontWeight={700}>
-            {title}
-          </Typography>
-        </Box>
-        <Box sx={{ display: "flex", alignItems: "center", gap: 0.5 }}>
-          <IconButton
-            aria-label="Close deposit page"
-            data-testid="swap-deposit-back"
-            onClick={live.leaveDepositPage}
-            sx={{
-              width: 40,
-              height: 40,
-              bgcolor: "action.hover",
-              "&:hover": { bgcolor: "action.selected" },
-            }}
+    <SwapStepFrame
+      testId="swap-addresses-pane"
+      step={1}
+      title="Where should the XMR go?"
+      onClose={close}
+      logsSwapId={null}
+      footer={
+        <>
+          <Button
+            variant="outlined"
+            color="inherit"
+            data-testid="swap-addresses-cancel"
+            onClick={close}
           >
-            <CloseIcon fontSize="small" />
-          </IconButton>
-        </Box>
-      </Box>
-      <SwapStartFailureAlert
-        error={live.startError}
-        onDone={() => live.setStartError(null)}
-      />
-      <AssetPanel>
+            Cancel
+          </Button>
+          <Button
+            variant="contained"
+            data-testid="swap-addresses-continue"
+            disabled={!valid || checking}
+            startIcon={
+              checking ? (
+                <CircularProgress size={18} color="inherit" />
+              ) : undefined
+            }
+            onClick={confirm}
+          >
+            {checking ? "Checking the wallet" : "Continue"}
+          </Button>
+        </>
+      }
+    >
+      <WebsiteOrigin origin={request.origin} testId="swap-addresses-origin" />
+      <SwapStepBox action>
+        <Typography variant="body2" fontWeight={700}>
+          Receive Monero at
+        </Typography>
+        <TextField
+          fullWidth
+          hiddenLabel
+          multiline
+          size="small"
+          placeholder="Monero address"
+          sx={SWAP_ADDRESS_FIELD_SX}
+          value={moneroAddress}
+          disabled={checking}
+          error={monero.valid === false}
+          helperText={monero.error}
+          onChange={(event) => dispatch(setMoneroAddress(event.target.value))}
+          slotProps={{
+            htmlInput: {
+              "aria-label": "Monero address",
+              "data-testid": "swap-addresses-monero",
+            },
+          }}
+        />
+      </SwapStepBox>
+      <SwapStepBox>
+        <Typography
+          id="swap-addresses-refund-label"
+          variant="body2"
+          fontWeight={700}
+        >
+          Refund Bitcoin to
+        </Typography>
+        <RadioGroup
+          aria-labelledby="swap-addresses-refund-label"
+          name="swap-addresses-refund-to"
+          value={refundToAddress ? "address" : "wallet"}
+          onChange={(event) => chooseRefund(event.target.value)}
+        >
+          <FormControlLabel
+            value="wallet"
+            disabled={checking}
+            data-testid="swap-addresses-refund-to-wallet"
+            control={<Radio size="small" />}
+            label="Internal browser wallet"
+          />
+          <FormControlLabel
+            value="address"
+            disabled={checking}
+            data-testid="swap-addresses-refund-to-address"
+            control={<Radio size="small" />}
+            label="Enter an address"
+          />
+        </RadioGroup>
+        {refundToAddress && (
+          <TextField
+            fullWidth
+            hiddenLabel
+            multiline
+            size="small"
+            placeholder="Bitcoin address"
+            sx={SWAP_ADDRESS_FIELD_SX}
+            value={bitcoinRefundAddress}
+            disabled={checking}
+            error={refund.valid === false}
+            helperText={refund.error}
+            onChange={(event) =>
+              dispatch(setBitcoinRefundAddress(event.target.value))
+            }
+            slotProps={{
+              htmlInput: {
+                "aria-label": "Bitcoin refund address",
+                "data-testid": "swap-addresses-refund",
+              },
+            }}
+          />
+        )}
+      </SwapStepBox>
+    </SwapStepFrame>
+  );
+}
+
+const SWAP_ADDRESS_FIELD_SX = {
+  "& .MuiInputBase-root": { py: 1 },
+  "&& .MuiInputBase-input": {
+    py: 0,
+    fontFamily: "monospace",
+    fontSize: "0.8125rem",
+    lineHeight: 1.45,
+  },
+} as const;
+
+function WebsiteStartWait() {
+  return (
+    <SwapStepFrame
+      step={3}
+      title="Waiting for the offer"
+      logsSwapId={null}
+      footer={
+        <>
+          <Button variant="outlined" color="inherit" disabled>
+            Cancel
+          </Button>
+          <Button variant="contained" disabled>
+            Start swap
+          </Button>
+        </>
+      }
+    >
+      <SwapStepWait>
+        <SwapSetupLabel phase="preparing" />
+      </SwapStepWait>
+    </SwapStepFrame>
+  );
+}
+
+function OpenWebsiteDeposit({
+  engine,
+  request,
+}: {
+  engine: EngineState;
+  request: WebsiteStart;
+}) {
+  const status = engine.bitcoin;
+  const { lockSats } = request;
+  const latest = useBrowserSelector(
+    (state) =>
+      state.browserTaker.bitcoinLockEstimates[
+        BitcoinLockEstimatePurpose.Entered
+      ],
+  );
+  const estimateStatus = useBrowserSelector(
+    (state) =>
+      state.browserTaker.bitcoinLockEstimateStatus[
+        BitcoinLockEstimatePurpose.Entered
+      ],
+  );
+  const swapRunning = useBrowserSelector((state) =>
+    selectAnySwapDriverLive(state.browserSwaps),
+  );
+  useWalletAutoSync({ engine, depositOpen: true, swapRunning });
+
+  const [estimate, setEstimate] = useState<BitcoinLockAmountEstimate | null>(
+    null,
+  );
+  if (latest?.lock_sats === lockSats && latest !== estimate) {
+    setEstimate(latest);
+  }
+
+  const walletKnown = status != null;
+  const estimateMissing =
+    latest?.lock_sats !== lockSats &&
+    estimateStatus.type !== "pending" &&
+    estimateStatus.type !== "failed";
+  useEffect(() => {
+    if (!walletKnown || !estimateMissing) return;
+    requestBitcoinLockEstimate(BitcoinLockEstimatePurpose.Entered, {
+      type: "Locked",
+      content: { lock_sats: lockSats },
+    });
+  }, [estimateMissing, lockSats, walletKnown]);
+
+  const close = () => {
+    request.close().catch((error: unknown) => {
+      console.error("Could not close the deposit", error);
+    });
+  };
+
+  if (status == null || estimate === null) {
+    return (
+      <SwapStepFrame
+        step={2}
+        title="Send the deposit now"
+        status="Waiting for deposit"
+        onClose={close}
+        logsSwapId={null}
+        footer={
+          <Button variant="outlined" color="inherit" onClick={close}>
+            Cancel
+          </Button>
+        }
+      >
+        {estimateStatus.type === "failed" ? (
+          <Alert severity="error" data-testid="swap-deposit-estimate-failed">
+            Could not estimate the network fee: {estimateStatus.error}
+          </Alert>
+        ) : (
+          <Waiting label="Estimating the network fee" />
+        )}
+      </SwapStepFrame>
+    );
+  }
+  const canContinue = lockWithinWalletBudget(estimate, status);
+  return (
+    <SwapDepositPane
+      engine={engine}
+      origin={request.origin}
+      onClose={close}
+      deposit={{
+        depositSats: canContinue
+          ? 0
+          : bitcoinDepositSats(estimate.entered_sats, status),
+        balanceSats: status.confirmed_sats + status.pending_sats,
+        pendingSats: status.pending_sats,
+        lockSats: estimate.lock_sats,
+        feeSats: estimate.fee_sats,
+        address: status.address,
+        canContinue,
+      }}
+    />
+  );
+}
+
+function SwapDepositPane({
+  engine,
+  origin,
+  onClose,
+  deposit,
+}: {
+  engine: EngineState;
+  origin: string;
+  onClose: () => void;
+  deposit: DepositView;
+}) {
+  const [addressHintOpen, setAddressHintOpen] = useState(false);
+  const [qrOpen, setQrOpen] = useState(false);
+  const syncing = walletIsSyncing(
+    engine.wallet != null,
+    engine.activeWalletOperation,
+  );
+  const { enqueueSnackbar } = useSnackbar();
+  const [scanRequested, setScanRequested] = useState(false);
+  const [scanHeld, setScanHeld] = useState(false);
+  if (scanRequested && !scanHeld && !syncing) setScanRequested(false);
+  const scan = async () => {
+    setScanRequested(true);
+    setScanHeld(true);
+    const held = new Promise((resolve) => setTimeout(resolve, SCAN_MINIMUM_MS));
+    try {
+      if (!syncing) await engine.run({ cmd: "sync_wallet" });
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (!message.includes("wallet operation is already running")) {
+        enqueueSnackbar(`Could not scan for the deposit: ${message}`, {
+          variant: "error",
+        });
+      }
+    }
+    await held;
+    setScanHeld(false);
+  };
+
+  return (
+    <SwapStepFrame
+      testId="swap-deposit-pane"
+      step={2}
+      title="Send the deposit now"
+      status={scanRequested ? "Scanning" : "Waiting for deposit"}
+      statusTone={scanRequested ? "live" : "neutral"}
+      onClose={onClose}
+      logsSwapId={null}
+      footer={
+        <>
+          <Button
+            variant="outlined"
+            color="inherit"
+            data-testid="swap-deposit-cancel"
+            onClick={onClose}
+          >
+            Cancel
+          </Button>
+          <Button
+            variant="contained"
+            data-testid="swap-deposit-sent"
+            disabled={scanRequested || deposit.canContinue}
+            startIcon={
+              scanRequested ? (
+                <CircularProgress size={18} color="inherit" />
+              ) : undefined
+            }
+            onClick={() => void scan()}
+          >
+            {scanRequested ? "Scanning for deposit" : "I sent the funds"}
+          </Button>
+        </>
+      }
+    >
+      <WebsiteOrigin origin={origin} testId="swap-deposit-origin" />
+      <SwapStepBox>
         <Box
           data-testid="swap-deposit-summary"
           sx={{ display: "flex", flexDirection: "column", gap: 0.5 }}
@@ -1928,32 +2415,24 @@ function SwapDepositPane({
             label="Current balance"
             testId="swap-deposit-balance"
             action={
-              <EngineButton
-                engine={live.engine}
-                testId="swap-deposit-sync"
-                variant="text"
+              <IconButton
                 size="small"
-                disabled={syncing}
-                command={() => ({ cmd: "sync_wallet" })}
-                iconOnly
+                aria-label="Scan for the deposit"
+                data-testid="swap-deposit-sync"
+                disabled={syncing || scanRequested}
+                onClick={() => void scan()}
               >
                 <SyncIcon fontSize="small" />
-              </EngineButton>
+              </IconButton>
             }
           >
             <SatsAmount amount={deposit.balanceSats} />
           </DepositRow>
-          {deposit.pendingSats > 0 ? (
-            <DepositRow label="Pending" testId="swap-deposit-pending">
-              <SatsAmount amount={deposit.pendingSats} />
-            </DepositRow>
-          ) : null}
+          <DepositRow label="Pending" testId="swap-deposit-pending">
+            <SatsAmount amount={deposit.pendingSats} />
+          </DepositRow>
           <DepositRow label="Swap" testId="swap-deposit-lock">
-            {deposit.lockSats == null || deposit.feeSats == null ? (
-              "…"
-            ) : (
-              <SatsAmount amount={deposit.lockSats + deposit.feeSats} />
-            )}
+            <SatsAmount amount={deposit.lockSats + deposit.feeSats} />
           </DepositRow>
           <DepositRow
             label="Including network fee"
@@ -1961,64 +2440,22 @@ function SwapDepositPane({
             labelIndent
             color="text.secondary"
           >
-            {deposit.feeSats == null ? (
-              "…"
-            ) : (
-              <SatsAmount amount={deposit.feeSats} />
-            )}
+            <SatsAmount amount={deposit.feeSats} />
           </DepositRow>
-          <DepositRow label="Still missing" testId="swap-deposit-missing">
-            <SatsAmount amount={deposit.depositSats} />
-          </DepositRow>
-        </Box>
-        {rangeFrom != null ? (
-          <Typography
-            variant="caption"
-            color="text.secondary"
-            data-testid="swap-deposit-range"
-          >
-            At least{" "}
-            <ClickToCopy content={formatSatsForBtcInput(rangeFrom)}>
-              <SatsAmount amount={rangeFrom} />
-            </ClickToCopy>{" "}
-            for the maker&apos;s minimum.
-          </Typography>
-        ) : null}
-        {waiting ? (
-          <Box
-            sx={{
-              display: "flex",
-              alignItems: "baseline",
-              justifyContent: "space-between",
-              flexWrap: "wrap",
-              gap: 1,
-              pt: 1.5,
-              borderTop: 1,
-              borderColor: "divider",
-            }}
-          >
-            <Typography variant="body1" fontWeight={600}>
-              Please deposit exactly
-            </Typography>
-            <Typography
-              component="div"
-              variant="h5"
-              fontWeight={700}
-              color="primary.main"
-              data-testid="swap-deposit-amount"
-              sx={{ letterSpacing: "-0.02em", textAlign: "right" }}
+          <Box sx={{ mt: 0.5, pt: 1, borderTop: 1, borderColor: "divider" }}>
+            <DepositRow
+              label="Still missing"
+              testId="swap-deposit-missing"
+              strong
             >
-              <ClickToCopy
-                content={formatSatsForBtcInput(deposit.depositSats)}
-                showIcon
-              >
+              <ClickToCopy content={formatSatsForBtcInput(deposit.depositSats)}>
                 <SatsAmount amount={deposit.depositSats} />
               </ClickToCopy>
-            </Typography>
+            </DepositRow>
           </Box>
-        ) : null}
-      </AssetPanel>
-      <AssetPanel>
+        </Box>
+      </SwapStepBox>
+      <SwapStepBox action>
         <Tooltip
           title={DEPOSIT_ADDRESS_HINT}
           open={addressHintOpen}
@@ -2043,24 +2480,72 @@ function SwapDepositPane({
             Deposit address
           </Button>
         </Tooltip>
-        <Box data-testid="swap-deposit-address">
-          <ActionableMonospaceTextBox
-            content={deposit.address}
-            enableQrCode={false}
+        <Box
+          sx={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 1.25,
+            minWidth: 0,
+          }}
+        >
+          <ClickToCopy content={deposit.address}>
+            <Typography
+              variant="body2"
+              data-testid="swap-deposit-address"
+              sx={{
+                minWidth: 0,
+                fontFamily: "monospace",
+                overflowWrap: "anywhere",
+              }}
+            >
+              {deposit.address}
+            </Typography>
+          </ClickToCopy>
+          <DepositCopyButton content={deposit.address} />
+        </Box>
+        <Box sx={{ my: 0.5, borderTop: 1, borderColor: "divider" }} />
+        <Typography variant="body1" fontWeight={700}>
+          Please deposit exactly
+        </Typography>
+        <Box
+          sx={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 1.25,
+          }}
+        >
+          <Typography
+            component="div"
+            variant="h5"
+            fontWeight={700}
+            color="primary.main"
+            data-testid="swap-deposit-amount"
+            sx={{ letterSpacing: "-0.02em" }}
+          >
+            <ClickToCopy content={formatSatsForBtcInput(deposit.depositSats)}>
+              <SatsAmount amount={deposit.depositSats} />
+            </ClickToCopy>
+          </Typography>
+          <DepositCopyButton
+            content={formatSatsForBtcInput(deposit.depositSats)}
           />
         </Box>
         <Button
-          variant="outlined"
+          color="inherit"
+          fullWidth
           startIcon={<QrCode2Icon />}
           onClick={() => setQrOpen(true)}
           data-testid="swap-deposit-qr-open"
-          sx={{ alignSelf: "flex-start" }}
+          sx={{ bgcolor: "action.selected", textTransform: "none" }}
         >
           Show QR code
         </Button>
         <Dialog
           open={qrOpen}
           onClose={() => setQrOpen(false)}
+          disableScrollLock
           maxWidth="xs"
           fullWidth
           aria-labelledby="swap-deposit-qr-title"
@@ -2095,63 +2580,35 @@ function SwapDepositPane({
             </Button>
           </DialogActions>
         </Dialog>
-      </AssetPanel>
-      <Box
-        sx={{
-          mt: "auto",
-          "& .MuiButton-root": swapFlowActionSx,
-        }}
-      >
-        <Tooltip
-          title={needsDeposit ? START_NEEDS_DEPOSIT_HINT : ""}
-          open={needsDeposit && startHintOpen}
-          onOpen={() => setStartHintOpen(true)}
-          onClose={() => setStartHintOpen(false)}
-          describeChild
-        >
-          <Box
-            component="span"
-            data-testid="swap-deposit-continue-hint"
-            tabIndex={needsDeposit ? 0 : undefined}
-            onClick={() => {
-              if (needsDeposit) setStartHintOpen(true);
-            }}
-            sx={{ display: "block", borderRadius: 2 }}
-          >
-            <EngineButton
-              engine={live.engine}
-              testId="swap-deposit-continue"
-              fullWidth
-              loading={live.autoStarting}
-              disabled={
-                !deposit.canContinue ||
-                live.autoStarting ||
-                live.maker.trim() === "" ||
-                live.moneroNode.trim() === ""
-              }
-              command={() => startSwapCommand(live)}
-              onError={live.setStartError}
-              onSuccess={live.leaveDepositPage}
-            >
-              Swap BTC for XMR
-            </EngineButton>
-          </Box>
-        </Tooltip>
-      </Box>
-    </Box>
+      </SwapStepBox>
+    </SwapStepFrame>
   );
 }
 
+const SCAN_MINIMUM_MS = 1_500;
 const DEPOSIT_ADDRESS_HINT =
   "This is an address of the internal Bitcoin wallet running inside this browser. Deposit Bitcoin here to fund a swap";
-const START_NEEDS_DEPOSIT_HINT =
-  "Deposit Bitcoin to the deposit address first. The swap can start once it arrives.";
+function DepositCopyButton({ content }: { content: string }) {
+  return (
+    <ClickToCopy content={content}>
+      <Button
+        size="small"
+        color="inherit"
+        startIcon={<ContentCopyIcon sx={{ fontSize: 16 }} />}
+        sx={{ flex: "none", bgcolor: "action.selected", textTransform: "none" }}
+      >
+        Copy
+      </Button>
+    </ClickToCopy>
+  );
+}
 
 function DepositRow({
   label,
   testId,
   color = "text.primary",
   labelIndent = false,
+  strong = false,
   action,
   children,
 }: {
@@ -2159,6 +2616,7 @@ function DepositRow({
   testId: string;
   color?: string;
   labelIndent?: boolean;
+  strong?: boolean;
   action?: React.ReactNode;
   children: React.ReactNode;
 }) {
@@ -2173,7 +2631,8 @@ function DepositRow({
     >
       <Typography
         variant="body2"
-        color="text.secondary"
+        color={strong ? "text.primary" : "text.secondary"}
+        fontWeight={strong ? 500 : 400}
         sx={{ pl: labelIndent ? 2 : 0 }}
       >
         {label}
@@ -2192,7 +2651,7 @@ function DepositRow({
         <Typography
           component="div"
           variant="body1"
-          fontWeight={400}
+          fontWeight={strong ? 700 : 400}
           color={color}
           data-testid={testId}
           sx={{ textAlign: "right", fontVariantNumeric: "tabular-nums" }}
@@ -2438,6 +2897,16 @@ function SwapStartPane({
     selectPendingLockBitcoinApproval(root, flow.swap_id),
   );
   const step = flow.request.step;
+  if (driver?.terminal == null) {
+    return approval != null ? (
+      <LockBitcoinApprovalPane
+        approval={approval}
+        context={step.type === "Approve" ? step.content.context : undefined}
+      />
+    ) : (
+      <SwapOfferWait flow={flow} state={state} driver={driver} />
+    );
+  }
   let content = (
     <SwapPane state={state} flow={flow} driver={driver} approval={approval} />
   );
@@ -2450,7 +2919,7 @@ function SwapStartPane({
         </Alert>
       );
     } else if (step.content.answer === true) {
-      content = <Waiting label="Approval accepted; starting the swap" />;
+      content = <Waiting label={<SwapSetupLabel phase="accepted" />} />;
     }
   }
 
@@ -2458,21 +2927,22 @@ function SwapStartPane({
     <SwapCardFrame
       swapId={flow.swap_id}
       maxWidth={SWAP_FLOW_MAX_WIDTH}
+      frameless={PROMPT_WINDOW}
       headerStatus={<SwapHeaderChip>Initiating</SwapHeaderChip>}
       headerAction={
-        <SwapPlaybackButton
-          engine={engine}
-          swapId={flow.swap_id}
-          driver={driver}
-          canResume={false}
-          setup
-        />
+        <>
+          <SwapLogsDialog swapId={flow.swap_id} />
+          <SwapPlaybackButton
+            engine={engine}
+            swapId={flow.swap_id}
+            driver={driver}
+            canResume={false}
+            setup
+          />
+        </>
       }
     >
-      <SwapContentBox
-        minHeight={view.type === "approving" ? "auto" : "14rem"}
-        fillAvailableHeight={false}
-      >
+      <SwapContentBox minHeight={view.type === "approving" ? "auto" : "14rem"}>
         <Box
           data-testid={`swap-start-${flow.swap_id}`}
           sx={
@@ -2593,6 +3063,8 @@ function BrowserSwapCard({
     inSetup(state)
       ? driver.terminal.content.error
       : null;
+  const orphaned =
+    state == null && startFlow == null && cardAction.type === "none";
 
   if (setupFailure != null) {
     return (
@@ -2608,6 +3080,7 @@ function BrowserSwapCard({
     <>
       <SwapCardFrame
         swapId={swapId}
+        maxWidth={SWAP_CARD_MAX_WIDTH}
         collapsed={collapsed}
         onCollapsedChange={setCollapsed}
         identityAction={
@@ -2643,7 +3116,7 @@ function BrowserSwapCard({
         }
         headerAction={
           <>
-            {!usesExtension && <SwapLogsDialog swapId={swapId} />}
+            <SwapLogsDialog swapId={swapId} />
             <SwapPlaybackButton
               engine={engine}
               swapId={swapId}
@@ -2654,6 +3127,7 @@ function BrowserSwapCard({
         }
       >
         <SwapContentBox
+          minHeight={collapsed ? "auto" : undefined}
           footer={
             <>
               <SwapCardStepper state={state} driver={driver} />
@@ -2675,22 +3149,20 @@ function BrowserSwapCard({
             refunded={result === "refunded"}
             etaMinutes={estimateSwapEtaMinutes(state?.curr ?? null)}
           />
-          <Box
-            sx={{
-              flex: 1,
-              display: "flex",
-              flexDirection: "column",
-              justifyContent: "center",
-            }}
-          >
-            <Box data-testid={`swap-pane-${swapId}`}>
-              {retryDeadline != null && (
+          <Box sx={{ flex: 1 }}>
+            {retryDeadline != null && (
+              <Box sx={{ mb: collapsed ? 2 : 0 }}>
                 <RetryBackoffAlert
                   deadlineMs={retryDeadline}
                   onResume={() => resumeSwap(swapId)}
                 />
-              )}
-              <DriverTerminalNotice driver={driver} />
+              </Box>
+            )}
+            <DriverTerminalNotice driver={driver} />
+            <Box
+              data-testid={`swap-pane-${swapId}`}
+              hidden={collapsed && !orphaned}
+            >
               <SwapPane
                 state={state}
                 flow={startFlow}
@@ -3208,7 +3680,13 @@ function SwapPane({
   }
 
   if (approval != null) {
-    return <LockBitcoinApprovalPane approval={approval} />;
+    const step = flow?.request.step;
+    return (
+      <LockBitcoinApprovalPane
+        approval={approval}
+        context={step?.type === "Approve" ? step.content.context : undefined}
+      />
+    );
   }
 
   if (state != null) {
@@ -3222,7 +3700,13 @@ function SwapPane({
   }
 
   if (flow != null || driver?.phase != null) {
-    return <Waiting label={startFlowWaitingLabel(flow)} />;
+    return (
+      <Waiting
+        label={
+          <SwapSetupLabel phase={swapSetupPhase(flow?.request.step, state)} />
+        }
+      />
+    );
   }
 
   return (
@@ -3232,31 +3716,257 @@ function SwapPane({
   );
 }
 
-function startFlowWaitingLabel(flow: BrowserStartFlow | null): string {
-  const step = flow?.request.step;
-  if (step?.type !== "Approve") {
-    return "Starting the swap state machine";
-  }
-  if (step.content.answer === true) {
-    return "Approval accepted; starting the swap";
-  }
-  if (step.content.answer === false) {
-    return "Approval rejected; stopping the swap";
-  }
-  return "Preparing swap approval";
+function SwapOfferWait({
+  flow,
+  state,
+  driver,
+}: {
+  flow: BrowserStartFlow;
+  state: SwapState | null;
+  driver: BrowserSwapDriver | null;
+}) {
+  const { enqueueSnackbar } = useSnackbar();
+  const { step } = flow.request;
+  const accepted = step.type === "Approve" && step.content.answer === true;
+  const stopping = driver?.phase === SwapDriverPhase.Stopping;
+  const lockSats =
+    state?.curr.type === "SwapSetupInflight"
+      ? state.curr.content.btc_lock_amount
+      : null;
+  const cancel = () => {
+    cancelSwap(flow.swap_id, true).catch((error: unknown) => {
+      enqueueSnackbar(
+        `Could not cancel the swap: ${error instanceof Error ? error.message : String(error)}`,
+        { variant: "error" },
+      );
+    });
+  };
+
+  return (
+    <SwapStepFrame
+      testId={`swap-start-${flow.swap_id}`}
+      step={3}
+      title={accepted ? "Starting the swap" : "Waiting for the offer"}
+      onClose={accepted || stopping ? undefined : cancel}
+      logsSwapId={flow.swap_id}
+      footer={
+        <>
+          <Button
+            variant="outlined"
+            color="inherit"
+            aria-label="Cancel swap"
+            data-testid={`swap-cancel-${flow.swap_id}`}
+            disabled={accepted || stopping}
+            startIcon={
+              stopping ? (
+                <CircularProgress size={18} color="inherit" />
+              ) : undefined
+            }
+            onClick={cancel}
+          >
+            Cancel
+          </Button>
+          <Button variant="contained" disabled>
+            Start swap
+          </Button>
+        </>
+      }
+    >
+      <SwapStepWait>
+        <SwapSetupLabel
+          phase={swapSetupPhase(step, state)}
+          amount={lockSats != null && <SatsAmount amount={lockSats} />}
+        />
+      </SwapStepWait>
+    </SwapStepFrame>
+  );
+}
+
+function SwapStepWait({ children }: { children: ReactNode }) {
+  return (
+    <Box
+      sx={{
+        flex: 1,
+        display: "flex",
+        flexDirection: "column",
+        alignItems: "center",
+        justifyContent: "center",
+        gap: 2,
+        pb: 8,
+        textAlign: "center",
+      }}
+    >
+      <CircularProgress size={28} color="inherit" />
+      <Typography
+        component="div"
+        fontWeight={500}
+        data-testid="swap-offer-wait"
+        sx={{ fontSize: "1.125rem", textWrap: "balance" }}
+      >
+        {children}
+      </Typography>
+    </Box>
+  );
 }
 
 function LockBitcoinApprovalPane({
   approval,
+  context,
 }: {
   approval: PendingLockBitcoinApprovalRequest;
+  context: SwapStartContext | undefined;
 }) {
+  if (usesExtension) {
+    return (
+      <>
+        <SwapStepFrame
+          testId="lock-bitcoin-wait"
+          step={3}
+          title="Swap offer"
+          logsSwapId={approval.request.content.swap_id}
+        >
+          <SwapStepWait>Answer the offer in the extension</SwapStepWait>
+        </SwapStepFrame>
+        <Dialog
+          open
+          disableEscapeKeyDown
+          maxWidth={false}
+          fullWidth
+          aria-label="Swap offer"
+          data-testid="lock-bitcoin-popup"
+          slotProps={{
+            paper: {
+              sx: {
+                maxWidth: SWAP_FLOW_MAX_WIDTH,
+                height: `min(${SWAP_BOX_HEIGHT}px, calc(100dvh - 64px))`,
+                borderRadius: 3,
+                overflow: "hidden",
+              },
+            },
+          }}
+        >
+          <LockBitcoinApprovalReceipt
+            request={approval}
+            context={context}
+            embedded
+          />
+        </Dialog>
+      </>
+    );
+  }
   return (
     <Box
       data-testid="lock-bitcoin-approval"
-      sx={{ display: "flex", flexDirection: "column", flex: 1 }}
+      sx={{ width: "100%", height: PROMPT_WINDOW ? "100%" : undefined }}
     >
-      <LockBitcoinApprovalReceipt request={approval} />
+      <LockBitcoinApprovalReceipt request={approval} context={context} />
+    </Box>
+  );
+}
+
+function DeclinedOfferNotice() {
+  const latest = useBrowserSelector(
+    (state) =>
+      Object.values(state.rpc.state.approvalRequests)
+        .filter(
+          (approval) =>
+            approval.request.type === "LockBitcoin" &&
+            approval.request_status.state === "Rejected",
+        )
+        .at(-1)?.request_id ?? null,
+  );
+  const [seen, setSeen] = useState(latest);
+  if (latest === null || latest === seen) return null;
+  return (
+    <Alert
+      severity="info"
+      data-testid="swap-offer-declined"
+      onClose={() => setSeen(latest)}
+    >
+      The offer was declined or ran out of time. No Bitcoin was locked.
+    </Alert>
+  );
+}
+
+export function WebsiteStartSync({ engine }: { engine: EngineState }) {
+  const held = useBrowserSelector(
+    (state) => state.browserSwaps.websiteStart.held,
+  );
+  return held ? <HeldStartSync engine={engine} /> : null;
+}
+
+function HeldStartSync({ engine }: { engine: EngineState }) {
+  const swapRunning = useBrowserSelector((state) =>
+    selectAnySwapDriverLive(state.browserSwaps),
+  );
+  useWalletAutoSync({ engine, depositOpen: true, swapRunning });
+  return null;
+}
+
+function ExtensionOpenFailureNotice() {
+  const { enqueueSnackbar } = useSnackbar();
+  useEffect(
+    () =>
+      subscribeExtensionOpenFailure(() =>
+        enqueueSnackbar(
+          "Could not open the extension. Open it from the browser toolbar.",
+          { variant: "error" },
+        ),
+      ),
+    [enqueueSnackbar],
+  );
+  return null;
+}
+
+function ExtensionReviewPopup() {
+  const pending = useSyncExternalStore(
+    subscribeExtensionReviews,
+    extensionReviewsSnapshot,
+    extensionReviewsSnapshot,
+  );
+  return (
+    <Dialog
+      open={pending > 0}
+      disableEscapeKeyDown
+      maxWidth="xs"
+      fullWidth
+      aria-labelledby="extension-review-title"
+      data-testid="extension-review-popup"
+    >
+      <DialogTitle id="extension-review-title">
+        Answer in the extension
+      </DialogTitle>
+      <DialogContent>
+        <Typography>
+          This request is waiting for your answer in the extension.
+        </Typography>
+      </DialogContent>
+      <DialogActions>
+        <Button variant="contained" onClick={openExtensionWallet}>
+          Open extension
+        </Button>
+      </DialogActions>
+    </Dialog>
+  );
+}
+
+const ENGINE_STOPPED_TITLE = "The engine stopped";
+const ENGINE_STOPPED_SWAPS =
+  "Any swap in progress is no longer being watched, but its state is saved.";
+
+function EngineDeathReason({ reason }: { reason: string }) {
+  return (
+    <Box
+      component="pre"
+      sx={{
+        margin: 0,
+        whiteSpace: "pre-wrap",
+        overflowWrap: "anywhere",
+        fontFamily: "monospace",
+        fontSize: "0.8rem",
+      }}
+    >
+      {reason}
     </Box>
   );
 }
@@ -3285,7 +3995,7 @@ function EngineDeathPane({ engine }: { engine: EngineState }) {
         aria-labelledby="engine-died-title"
         data-testid="engine-died-dialog"
       >
-        <DialogTitle id="engine-died-title">The engine stopped</DialogTitle>
+        <DialogTitle id="engine-died-title">{ENGINE_STOPPED_TITLE}</DialogTitle>
         <DialogContent>
           <CrashStorageWarning />
           <DialogContentText
@@ -3310,11 +4020,10 @@ function EngineDeathPane({ engine }: { engine: EngineState }) {
             </Alert>
           )}
           <DialogContentText sx={{ mt: 2 }}>
-            Any swap in progress is no longer being watched, but its state is
-            saved. Reload restarts the extension&apos;s wallet engine, which
-            reopens this wallet and resumes its swaps. If it stops again while
-            opening the wallet, start without opening it to read the diagnostics
-            first.
+            {ENGINE_STOPPED_SWAPS} Reload restarts the extension&apos;s wallet
+            engine, which reopens this wallet and resumes its swaps. If it stops
+            again while opening the wallet, start without opening it to read the
+            diagnostics first.
           </DialogContentText>
         </DialogContent>
         <DialogActions>
@@ -3353,25 +4062,14 @@ function EngineDeathPane({ engine }: { engine: EngineState }) {
           </Button>
         }
       >
-        <AlertTitle>The engine stopped</AlertTitle>
-        <Box
-          component="pre"
-          sx={{
-            margin: 0,
-            whiteSpace: "pre-wrap",
-            overflowWrap: "anywhere",
-            fontFamily: "monospace",
-            fontSize: "0.8rem",
-          }}
-        >
-          {engine.died.reason}
-        </Box>
+        <AlertTitle>{ENGINE_STOPPED_TITLE}</AlertTitle>
+        <EngineDeathReason reason={engine.died.reason} />
       </Alert>
     </>
   );
 }
 
-function Waiting({ label }: { label: string }) {
+function Waiting({ label }: { label: ReactNode }) {
   return <CircularProgressWithSubtitle description={label} />;
 }
 
@@ -3875,22 +4573,22 @@ function Empty({ children }: { children: React.ReactNode }) {
   );
 }
 
-function ExtensionStartButton({ live }: { live: LiveSwapSetupView }) {
-  const [waiting, setWaiting] = useState(false);
+function HeldStartButton() {
+  return (
+    <Button
+      variant="contained"
+      fullWidth
+      data-testid="swap-open-approval"
+      startIcon={<CircularProgress size={16} color="inherit" />}
+      onClick={openExtensionWallet}
+    >
+      Finish in extension
+    </Button>
+  );
+}
 
-  if (waiting) {
-    return (
-      <Button
-        variant="contained"
-        fullWidth
-        data-testid="swap-open-approval"
-        startIcon={<CircularProgress size={16} color="inherit" />}
-        onClick={openExtensionWallet}
-      >
-        Approve in extension
-      </Button>
-    );
-  }
+function ExtensionStartButton({ live }: { live: LiveSwapSetupView }) {
+  if (live.startPending) return <HeldStartButton />;
 
   return (
     <Button
@@ -3903,20 +4601,20 @@ function ExtensionStartButton({ live }: { live: LiveSwapSetupView }) {
         live.engine.died != null
       }
       onClick={async () => {
-        setWaiting(true);
+        live.setStartPending(true);
         live.setStartError(null);
         try {
-          await live.engine.run(startSwapCommand(live));
+          await live.engine.run(websiteStartCommand(live));
         } catch (error: unknown) {
           live.setStartError(
             error instanceof Error ? error.message : String(error),
           );
         } finally {
-          setWaiting(false);
+          live.setStartPending(false);
         }
       }}
     >
-      Request offer from maker
+      Continue in extension
     </Button>
   );
 }

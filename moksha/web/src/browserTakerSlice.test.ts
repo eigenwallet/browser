@@ -15,8 +15,6 @@ import { describe, expect, it } from "vitest";
 import defaultMoneroNodes from "../../default-monero-nodes.json";
 import browserTakerReducer, {
   PERSISTED_BROWSER_TAKER_FIELDS,
-  bitcoinDepositLeft,
-  bitcoinDepositTargeted,
   bitcoinLockEstimateReceived,
   bitcoinLockEstimateRequested,
   bitcoinWalletStatusReceived,
@@ -44,6 +42,8 @@ import browserTakerReducer, {
   resetSettings,
   syncSummaryReceived,
   setSyncServers,
+  setMoneroAddress,
+  setBitcoinRefundAddress,
   swapTutorialFinished,
   swapTutorialPostponed,
   redialScheduledReceived,
@@ -421,6 +421,25 @@ describe("browserTakerReducer storage decisions", () => {
     expect(browserTakerReducer(reset, resetSettings())).toEqual(reset);
   });
 
+  it("removes the white space of a pasted address", () => {
+    const initial = browserTakerReducer(undefined, { type: "initial" });
+    const withMonero = browserTakerReducer(
+      initial,
+      setMoneroAddress(" 53gEu GZUhP9\nJMEB\r\n "),
+    );
+    const withRefund = browserTakerReducer(
+      withMonero,
+      setBitcoinRefundAddress("tb1q6rz28 mcfaxtmd6v\n"),
+    );
+
+    expect(withRefund.endpoints[initial.network].moneroAddress).toBe(
+      "53gEuGZUhP9JMEB",
+    );
+    expect(withRefund.endpoints[initial.network].bitcoinRefundAddress).toBe(
+      "tb1q6rz28mcfaxtmd6v",
+    );
+  });
+
   it("owes the tutorial until it is postponed or finished", () => {
     const initial = browserTakerReducer(undefined, { type: "init" });
     expect(initial.swapTutorial).toEqual({ status: "pending" });
@@ -711,37 +730,6 @@ describe("browserTakerReducer storage decisions", () => {
     );
     expect(state.activeWallet).toBeNull();
     expect(state.walletSetupError).toBe("The wallet is no longer stored");
-  });
-
-  it("keeps the deposit page open through a wallet sync but leaves it on a new amount", () => {
-    let state = browserTakerReducer(undefined, bitcoinDepositTargeted(50_000));
-    expect(state.bitcoinDepositTarget).toBe(50_000);
-
-    state = browserTakerReducer(
-      state,
-      bitcoinWalletStatusReceived({
-        confirmed_sats: 10_000,
-        pending_sats: 0,
-        max_giveable_sats: 9_000,
-        max_giveable_fee_sats: 1_000,
-        chain_height: 43,
-        address: "deposit-address",
-      }),
-    );
-    expect(state.bitcoinDepositTarget).toBe(50_000);
-
-    state = browserTakerReducer(state, setBitcoinAmountInput("0.2"));
-    expect(state.bitcoinDepositTarget).toBeNull();
-  });
-
-  it("returns from the deposit page with the entered amount intact", () => {
-    let state = browserTakerReducer(undefined, setBitcoinAmountInput("0.0005"));
-    state = browserTakerReducer(state, bitcoinDepositTargeted(50_000));
-    expect(state.bitcoinDepositTarget).toBe(50_000);
-
-    state = browserTakerReducer(state, bitcoinDepositLeft());
-    expect(state.bitcoinDepositTarget).toBeNull();
-    expect(state.bitcoinAmountInput).toBe("0.0005");
   });
 
   it("opens the local wallet while its initial chain sync continues", () => {

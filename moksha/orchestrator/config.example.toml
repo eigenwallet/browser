@@ -9,6 +9,8 @@ hostname = "demo-mainnet.eigenwallet.org"
 sync_server_urls = ["https://demo-mainnet.eigenwallet.org/sync"]
 
 [sync_server]
+whitelist_url = "https://list.example.org/peers"
+max_peer_bytes = 10_000_000
 
 [cloudflare]
 tunnel_token = "eyJh..."

@@ -1,0 +1,233 @@
+import CloseIcon from "@mui/icons-material/Close";
+import { Box, IconButton, Typography } from "@mui/material";
+import { alpha } from "@mui/material/styles";
+import type { ReactNode } from "react";
+import { PROMPT_WINDOW } from "./promptWindow";
+import { SWAP_BOX_HEIGHT, SWAP_FLOW_MAX_WIDTH } from "./SwapFlowCard";
+import SwapLogsDialog from "./SwapLogsDialog";
+
+const STEPS = [
+  { number: 1, name: "Addresses" },
+  { number: 2, name: "Deposit" },
+  { number: 3, name: "Offer" },
+] as const;
+
+const statusSx = {
+  neutral: { bgcolor: "action.hover", color: "text.secondary" },
+  live: {
+    bgcolor: (theme: { palette: { primary: { main: string } } }) =>
+      alpha(theme.palette.primary.main, 0.14),
+    color: "primary.main",
+  },
+  good: { bgcolor: "action.hover", color: "success.main" },
+};
+
+export default function SwapStepFrame({
+  step,
+  title,
+  status,
+  statusTone = "neutral",
+  onClose,
+  logsSwapId,
+  footer,
+  embedded = false,
+  testId,
+  children,
+}: {
+  step: (typeof STEPS)[number]["number"];
+  title: string;
+  status?: ReactNode;
+  statusTone?: keyof typeof statusSx;
+  onClose?: () => void;
+  logsSwapId?: string | null;
+  footer?: ReactNode;
+  embedded?: boolean;
+  testId?: string;
+  children: ReactNode;
+}) {
+  const frameless = PROMPT_WINDOW || embedded;
+  return (
+    <Box
+      data-testid={testId}
+      sx={{
+        width: "100%",
+        display: "grid",
+        gridTemplateRows: "44px 3px 52px minmax(0, 1fr) auto",
+        bgcolor: "background.paper",
+        overflow: "hidden",
+        ...(frameless
+          ? { height: "100%" }
+          : {
+              height: SWAP_BOX_HEIGHT,
+              maxWidth: SWAP_FLOW_MAX_WIDTH,
+              mx: "auto",
+              border: 1,
+              borderColor: "divider",
+              borderRadius: 3,
+            }),
+      }}
+    >
+      <Box
+        sx={{
+          display: "grid",
+          gridTemplateColumns: "repeat(3, 1fr)",
+          alignItems: "center",
+          px: 2,
+        }}
+      >
+        {STEPS.map(({ number, name }) => (
+          <Typography
+            key={number}
+            aria-current={number === step ? "step" : undefined}
+            color={number === step ? "text.primary" : "text.secondary"}
+            fontWeight={number === step ? 700 : 500}
+            sx={{ fontSize: "0.8125rem", textAlign: "center" }}
+          >
+            {name}
+          </Typography>
+        ))}
+      </Box>
+      <Box
+        aria-hidden
+        sx={{
+          display: "grid",
+          gridTemplateColumns: "repeat(3, 1fr)",
+          gap: "3px",
+          px: 2,
+        }}
+      >
+        {STEPS.map(({ number }) => (
+          <Box
+            key={number}
+            sx={{
+              borderRadius: 0.5,
+              bgcolor: number <= step ? "primary.main" : "action.selected",
+            }}
+          />
+        ))}
+      </Box>
+      <Box
+        sx={{
+          display: "flex",
+          alignItems: "center",
+          gap: 1,
+          px: 2,
+          minWidth: 0,
+          borderBottom: 1,
+          borderColor: "divider",
+        }}
+      >
+        <Typography
+          component="h1"
+          fontWeight={700}
+          noWrap
+          sx={{ flex: 1, minWidth: 0, fontSize: "1rem" }}
+        >
+          {title}
+        </Typography>
+        {status != null && (
+          <Box
+            component="span"
+            sx={{
+              flex: "none",
+              px: 1.125,
+              py: 0.375,
+              borderRadius: 99,
+              fontSize: "0.75rem",
+              fontWeight: 500,
+              fontVariantNumeric: "tabular-nums",
+              ...statusSx[statusTone],
+            }}
+          >
+            {status}
+          </Box>
+        )}
+        {logsSwapId !== undefined && <SwapLogsDialog swapId={logsSwapId} />}
+        {onClose != null ? (
+          <IconButton
+            aria-label="Close"
+            data-testid="swap-step-close"
+            onClick={onClose}
+            sx={{ width: 32, height: 32 }}
+          >
+            <CloseIcon fontSize="small" />
+          </IconButton>
+        ) : (
+          logsSwapId !== undefined && <Box sx={{ width: 32, flex: "none" }} />
+        )}
+      </Box>
+      <Box
+        sx={{
+          minHeight: 0,
+          overflow: "auto",
+          scrollbarGutter: "stable",
+          display: "flex",
+          flexDirection: "column",
+          gap: 1.5,
+          px: 2,
+          py: 1.5,
+        }}
+      >
+        {children}
+      </Box>
+      {footer != null && (
+        <Box
+          sx={{
+            display: "grid",
+            gridTemplateColumns: "minmax(0, 1fr) minmax(0, 2fr)",
+            gap: 1,
+            px: 2,
+            py: 1.5,
+            borderTop: 1,
+            borderColor: "divider",
+            "& .MuiButton-root": {
+              minWidth: 0,
+              minHeight: 52,
+              width: "100%",
+              borderRadius: 2,
+              fontSize: "1rem",
+              whiteSpace: "nowrap",
+            },
+            "& .MuiButton-outlined": {
+              bgcolor: "action.hover",
+              borderColor: "transparent",
+            },
+            "& > span": { display: "flex", minWidth: 0 },
+            "& > :only-child": { gridColumn: "1 / -1" },
+          }}
+        >
+          {footer}
+        </Box>
+      )}
+    </Box>
+  );
+}
+
+export function SwapStepBox({
+  action = false,
+  testId,
+  children,
+}: {
+  action?: boolean;
+  testId?: string;
+  children: ReactNode;
+}) {
+  return (
+    <Box
+      data-testid={testId}
+      sx={{
+        flex: "none",
+        minWidth: 0,
+        display: "flex",
+        flexDirection: "column",
+        gap: 1.25,
+        p: 1.75,
+        borderRadius: 2.5,
+        border: action ? "2px solid" : "1px dashed",
+        borderColor: action ? "text.primary" : "text.secondary",
+      }}
+    >
+      {children}
+    </Box>
+  );
+}

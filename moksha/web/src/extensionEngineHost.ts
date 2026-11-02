@@ -2,12 +2,15 @@ import { extensionCaptchas } from "./connectedCaptcha";
 import type { Command } from "gui-shared/models";
 import { extensionApi, type ExtensionMessage } from "./extensionApi";
 import {
+  checkMakerAmount,
   publicEngineMessage,
   publicEngineError,
   websiteCommand,
   type ExtensionSnapshot,
 } from "./extensionProtocol";
+import { lockFitsWallet } from "./swapAmount";
 import { approveWebsiteControl, WebsiteRequestRefused } from "./websiteControl";
+import { awaitWebsiteStart } from "./websiteStart";
 import { websiteRequestReceived } from "./extensionActivity";
 import { websiteConnected } from "./extensionConnections";
 
@@ -23,7 +26,8 @@ export function createExtensionEngineHost({
   execute,
   moneroNodes,
   reportFailure,
-  focusWallet,
+  focusPrompt,
+  swapAddresses,
 }: {
   worker: Worker;
   snapshot: () => ExtensionSnapshot;
@@ -31,7 +35,11 @@ export function createExtensionEngineHost({
   execute: (command: Command) => Promise<void>;
   moneroNodes: () => string[];
   reportFailure: (origin: string | null, error: unknown) => void;
-  focusWallet: () => Promise<unknown>;
+  focusPrompt: () => Promise<unknown>;
+  swapAddresses: () => {
+    monero_receive_address: string;
+    bitcoin_refund_address: string | undefined;
+  };
 }) {
   const api = extensionApi();
   const syncCaptchas = () =>
@@ -165,7 +173,6 @@ export function createExtensionEngineHost({
             websiteRequestReceived();
             if (closed) throw new Error("The website disconnected");
             if (
-              command.cmd === "start_swap" ||
               command.cmd === "cancel_swap" ||
               command.cmd === "resume_swap"
             ) {
@@ -173,10 +180,44 @@ export function createExtensionEngineHost({
                 origin,
                 command,
                 lifetime.signal,
-                focusWallet,
+                focusPrompt,
               );
             }
-            await execute(command);
+            if (command.cmd === "start_swap") {
+              const lockSats = command.args.btc_sats;
+              await awaitWebsiteStart({
+                origin,
+                lockSats,
+                funded: () => {
+                  const status = snapshot().browserTaker.bitcoin;
+                  return status === null
+                    ? null
+                    : lockFitsWallet(lockSats, status);
+                },
+                checkAmount: () =>
+                  checkMakerAmount(
+                    command.args.maker,
+                    lockSats,
+                    snapshot().browserTaker.quotes,
+                  ),
+                addresses: swapAddresses,
+                start: (addresses) =>
+                  execute({
+                    ...command,
+                    args: {
+                      ...command.args,
+                      ...addresses,
+                      website_origin: origin,
+                    },
+                  }),
+                subscribe,
+                signal: lifetime.signal,
+                focus: focusPrompt,
+                refused: (reason) => new WebsiteRequestRefused(reason),
+              });
+            } else {
+              await execute(command);
+            }
             send({ type: "done", id, command: command.cmd });
           } catch (error) {
             reportFailure(privateWindow ? null : origin, error);

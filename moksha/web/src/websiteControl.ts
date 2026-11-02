@@ -3,10 +3,7 @@ import type { Command } from "gui-shared/models";
 export type WebsiteControlRequest = {
   id: string;
   origin: string;
-  command: Extract<
-    Command,
-    { cmd: "start_swap" | "cancel_swap" | "resume_swap" }
-  >;
+  command: Extract<Command, { cmd: "cancel_swap" | "resume_swap" }>;
 };
 export type WebsiteControl = WebsiteControlRequest & {
   answer: (allow: boolean) => Promise<void>;
@@ -45,7 +42,6 @@ export function websiteControlReceived(
 }
 
 const actions: Record<WebsiteControl["command"]["cmd"], string> = {
-  start_swap: "start a swap",
   cancel_swap: "stop a swap",
   resume_swap: "resume a swap",
 };

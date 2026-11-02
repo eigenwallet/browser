@@ -1,4 +1,5 @@
 import {
+  type BidQuote,
   SwapDriverKind,
   SwapTransactionKind,
   SyncStartupTargetState,
@@ -6,6 +7,7 @@ import {
 } from "gui-shared/models";
 import { expect, it } from "vitest";
 import {
+  checkMakerAmount,
   publicEngineMessage,
   publicWallet,
   websiteCommand,
@@ -15,6 +17,7 @@ import {
 } from "./extensionProtocol";
 import browserTakerReducer from "./browserTakerSlice";
 import browserSwapsReducer from "./browserSwapsSlice";
+import { WebsiteRequestRefused } from "./websiteControl";
 
 it.each([
   "SeedPhrase",
@@ -133,6 +136,44 @@ it("keeps the wallet's transactions from a site", () => {
   expect(JSON.stringify(snapshot)).not.toContain("private-txid");
 });
 
+it("keeps the origin and the refund address of a swap from every site", () => {
+  const snapshot = extensionSnapshot({
+    browserTaker: browserTakerReducer(undefined, { type: "init" }),
+    browserSwaps: {
+      ...browserSwapsReducer(undefined, { type: "init" }),
+      startFlows: {
+        flow: {
+          swap_id: "swap",
+          request: {
+            flow_id: "flow",
+            request_id: "request",
+            answered: false,
+            step: {
+              type: "Approve",
+              content: {
+                details: { swap_id: "swap" } as never,
+                context: {
+                  website_origin: "https://other-site.test",
+                  bitcoin_refund_address: "private-refund-address",
+                },
+                expiration_ts: 1,
+              },
+            },
+          },
+        },
+      },
+    },
+    rpc: { state: { approvalRequests: {} } },
+  } as never);
+
+  const text = JSON.stringify(snapshot);
+  expect(text).not.toContain("other-site.test");
+  expect(text).not.toContain("private-refund-address");
+  expect(snapshot.browserSwaps.startFlows.flow.request.step.type).toBe(
+    "Approve",
+  );
+});
+
 it.each([
   "The maker is unavailable after CAPTCHA authorization",
   "The maker did not finish CAPTCHA verification in time",
@@ -172,7 +213,6 @@ it("uses the wallet's node configuration for a site's swap request", () => {
       args: {
         maker: ["/maker"],
         btc_sats: 10000,
-        monero_receive_address: "destination",
         monero_nodes: ["https://attacker.test"],
         extra: "discard",
       },
@@ -184,40 +224,53 @@ it("uses the wallet's node configuration for a site's swap request", () => {
     args: {
       maker: ["/maker"],
       btc_sats: 10000,
-      monero_receive_address: "destination",
       monero_nodes: ["https://wallet-node.test"],
-      bitcoin_refund_address: undefined,
     },
   });
 });
 
-it("sends the addresses that the review shows and the engine uses", () => {
-  const command = websiteCommand(
-    {
-      cmd: "start_swap",
-      args: {
-        maker: ["/maker"],
-        btc_sats: 10000,
-        monero_receive_address: " destination\n",
-        bitcoin_refund_address: "   ",
+it.each([
+  { monero_receive_address: "attacker" },
+  { bitcoin_refund_address: "attacker" },
+  { monero_receive_address: "" },
+])("refuses a website that chooses a swap address: %j", (address) => {
+  expect(() =>
+    websiteCommand(
+      {
+        cmd: "start_swap",
+        args: { maker: ["/maker"], btc_sats: 10000, ...address },
       },
-    },
-    [],
+      [],
+    ),
+  ).toThrow(WebsiteRequestRefused);
+});
+
+it.each([
+  ["below", 999],
+  ["above", 2_001],
+])("refuses an amount %s the maker's quote", (_, sats) => {
+  const quotes = {
+    peer: { price: 1, min_quantity: 1_000, max_quantity: 2_000 },
+  } as unknown as Record<string, BidQuote>;
+  expect(() =>
+    checkMakerAmount(["/dns4/maker/p2p/peer"], sats, quotes),
+  ).toThrow(`The maker accepts between 1000 and 2000 sats, not ${sats}.`);
+  expect(() =>
+    checkMakerAmount(["/dns4/maker/p2p/peer"], 1_500, quotes),
+  ).not.toThrow();
+});
+
+it("refuses an amount with no quote to check it against", () => {
+  expect(() => checkMakerAmount(["/dns4/maker/p2p/peer"], 1, {})).toThrow(
+    WebsiteRequestRefused,
   );
-  expect(command).toMatchObject({
-    args: {
-      monero_receive_address: "destination",
-      bitcoin_refund_address: undefined,
-    },
-  });
 });
 
 it.each([
   undefined,
   {},
   { maker: "not-an-array" },
-  { maker: ["maker"], btc_sats: -1, monero_receive_address: "xmr" },
-  { maker: ["maker"], btc_sats: 1, monero_receive_address: "  " },
+  { maker: ["maker"], btc_sats: -1 },
 ])(
   "rejects malformed requests before they reach the extension review UI",
   (args) => {
@@ -294,6 +347,8 @@ it("removes provider paths and failure details from sync server summaries", () =
           servers: [
             {
               server_id: "id",
+              whitelist_pending: true,
+              quota_exceeded: false,
               url: "https://node.test/private-provider-token/",
               startup: SyncStartupTargetState.Unconfirmed,
               health: {
@@ -327,7 +382,102 @@ it("removes provider paths and failure details from sync server summaries", () =
   expect(JSON.stringify(snapshot)).not.toContain("private-provider-token");
   expect(JSON.stringify(snapshot)).toContain("https://node.test");
   expect(
+    snapshot.browserTaker.syncSummary?.type === "Configured" &&
+      snapshot.browserTaker.syncSummary.content.servers[0].whitelist_pending,
+  ).toBe(true);
+  expect(
     state.browserTaker.syncSummary.content.servers[0].health.content.failure
       .message,
   ).toBe("private-provider-token");
+});
+
+it("gives a website none of the swap's addresses", () => {
+  const monero = "monero-address-of-the-person";
+  const refund = "bitcoin-refund-of-the-person";
+  const pool = [{ address: monero, percentage: 1, label: "user address" }];
+  const details = {
+    btc_lock_amount: 10_000,
+    btc_network_fee: 100,
+    xmr_receive_amount: 1_000_000,
+    monero_receive_pool: pool,
+    swap_id: "swap",
+    btc_amnesty_amount: 0,
+    has_full_refund_signature: true,
+    cancel_timelock: 20,
+    punish_timelock: 40,
+  };
+  const browserTaker = browserTakerReducer(undefined, { type: "init" });
+  const browserSwaps = browserSwapsReducer(undefined, { type: "init" });
+  const snapshot = extensionSnapshot({
+    browserTaker: {
+      ...browserTaker,
+      endpoints: {
+        ...browserTaker.endpoints,
+        [browserTaker.network]: {
+          ...browserTaker.endpoints[browserTaker.network],
+          moneroAddress: monero,
+          bitcoinRefundAddress: refund,
+        },
+      },
+    },
+    browserSwaps: {
+      ...browserSwaps,
+      approvedDetails: { swap: details },
+      startFlows: {
+        flow: {
+          swap_id: "swap",
+          request: {
+            flow_id: "flow",
+            answered: false,
+            step: {
+              type: "Approve",
+              content: {
+                details,
+                context: {
+                  website_origin: "https://site.test",
+                  bitcoin_refund_address: refund,
+                },
+                expiration_ts: 1,
+              },
+            },
+          },
+        },
+      },
+      progress: {
+        swap: {
+          curr: {
+            type: "XmrRedeemed",
+            content: { xmr_redeem_txids: ["tx"], xmr_receive_pool: pool },
+          },
+          prev: {
+            type: "XmrRedeemPublished",
+            content: {
+              xmr_redeem_txids: ["tx"],
+              xmr_receive_pool: pool,
+              xmr_redeem_tx_hex: "00",
+            },
+          },
+        },
+      },
+    } as unknown as typeof browserSwaps,
+    rpc: {
+      state: {
+        approvalRequests: {
+          offer: {
+            request_id: "offer",
+            request: { type: "LockBitcoin", content: details },
+            request_status: { state: "Pending", content: { expiration_ts: 1 } },
+          },
+        },
+      },
+    },
+  });
+
+  const sent = JSON.stringify(snapshot);
+  expect(sent).not.toContain(monero);
+  expect(sent).not.toContain(refund);
+  expect(snapshot.approvals.offer.request.content).toMatchObject({
+    xmr_receive_amount: 1_000_000,
+    monero_receive_pool: [],
+  });
 });

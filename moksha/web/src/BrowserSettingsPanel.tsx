@@ -75,12 +75,13 @@ export default function BrowserSettingsPanel({
       server.startup === "Confirmed" &&
       configuredSyncSummary?.rows.every(
         (row) =>
-          row.local.type === "Applied" &&
-          row.servers.some(
-            (target) =>
-              target.server_id === server.server_id &&
-              target.state.type === "Present",
-          ),
+          row.local.type === "Skipped" ||
+          (row.local.type === "Applied" &&
+            row.servers.some(
+              (target) =>
+                target.server_id === server.server_id &&
+                target.state.type === "Present",
+            )),
       ) === true
     );
   };

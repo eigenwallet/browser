@@ -9,7 +9,6 @@ import {
   amountEstimateIsValid,
   amountEstimateValidationError,
   lockWithinWalletBudget,
-  bitcoinDepositRange,
   bitcoinDepositSats,
   bitcoinDepositUri,
   formatSatsForBtcInput,
@@ -329,50 +328,6 @@ describe("bitcoinDepositUri", () => {
 
   it("leaves the amount out once nothing is left to deposit", () => {
     expect(bitcoinDepositUri("tb1qwallet", 0)).toBe("bitcoin:tb1qwallet");
-  });
-});
-
-describe("bitcoinDepositRange", () => {
-  const empty: BitcoinWalletStatus = {
-    ...wallet,
-    confirmed_sats: 0,
-    max_giveable_sats: 0,
-  };
-  const minEstimate = estimate(BitcoinLockEstimatePurpose.Min, 11_000, 10_000);
-  const maxEstimate = estimate(
-    BitcoinLockEstimatePurpose.Max,
-    101_000,
-    100_000,
-  );
-
-  it("spans the fee-inclusive maker bounds for an empty wallet", () => {
-    expect(bitcoinDepositRange(empty, quote, minEstimate, maxEstimate)).toEqual(
-      {
-        minDepositSats: 11_000,
-        maxDepositSats: 101_000,
-      },
-    );
-  });
-
-  it("subtracts what the wallet can already give, floored at zero", () => {
-    const funded: BitcoinWalletStatus = {
-      ...wallet,
-      max_giveable_sats: 50_000,
-    };
-    expect(
-      bitcoinDepositRange(funded, quote, minEstimate, maxEstimate),
-    ).toEqual({
-      minDepositSats: 0,
-      maxDepositSats: 51_000,
-    });
-  });
-
-  it("drops a bound whose estimate belongs to another quote", () => {
-    const stale = estimate(BitcoinLockEstimatePurpose.Max, 201_000, 200_000);
-    expect(bitcoinDepositRange(empty, quote, null, stale)).toEqual({
-      minDepositSats: null,
-      maxDepositSats: null,
-    });
   });
 });
 

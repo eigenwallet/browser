@@ -10,7 +10,10 @@ sync_server_urls = ["https://sync.example.net/sync/"]
 local_port = 8093
 
 [sync_server]
-trusted_peers_token = "FAKE_SYNC_TOKEN"
+# Required HTTPS list with one allowed peer ID per line.
+whitelist_url = "https://list.example.org/peers"
+# Maximum stored ciphertext per peer, in bytes.
+max_peer_bytes = 10_000_000
 
 [cloudflare]
 tunnel_token = "FAKE_TUNNEL_TOKEN"

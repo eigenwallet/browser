@@ -4,7 +4,9 @@
     "https://mempool.space/api",
     "https://mempool.ninja/api",
     "https://mempool.va1.mempool.space/api",
-    "https://mempool.tk7.mempool.space/api"
+    "https://mempool.tk7.mempool.space/api",
+    "https://mempool.emzy.de/api",
+    "https://mempool.bullbitcoin.com/api"
   ],
   "testnet": [
     "https://blockstream.info/testnet/api",

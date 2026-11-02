@@ -3,12 +3,11 @@ import { OpenInNew, VerifiedUserOutlined } from "@mui/icons-material";
 import { useState, useSyncExternalStore } from "react";
 import { CircularProgressWithSubtitle } from "gui-shared/components";
 import { extensionCaptchas } from "./connectedCaptcha";
-import { extensionApi } from "./extensionApi";
 import {
   connectedWebsiteSnapshot,
   subscribeConnectedWebsites,
 } from "./extensionConnections";
-import { usePreferredSwapSite } from "./useExtensionSite";
+import { openExtensionSite, usePreferredSwapSite } from "./useExtensionSite";
 
 export default function ExtensionCaptchaPrompt({
   requestId,
@@ -36,10 +35,7 @@ export default function ExtensionCaptchaPrompt({
     setOpening(true);
     setError(null);
     try {
-      await extensionApi().runtime.sendMessage({
-        type: "moksha-open-site",
-        origin,
-      });
+      await openExtensionSite(origin);
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure));
     } finally {

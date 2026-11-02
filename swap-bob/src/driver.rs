@@ -144,6 +144,7 @@ async fn next_state(
         BobState::Started {
             btc_amount,
             change_address,
+            refund_address,
             tx_lock_fee,
         } => {
             event_emitter.emit_swap_progress_event(
@@ -180,7 +181,9 @@ async fn next_state(
                     btc: btc_amount,
                     tx_lock_fee,
                     fee_limits,
-                    bitcoin_refund_address: change_address,
+                    bitcoin_refund_address: refund_address
+                        .unwrap_or_else(|| change_address.clone()),
+                    bitcoin_change_address: change_address,
                 })
                 .await?;
 

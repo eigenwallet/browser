@@ -125,6 +125,7 @@ export function installWalletUiHost({
               type: "error",
               id: message.id,
               error: error instanceof Error ? error.message : String(error),
+              name: error instanceof Error ? error.name : undefined,
             }),
         );
         return;

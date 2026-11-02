@@ -1,0 +1,160 @@
+export type WebsiteStartStep =
+  | "details"
+  | "checking"
+  | "deposit"
+  | "starting";
+
+export type WebsiteStartRequest = {
+  id: string;
+  origin: string;
+  lockSats: number;
+  step: WebsiteStartStep;
+};
+export type WebsiteStart = WebsiteStartRequest & {
+  confirm: () => Promise<void>;
+  close: () => Promise<void>;
+};
+
+let current: WebsiteStart | null = null;
+let answerConfirm: (() => void) | null = null;
+let answerClose: (() => void) | null = null;
+const listeners = new Set<() => void>();
+export const websiteStartSnapshot = () => current;
+export function subscribeWebsiteStart(listener: () => void) {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+function publish(next: WebsiteStart | null) {
+  current = next;
+  for (const listener of listeners) listener();
+}
+
+export function confirmWebsiteStart(id: string) {
+  if (current?.id !== id || answerConfirm === null)
+    throw new Error("This swap is no longer waiting for its addresses");
+  answerConfirm();
+}
+
+export function closeWebsiteStart(id: string) {
+  if (current?.id !== id || answerClose === null)
+    throw new Error("This swap can no longer be closed");
+  answerClose();
+}
+
+export function websiteStartReceived(
+  request: WebsiteStartRequest | null,
+  confirm: (id: string) => Promise<void>,
+  close: (id: string) => Promise<void>,
+) {
+  if (request?.id === current?.id && request?.step === current?.step) return;
+  publish(
+    request === null
+      ? null
+      : {
+          ...request,
+          confirm: () => confirm(request.id),
+          close: () => close(request.id),
+        },
+  );
+}
+
+export async function awaitWebsiteStart<Addresses>({
+  origin,
+  lockSats,
+  funded,
+  checkAmount,
+  addresses,
+  start,
+  subscribe,
+  signal,
+  focus,
+  refused,
+}: {
+  origin: string;
+  lockSats: number;
+  funded: () => boolean | null;
+  checkAmount: () => void;
+  addresses: () => Addresses;
+  start: (addresses: Addresses) => Promise<void>;
+  subscribe: (listener: () => void) => () => void;
+  signal: AbortSignal;
+  focus: () => Promise<unknown>;
+  refused: (message: string) => Error;
+}) {
+  if (current !== null)
+    throw refused(
+      "The wallet extension is holding another swap. Finish or close it in the extension, then try again.",
+    );
+  if (signal.aborted) throw new Error("The website disconnected");
+  const id = crypto.randomUUID();
+  const show = (step: WebsiteStartStep) =>
+    publish({
+      id,
+      origin,
+      lockSats,
+      step,
+      confirm: async () => confirmWebsiteStart(id),
+      close: async () => closeWebsiteStart(id),
+    });
+
+  const stops = new Set<() => void>();
+  const until = (ready: () => boolean) =>
+    new Promise<void>((resolve) => {
+      if (ready()) {
+        resolve();
+        return;
+      }
+      const stop = subscribe(() => {
+        if (!ready()) return;
+        stop();
+        stops.delete(stop);
+        resolve();
+      });
+      stops.add(stop);
+    });
+
+  const ended = new Promise<never>((_, reject) => {
+    const abort = () => reject(new Error("The website disconnected"));
+    signal.addEventListener("abort", abort, { once: true });
+    stops.add(() => signal.removeEventListener("abort", abort));
+    answerClose = () =>
+      reject(
+        refused(
+          "You closed the swap in the wallet extension, so this website did not start it.",
+        ),
+      );
+  });
+  ended.catch(() => {});
+  const answered = new Promise<Addresses>((resolve) => {
+    answerConfirm = () => {
+      answerConfirm = null;
+      resolve(addresses());
+    };
+  });
+
+  try {
+    show("details");
+    await Promise.race([focus(), ended]);
+    const chosen = await Promise.race([answered, ended]);
+    if (funded() === null) {
+      show("checking");
+      await Promise.race([until(() => funded() !== null), ended]);
+    }
+    if (funded() !== true) {
+      checkAmount();
+      show("deposit");
+      await Promise.race([until(() => funded() === true), ended]);
+    }
+    checkAmount();
+    answerClose = null;
+    show("starting");
+    await Promise.race([start(chosen), ended]);
+  } finally {
+    for (const stop of stops) stop();
+    answerConfirm = null;
+    answerClose = null;
+    publish(null);
+  }
+}

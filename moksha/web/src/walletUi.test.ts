@@ -36,6 +36,7 @@ const engine = createSlice({
 
 const extras: WalletUiExtras = {
   websiteControl: null,
+  websiteStart: null,
   connectedSites: [],
   websiteRequests: 0,
   captchas: [],

@@ -16,14 +16,22 @@ const ENGINE_DIR = path.resolve(
 );
 const BUILD_COMMIT = sourceCommit();
 const unsignedSetting = process.env.MOKSHA_ALLOW_UNSIGNED_EXTENSION;
-if (unsignedSetting !== undefined && unsignedSetting !== "0" && unsignedSetting !== "1")
+if (
+  unsignedSetting !== undefined &&
+  unsignedSetting !== "0" &&
+  unsignedSetting !== "1"
+)
   throw new Error("MOKSHA_ALLOW_UNSIGNED_EXTENSION must be 0 or 1");
 const isFirefox = process.env.MOKSHA_BUILD_TARGET === "firefox";
 const walletSettings = extensionSettings();
 const walletDefines = {
   "import.meta.env.VITE_SITE_URL": JSON.stringify(walletSettings.siteUrl),
-  "import.meta.env.VITE_MAINNET_SYNC_SERVER_URLS": JSON.stringify(walletSettings.syncServerUrls.join("\n")),
-  "import.meta.env.VITE_TESTNET_SYNC_SERVER_URLS": JSON.stringify(walletSettings.syncServerUrls.join("\n")),
+  "import.meta.env.VITE_MAINNET_SYNC_SERVER_URLS": JSON.stringify(
+    walletSettings.syncServerUrls.join("\n"),
+  ),
+  "import.meta.env.VITE_TESTNET_SYNC_SERVER_URLS": JSON.stringify(
+    walletSettings.syncServerUrls.join("\n"),
+  ),
   "import.meta.env.VITE_MAKER_ADDRESS": "undefined",
   "import.meta.env.VITE_SITE_MAKER": "undefined",
 };
@@ -41,6 +49,16 @@ const ASSETS_DIR = "assets";
 const MOKSHA_VERSION: string = JSON.parse(
   fs.readFileSync(path.resolve(__dirname, "package.json"), "utf8"),
 ).version;
+
+function coreVersion(): string {
+  const manifest = fs.readFileSync(
+    path.resolve(__dirname, "../../swap/Cargo.toml"),
+    "utf8",
+  );
+  const version = manifest.match(/^version = "([^"]+)"$/m)?.[1];
+  if (version === undefined) throw new Error("swap/Cargo.toml has no version");
+  return version;
+}
 
 function requireSyncServerUrls(): Plugin {
   return {
@@ -88,13 +106,16 @@ export default defineConfig({
   base: isFirefox ? "./" : (process.env.VITE_BASE ?? "./"),
   define: {
     ...(isFirefox ? walletDefines : {}),
-    "import.meta.env.VITE_ALLOW_UNSIGNED_EXTENSION": JSON.stringify(!isFirefox && unsignedSetting === "1" ? "1" : "0"),
+    "import.meta.env.VITE_ALLOW_UNSIGNED_EXTENSION": JSON.stringify(
+      !isFirefox && unsignedSetting === "1" ? "1" : "0",
+    ),
     "import.meta.env.VITE_GIT_COMMIT": JSON.stringify(BUILD_COMMIT),
     "import.meta.env.VITE_FIREFOX_EXTENSION": JSON.stringify(isFirefox),
     "import.meta.env.VITE_EXTENSION_DEVELOPMENT": JSON.stringify(
       process.env.MOKSHA_EXTENSION_DEV === "1",
     ),
     "import.meta.env.VITE_MOKSHA_VERSION": JSON.stringify(MOKSHA_VERSION),
+    "import.meta.env.VITE_CORE_VERSION": JSON.stringify(coreVersion()),
   },
   plugins: [
     {
@@ -103,7 +124,13 @@ export default defineConfig({
         order: "pre",
         handler(html) {
           const script = '<script src="./canonical-url.js"></script>';
-          if (isFirefox) return html.replace(script, "");
+          if (isFirefox)
+            return html
+              .replace(script, "")
+              .replace(
+                'type="image/png"\n      href="./src/assets/orangefren-face.png"',
+                'type="image/svg+xml"\n      href="./src/assets/eigenwallet-favicon.svg"',
+              );
           return html.replace(
             script,
             `<script>${fs.readFileSync(path.resolve(__dirname, "public/canonical-url.js"), "utf8")}</script>`,

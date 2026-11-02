@@ -47,7 +47,6 @@ describe("browser app navigation", () => {
     expect(markup).not.toContain('data-testid="app-diagnostics-open"');
     expect(markup).toContain('data-testid="browser-primary-surface"');
     expect(markup).toContain('data-testid="test-swap-surface"');
-    expect(markup).toContain('alt="eigenwallet"');
     expect(markup).not.toContain('data-testid="app-page-back"');
     expect(markup).not.toContain('data-testid="app-connection-status"');
   });
@@ -69,7 +68,6 @@ describe("browser app navigation", () => {
     expect(markup).not.toContain('data-testid="browser-primary-surface"');
     expect(markup).not.toContain('data-testid="test-swap-surface"');
     expect(testElement(markup, "app-page-back")).toContain(backHref);
-    expect(testElement(markup, "app-home-logo")).toContain('href="#"');
     expect(testElement(markup, "app-home-wordmark")).toContain('href="#"');
     expect(markup).not.toContain('data-testid="app-connection-status"');
     expect(markup).toContain('data-testid="app-wallet-open"');
@@ -85,6 +83,7 @@ describe("browser app navigation", () => {
 
   it("returns to the swap surface when the page hash is cleared", () => {
     expect(appPageFromHash("#wallet")).toBe("wallet");
+    expect(appPageFromHash("#wallet", false)).toBe("swap");
     expect(appPageFromHash("")).toBe("swap");
 
     const markup = renderShellAt("");

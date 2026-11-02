@@ -15,6 +15,57 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
+it.each([
+  [
+    "refuses the request",
+    () => Promise.reject(new Error("Refused")),
+    "Refused",
+  ],
+  [
+    "gives no answer",
+    () => Promise.resolve(undefined),
+    "The extension did not open this website",
+  ],
+])(
+  "shows the error when the background page %s",
+  async (_name, reply, shown) => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    vi.stubGlobal("browser", { runtime: { sendMessage: vi.fn(reply) } });
+    vi.stubEnv("VITE_SITE_URL", "https://configured.test/");
+    extensionCaptchas.sync(
+      [
+        {
+          request_id: "pending",
+          site_key: "key",
+          required: true,
+          timeout_secs: 120,
+        },
+      ],
+      async () => {},
+    );
+    const store = configureStore({
+      reducer: { browserTaker: browserTakerReducer },
+    });
+    const rootElement = document.createElement("div");
+    const root = createRoot(rootElement);
+    try {
+      await act(async () =>
+        root.render(
+          <Provider store={store}>
+            <ExtensionCaptchaPrompt requestId="pending" />
+          </Provider>,
+        ),
+      );
+      await act(async () => rootElement.querySelector("button")!.click());
+      expect(rootElement.querySelector('[role="alert"]')?.textContent).toBe(
+        shown,
+      );
+    } finally {
+      await act(async () => root.unmount());
+    }
+  },
+);
+
 it("shows a website prompt without an iframe and cancels through the shared registry", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const sendMessage = vi.fn(async () => ({ ok: true }));

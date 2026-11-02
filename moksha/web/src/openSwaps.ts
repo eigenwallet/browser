@@ -1,5 +1,6 @@
 import {
   BobStateName,
+  bobStateNameToHumanReadable,
   haveFundsBeenLocked,
   isBobStateNameRunningSwap,
   type ResumableSwap,
@@ -10,7 +11,83 @@ import type { BrowserSwapDriver } from "./browserSwapsSlice";
 export interface OpenSwap {
   swapId: string;
   running: boolean;
-  stateName: string;
+  step: string;
+}
+
+export function openSwapsLabel(openSwaps: OpenSwap[]): string {
+  const running = openSwaps.filter((swap) => swap.running).length;
+  const count =
+    openSwaps.length === 1 ? "One swap" : `${openSwaps.length} swaps`;
+  if (running === openSwaps.length) return `${count} running`;
+  if (running === 0) return `${count} stopped`;
+  return `${openSwaps.length} open swaps`;
+}
+
+function xmrLockStep(
+  confirmations: number | undefined,
+  target: number,
+): string {
+  if (confirmations === undefined) return "Waiting for the Monero lock";
+  return `Monero lock, ${confirmations} of ${target} confirmations`;
+}
+
+function runningStep(event: TauriSwapProgressEvent): string {
+  switch (event.type) {
+    case "Resuming":
+      return "Resuming";
+    case "CheckingMoneroNodeConnectivity":
+    case "ReceivedQuote":
+    case "WaitingForBtcDeposit":
+    case "SwapSetupInflight":
+    case "RetrievingMoneroBlockheight":
+      return "Starting";
+    case "BtcLockPublishInflight":
+      return "Publishing the Bitcoin lock";
+    case "BtcLockTxInMempool":
+      return "Waiting for the Bitcoin lock";
+    case "VerifyingXmrLockTx":
+      return "Verifying the Monero lock";
+    case "XmrLockTxInMempool":
+    case "WaitingForXmrConfirmationsBeforeRedeem":
+      return xmrLockStep(
+        event.content.xmr_lock_tx_confirmations,
+        event.content.xmr_lock_tx_target_confirmations,
+      );
+    case "InflightEncSig":
+    case "EncryptedSignatureSent":
+      return "Waiting for the maker to redeem";
+    case "ConstructingMoneroRedeem":
+    case "PublishingMoneroRedeem":
+    case "XmrRedeemPublished":
+      return "Redeeming the Monero";
+    case "XmrRedeemed":
+    case "Released":
+      return "Finishing";
+    case "WaitingForCancelTimelockExpiration":
+    case "WaitingForEarnestDepositTimelockExpiration":
+      return "Waiting for a time lock";
+    case "CancelTimelockExpired":
+    case "BtcCancelPublished":
+    case "BtcCancelled":
+    case "BtcEarlyRefundPublished":
+    case "BtcRefundPublished":
+    case "BtcPartialRefundPublished":
+    case "BtcAmnestyPublished":
+    case "BtcEarlyRefunded":
+    case "BtcRefunded":
+    case "BtcPartiallyRefunded":
+    case "BtcAmnestyReceived":
+    case "BtcWithholdPublished":
+    case "BtcWithheld":
+    case "BtcMercyPublished":
+    case "BtcMercyConfirmed":
+      return "Refunding the Bitcoin";
+    case "BtcPunished":
+    case "AttemptingCooperativeRedeem":
+    case "CooperativeRedeemAccepted":
+    case "CooperativeRedeemRejected":
+      return "Trying a cooperative redeem";
+  }
 }
 
 const NOT_COUNTED_EVENTS = new Set<TauriSwapProgressEvent["type"]>([
@@ -47,7 +124,11 @@ export function selectOpenSwaps({
     ) {
       continue;
     }
-    open.push({ swapId, running: true, stateName: event?.type ?? "Resuming" });
+    open.push({
+      swapId,
+      running: true,
+      step: event == null ? "Resuming" : runningStep(event),
+    });
   }
 
   for (const entry of resumableSwaps) {
@@ -60,7 +141,11 @@ export function selectOpenSwaps({
     ) {
       continue;
     }
-    open.push({ swapId: swap_id, running: false, stateName: state_name });
+    open.push({
+      swapId: swap_id,
+      running: false,
+      step: bobStateNameToHumanReadable(state_name as BobStateName),
+    });
   }
 
   return open;

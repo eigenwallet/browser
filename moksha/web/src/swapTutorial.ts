@@ -57,6 +57,18 @@ export const SWAP_TUTORIAL_STEPS: readonly SwapTutorialStep[] = [
   },
 ];
 
+export const WEBSITE_SWAP_TUTORIAL_STEPS: readonly SwapTutorialStep[] =
+  SWAP_TUTORIAL_STEPS.filter((step) => step.target !== "monero-address").map(
+    (step) =>
+      step.target === "start"
+        ? {
+            ...step,
+            title: "Continue in extension",
+            text: "You enter your addresses and see the final offer in the extension. Bitcoin is locked only after you accept it.",
+          }
+        : step,
+  );
+
 const ANCHOR_ATTRIBUTE = "data-swap-tutorial";
 
 export function swapTutorialAnchor(

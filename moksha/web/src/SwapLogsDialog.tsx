@@ -17,9 +17,27 @@ import {
 import type { CliLog } from "gui-shared/models";
 import { useLogScrollback, type HashedLog } from "gui-shared/store";
 import { useMemo, useState } from "react";
+import { openExtensionWallet, usesExtension } from "./extensionTransport";
+import { PROMPT_WINDOW } from "./promptWindow";
 
-export default function SwapLogsDialog({ swapId }: { swapId: string }) {
+export default function SwapLogsDialog({ swapId }: { swapId: string | null }) {
   const [open, setOpen] = useState(false);
+  const testId = swapId === null ? "swap-logs" : `swap-logs-${swapId}`;
+
+  if (usesExtension) {
+    return (
+      <Tooltip title="View logs in the extension">
+        <IconButton
+          size="small"
+          aria-label="View logs in the extension"
+          data-testid={testId}
+          onClick={openExtensionWallet}
+        >
+          <LogsIcon />
+        </IconButton>
+      </Tooltip>
+    );
+  }
 
   return (
     <>
@@ -27,7 +45,7 @@ export default function SwapLogsDialog({ swapId }: { swapId: string }) {
         <IconButton
           size="small"
           aria-label="View swap logs"
-          data-testid={`swap-logs-${swapId}`}
+          data-testid={testId}
           onClick={() => setOpen(true)}
         >
           <LogsIcon />
@@ -44,18 +62,29 @@ function OpenSwapLogsDialog({
   swapId,
   onClose,
 }: {
-  swapId: string;
+  swapId: string | null;
   onClose: () => void;
 }) {
   const { logs, failure } = useLogScrollback();
   const swapLogs = useMemo(
-    () => logs?.filter(({ log }) => isRelatedToSwap(log, swapId)) ?? null,
+    () =>
+      swapId === null
+        ? logs
+        : (logs?.filter(({ log }) => isRelatedToSwap(log, swapId)) ?? null),
     [logs, swapId],
   );
 
   return (
-    <Dialog open onClose={onClose} fullWidth maxWidth="lg">
-      <DialogTitle>Logs of swap {swapId}</DialogTitle>
+    <Dialog
+      open
+      onClose={onClose}
+      fullWidth
+      maxWidth="lg"
+      fullScreen={PROMPT_WINDOW}
+    >
+      <DialogTitle sx={{ overflowWrap: "anywhere" }}>
+        {swapId === null ? "Logs" : `Logs of swap ${swapId}`}
+      </DialogTitle>
       <DialogContent>
         {failure != null ? (
           <Alert severity="error">
@@ -73,13 +102,15 @@ function OpenSwapLogsDialog({
           </Box>
         ) : swapLogs.length === 0 ? (
           <Alert severity="info">
-            No retained engine logs mention this swap.
+            {swapId === null
+              ? "There are no retained engine logs."
+              : "No retained engine logs mention this swap."}
           </Alert>
         ) : (
           <CliLogsBox
             minHeight="min(20rem, 70vh)"
             logs={swapLogs}
-            label="Logs relevant to the swap"
+            label={swapId === null ? "Logs" : "Logs relevant to the swap"}
           />
         )}
       </DialogContent>
@@ -92,10 +123,7 @@ function OpenSwapLogsDialog({
   );
 }
 
-export function isRelatedToSwap(
-  log: CliLog | string,
-  swapId: string,
-): boolean {
+export function isRelatedToSwap(log: CliLog | string, swapId: string): boolean {
   return (typeof log === "string" ? log : JSON.stringify(log)).includes(swapId);
 }
 

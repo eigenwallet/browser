@@ -83,11 +83,21 @@ describe("swapSetupVisibility", () => {
 });
 
 describe("swapCardHidesSetup", () => {
+  it("leaves the form for a start that the extension holds", () => {
+    const resumed = {
+      startedHere: false,
+      driverRunning: true,
+      choosingOffer: false,
+    };
+    expect(swapCardHidesSetup({ ...resumed, holdingStart: true })).toBe(false);
+    expect(swapCardHidesSetup({ ...resumed, holdingStart: false })).toBe(true);
+  });
+
   const base = {
     startedHere: false,
     driverRunning: false,
     choosingOffer: false,
-    awaitingDeposit: false,
+    holdingStart: false,
   };
 
   it("hides the widget for a swap started on this page", () => {
@@ -98,16 +108,9 @@ describe("swapCardHidesSetup", () => {
     expect(swapCardHidesSetup({ ...base, driverRunning: true })).toBe(true);
   });
 
-  it("waits while the user is on a swap offer or the deposit page", () => {
+  it("waits while the user is on a swap offer", () => {
     expect(
       swapCardHidesSetup({ ...base, driverRunning: true, choosingOffer: true }),
-    ).toBe(false);
-    expect(
-      swapCardHidesSetup({
-        ...base,
-        driverRunning: true,
-        awaitingDeposit: true,
-      }),
     ).toBe(false);
   });
 

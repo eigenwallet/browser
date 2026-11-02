@@ -378,6 +378,10 @@ impl SubscriptionBackend for EsploraSubscriptions {
         status_of_script(&client, tx).await
     }
 
+    fn poll_interval(&self) -> Duration {
+        Duration::from_secs(30)
+    }
+
     async fn sleep(&self, duration: Duration) {
         swap_p2p::timer::sleep(duration).await
     }

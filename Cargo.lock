@@ -6337,7 +6337,7 @@ dependencies = [
 
 [[package]]
 name = "moksha-orchestrator"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "anyhow",
  "clap 4.6.0",
@@ -6352,12 +6352,12 @@ dependencies = [
 
 [[package]]
 name = "moksha-sync-server"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "anyhow",
  "axum",
- "backoff",
  "base64 0.22.1",
+ "clap 4.6.0",
  "http-body-util",
  "libp2p-identity",
  "reqwest 0.12.28",

@@ -2,6 +2,11 @@ import type { UnknownAction } from "@reduxjs/toolkit";
 import { engineDeathReceived } from "./browserTakerSlice";
 import type { ExtensionPort } from "./extensionApi";
 import {
+  ENGINE_BUSY,
+  engineBusyError,
+  reportEngineBusy,
+} from "./engineBusy";
+import {
   WALLET_UI_LOCAL,
   WALLET_UI_PORT,
   walletUiStateReceived,
@@ -101,7 +106,14 @@ export function connectWalletUi({
     if (call === undefined) return;
     calls.delete(message.id);
     if (message.type === "result") call.resolve(message.value);
-    else call.reject(new Error(message.error));
+    else {
+      const error =
+        message.name === ENGINE_BUSY
+          ? engineBusyError(message.error)
+          : new Error(message.error);
+      reportEngineBusy(error);
+      call.reject(error);
+    }
   }
 
   function open() {

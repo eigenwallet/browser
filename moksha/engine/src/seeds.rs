@@ -180,7 +180,12 @@ pub(crate) async fn actor_id() -> Result<ActorId> {
 }
 
 async fn store() -> Result<SeedStore> {
-    if let Some(store) = SEEDS.with(|slot| slot.borrow().clone()) {
+    let cached = SEEDS.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        slot.take_if(|store| store.document.read(|_| Ok(())).is_err());
+        slot.clone()
+    });
+    if let Some(store) = cached {
         return Ok(store);
     }
     let store = SeedStore::open(SEEDS_FILE).await?;

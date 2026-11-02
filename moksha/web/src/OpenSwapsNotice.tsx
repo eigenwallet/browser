@@ -4,7 +4,6 @@ import {
   Button,
   ButtonBase,
   Dialog,
-  DialogActions,
   DialogContent,
   DialogContentText,
   DialogTitle,
@@ -14,10 +13,11 @@ import {
   ListItemText,
   Typography,
 } from "@mui/material";
+import { swapIdColor } from "gui-shared/utils";
 import { useSnackbar } from "notistack";
 import { useMemo, useState } from "react";
 import { resumeSwap } from "./engine";
-import { selectOpenSwaps } from "./openSwaps";
+import { openSwapsLabel, selectOpenSwaps } from "./openSwaps";
 import { useBrowserSelector } from "./store";
 import { usesExtension } from "./extensionTransport";
 
@@ -53,7 +53,6 @@ export default function OpenSwapsNotice() {
     return null;
   }
 
-
   return (
     <>
       <Button
@@ -72,7 +71,20 @@ export default function OpenSwapsNotice() {
           "&:hover": { bgcolor: "action.selected" },
         }}
       >
-        <Typography component="span" variant="body2" fontWeight={700}>
+        <Typography
+          component="span"
+          variant="body2"
+          fontWeight={700}
+          sx={{ display: { xs: "none", sm: "inline" } }}
+        >
+          {openSwapsLabel(openSwaps)}
+        </Typography>
+        <Typography
+          component="span"
+          variant="body2"
+          fontWeight={700}
+          sx={{ display: { sm: "none" } }}
+        >
           {openSwaps.length} {openSwaps.length === 1 ? "swap" : "swaps"}
         </Typography>
       </Button>
@@ -95,13 +107,18 @@ export default function OpenSwapsNotice() {
             <Close />
           </IconButton>
         </DialogTitle>
-        <DialogContent dividers>
-          <DialogContentText>{usesExtension ? "Swaps run in the extension. You can close this website." : "These swaps run in the extension's background. Keep Firefox running until they finish; you can close this tab."}</DialogContentText>
+        <DialogContent dividers sx={{ borderBottom: "none", pb: 2.5 }}>
+          <DialogContentText>
+            {usesExtension
+              ? "Swaps run in the extension. You can close the Orange Fren website."
+              : "These swaps run in the extension's background. Keep Firefox running until they finish."}
+          </DialogContentText>
           <List disablePadding>
-            {openSwaps.map((swap) => (
+            {openSwaps.map((swap, index) => (
               <ListItem
                 key={swap.swapId}
                 disableGutters
+                divider={index < openSwaps.length - 1}
                 secondaryAction={
                   swap.running ? null : (
                     <Button
@@ -116,19 +133,32 @@ export default function OpenSwapsNotice() {
                 }
               >
                 <ListItemText
-                  primary={`Swap ${swap.swapId.slice(0, 5)}`}
-                  secondary={swap.running ? "Running" : "Stopped"}
+                  primary={
+                    <Box
+                      component="span"
+                      sx={{ display: "flex", alignItems: "center", gap: 1 }}
+                    >
+                      <Box
+                        component="span"
+                        aria-hidden
+                        sx={{
+                          flexShrink: 0,
+                          width: 10,
+                          height: 10,
+                          borderRadius: "50%",
+                          bgcolor: swapIdColor(swap.swapId),
+                        }}
+                      />
+                      Swap {swap.swapId.slice(0, 5)}
+                    </Box>
+                  }
+                  secondary={`${swap.running ? "Running" : "Stopped"} · ${swap.step}`}
                   slotProps={{ primary: { sx: { fontFamily: "monospace" } } }}
                 />
               </ListItem>
             ))}
           </List>
         </DialogContent>
-        <DialogActions>
-          <Button color="inherit" onClick={() => setOpen(false)}>
-            Close
-          </Button>
-        </DialogActions>
       </Dialog>
     </>
   );

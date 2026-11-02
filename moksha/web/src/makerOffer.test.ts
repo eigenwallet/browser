@@ -164,6 +164,7 @@ describe("swap start presentation", () => {
         step: {
           type: "Approve",
           content: {
+            context: {},
             details: approvalDetails,
             expiration_ts: 2_000_000_000,
           },
@@ -185,6 +186,7 @@ describe("swap start presentation", () => {
         step: {
           type: "Approve",
           content: {
+            context: {},
             details: approvalDetails,
             expiration_ts: 2_000_000_000,
             answer: false,

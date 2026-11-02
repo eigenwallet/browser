@@ -78,6 +78,8 @@ pub enum Command {
         monero_receive_address: String,
         #[serde(default)]
         bitcoin_refund_address: Option<String>,
+        #[serde(default)]
+        website_origin: Option<String>,
     },
     ResolveSwapStart {
         request_id: String,
@@ -683,6 +685,8 @@ pub struct SyncStartupCoverage {
 #[typeshare]
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct SyncServerSummary {
+    pub whitelist_pending: bool,
+    pub quota_exceeded: bool,
     pub server_id: String,
     pub url: String,
     pub health: SyncServerHealth,
@@ -975,12 +979,22 @@ pub struct SwapStartRequest {
 }
 
 #[typeshare]
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct SwapStartContext {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub website_origin: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bitcoin_refund_address: Option<String>,
+}
+
+#[typeshare]
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", content = "content")]
 pub enum SwapStartStep {
     Starting { swap_id: String },
     Approve {
         details: LockBitcoinDetails,
+        context: SwapStartContext,
         #[typeshare(serialized_as = "number")]
         expiration_ts: u64,
         answer: Option<bool>,
@@ -1144,14 +1158,14 @@ mod channel_tests {
         CommandRequest, ConfiguredSyncSummary, EngineEvent, PastSwap, PastSwapsPage,
         ReadyResumableSwap, ResumableSwap, SeedChoiceError, SeedPhrase, StorageIssueReason,
         StorageKeyClass, StorageWarning, SwapDriverKind, SwapDriverPhase, SwapDriverSnapshot,
-        SwapDriverTransition, SwapDriverTransitionKind, SwapStartRequest, SwapStartStep,
-        SwapTransaction, SwapTransactionKind, SyncChangeset, SyncLastConfirmation, SyncLocalState,
-        SyncReplicaCoverage, SyncReplicaState, SyncReplicaTarget, SyncServerFailure,
-        SyncServerFailureReason, SyncServerHealth, SyncServerSummary, SyncStartupCoverage,
-        SyncStartupTargetState, SyncSummary, WalletOperationCompletion, WalletOperationKind,
-        WalletOperationOutcome, WalletOperationStarted, WalletSetupChoice, WalletSetupResponse,
-        WalletSetupRoute, WalletSetupStep, WalletTransaction, WalletTransactionConfirmation,
-        WalletTransactionSwap, PENDING_CAPTCHAS,
+        SwapDriverTransition, SwapDriverTransitionKind, SwapStartContext, SwapStartRequest,
+        SwapStartStep, SwapTransaction, SwapTransactionKind, SyncChangeset, SyncLastConfirmation,
+        SyncLocalState, SyncReplicaCoverage, SyncReplicaState, SyncReplicaTarget,
+        SyncServerFailure, SyncServerFailureReason, SyncServerHealth, SyncServerSummary,
+        SyncStartupCoverage, SyncStartupTargetState, SyncSummary, WalletOperationCompletion,
+        WalletOperationKind, WalletOperationOutcome, WalletOperationStarted, WalletSetupChoice,
+        WalletSetupResponse, WalletSetupRoute, WalletSetupStep, WalletTransaction,
+        WalletTransactionConfirmation, WalletTransactionSwap, PENDING_CAPTCHAS,
     };
 
     const SEED: &str = "sensitive seed words must never be logged";
@@ -1269,6 +1283,25 @@ mod channel_tests {
 
         assert!(serde_json::from_value::<Command>(invalid_node).is_err());
         assert!(serde_json::from_value::<Command>(invalid_maker).is_err());
+    }
+
+    #[wasm_bindgen_test::wasm_bindgen_test]
+    fn start_swap_context_serializes_only_what_it_holds() {
+        assert_eq!(
+            serde_json::to_value(SwapStartContext::default()).expect("serialize context"),
+            serde_json::json!({})
+        );
+        assert_eq!(
+            serde_json::to_value(SwapStartContext {
+                website_origin: Some("https://site.example".to_owned()),
+                bitcoin_refund_address: Some("tb1qexample".to_owned()),
+            })
+            .expect("serialize context"),
+            serde_json::json!({
+                "website_origin": "https://site.example",
+                "bitcoin_refund_address": "tb1qexample",
+            })
+        );
     }
 
     #[wasm_bindgen_test::wasm_bindgen_test]
@@ -1823,6 +1856,8 @@ mod channel_tests {
         let summary = EngineEvent::SyncSummary(SyncSummary::Configured(ConfiguredSyncSummary {
             servers: vec![
                 SyncServerSummary {
+                    whitelist_pending: false,
+                    quota_exceeded: false,
                     server_id: "server-unavailable".to_owned(),
                     url: "https://unavailable.example".to_owned(),
                     health: SyncServerHealth::Unavailable {
@@ -1837,6 +1872,8 @@ mod channel_tests {
                     startup: SyncStartupTargetState::Unconfirmed,
                 },
                 SyncServerSummary {
+                    whitelist_pending: false,
+                    quota_exceeded: false,
                     server_id: "server-untrusted".to_owned(),
                     url: "https://untrusted.example".to_owned(),
                     health: SyncServerHealth::Untrusted {
@@ -2329,12 +2366,14 @@ pub(crate) async fn await_swap_start_approval<E: Emitter>(
     emitter: &E,
     flow_id: &str,
     details: LockBitcoinDetails,
+    context: SwapStartContext,
     timeout_secs: u64,
 ) -> Result<bool> {
     let request_id = Uuid::new_v4().to_string();
     let expiration_ts = crate::wallet::now_secs() + timeout_secs;
     let step = SwapStartStep::Approve {
         details: details.clone(),
+        context: context.clone(),
         expiration_ts,
         answer: None,
     };
@@ -2362,6 +2401,7 @@ pub(crate) async fn await_swap_start_approval<E: Emitter>(
         request_id: Some(request_id),
         step: SwapStartStep::Approve {
             details,
+            context,
             expiration_ts,
             answer: Some(accept),
         },

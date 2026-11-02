@@ -14,6 +14,10 @@ interface ExtensionTab {
 
 interface ExtensionWindow {
   id?: number;
+  focused?: boolean;
+  left?: number;
+  top?: number;
+  width?: number;
 }
 
 interface ExtensionEvent<Listener> {
@@ -79,9 +83,23 @@ interface ExtensionBrowser {
       type: "popup";
       width: number;
       height: number;
+      left?: number;
+      top?: number;
       incognito: boolean;
     }): Promise<ExtensionWindow>;
-    update(windowId: number, options: { focused: boolean }): Promise<unknown>;
+    update(
+      windowId: number,
+      options: {
+        focused?: boolean;
+        left?: number;
+        top?: number;
+        state?: "normal" | "minimized";
+      },
+    ): Promise<unknown>;
+    get(windowId: number): Promise<ExtensionWindow>;
+    getLastFocused(options: {
+      windowTypes: "normal"[];
+    }): Promise<ExtensionWindow>;
     remove(windowId: number): Promise<void>;
     onRemoved: ExtensionEvent<(windowId: number) => void>;
   };

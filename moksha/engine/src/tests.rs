@@ -312,6 +312,7 @@ async fn start_product_swap(setup: &Setup) -> uuid::Uuid {
             btc_sats: setup.btc_sats,
             monero_receive_address: setup.monero_receive_address.clone(),
             bitcoin_refund_address: None,
+            website_origin: None,
         },
         "start swap",
     )

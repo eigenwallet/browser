@@ -13,6 +13,8 @@ const nodeMatches = [
   "https://mempool.ninja/*",
   "https://mempool.va1.mempool.space/*",
   "https://mempool.tk7.mempool.space/*",
+  "https://mempool.emzy.de/*",
+  "https://mempool.bullbitcoin.com/*",
   "https://xmr-node.cakewallet.com/*",
   "https://monero.stackwallet.com/*",
   "https://xmr-bhs.tari.com/*",

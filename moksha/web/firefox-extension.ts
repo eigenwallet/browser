@@ -123,9 +123,9 @@ export function firefoxExtension(engineDirectory: string): Plugin {
             },
             browser_action: {
               default_title: "Open Eigenwallet",
-              default_icon: "icon.svg",
+              default_icon: "icon.png",
             },
-            icons: { "48": "icon.svg", "96": "icon.svg" },
+            icons: { "48": "icon.png", "96": "icon.png" },
             background: { page: "background.html", persistent: true },
             incognito: "spanning",
             permissions: [
@@ -177,7 +177,7 @@ export function firefoxExtension(engineDirectory: string): Plugin {
       for (const [fileName, source] of [
         ["site-permission.html", "firefox/site-permission.html"],
         ["site-permission.css", "firefox/site-permission.css"],
-        ["icon.svg", "src/assets/eigen-orangefren-hug-rounded.svg"],
+        ["icon.png", "src/assets/orangefren-face.png"],
       ]) {
         this.emitFile({
           type: "asset",

@@ -63,7 +63,6 @@ export interface BrowserTakerState {
   preferredSwapSite: string | null;
   bitcoinAmountInput: string;
   selectedBitcoinLockAmount: BitcoinLockAmountEstimate | null;
-  bitcoinDepositTarget: number | null;
   bitcoinLockEstimates: Partial<
     Record<BitcoinLockEstimatePurpose, BitcoinLockAmountEstimate>
   >;
@@ -181,7 +180,6 @@ const initialState: BrowserTakerState = {
   preferredSwapSite: null,
   bitcoinAmountInput: "",
   selectedBitcoinLockAmount: null,
-  bitcoinDepositTarget: null,
   bitcoinLockEstimates: {},
   bitcoinLockEstimateStatus: bitcoinLockEstimateStatuses(),
   moneroNodeSuggestions: {
@@ -308,15 +306,18 @@ const browserTakerSlice = createSlice({
       slice.endpoints[slice.network].moneroNode = action.payload;
     },
     setMoneroAddress(slice, action: PayloadAction<string>) {
-      slice.endpoints[slice.network].moneroAddress = action.payload;
+      slice.endpoints[slice.network].moneroAddress = action.payload.replace(
+        /\s/g,
+        "",
+      );
     },
     setBitcoinRefundAddress(slice, action: PayloadAction<string>) {
-      slice.endpoints[slice.network].bitcoinRefundAddress = action.payload;
+      slice.endpoints[slice.network].bitcoinRefundAddress =
+        action.payload.replace(/\s/g, "");
     },
     setBitcoinAmountInput(slice, action: PayloadAction<string>) {
       slice.bitcoinAmountInput = action.payload;
       slice.selectedBitcoinLockAmount = null;
-      slice.bitcoinDepositTarget = null;
     },
     bitcoinQuickAmountSelected(
       slice,
@@ -327,13 +328,6 @@ const browserTakerSlice = createSlice({
     ) {
       slice.bitcoinAmountInput = action.payload.input;
       slice.selectedBitcoinLockAmount = action.payload.estimate;
-      slice.bitcoinDepositTarget = null;
-    },
-    bitcoinDepositTargeted(slice, action: PayloadAction<number>) {
-      slice.bitcoinDepositTarget = action.payload;
-    },
-    bitcoinDepositLeft(slice) {
-      slice.bitcoinDepositTarget = null;
     },
     swapTutorialPostponed(slice, action: PayloadAction<{ nowMs: number }>) {
       slice.swapTutorial = {
@@ -615,7 +609,6 @@ const browserTakerSlice = createSlice({
       slice.syncSummaryStatus = idleEngineQuery();
       slice.walletOperations = {};
       slice.selectedBitcoinLockAmount = null;
-      slice.bitcoinDepositTarget = null;
       slice.bitcoinLockEstimates = {};
       slice.bitcoinLockEstimateStatus = bitcoinLockEstimateStatuses();
     },
@@ -932,8 +925,6 @@ export const {
   setBitcoinRefundAddress,
   setBitcoinAmountInput,
   bitcoinQuickAmountSelected,
-  bitcoinDepositTargeted,
-  bitcoinDepositLeft,
   swapTutorialPostponed,
   swapTutorialFinished,
   bitcoinLockEstimateRequested,

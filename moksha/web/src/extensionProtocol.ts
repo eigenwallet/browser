@@ -1,14 +1,18 @@
 import type {
   ApprovalRequest,
+  BidQuote,
   Command,
   EngineEvent,
+  LockBitcoinDetails,
+  MakerMultiaddr,
   WalletReady,
   SyncSummary,
   TauriSwapProgressEvent,
 } from "gui-shared/models";
 import { createAction } from "@reduxjs/toolkit";
 import type { BrowserTakerState } from "./browserTakerSlice";
-import type { BrowserSwapsState } from "./browserSwapsSlice";
+import type { BrowserStartFlow, BrowserSwapsState } from "./browserSwapsSlice";
+import { WebsiteRequestRefused } from "./websiteControl";
 
 export const PRIVATE_ENGINE_ERROR =
   "The operation failed. Open the extension's logs for details.";
@@ -39,9 +43,51 @@ function publicOutcome<T extends { type: string }>(value: T): T {
 }
 
 function publicProgress(value: TauriSwapProgressEvent): TauriSwapProgressEvent {
-  return value.type === "CooperativeRedeemRejected"
-    ? { type: value.type, content: { reason: PRIVATE_ENGINE_ERROR } }
-    : value;
+  switch (value.type) {
+    case "CooperativeRedeemRejected":
+      return { type: value.type, content: { reason: PRIVATE_ENGINE_ERROR } };
+    case "XmrRedeemPublished":
+      return { ...value, content: { ...value.content, xmr_receive_pool: [] } };
+    case "XmrRedeemed":
+      return { ...value, content: { ...value.content, xmr_receive_pool: [] } };
+    default:
+      return value;
+  }
+}
+
+function publicDetails(details: LockBitcoinDetails): LockBitcoinDetails {
+  return { ...details, monero_receive_pool: [] };
+}
+
+function publicStartFlow(flow: BrowserStartFlow): BrowserStartFlow {
+  const { step } = flow.request;
+  if (step.type !== "Approve") return flow;
+  return {
+    ...flow,
+    request: {
+      ...flow.request,
+      step: {
+        ...step,
+        content: {
+          ...step.content,
+          context: {},
+          details: publicDetails(step.content.details),
+        },
+      },
+    },
+  };
+}
+
+function publicApproval(approval: ApprovalRequest): ApprovalRequest {
+  return approval.request.type === "LockBitcoin"
+    ? {
+        ...approval,
+        request: {
+          ...approval.request,
+          content: publicDetails(approval.request.content),
+        },
+      }
+    : approval;
 }
 
 function publicSyncSummary(value: SyncSummary | null): SyncSummary | null {
@@ -143,14 +189,24 @@ export function extensionSnapshot(state: {
       ),
       driversStatus: publicQuery(swaps.driversStatus),
       autoResumeStatus: publicQuery(swaps.autoResumeStatus),
-      startFlows: swaps.startFlows,
+      startFlows: Object.fromEntries(
+        Object.entries(swaps.startFlows).map(([id, flow]) => [
+          id,
+          publicStartFlow(flow),
+        ]),
+      ),
       approvedAmounts: swaps.approvedAmounts,
-      approvedDetails: swaps.approvedDetails,
+      approvedDetails: Object.fromEntries(
+        Object.entries(swaps.approvedDetails).map(([id, details]) => [
+          id,
+          publicDetails(details),
+        ]),
+      ),
     },
     approvals: Object.fromEntries(
-      Object.entries(state.rpc.state.approvalRequests).filter(
-        ([, approval]) => approval.request.type === "LockBitcoin",
-      ),
+      Object.entries(state.rpc.state.approvalRequests)
+        .filter(([, approval]) => approval.request.type === "LockBitcoin")
+        .map(([id, approval]) => [id, publicApproval(approval)]),
     ),
   };
 }
@@ -174,7 +230,39 @@ export function publicEngineMessage(data: string): string | null {
   }
 }
 
-export function websiteCommand(input: unknown, moneroNodes: string[]): Command {
+export type WebsiteStartCommand = {
+  cmd: "start_swap";
+  args: { maker: MakerMultiaddr[]; btc_sats: number };
+};
+
+export type WebsiteHostCommand =
+  | Exclude<Command, { cmd: "start_swap" }>
+  | {
+      cmd: "start_swap";
+      args: WebsiteStartCommand["args"] & { monero_nodes: string[] };
+    };
+
+export function checkMakerAmount(
+  maker: readonly string[],
+  lockSats: number,
+  quotes: Record<string, BidQuote>,
+) {
+  const peer = maker[0].split("/p2p/").at(-1)!;
+  const quote = quotes[peer];
+  if (quote === undefined)
+    throw new WebsiteRequestRefused(
+      "The maker has not sent a quote yet. Try again in a moment.",
+    );
+  if (lockSats < quote.min_quantity || lockSats > quote.max_quantity)
+    throw new WebsiteRequestRefused(
+      `The maker accepts between ${quote.min_quantity} and ${quote.max_quantity} sats, not ${lockSats}.`,
+    );
+}
+
+export function websiteCommand(
+  input: unknown,
+  moneroNodes: string[],
+): WebsiteHostCommand {
   if (input === null || typeof input !== "object" || Array.isArray(input)) {
     throw new Error("Invalid website command");
   }
@@ -205,22 +293,24 @@ export function websiteCommand(input: unknown, moneroNodes: string[]): Command {
           (address) => typeof address === "string" && address.length > 0,
         ) ||
         !Number.isSafeInteger(args.btc_sats) ||
-        args.btc_sats <= 0 ||
-        typeof args.monero_receive_address !== "string" ||
-        args.monero_receive_address.trim().length === 0 ||
-        (args.bitcoin_refund_address !== undefined &&
-          typeof args.bitcoin_refund_address !== "string")
+        args.btc_sats <= 0
       ) {
         throw new Error("Invalid website swap request");
+      }
+      if (
+        ["monero_receive_address", "bitcoin_refund_address"].some(
+          (address) => address in args,
+        )
+      ) {
+        throw new WebsiteRequestRefused(
+          "A website cannot choose swap addresses. Enter them in the wallet extension.",
+        );
       }
       return {
         cmd: "start_swap",
         args: {
           maker: args.maker,
           btc_sats: args.btc_sats,
-          monero_receive_address: args.monero_receive_address.trim(),
-          bitcoin_refund_address:
-            args.bitcoin_refund_address?.trim() || undefined,
           monero_nodes: moneroNodes,
         },
       };

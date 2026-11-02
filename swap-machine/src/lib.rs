@@ -62,6 +62,68 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_foreign_refund_address_gets_the_refund_but_not_the_change() {
+        let alice_wallet = TestWalletBuilder::new(Amount::ONE_BTC.to_sat())
+            .build()
+            .await;
+        let bob_wallet = TestWalletBuilder::new(Amount::ONE_BTC.to_sat())
+            .build()
+            .await;
+        let btc_amount = Amount::from_sat(500_000);
+        let xmr_amount = swap_core::monero::primitives::Amount::from_pico(10000);
+        let fee_limits = common::swap_fee_limits(SwapFeeRate(5000), btc_amount).unwrap();
+        let config = Regtest::get_config();
+        let foreign_refund = "bcrt1q08pfqpsyrt7acllzyjm8q5qsz5capvyahm49rw"
+            .parse::<::bitcoin::Address<::bitcoin::address::NetworkUnchecked>>()
+            .unwrap()
+            .assume_checked();
+        let wallet_change = bob_wallet.new_address().await.unwrap();
+
+        let alice_state0 = alice::State0::new(
+            btc_amount,
+            xmr_amount,
+            Amount::ZERO,
+            config,
+            alice_wallet.new_address().await.unwrap(),
+            alice_wallet.new_address().await.unwrap(),
+            SwapFeeRate(5000),
+            RedeemFeeMultiplier::default(),
+            fee_limits,
+            false,
+            &mut OsRng,
+        );
+        let bob_state0 = bob::State0::new(
+            Uuid::new_v4(),
+            &mut OsRng,
+            btc_amount,
+            xmr_amount,
+            CancelTimelock::new(config.bitcoin_cancel_timelock),
+            PunishTimelock::new(config.bitcoin_punish_timelock),
+            RemainingRefundTimelock::new(config.bitcoin_remaining_refund_timelock),
+            foreign_refund.clone(),
+            wallet_change.clone(),
+            config.monero_finality_confirmations,
+            fee_limits,
+            Amount::from_sat(1_000),
+        );
+
+        let message0 = bob_state0.next_message().unwrap();
+        assert_eq!(message0.refund_address, foreign_refund);
+        let (_, alice_state1) = alice_state0.receive(message0).unwrap();
+        let bob_state1 = bob_state0
+            .receive(&bob_wallet, alice_state1.next_message().unwrap())
+            .await
+            .unwrap();
+
+        let outputs = bob_state1.next_message().tx_lock_psbt.unsigned_tx.output;
+        assert_eq!(outputs.len(), 2);
+        assert_eq!(outputs[1].script_pubkey, wallet_change.script_pubkey());
+        assert!(outputs
+            .iter()
+            .all(|output| output.script_pubkey != foreign_refund.script_pubkey()));
+    }
+
     async fn check_transaction_weights(
         btc_amnesty_amount: Amount,
         multiplier: RedeemFeeMultiplier,
@@ -106,6 +168,7 @@ mod tests {
             CancelTimelock::new(config.bitcoin_cancel_timelock),
             PunishTimelock::new(config.bitcoin_punish_timelock),
             RemainingRefundTimelock::new(config.bitcoin_remaining_refund_timelock),
+            bob_wallet.new_address().await.unwrap(),
             bob_wallet.new_address().await.unwrap(),
             common::swap_fee_limits(SwapFeeRate(5000), btc_amount).unwrap(),
             tx_lock_fee,
@@ -500,6 +563,7 @@ mod tests {
             CancelTimelock::new(config.bitcoin_cancel_timelock),
             PunishTimelock::new(config.bitcoin_punish_timelock),
             RemainingRefundTimelock::new(config.bitcoin_remaining_refund_timelock),
+            bob_wallet.new_address().await.unwrap(),
             bob_wallet.new_address().await.unwrap(),
             common::swap_fee_limits(SwapFeeRate(5000), btc_amount).unwrap(),
             spending_fee,

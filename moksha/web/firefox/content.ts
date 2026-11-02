@@ -9,6 +9,7 @@
   scope[marker] = true;
   let port: ExtensionPort | null = null;
   let session: string | null = null;
+  const clickCommands = ["start_swap", "resume_swap", "cancel_swap"];
   const reply = (message: Record<string, unknown>) =>
     window.postMessage(
       {
@@ -171,12 +172,16 @@
     )
       return;
     if (data.type === "open") {
-      if (navigator.userActivation?.isActive !== true) return;
+      if (navigator.userActivation?.isActive !== true) {
+        reply({ type: "open-failed" });
+        return;
+      }
       browser.runtime
         .sendMessage({ type: "moksha-open-wallet" })
-        .catch((error: unknown) =>
-          reply({ type: "error", error: String(error) }),
-        );
+        .catch((error: unknown) => {
+          console.error("Could not open the wallet extension", error);
+          reply({ type: "open-failed" });
+        });
     } else if (data.type === "disconnect") {
       const connection = port;
       port = null;
@@ -190,6 +195,17 @@
           id: data.id,
           error:
             "The wallet connection is not ready. Your request was not sent.",
+        });
+        return;
+      }
+      if (
+        clickCommands.includes(data.command?.cmd) &&
+        navigator.userActivation?.isActive !== true
+      ) {
+        reply({
+          type: "rejected",
+          id: data.id,
+          error: "This needs a click on the page. Your request was not sent.",
         });
         return;
       }

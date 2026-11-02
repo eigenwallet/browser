@@ -6,7 +6,8 @@ services:
     environment:
       MOKSHA_SYNC_BIND_ADDRESS: 0.0.0.0:8110
       MOKSHA_SYNC_DATABASE: /data/sync.sqlite3
-      MOKSHA_SYNC_TRUSTED_PEERS_TOKEN:
+      MOKSHA_SYNC_WHITELIST_URL: ${MOKSHA_SYNC_WHITELIST_URL:?Set the whitelist URL}
+      MOKSHA_SYNC_MAX_PEER_BYTES: ${MOKSHA_SYNC_MAX_PEER_BYTES:-10000000}
       RUST_LOG: ${RUST_LOG:-info}
     ports:
       - "127.0.0.1:8110:8110"

@@ -57,10 +57,9 @@ services:
     environment:
       MOKSHA_SYNC_BIND_ADDRESS: 0.0.0.0:8110
       MOKSHA_SYNC_DATABASE: /data/sync.sqlite3
+      MOKSHA_SYNC_WHITELIST_URL: 'https://list.example.org/peers'
+      MOKSHA_SYNC_MAX_PEER_BYTES: '10000000'
       RUST_LOG: info
-      MOKSHA_SYNC_TRUSTED_PEERS_TOKEN_FILE: /run/secrets/sync-trusted-peers-token
-    secrets:
-      - sync-trusted-peers-token
     volumes:
       - sync-data:/data
 
@@ -87,5 +86,3 @@ secrets:
     file: ./secrets/cloudflare-tunnel-token
   github_token:
     environment: GITHUB_TOKEN
-  sync-trusted-peers-token:
-    file: ./secrets/sync-trusted-peers-token

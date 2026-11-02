@@ -10,6 +10,8 @@ pub enum Bob {
         btc_amount: bitcoin::Amount,
         #[serde(with = "swap_serde::bitcoin::address_serde")]
         change_address: bitcoin::Address,
+        #[serde(default, with = "swap_serde::bitcoin::address_serde::option")]
+        refund_address: Option<bitcoin::Address>,
         tx_lock_fee: bitcoin::Amount,
         /// `None` means the swap has no Apollo transaction, also for rows written before Apollo.
         #[serde(default)]
@@ -111,11 +113,13 @@ impl From<BobState> for Bob {
             BobState::Started {
                 btc_amount,
                 change_address,
+                refund_address,
                 tx_lock_fee,
                 tx_apollo_fee,
             } => Bob::Started {
                 btc_amount,
                 change_address,
+                refund_address,
                 tx_lock_fee,
                 tx_apollo_fee,
             },
@@ -238,11 +242,13 @@ impl From<Bob> for BobState {
             Bob::Started {
                 btc_amount,
                 change_address,
+                refund_address,
                 tx_lock_fee,
                 tx_apollo_fee,
             } => BobState::Started {
                 btc_amount,
                 change_address,
+                refund_address,
                 tx_lock_fee,
                 tx_apollo_fee,
             },
@@ -469,5 +475,44 @@ mod tests {
         }
 
         assert_eq!(serde_json::from_value::<Bob>(row).unwrap(), state);
+    }
+
+    use bitcoin::address::NetworkUnchecked;
+
+    fn address() -> bitcoin::Address {
+        "bcrt1q08pfqpsyrt7acllzyjm8q5qsz5capvyahm49rw"
+            .parse::<bitcoin::Address<NetworkUnchecked>>()
+            .unwrap()
+            .assume_checked()
+    }
+
+    #[test]
+    fn a_started_state_from_before_the_refund_address_still_reads() {
+        let started = Bob::Started {
+            btc_amount: bitcoin::Amount::from_sat(1_000),
+            change_address: address(),
+            refund_address: None,
+            tx_lock_fee: bitcoin::Amount::from_sat(100),
+            tx_apollo_fee: None,
+        };
+        let mut stored = serde_json::to_value(&started).unwrap();
+        let fields = stored["Started"].as_object_mut().unwrap();
+        fields.remove("refund_address").unwrap();
+
+        assert_eq!(serde_json::from_value::<Bob>(stored).unwrap(), started);
+    }
+
+    #[test]
+    fn a_started_state_keeps_its_refund_address() {
+        let started = Bob::Started {
+            btc_amount: bitcoin::Amount::from_sat(1_000),
+            change_address: address(),
+            refund_address: Some(address()),
+            tx_lock_fee: bitcoin::Amount::from_sat(100),
+            tx_apollo_fee: None,
+        };
+        let stored = serde_json::to_string(&started).unwrap();
+
+        assert_eq!(serde_json::from_str::<Bob>(&stored).unwrap(), started);
     }
 }

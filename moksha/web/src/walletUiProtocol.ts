@@ -1,5 +1,6 @@
 import { createAction, type UnknownAction } from "@reduxjs/toolkit";
 import type { WebsiteControlRequest } from "./websiteControl";
+import type { WebsiteStartRequest } from "./websiteStart";
 import type { ConnectedWebsite } from "./extensionConnections";
 import type { CaptchaStatus } from "./connectedCaptcha";
 import type { CrashSnapshot } from "./engineCrashes";
@@ -8,6 +9,7 @@ export const WALLET_UI_PORT = "moksha-wallet-ui";
 
 export interface WalletUiExtras {
   websiteControl: WebsiteControlRequest | null;
+  websiteStart: WebsiteStartRequest | null;
   connectedSites: readonly ConnectedWebsite[];
   websiteRequests: number;
   captchas: readonly CaptchaStatus[];
@@ -23,7 +25,7 @@ export type WalletUiOwnerMessage =
       ack: number;
     }
   | { type: "result"; id: number; value: unknown }
-  | { type: "error"; id: number; error: string }
+  | { type: "error"; id: number; error: string; name?: string }
   | { type: "logs"; id: number; update: WalletUiLogUpdate }
   | { type: "restarting" };
 
@@ -34,9 +36,7 @@ export type WalletUiClientMessage =
   | { type: "unobserve-logs"; id: number };
 
 export type WalletUiLogUpdate =
-  | { retained: string[] }
-  | { appended: string[] }
-  | { failure: string };
+  { retained: string[] } | { appended: string[] } | { failure: string };
 
 export const walletUiStateReceived =
   createAction<Record<string, unknown>>("walletUi/state");

@@ -17,12 +17,7 @@ fn check(name: &str, promtail: bool) {
     assert_eq!(config.page.maker_address, MAKER);
     let compose = render(&config, COMMIT).unwrap();
 
-    for secret in [
-        "FAKE_GITHUB",
-        "FAKE_SYNC_TOKEN",
-        "FAKE_TUNNEL_TOKEN",
-        "FAKE_LOKI_TOKEN",
-    ] {
+    for secret in ["FAKE_GITHUB", "FAKE_TUNNEL_TOKEN", "FAKE_LOKI_TOKEN"] {
         assert!(
             !compose.contains(secret),
             "{secret} leaked into the compose file"
@@ -85,10 +80,8 @@ fn rejects_empty_or_whitespace_containing_maker_addresses() {
 
 #[test]
 fn quotes_maker_address_and_escapes_compose_interpolation() {
-    let text = include_str!("fixtures/mainnet.toml").replace(
-        MAKER,
-        " /dns4/example.org/tcp/443/x-parity-wss/%2F'$path ",
-    );
+    let text = include_str!("fixtures/mainnet.toml")
+        .replace(MAKER, " /dns4/example.org/tcp/443/x-parity-wss/%2F'$path ");
     let config = Config::parse(&text).unwrap();
     let compose = render(&config, COMMIT).unwrap();
     let parsed: serde_yaml::Value = serde_yaml::from_str(&compose).unwrap();
@@ -167,4 +160,42 @@ fn rejects_unknown_keys_and_half_configured_secrets() {
 
     let commit = base.replace("[source]", "[source]\ncommit = \"abc\"");
     assert!(Config::parse(&commit).is_err());
+}
+
+#[test]
+fn sync_config_is_required_and_validated() {
+    let source = include_str!("fixtures/mainnet.toml");
+    for limit in ["0", "-1", "9223372036854775808"] {
+        assert!(Config::parse(&source.replace("10_000_000", limit)).is_err());
+    }
+    for url in [
+        "http://example.org/list",
+        "https://user:pass@example.org/list",
+    ] {
+        assert!(Config::parse(&source.replace("https://list.example.org/peers", url)).is_err());
+    }
+    assert!(Config::parse(&source.replace("max_peer_bytes = 10_000_000", "")).is_err());
+    assert!(
+        Config::parse(&source.replace("whitelist_url = \"https://list.example.org/peers\"", ""))
+            .is_err()
+    );
+}
+
+#[test]
+fn sync_config_reaches_compose_and_quotes_the_url() {
+    let source = include_str!("fixtures/mainnet.toml")
+        .replace("10_000_000", "12345")
+        .replace(
+            "https://list.example.org/peers",
+            "https://list.example.org/peers/'$token",
+        );
+    let config = Config::parse(&source).unwrap();
+    let compose = render(&config, COMMIT).unwrap();
+    let parsed: serde_yaml::Value = serde_yaml::from_str(&compose).unwrap();
+    let env = &parsed["services"]["sync-server"]["environment"];
+    assert_eq!(env["MOKSHA_SYNC_MAX_PEER_BYTES"].as_str().unwrap(), "12345");
+    assert_eq!(
+        env["MOKSHA_SYNC_WHITELIST_URL"].as_str().unwrap(),
+        "https://list.example.org/peers/'$$token"
+    );
 }

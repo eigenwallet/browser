@@ -39,6 +39,14 @@ function build(version: unknown, commit: unknown): string {
 export function openExtensionWallet(): void {
   post({ type: "open" });
 }
+
+const openFailureListeners = new Set<() => void>();
+export function subscribeExtensionOpenFailure(listener: () => void) {
+  openFailureListeners.add(listener);
+  return () => {
+    openFailureListeners.delete(listener);
+  };
+}
 export function reconnectExtension(): void {
   post({ type: "connect" });
 }
@@ -112,6 +120,10 @@ export class ExtensionTransport {
     }
     if (message.type === "available") {
       this.emit({ extensionDetected: true });
+      return;
+    }
+    if (message.type === "open-failed") {
+      for (const listener of openFailureListeners) listener();
       return;
     }
     if (message.type === "status") {
