@@ -837,17 +837,21 @@ mod builder {
                         // Withdrawals and other swaps must not spend the outputs that unconfirmed
                         // Apollo transactions need. Reserve them before anyone else uses the wallet.
                         // An Apollo error must not stop the startup. Log invalid progress rows only.
-                        if let Err(error) =
-                            crate::protocol::bob::apollo::reserve_pending_apollo_outpoints(
-                                db.as_ref(),
-                                |outpoints| wallet.reserve_outpoints(outpoints),
-                            )
-                            .await
+                        match crate::protocol::bob::apollo::reserve_pending_apollo_outpoints(
+                            db.as_ref(),
+                            |outpoints| wallet.reserve_outpoints(outpoints),
+                        )
+                        .await
                         {
-                            tracing::error!(
+                            Ok(invalid) if invalid.is_empty() => {}
+                            Ok(invalid) => tracing::error!(
+                                ?invalid,
+                                "Some Apollo progress rows are invalid, their outputs are not reserved"
+                            ),
+                            Err(error) => tracing::error!(
                                 error = format!("{error:#}"),
-                                "Failed to reserve the outputs of some Apollo transactions"
-                            );
+                                "Failed to load the Apollo progress, no outputs are reserved"
+                            ),
                         }
 
                         Some(Arc::new(wallet))

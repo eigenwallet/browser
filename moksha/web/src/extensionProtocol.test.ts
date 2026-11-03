@@ -1,4 +1,5 @@
 import {
+  ApolloSwapState,
   type BidQuote,
   SwapDriverKind,
   SwapTransactionKind,
@@ -15,7 +16,7 @@ import {
   PRIVATE_ENGINE_ERROR,
   publicEngineError,
 } from "./extensionProtocol";
-import browserTakerReducer from "./browserTakerSlice";
+import browserTakerReducer, { apolloStatusReceived } from "./browserTakerSlice";
 import browserSwapsReducer from "./browserSwapsSlice";
 import { WebsiteRequestRefused } from "./websiteControl";
 
@@ -104,6 +105,25 @@ it.each([
   expect(() => websiteCommand({ cmd, args: { accept: true } }, [])).toThrow(
     "only available in the extension",
   );
+});
+
+it("keeps the on-chain backup status from a site", () => {
+  expect(() => websiteCommand({ cmd: "apollo_status" }, [])).toThrow();
+
+  const browserTaker = browserTakerReducer(
+    undefined,
+    apolloStatusReceived({
+      swaps: [{ swap_id: "swap", state: ApolloSwapState.Confirmed }],
+    }),
+  );
+  const snapshot = extensionSnapshot({
+    browserTaker: { ...browserTaker, pastSwapsNextOffset: undefined },
+    browserSwaps: browserSwapsReducer(undefined, { type: "init" }),
+    rpc: { state: { approvalRequests: {} } },
+  });
+  expect(snapshot.browserTaker).not.toHaveProperty("apolloStatus");
+  expect(snapshot.browserTaker).not.toHaveProperty("apolloStatusStatus");
+  expect(JSON.stringify(snapshot)).not.toContain("swap");
 });
 
 it("keeps the wallet's transactions from a site", () => {

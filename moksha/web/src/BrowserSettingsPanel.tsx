@@ -10,7 +10,9 @@ import {
   AccordionSummary,
   Box,
   Button,
+  FormControlLabel,
   MenuItem,
+  Switch,
   TextField,
   Tooltip,
   Typography,
@@ -24,6 +26,7 @@ import {
   setEsploraUrl,
   setMoneroLockConfirmations,
   setMoneroNode,
+  setOnChainBackup,
   setSyncServers,
 } from "./browserTakerSlice";
 import { useAppDispatch } from "gui-shared/store";
@@ -58,6 +61,9 @@ export default function BrowserSettingsPanel({
   );
   const moneroLockConfirmations = useBrowserSelector(
     (state) => state.browserTaker.moneroLockConfirmations,
+  );
+  const onChainBackup = useBrowserSelector(
+    (state) => state.browserTaker.onChainBackup,
   );
   const moneroNodeSuggestions = useBrowserSelector(
     (state) =>
@@ -195,8 +201,31 @@ export default function BrowserSettingsPanel({
         </TextField>
       </SettingsSection>
 
+      <SettingsSection
+        title="On-chain backup"
+        badge={{ label: onChainBackup ? "On" : "Off" }}
+      >
+        <FormControlLabel
+          control={
+            <Switch
+              checked={onChainBackup}
+              onChange={(event) =>
+                dispatch(setOnChainBackup(event.target.checked))
+              }
+              data-testid="on-chain-backup"
+            />
+          }
+          label="Store an encrypted backup of each new swap on the Bitcoin chain"
+        />
+        <Typography variant="caption" color="text.secondary" component="p">
+          The backup costs one extra Bitcoin transaction per swap. With it, the
+          swap can be restored from the recovery phrase alone. Applies to swaps
+          started after restarting the wallet engine.
+        </Typography>
+      </SettingsSection>
+
       <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1, mt: 1 }}>
-        <Tooltip title="Restores network and swap settings. Restart the wallet engine to apply sync servers and lock confirmations.">
+        <Tooltip title="Restores network and swap settings. Restart the wallet engine to apply sync servers, lock confirmations and the on-chain backup.">
           <Button
             variant="outlined"
             size="small"

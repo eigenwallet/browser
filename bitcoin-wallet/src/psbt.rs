@@ -1,13 +1,16 @@
+use crate::ApolloOutputShape;
 use crate::bitcoin_address;
 use crate::coin_selection;
 use crate::wallet::DUST_AMOUNT;
+use anyhow::ensure;
 use anyhow::{Context, Result, bail};
+use bdk_chain::ChainPosition;
 use bdk_wallet::KeychainKind;
-use crate::ApolloOutputShape;
 use bitcoin::bip32::Xpriv;
 use bitcoin::transaction::{InputWeightPrediction, predict_weight};
-use bitcoin::{Address, Amount, Network, OutPoint, Psbt, ScriptBuf, Transaction, Weight};
+use bitcoin::{Address, Amount, Network, OutPoint, Psbt, ScriptBuf, Transaction, Txid, Weight};
 use std::collections::HashSet;
+use std::sync::Arc;
 
 pub fn build_psbt(
     wallet: &mut bdk_wallet::Wallet,
@@ -289,4 +292,122 @@ fn estimated_signed_wallet_weight(psbt: &Psbt) -> Result<Weight> {
         );
     }
     Ok(estimated_signed_p2wpkh_weight(&psbt.unsigned_tx))
+}
+
+pub fn burn_output_to_op_return(parent: &Transaction, vout: u32, data: Vec<u8>) -> Result<Psbt> {
+    let prevout = parent
+        .output
+        .get(vout as usize)
+        .with_context(|| format!("Transaction has no output {vout}"))?
+        .clone();
+    let data = bitcoin::script::PushBytesBuf::try_from(data)
+        .context("OP_RETURN data is too large for a single push")?;
+
+    let transaction = Transaction {
+        version: bitcoin::transaction::Version::TWO,
+        lock_time: bitcoin::absolute::LockTime::ZERO,
+        input: vec![bitcoin::TxIn {
+            previous_output: bitcoin::OutPoint::new(parent.compute_txid(), vout),
+            script_sig: ScriptBuf::new(),
+            sequence: bitcoin::Sequence::ENABLE_RBF_NO_LOCKTIME,
+            witness: bitcoin::Witness::new(),
+        }],
+        output: vec![bitcoin::TxOut {
+            value: Amount::ZERO,
+            script_pubkey: ScriptBuf::new_op_return(&data),
+        }],
+    };
+
+    let mut psbt = Psbt::from_unsigned_tx(transaction)
+        .context("Failed to create PSBT for the Apollo transaction")?;
+    psbt.inputs[0].witness_utxo = Some(prevout);
+    psbt.inputs[0].non_witness_utxo = Some(parent.clone());
+
+    Ok(psbt)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_psbt_with_apollo_output(
+    wallet: &mut bdk_wallet::Wallet,
+    network: Network,
+    address: Address,
+    amount: Amount,
+    apollo_address: Address,
+    tx_apollo_fee: Amount,
+    spending_fee: Amount,
+    change_override: Option<Address>,
+    max_inputs: Option<usize>,
+    unspendable: &HashSet<OutPoint>,
+) -> Result<Psbt> {
+    let address = bitcoin_address::revalidate_network(address, network)?;
+    let apollo_address = bitcoin_address::revalidate_network(apollo_address, network)?;
+    let change_override = change_override
+        .map(|a| bitcoin_address::revalidate_network(a, network))
+        .transpose()
+        .context("Change address is not on the correct network")?;
+
+    let script = address.script_pubkey();
+    let apollo_script = apollo_address.script_pubkey();
+
+    let mut tx_builder = coin_selection::build_tx(wallet, max_inputs, false)?;
+    exclude_unspendable(&mut tx_builder, unspendable);
+    tx_builder.ordering(bdk_wallet::TxOrdering::Untouched);
+    tx_builder.add_recipient(script.clone(), amount);
+    tx_builder.add_recipient(apollo_script.clone(), tx_apollo_fee);
+    tx_builder.fee_absolute(spending_fee);
+
+    let mut psbt = tx_builder
+        .finish()
+        .context("Failed to select transaction inputs")?;
+
+    let outputs = &mut psbt.unsigned_tx.output;
+    ensure!(
+        matches!(outputs.len(), 2 | 3)
+            && outputs[0].script_pubkey == script
+            && outputs[0].value == amount
+            && outputs[1].script_pubkey == apollo_script
+            && outputs[1].value == tx_apollo_fee,
+        "Unexpected transaction layout"
+    );
+
+    if let (Some(change), Some(change_override)) = (outputs.get_mut(2), change_override) {
+        tracing::info!(change_override = ?change_override, "Overwriting change address");
+        change.script_pubkey = change_override.script_pubkey();
+        psbt.outputs[2].bip32_derivation.clear();
+    }
+
+    Ok(psbt)
+}
+
+pub fn is_transaction_conflicted(
+    wallet: &bdk_wallet::Wallet,
+    txid: Txid,
+    min_confirmations: u32,
+) -> Result<bool> {
+    let graph = wallet.tx_graph();
+    let Some(tx) = graph.get_tx(txid) else {
+        return Ok(false);
+    };
+    if wallet.get_tx(txid).is_some() {
+        return Ok(false);
+    }
+
+    let tip_height = wallet.local_chain().tip().height();
+    Ok(graph
+        .direct_conflicts(&tx)
+        .filter_map(|(_, conflicting_txid)| wallet.get_tx(conflicting_txid))
+        .any(|conflicting| match conflicting.chain_position {
+            ChainPosition::Confirmed { anchor, .. } => {
+                tip_height.saturating_sub(anchor.block_id.height) + 1 >= min_confirmations
+            }
+            ChainPosition::Unconfirmed { .. } => false,
+        }))
+}
+
+pub fn wallet_spending_transactions(wallet: &bdk_wallet::Wallet) -> Vec<Arc<Transaction>> {
+    wallet
+        .transactions()
+        .map(|wallet_tx| wallet_tx.tx_node.tx)
+        .filter(|tx| wallet.sent_and_received(tx).0 > Amount::ZERO)
+        .collect()
 }

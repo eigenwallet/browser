@@ -2,15 +2,18 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { Provider } from "react-redux";
-import type { SyncSummary } from "gui-shared/models";
+import { ApolloSwapState, type SyncSummary } from "gui-shared/models";
 import { configureStore } from "@reduxjs/toolkit";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import browserTakerReducer, {
+  apolloStatusReceived,
   dialErrorReceived,
   makerSubscribed,
+  resumableSwapsReceived,
   syncSummaryReceived,
 } from "./browserTakerSlice";
 import browserSwapsReducer from "./browserSwapsSlice";
+import { ratesReducer, settingsReducer } from "gui-shared/store";
 import BrowserDiagnosticsPanel from "./BrowserDiagnosticsPanel";
 import { deploymentMaker } from "./siteMaker";
 
@@ -18,6 +21,7 @@ vi.mock("./store", async () => ({
   useBrowserSelector: (await import("react-redux")).useSelector,
 }));
 vi.mock("./engine", () => ({
+  requestApolloStatus: vi.fn(),
   requestMemoryUsage: vi.fn(),
   requestMoneroScannerWorkload: vi.fn(),
   requestSyncSummary: vi.fn(),
@@ -51,6 +55,8 @@ async function render() {
     reducer: {
       browserTaker: browserTakerReducer,
       browserSwaps: browserSwapsReducer,
+      rates: ratesReducer,
+      settings: settingsReducer,
       rpc: () => ({ state: { approvalRequests: {} } }),
     },
   });
@@ -72,7 +78,7 @@ const section = (id: string) =>
 it("names every section in the rail with its status and shows one at a time", async () => {
   await render();
 
-  for (const id of ["overview", "maker", "sync", "log", "crashes"])
+  for (const id of ["overview", "maker", "sync", "backups", "log", "crashes"])
     expect(section(id)).not.toBeNull();
   expect(section("maker").textContent).toContain("Offline");
   expect(section("overview").getAttribute("aria-current")).toBe("page");
@@ -83,6 +89,93 @@ it("names every section in the rail with its status and shows one at a time", as
   expect(section("maker").getAttribute("aria-current")).toBe("page");
   expect(container.textContent).toContain("Last connection error");
   expect(container.querySelector('[data-testid="log-pane"]')).toBeNull();
+});
+
+it("lists each on-chain backup with its state", async () => {
+  const store = await render();
+
+  expect(section("backups").textContent).toContain("Off for new swaps");
+
+  await act(async () => section("backups").click());
+  expect(container.textContent).toContain("Reading the on-chain backups");
+
+  await act(async () => {
+    store.dispatch(
+      apolloStatusReceived({
+        swaps: [
+          {
+            swap_id: "11111111-1111-1111-1111-111111111111",
+            state: ApolloSwapState.Published,
+          },
+          {
+            swap_id: "22222222-2222-2222-2222-222222222222",
+            state: ApolloSwapState.Confirmed,
+          },
+        ],
+      }),
+    );
+  });
+
+  const rows = container.querySelectorAll('[data-testid="backup-row"]');
+  expect(rows).toHaveLength(2);
+  expect(rows[0].getAttribute("data-backup-state")).toBe("Published");
+  expect(rows[0].getAttribute("data-swap-id")).toBe(
+    "11111111-1111-1111-1111-111111111111",
+  );
+  expect(rows[0].textContent).toContain("Swap: 11111");
+  expect(rows[0].textContent).toContain("Published, not confirmed");
+  expect(rows[1].textContent).toContain("Confirmed");
+  expect(section("backups").textContent).toContain("1 in progress");
+  expect(rows[0].textContent).not.toContain("sats");
+  expect(
+    rows[0].querySelector('[data-testid^="swap-details-open-"]'),
+  ).toBeNull();
+
+  await act(async () => {
+    store.dispatch(
+      resumableSwapsReceived([
+        {
+          type: "Ready",
+          content: {
+            swap_id: "11111111-1111-1111-1111-111111111111",
+            btc_amount: 2_490_000,
+            xmr_amount: 1_000_000_000_000,
+            btc_lock_fee: 10_000,
+            cancel_timelock: 72,
+            punish_timelock: 144,
+            state_name: "BtcLocked",
+            updated_at: "2026-11-03T00:00:00Z",
+            warnings: [],
+          },
+        },
+      ]),
+    );
+  });
+  const known = container.querySelector('[data-testid="backup-row"]')!;
+  expect(known.textContent).toContain("0.0249 BTC → 1 XMR");
+  expect(
+    known.querySelector(
+      '[data-testid="swap-details-open-11111111-1111-1111-1111-111111111111"]',
+    ),
+  ).not.toBeNull();
+
+  await act(async () => {
+    store.dispatch(
+      apolloStatusReceived({
+        swaps: [
+          {
+            swap_id: "11111111-1111-1111-1111-111111111111",
+            state: ApolloSwapState.Confirmed,
+          },
+          {
+            swap_id: "22222222-2222-2222-2222-222222222222",
+            state: ApolloSwapState.Confirmed,
+          },
+        ],
+      }),
+    );
+  });
+  expect(section("backups").textContent).toContain("2 confirmed");
 });
 
 it("names the build in its own section", async () => {

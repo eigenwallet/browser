@@ -5,7 +5,8 @@ use crate::primitives::ScriptStatus;
 use crate::primitives::{Confirmed, EstimateFeeRate, Subscription, Watchable};
 #[cfg(feature = "native")]
 use crate::psbt::{
-    build_psbt, dummy_drain, max_giveable_from, sign_and_finalize, weight_of_send_to,
+    build_psbt, build_psbt_with_apollo_output, dummy_drain, is_transaction_conflicted,
+    max_giveable_from, sign_and_finalize, wallet_spending_transactions, weight_of_send_to,
 };
 #[cfg(feature = "native")]
 use crate::subscription::{SubscriptionBackend, poll_subscription};
@@ -15,12 +16,10 @@ use crate::{
     parse_rpc_error_code,
 };
 #[cfg(feature = "native")]
-use anyhow::{anyhow, ensure};
+use anyhow::anyhow;
 use anyhow::{Context, Result, bail};
 #[cfg(feature = "native")]
 use bdk_chain::CheckPoint;
-#[cfg(feature = "native")]
-use bdk_chain::ChainPosition;
 #[cfg(feature = "native")]
 use bdk_chain::spk_client::{SyncRequest, SyncRequestBuilder};
 #[cfg(feature = "native")]
@@ -139,48 +138,6 @@ pub const MAX_ABSOLUTE_TX_FEE: Amount = Amount::from_sat(100_000);
 pub const MIN_ABSOLUTE_TX_FEE_SATS: u64 = 1000;
 pub const MIN_ABSOLUTE_TX_FEE: Amount = Amount::from_sat(MIN_ABSOLUTE_TX_FEE_SATS);
 pub const DUST_AMOUNT: Amount = Amount::from_sat(546);
-
-/// Builds a transaction that spends output `vout` of `parent`.
-/// The full input value pays the fee.
-/// The only output contains `data` in an `OP_RETURN` script.
-///
-/// The signing wallet does not need to contain `parent`.
-pub fn burn_output_to_op_return(
-    parent: &Transaction,
-    vout: u32,
-    data: Vec<u8>,
-) -> Result<PartiallySignedTransaction> {
-    let prevout = parent
-        .output
-        .get(vout as usize)
-        .with_context(|| format!("Transaction has no output {vout}"))?
-        .clone();
-    let data = bitcoin::script::PushBytesBuf::try_from(data)
-        .context("OP_RETURN data is too large for a single push")?;
-
-    let transaction = Transaction {
-        version: bitcoin::transaction::Version::TWO,
-        lock_time: bitcoin::absolute::LockTime::ZERO,
-        input: vec![bitcoin::TxIn {
-            previous_output: bitcoin::OutPoint::new(parent.compute_txid(), vout),
-            script_sig: ScriptBuf::new(),
-            sequence: bitcoin::Sequence::ENABLE_RBF_NO_LOCKTIME,
-            witness: bitcoin::Witness::new(),
-        }],
-        output: vec![bitcoin::TxOut {
-            value: Amount::ZERO,
-            script_pubkey: ScriptBuf::new_op_return(&data),
-        }],
-    };
-
-    let mut psbt = PartiallySignedTransaction::from_unsigned_tx(transaction)
-        .context("Failed to create PSBT for the Apollo transaction")?;
-    // The signing wallet has not registered `parent`, so it needs the full transaction.
-    psbt.inputs[0].witness_utxo = Some(prevout);
-    psbt.inputs[0].non_witness_utxo = Some(parent.clone());
-
-    Ok(psbt)
-}
 
 /// The wallet balance, split by whether new transactions can spend it.
 /// `total` is `spendable + reserved`.
@@ -1627,17 +1584,6 @@ where
             .clone()
     }
 
-    fn exclude_reserved_outpoints<Cs>(&self, tx_builder: &mut bdk_wallet::TxBuilder<'_, Cs>) {
-        for outpoint in self
-            .unspendable
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .iter()
-        {
-            tx_builder.add_unspendable(*outpoint);
-        }
-    }
-
     pub async fn sign_and_finalize(&self, psbt: Psbt) -> Result<Transaction> {
         let wallet = self.wallet.lock().await;
 
@@ -1804,10 +1750,6 @@ where
         Ok(())
     }
 
-    /// Builds the lock transaction.
-    ///
-    /// Output `0` pays `amount` to `address`. Output `1` pays `tx_apollo_fee` to `apollo_address`
-    /// and funds the Apollo transaction. The change output, if any, is last.
     #[allow(clippy::too_many_arguments)]
     pub async fn send_to_address_with_apollo_output(
         &self,
@@ -1819,89 +1761,38 @@ where
         change_override: Option<Address>,
         max_inputs: Option<usize>,
     ) -> Result<PartiallySignedTransaction> {
-        let address = bitcoin_address::revalidate_network(address, self.network)?;
-        let apollo_address = bitcoin_address::revalidate_network(apollo_address, self.network)?;
-        let change_override = change_override
-            .map(|a| bitcoin_address::revalidate_network(a, self.network))
-            .transpose()
-            .context("Change address is not on the correct network")?;
-
-        let script = address.script_pubkey();
-        let apollo_script = apollo_address.script_pubkey();
-
         let mut wallet = self.wallet.lock().await;
-        let mut tx_builder = coin_selection::build_tx(&mut wallet, max_inputs, false)?;
-        self.exclude_reserved_outpoints(&mut tx_builder);
-        // The output order is fixed: the lock output is `0` and the Apollo output is `1`.
-        tx_builder.ordering(bdk_wallet::TxOrdering::Untouched);
-        tx_builder.add_recipient(script.clone(), amount);
-        tx_builder.add_recipient(apollo_script.clone(), tx_apollo_fee);
-        tx_builder.fee_absolute(spending_fee);
+        let unspendable = self.reserved_outpoints();
 
-        let mut psbt = tx_builder
-            .finish()
-            .context("Failed to select transaction inputs")?;
-
-        let outputs = &mut psbt.unsigned_tx.output;
-        ensure!(
-            matches!(outputs.len(), 2 | 3)
-                && outputs[0].script_pubkey == script
-                && outputs[0].value == amount
-                && outputs[1].script_pubkey == apollo_script
-                && outputs[1].value == tx_apollo_fee,
-            "Unexpected transaction layout"
-        );
-
-        if let (Some(change), Some(change_override)) = (outputs.get_mut(2), change_override) {
-            tracing::info!(change_override = ?change_override, "Overwriting change address");
-            change.script_pubkey = change_override.script_pubkey();
-            // The derivation path belongs to the replaced change address.
-            psbt.outputs[2].bip32_derivation.clear();
-        }
-
-        Ok(psbt)
+        build_psbt_with_apollo_output(
+            &mut wallet,
+            self.network,
+            address,
+            amount,
+            apollo_address,
+            tx_apollo_fee,
+            spending_fee,
+            change_override,
+            max_inputs,
+            &unspendable,
+        )
     }
 
-    /// Whether the wallet knows the transaction, but a conflicting transaction is canonical,
-    /// so the transaction cannot confirm any more.
-    ///
-    /// The conflicting transaction must have `min_confirmations`. BDK also prefers unconfirmed
-    /// transactions by `last_seen`, so an unconfirmed or shallow replacement can still lose.
     pub async fn is_transaction_conflicted(
         &self,
         txid: Txid,
         min_confirmations: u32,
     ) -> Result<bool> {
         let wallet = self.wallet.lock().await;
-        let graph = wallet.tx_graph();
-        let Some(tx) = graph.get_tx(txid) else {
-            return Ok(false);
-        };
-        if wallet.get_tx(txid).is_some() {
-            return Ok(false);
-        }
 
-        let tip_height = wallet.local_chain().tip().height();
-        Ok(graph
-            .direct_conflicts(&tx)
-            .filter_map(|(_, conflicting_txid)| wallet.get_tx(conflicting_txid))
-            .any(|conflicting| match conflicting.chain_position {
-                ChainPosition::Confirmed { anchor, .. } => {
-                    tip_height.saturating_sub(anchor.block_id.height) + 1 >= min_confirmations
-                }
-                ChainPosition::Unconfirmed { .. } => false,
-            }))
+        is_transaction_conflicted(&wallet, txid, min_confirmations)
     }
 
     /// All known transactions that spend at least one output of the wallet.
     pub async fn wallet_spending_transactions(&self) -> Vec<Arc<Transaction>> {
         let wallet = self.wallet.lock().await;
 
-        wallet
-            .transactions()
-            .map(|wallet_tx| wallet_tx.tx_node.tx)
-            .filter(|tx| wallet.sent_and_received(tx).0 > Amount::ZERO)
-            .collect()
+        wallet_spending_transactions(&wallet)
     }
 
     /// Calculates the maximum "giveable" amount of this wallet.
@@ -2681,8 +2572,8 @@ impl BitcoinWallet for Wallet {
         Wallet::release_outpoint(self, outpoint)
     }
 
-    async fn wallet_spending_transactions(&self) -> Vec<Arc<bitcoin::Transaction>> {
-        Wallet::wallet_spending_transactions(self).await
+    async fn wallet_spending_transactions(&self) -> Result<Vec<Arc<bitcoin::Transaction>>> {
+        Ok(Wallet::wallet_spending_transactions(self).await)
     }
 
     async fn sweep_balance_to_address_dynamic_fee(&self, address: Address) -> Result<Psbt> {
@@ -3629,8 +3520,8 @@ impl BitcoinWallet for Wallet<Connection, StaticFeeRate> {
         Wallet::release_outpoint(self, outpoint)
     }
 
-    async fn wallet_spending_transactions(&self) -> Vec<Arc<bitcoin::Transaction>> {
-        Wallet::wallet_spending_transactions(self).await
+    async fn wallet_spending_transactions(&self) -> Result<Vec<Arc<bitcoin::Transaction>>> {
+        Ok(Wallet::wallet_spending_transactions(self).await)
     }
 
     async fn sweep_balance_to_address_dynamic_fee(&self, address: Address) -> Result<Psbt> {
@@ -3962,6 +3853,7 @@ mod input_limit_tests {
 #[cfg(test)]
 mod apollo_builder_tests {
     use super::*;
+    use crate::burn_output_to_op_return;
 
     const APOLLO_FEE: Amount = Amount::from_sat(2_000);
 

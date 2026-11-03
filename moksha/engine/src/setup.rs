@@ -20,6 +20,7 @@ pub async fn run<E>(
     sync_servers: SyncServerUrls,
     network: Network,
     monero_double_spend_safe_confirmations: u64,
+    enable_apollo: bool,
     remembered_wallet: Option<String>,
     replacement: crate::swap_drivers::WalletReplacementGuard,
     emitter: &E,
@@ -53,6 +54,7 @@ where
                     sync_servers,
                     network,
                     monero_double_spend_safe_confirmations,
+                    enable_apollo,
                     replacement,
                     emitter,
                 )

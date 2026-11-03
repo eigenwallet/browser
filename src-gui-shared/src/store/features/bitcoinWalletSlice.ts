@@ -1,5 +1,5 @@
 import { createSlice, PayloadAction } from "@reduxjs/toolkit";
-import { BalanceResponse } from "models/tauriModel";
+import { BalanceResponse } from "#models/tauriModel.ts";
 
 interface BitcoinWalletState {
   address: string | null;

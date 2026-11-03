@@ -1,8 +1,8 @@
 import { Box, Chip, Typography } from "@mui/material";
 import CloudUploadIcon from "@mui/icons-material/CloudUpload";
-import InfoBox from "renderer/components/pages/swap/swap/components/InfoBox";
-import { ApolloSwapState } from "models/tauriModel";
-import { useAppSelector } from "store/hooks";
+import { InfoBox } from "gui-shared/components";
+import { ApolloSwapState } from "gui-shared/models";
+import { useAppSelector } from "gui-shared/store";
 
 const STATES: ApolloSwapState[] = [
   ApolloSwapState.Waiting,

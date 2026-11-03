@@ -448,7 +448,7 @@ pub fn is_pre_lock_setup(state: &BobState) -> bool {
 }
 
 pub fn is_resumable(state: &BobState) -> bool {
-    !is_complete(state) && !is_pre_lock_setup(state)
+    !is_swap_complete(state) && !is_pre_lock_setup(state)
 }
 
 #[allow(non_snake_case)]

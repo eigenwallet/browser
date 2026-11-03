@@ -177,7 +177,7 @@ export function firefoxExtension(engineDirectory: string): Plugin {
       for (const [fileName, source] of [
         ["site-permission.html", "firefox/site-permission.html"],
         ["site-permission.css", "firefox/site-permission.css"],
-        ["icon.png", "src/assets/orangefren-face.png"],
+        ["icon.png", "src/assets/eigenwallet-icon.png"],
       ]) {
         this.emitFile({
           type: "asset",

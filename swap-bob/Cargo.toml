@@ -12,6 +12,8 @@ swap-env = { path = "../swap-env", default-features = false }
 swap-machine = { path = "../swap-machine" }
 swap-p2p = { path = "../swap-p2p", default-features = false, features = ["swap-setup"] }
 
+bitcoin = { workspace = true }
+
 monero-address = { workspace = true }
 monero-oxide-ext = { path = "../monero-oxide-ext" }
 monero-oxide-wallet = { workspace = true }
@@ -30,16 +32,19 @@ web-time = "1"
 tokio = { version = "1", default-features = false, features = ["sync", "macros"] }
 
 bincode = "1"
+serde_json = { workspace = true }
 semver = { workspace = true }
 serde = { workspace = true }
 serde_with = { version = "1", features = ["macros"] }
 strum = { workspace = true, features = ["derive"] }
 typeshare = { workspace = true }
 
+chacha20poly1305 = "0.10"
 rand = { workspace = true }
 zeroize = { workspace = true }
 
 hex = { workspace = true }
+rust_decimal = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
 uuid = { workspace = true, features = ["serde"] }
@@ -56,8 +61,8 @@ getrandom = { version = "0.2", features = ["js"] }
 uuid = { workspace = true, features = ["serde", "js"] }
 
 [dev-dependencies]
-bitcoin = { workspace = true }
 curve25519-dalek = { workspace = true }
+swap-machine = { path = "../swap-machine", features = ["test-support"] }
 
 [features]
 default = ["native"]

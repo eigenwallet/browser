@@ -1,8 +1,9 @@
 //! Locate sufficiently confirmed conflicting inputs without wallet-output scanning.
 
+use crate::rpc::{IsKeyImageSpent, KeyImageSpentStatus};
 use anyhow::{Context, Result, ensure};
 use monero_interface::{ProvidesBlockchainMeta, ProvidesScannableBlocks, ScannableBlock};
-use monero_oxide_wallet::transaction::Input;
+use monero_oxide_wallet::transaction::{Input, NotPruned, Transaction};
 
 const BLOCKS_PER_BATCH: usize = 10;
 
@@ -112,4 +113,98 @@ fn contains_conflict(
             matches!(input, Input::ToKey { key_image, .. } if key_images.contains(&key_image.to_bytes()))
         })
     }))
+}
+
+pub fn tx_key_images(tx: &Transaction<NotPruned>) -> Vec<[u8; 32]> {
+    tx.prefix()
+        .inputs
+        .iter()
+        .filter_map(|input| match input {
+            Input::ToKey { key_image, .. } => Some(key_image.to_bytes()),
+            Input::Gen(_) => None,
+        })
+        .collect()
+}
+
+pub fn any_confirmed_spent(statuses: &[KeyImageSpentStatus]) -> bool {
+    statuses
+        .iter()
+        .any(|status| matches!(status, KeyImageSpentStatus::SpentInBlockchain))
+}
+
+pub async fn has_input_confirmed_spent(
+    provider: &impl IsKeyImageSpent,
+    tx: &Transaction<NotPruned>,
+) -> Result<bool> {
+    let statuses = provider
+        .is_key_image_spent(&tx_key_images(tx))
+        .await
+        .context("Failed to query key image spend status")?;
+
+    Ok(any_confirmed_spent(&statuses))
+}
+
+pub async fn has_confirmed_double_spent<P>(
+    provider: &P,
+    tx: &Transaction<NotPruned>,
+    restore_height: u64,
+    required_confirmations: u64,
+) -> Result<bool>
+where
+    P: IsKeyImageSpent + ProvidesBlockchainMeta + ProvidesScannableBlocks,
+{
+    ensure!(
+        required_confirmations > 0,
+        "Rebuild confirmations must be positive"
+    );
+    if !has_input_confirmed_spent(provider, tx).await? {
+        return Ok(false);
+    }
+
+    has_confirmed_conflict(
+        provider,
+        tx.hash(),
+        &tx_key_images(tx),
+        usize::try_from(restore_height).context("Restore height exceeds usize")?,
+        usize::try_from(required_confirmations).context("Rebuild confirmations exceed usize")?,
+    )
+    .await
+    .context("Failed to establish confirmed Monero input conflict depth")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::any_confirmed_spent;
+    use crate::rpc::KeyImageSpentStatus;
+
+    #[test]
+    fn no_statuses_is_not_a_confirmed_spend() {
+        assert!(!any_confirmed_spent(&[]));
+    }
+
+    #[test]
+    fn unspent_is_not_a_confirmed_spend() {
+        assert!(!any_confirmed_spent(&[KeyImageSpentStatus::Unspent]));
+    }
+
+    #[test]
+    fn pool_spend_is_not_a_confirmed_spend() {
+        assert!(!any_confirmed_spent(&[KeyImageSpentStatus::SpentInPool]));
+        assert!(!any_confirmed_spent(&[
+            KeyImageSpentStatus::Unspent,
+            KeyImageSpentStatus::SpentInPool,
+        ]));
+    }
+
+    #[test]
+    fn blockchain_spend_is_a_confirmed_spend() {
+        assert!(any_confirmed_spent(&[
+            KeyImageSpentStatus::SpentInBlockchain
+        ]));
+        assert!(any_confirmed_spent(&[
+            KeyImageSpentStatus::Unspent,
+            KeyImageSpentStatus::SpentInPool,
+            KeyImageSpentStatus::SpentInBlockchain,
+        ]));
+    }
 }

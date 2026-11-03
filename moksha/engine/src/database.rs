@@ -3,8 +3,8 @@ mod automerge_contract;
 mod conflict_policy;
 
 use self::conflict_policy::{
-    observe_membership, observe_stamped, observe_string, resolve_lww, resolve_membership,
-    resolve_state_entry, resolve_write_once, PolicyError, StampedValue,
+    latest_stamp, observe_membership, observe_stamped, observe_string, resolve_lww,
+    resolve_membership, resolve_state_entry, resolve_write_once, PolicyError, StampedValue,
 };
 use crate::{
     channel::{
@@ -27,7 +27,8 @@ use std::{
 };
 use swap_core::monero::{MoneroAddressPool, TransferProof};
 use swap_db::Swap;
-use swap_machine::common::{Database, State};
+use swap_machine::bob::ApolloProgress;
+use swap_machine::common::{Database, PendingApollo, RecoveredSwap, State};
 use uuid::Uuid;
 
 pub(crate) struct AutomergeDatabase {
@@ -770,6 +771,122 @@ impl Database for AutomergeDatabase {
         Ok(!self.state_records(swap_id)?.is_empty())
     }
 
+    async fn insert_recovered_swap(&self, recovered: RecoveredSwap) -> Result<bool> {
+        SendWrapper::new(async {
+            let RecoveredSwap {
+                swap_id,
+                alice_peer_id,
+                monero_receive_pool,
+                state,
+                apollo,
+            } = recovered;
+            let peer_key = SwapDocumentKey::SwapField {
+                swap_id,
+                field: SwapField::MakerPeer,
+            };
+            let peer_id = alice_peer_id.to_string();
+            let address_key = SwapDocumentKey::SwapField {
+                swap_id,
+                field: SwapField::MoneroAddress,
+            };
+            let address = single_redeem_address(monero_receive_pool, swap_id)?.to_string();
+            let blob = serde_json::to_string(&Swap::from(State::Bob(state)))
+                .with_context(|| format!("Failed to serialize the state of swap {swap_id}"))?;
+            let stamp = self.write_stamp()?;
+            let now_micros = current_micros()?;
+            self.document
+                .change(|document| {
+                    if !state_records_in(document, swap_id)?.values.is_empty() {
+                        return Ok(false);
+                    }
+                    if ensure_insertable(document, &peer_key, &peer_id, "maker")? {
+                        document.put(
+                            ROOT,
+                            peer_key.encode()?,
+                            StampedValue::new(stamp.clone(), peer_id.clone()).encode()?,
+                        )?;
+                    }
+                    if ensure_insertable(document, &address_key, &address, "Monero address")? {
+                        document.put(
+                            ROOT,
+                            address_key.encode()?,
+                            StampedValue::new(stamp.clone(), address.clone()).encode()?,
+                        )?;
+                    }
+                    let entry_id = self.allocate_state_entry(now_micros)?;
+                    let key = SwapDocumentKey::StateEntry {
+                        swap_id,
+                        entry_id: entry_id.clone(),
+                    };
+                    let encoded_key = key.encode()?;
+                    anyhow::ensure!(
+                        document.get_all(ROOT, &encoded_key)?.is_empty(),
+                        "The actor-owned state entry {encoded_key} is already occupied"
+                    );
+                    document.put(ROOT, encoded_key, blob.clone())?;
+                    self.mark_state_allocated(&entry_id)?;
+                    put_apollo_progress(document, swap_id, stamp.clone(), &apollo)?;
+                    Ok(true)
+                })
+                .await
+        })
+        .await
+    }
+
+    async fn get_apollo_progress(&self, swap_id: Uuid) -> Result<Option<ApolloProgress>> {
+        self.document
+            .read(|document| apollo_progress_in(document, swap_id))
+    }
+
+    async fn insert_apollo_if_absent(
+        &self,
+        swap_id: Uuid,
+        progress: ApolloProgress,
+    ) -> Result<bool> {
+        SendWrapper::new(async {
+            let stamp = self.write_stamp()?;
+            self.document
+                .change(|document| {
+                    if apollo_progress_in(document, swap_id)?.is_some() {
+                        return Ok(false);
+                    }
+                    put_apollo_progress(document, swap_id, stamp, &progress)?;
+                    Ok(true)
+                })
+                .await
+        })
+        .await
+    }
+
+    async fn append_apollo_progress(&self, swap_id: Uuid, progress: ApolloProgress) -> Result<()> {
+        SendWrapper::new(async {
+            let stamp = self.write_stamp()?;
+            self.document
+                .change(|document| {
+                    let stamp = after_stored_stamp(document, swap_id, stamp, &self.actor)?;
+                    put_apollo_progress(document, swap_id, stamp, &progress)
+                })
+                .await
+        })
+        .await
+    }
+
+    async fn pending_apollo_progress(&self) -> Result<PendingApollo> {
+        self.document.read(|document| {
+            let mut pending = PendingApollo::default();
+            for swap_id in apollo_swap_ids(document)? {
+                match apollo_progress_in(document, swap_id) {
+                    Ok(Some(progress)) if !progress.is_complete() => {
+                        pending.ready.push((swap_id, progress));
+                    }
+                    Ok(_) => {}
+                    Err(error) => pending.corrupt.push((swap_id.to_string(), error)),
+                }
+            }
+            Ok(pending)
+        })
+    }
+
     async fn get_alice_swaps_with_pending_tx_lock(
         &self,
         _updated_since: i64,
@@ -1044,6 +1161,85 @@ fn put_auto_resume(
         .map_err(Into::into)
 }
 
+fn apollo_progress_key(swap_id: Uuid) -> SwapDocumentKey {
+    SwapDocumentKey::SwapField {
+        swap_id,
+        field: SwapField::ApolloProgress,
+    }
+}
+
+fn apollo_progress_in(document: &AutoCommit, swap_id: Uuid) -> Result<Option<ApolloProgress>> {
+    let key = apollo_progress_key(swap_id);
+    let resolution = resolve_lww(observe_stamped(document, &key)?)
+        .map_err(|error| policy_error("Apollo progress", error))?;
+    if resolution.used_concurrent_rule {
+        tracing::warn!(
+            target: "moksha_engine",
+            %swap_id,
+            "Concurrent Apollo progress rows, using the latest"
+        );
+    }
+    resolution
+        .value
+        .map(|value| {
+            serde_json::from_str::<ApolloProgress>(&value)
+                .with_context(|| format!("Failed to decode the Apollo progress of swap {swap_id}"))
+        })
+        .transpose()
+}
+
+fn put_apollo_progress(
+    document: &mut AutoCommit,
+    swap_id: Uuid,
+    stamp: WriteStamp,
+    progress: &ApolloProgress,
+) -> Result<()> {
+    let value = serde_json::to_string(progress)
+        .with_context(|| format!("Failed to encode the Apollo progress of swap {swap_id}"))?;
+    let stored = StampedValue::new(stamp, value).encode()?;
+    document
+        .put(ROOT, apollo_progress_key(swap_id).encode()?, stored)
+        .map_err(Into::into)
+}
+
+fn after_stored_stamp(
+    document: &AutoCommit,
+    swap_id: Uuid,
+    stamp: WriteStamp,
+    actor: &ActorId,
+) -> Result<WriteStamp> {
+    let key = apollo_progress_key(swap_id);
+    let Some(stored) = latest_stamp(observe_stamped(document, &key)?)
+        .map_err(|error| policy_error("Apollo progress", error))?
+    else {
+        return Ok(stamp);
+    };
+    if stored.order() < stamp.order() {
+        return Ok(stamp);
+    }
+    let micros = stored
+        .order()
+        .micros()
+        .checked_add(1)
+        .context("The Apollo progress timestamp range is exhausted")?;
+    WriteStamp::new(micros, actor.clone()).context("Could not create a document write stamp")
+}
+
+fn apollo_swap_ids(document: &AutoCommit) -> Result<Vec<Uuid>> {
+    let mut swap_ids = Vec::new();
+    for encoded_key in document.keys(ROOT) {
+        let Ok(SwapDocumentKey::SwapField {
+            swap_id,
+            field: SwapField::ApolloProgress,
+        }) = SwapDocumentKey::decode(&encoded_key)
+        else {
+            continue;
+        };
+        swap_ids.push(swap_id);
+    }
+    Ok(swap_ids)
+}
+
 fn resolve_auto_resume(scan: StorageScan<bool>, swap_id: Uuid) -> Result<bool> {
     report_issues(&scan.issues);
 
@@ -1115,6 +1311,29 @@ fn swap_safety_issues(document: &AutoCommit, swap_id: Uuid) -> Result<Vec<Storag
             Some(swap_id),
             StorageKeyClass::TransferProof,
             StorageIssueSeverity::Blocked,
+            error,
+        )),
+    }
+
+    let apollo_key = apollo_progress_key(swap_id);
+    match resolve_lww(observe_stamped(document, &apollo_key)?) {
+        Ok(resolution) => {
+            if resolution
+                .value
+                .is_some_and(|value| serde_json::from_str::<ApolloProgress>(&value).is_err())
+            {
+                issues.push(StorageIssue {
+                    swap_id: Some(swap_id),
+                    key_class: StorageKeyClass::ApolloProgress,
+                    reason: StorageIssueReason::InvalidValue,
+                    severity: StorageIssueSeverity::Warning,
+                });
+            }
+        }
+        Err(error) => issues.push(policy_issue(
+            Some(swap_id),
+            StorageKeyClass::ApolloProgress,
+            StorageIssueSeverity::Warning,
             error,
         )),
     }
@@ -1334,7 +1553,7 @@ fn is_finished_taker_swap(record: &SwapRecord) -> bool {
         return false;
     };
 
-    swap_machine::bob::is_complete(state)
+    swap_machine::bob::is_swap_complete(state)
         && !matches!(state, swap_machine::bob::BobState::SafelyAborted)
 }
 
@@ -1432,7 +1651,7 @@ fn wallet_transaction_swaps(
             format!("Failed to read the transactions of swap {}", record.swap_id)
         })?;
         let finished_at_micros =
-            swap_machine::bob::is_complete(last_state).then(|| record.last_order.micros());
+            swap_machine::bob::is_swap_complete(last_state).then(|| record.last_order.micros());
         for transaction in transactions.iter().filter(|tx| tx.kind.is_bitcoin()) {
             let swap = WalletTransactionSwap {
                 swap_id: record.swap_id.to_string(),

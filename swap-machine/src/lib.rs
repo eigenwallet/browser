@@ -93,9 +93,11 @@ mod tests {
             false,
             &mut OsRng,
         );
+        let swap_id = Uuid::new_v4();
         let bob_state0 = bob::State0::new(
-            Uuid::new_v4(),
+            swap_id,
             &mut OsRng,
+            bob::SwapSecretKeys::derive(rand::random(), swap_id),
             btc_amount,
             xmr_amount,
             CancelTimelock::new(config.bitcoin_cancel_timelock),
@@ -103,9 +105,9 @@ mod tests {
             RemainingRefundTimelock::new(config.bitcoin_remaining_refund_timelock),
             foreign_refund.clone(),
             wallet_change.clone(),
-            config.monero_finality_confirmations,
             fee_limits,
             Amount::from_sat(1_000),
+            None,
         );
 
         let message0 = bob_state0.next_message().unwrap();

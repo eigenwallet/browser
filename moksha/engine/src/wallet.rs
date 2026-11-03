@@ -17,7 +17,10 @@ use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::rc::Rc;
-use swap_core::bitcoin::{MAX_TX_LOCK_INPUTS, TxLock};
+use std::sync::Arc;
+use swap_bob::apollo::{ApolloEncryptionKey, ApolloKeys};
+use swap_core::bitcoin::{TxLock, MAX_TX_LOCK_INPUTS};
+use swap_machine::bob::SwapSecretKeys;
 
 const STOP_GAP: usize = 20;
 
@@ -38,6 +41,49 @@ struct WalletState {
     identity: identity::Keypair,
     fingerprint: String,
     monero_double_spend_safe_confirmations: u64,
+    enable_apollo: bool,
+    apollo_keys: EngineApolloKeys,
+}
+
+const APOLLO_ENCRYPTION_KEY_DOMAIN: &[u8] = b"eigenwallet/moksha-engine/apollo-encryption-key/v1";
+const SWAP_SECRET_KEYS_DOMAIN: &[u8] = b"eigenwallet/moksha-engine/bob-swap-secret-keys/v1";
+
+#[derive(Clone)]
+pub(crate) struct EngineApolloKeys {
+    encryption_key: ApolloEncryptionKey,
+    secret_keys_root: [u8; 32],
+}
+
+impl EngineApolloKeys {
+    fn derive(seed: &[u8; 64]) -> Self {
+        Self {
+            encryption_key: ApolloEncryptionKey::new(domain_hash(
+                APOLLO_ENCRYPTION_KEY_DOMAIN,
+                seed,
+            )),
+            secret_keys_root: domain_hash(SWAP_SECRET_KEYS_DOMAIN, seed),
+        }
+    }
+}
+
+impl ApolloKeys for EngineApolloKeys {
+    fn apollo_encryption_key(&self) -> ApolloEncryptionKey {
+        self.encryption_key.clone()
+    }
+
+    fn swap_secret_keys(&self, swap_id: uuid::Uuid) -> SwapSecretKeys {
+        SwapSecretKeys::derive(self.secret_keys_root, swap_id)
+    }
+}
+
+fn domain_hash(domain: &[u8], seed: &[u8; 64]) -> [u8; 32] {
+    use bdk_wallet::bitcoin::hashes::{sha256, Hash, HashEngine};
+
+    let mut engine = sha256::Hash::engine();
+    engine.input(domain);
+    engine.input(seed);
+
+    sha256::Hash::from_engine(engine).to_byte_array()
 }
 
 const NO_WALLET: &str = "No wallet yet — create or restore one first";
@@ -129,6 +175,26 @@ pub(crate) fn monero_double_spend_safe_confirmations() -> Result<u64> {
     })
 }
 
+pub(crate) fn apollo_enabled() -> Result<bool> {
+    WALLET.with(|slot| {
+        let slot = slot.borrow();
+
+        slot.as_ref()
+            .map(|state| state.enable_apollo)
+            .context(NO_WALLET)
+    })
+}
+
+pub(crate) fn apollo_keys() -> Result<EngineApolloKeys> {
+    WALLET.with(|slot| {
+        let slot = slot.borrow();
+
+        slot.as_ref()
+            .map(|state| state.apollo_keys.clone())
+            .context(NO_WALLET)
+    })
+}
+
 pub(crate) fn identity() -> Result<identity::Keypair> {
     WALLET.with(|slot| {
         let slot = slot.borrow();
@@ -187,6 +253,7 @@ pub async fn init<E>(
     sync_servers: SyncServerUrls,
     network: Network,
     monero_double_spend_safe_confirmations: u64,
+    enable_apollo: bool,
     replacement: crate::swap_drivers::WalletReplacementGuard,
     emitter: &E,
 ) -> Result<()>
@@ -207,6 +274,7 @@ where
     let seed = mnemonic.to_seed("");
     let master = Xpriv::new_master(network, &seed).context("Failed to derive the master key")?;
     let identity = network_identity(&seed)?;
+    let apollo_keys = EngineApolloKeys::derive(&seed);
 
     let fingerprint = fingerprint(&mnemonic);
     let key = wallet_key(&mnemonic, network)?;
@@ -264,6 +332,8 @@ where
     let actor = crate::seeds::actor_id().await?;
     let document = storage::open_wallet(network, &fingerprint, actor).await?;
 
+    crate::apollo::stop();
+
     let sync_identity = identity.clone();
     WALLET.with(|slot| {
         slot.borrow_mut().replace(WalletState {
@@ -274,6 +344,8 @@ where
             identity,
             fingerprint: fingerprint.clone(),
             monero_double_spend_safe_confirmations,
+            enable_apollo,
+            apollo_keys,
         })
     });
     crate::sync::start_wallet(
@@ -285,6 +357,16 @@ where
         emitter.clone(),
     )
     .await?;
+
+    let env_config = crate::swap::env_config()?;
+    let apollo_wallet = crate::btc_wallet::handle(&env_config, emitter.clone())?;
+    let apollo_db = Arc::new(
+        crate::database::AutomergeDatabase::open()
+            .await
+            .context("Failed to open the swap database for Apollo")?,
+    );
+    crate::apollo::start_publisher(apollo_wallet.clone(), apollo_db.clone(), emitter.clone())
+        .await?;
 
     emitter.emit(EngineEvent::WalletReady(WalletReady {
         fingerprint,
@@ -298,11 +380,15 @@ where
 
     ensure_same_chain(&client, network).await?;
 
-    if requires_full_scan(newly_generated, scanned) {
-        return full_scan(emitter).await;
-    }
+    let scan = if requires_full_scan(newly_generated, scanned) {
+        full_scan(emitter).await
+    } else {
+        resync(emitter).await
+    };
 
-    resync(emitter).await
+    crate::apollo::start_recovery(apollo_wallet, apollo_db, emitter.clone());
+
+    scan
 }
 
 fn requires_full_scan(newly_generated: bool, scanned: bool) -> bool {
@@ -356,7 +442,8 @@ pub async fn resync(emitter: &impl Emitter) -> Result<()> {
 }
 
 pub async fn report_balance(emitter: &(impl Emitter + ?Sized)) -> Result<()> {
-    let snapshot = with_wallet(wallet_status_snapshot)??;
+    let apollo = crate::btc_wallet::apollo_output_shape(crate::btc_wallet::apollo_fee().await?);
+    let snapshot = with_wallet(|wallet| wallet_status_snapshot(wallet, apollo))??;
     let status = finish_wallet_status(snapshot).await?;
 
     emitter.emit(EngineEvent::BitcoinWalletStatus(status));
@@ -380,9 +467,10 @@ pub async fn full_scan(emitter: &impl Emitter) -> Result<()> {
         .await
         .context("Chain scan failed")?;
 
+    let apollo = crate::btc_wallet::apollo_output_shape(crate::btc_wallet::apollo_fee().await?);
     let snapshot = with_wallet(|wallet| {
         wallet.apply_update(update)?;
-        wallet_status_snapshot(wallet)
+        wallet_status_snapshot(wallet, apollo)
     })?
     .context("Failed to apply the chain update")?;
 
@@ -405,11 +493,19 @@ struct WalletStatusSnapshot {
     max_giveable_weight: Weight,
 }
 
-fn wallet_status_snapshot(wallet: &mut Wallet) -> Result<WalletStatusSnapshot> {
+fn wallet_status_snapshot(
+    wallet: &mut Wallet,
+    apollo: Option<bitcoin_wallet::ApolloOutputShape>,
+) -> Result<WalletStatusSnapshot> {
     let balance = wallet.balance();
-    let (dummy_max_giveable, max_giveable_weight) =
-        bitcoin_wallet::dummy_drain(wallet, TxLock::script_size(), Some(MAX_TX_LOCK_INPUTS))
-            .context("Failed to calculate the shared lock output's maximum")?;
+    let (dummy_max_giveable, max_giveable_weight) = bitcoin_wallet::dummy_drain(
+        wallet,
+        TxLock::script_size(),
+        Some(MAX_TX_LOCK_INPUTS),
+        apollo,
+        &crate::btc_wallet::reserved(),
+    )
+    .context("Failed to calculate the shared lock output's maximum")?;
 
     Ok(WalletStatusSnapshot {
         confirmed_sats: balance.confirmed.to_sat(),

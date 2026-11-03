@@ -4,6 +4,7 @@ use crate::channel::{
 };
 use crate::database::AutomergeDatabase;
 use crate::monero_wallet::BrowserMoneroWallet;
+use swap_bob::apollo::ApolloKeys;
 use crate::swap_drivers::{DriverCancellation, DriverExit, DriverRetryControl, SwapDriverHandle};
 use crate::transport::{self, MakerAddress};
 use crate::{btc_wallet, wallet};
@@ -223,6 +224,14 @@ pub async fn subscribe_maker(
         .transpose()
         .context("The maker's quote URL is invalid")?;
     let (mut session, maker) = connect(maker_addrs, Default::default(), emitter).await?;
+
+    for address in &maker.multiaddrs {
+        session
+            .db
+            .insert_address(maker.peer_id, address.clone())
+            .await
+            .context("Could not record the maker's address")?;
+    }
 
     session
         .handle
@@ -631,7 +640,7 @@ where
     outcome
 }
 
-fn env_config() -> Result<env::Config> {
+pub(crate) fn env_config() -> Result<env::Config> {
     let mut config = match wallet::network()? {
         bdk_wallet::bitcoin::Network::Bitcoin => env::Mainnet::get_config(),
         bdk_wallet::bitcoin::Network::Testnet => env::Testnet::get_config(),
@@ -908,16 +917,30 @@ async fn run_started_swap(
         .await
         .context("Could not derive a change address")?;
 
-    let tx_lock_fee =
-        crate::btc_wallet::swap_lock_fee(session.wallet.network(), btc, change_address.clone())
-            .await
-            .context("Could not estimate the lock transaction fee")?;
+    let tx_apollo_fee = match wallet::apollo_enabled()? {
+        true => Some(
+            swap_bob::apollo::estimate_tx_apollo_fee(session.wallet.as_ref())
+                .await
+                .context("Could not estimate the on-chain backup fee")?,
+        ),
+        false => None,
+    };
+
+    let tx_lock_fee = crate::btc_wallet::swap_lock_fee(
+        session.wallet.network(),
+        btc,
+        change_address.clone(),
+        tx_apollo_fee.map(|fee| (change_address.clone(), fee)),
+    )
+    .await
+    .context("Could not estimate the lock transaction fee")?;
 
     let state = BobState::Started {
         btc_amount: btc,
         change_address,
         refund_address: bitcoin_refund_address,
         tx_lock_fee,
+        tx_apollo_fee,
     };
 
     admit_maker(&mut session.handle, &maker, emitter).await?;
@@ -1144,6 +1167,7 @@ async fn drive(
         env_config,
         ..
     } = session;
+    let keys = wallet::apollo_keys()?;
 
     let swap = swap_bob::Swap {
         state,
@@ -1154,7 +1178,10 @@ async fn drive(
         env_config,
         id: swap_id,
         monero_receive_pool,
+        secret_keys: keys.swap_secret_keys(swap_id),
+        apollo_encryption_key: keys.apollo_encryption_key(),
         event_emitter: Some(Arc::new(emitter.clone()) as Arc<dyn SwapProgressEmitter>),
+        apollo: Some(crate::apollo::handle()),
     };
 
     swap_bob::run(swap).await.map(|_| ())

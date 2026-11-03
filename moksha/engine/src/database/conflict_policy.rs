@@ -45,6 +45,10 @@ impl StampedValue {
         serde_json::to_string(self).context("Could not encode stamped document metadata")
     }
 
+    pub(super) fn stamp(&self) -> &WriteStamp {
+        &self.stamp
+    }
+
     pub(super) fn value(&self) -> &str {
         &self.value
     }
@@ -139,6 +143,15 @@ pub(super) fn resolve_lww(
         value: Some(winners[0].value().to_owned()),
         used_concurrent_rule: distinct_values.len() > 1,
     })
+}
+
+pub(super) fn latest_stamp(
+    observation: Observation<StampedValue>,
+) -> std::result::Result<Option<WriteStamp>, PolicyError> {
+    Ok(candidates(observation)?
+        .into_iter()
+        .max_by_key(StampedValue::order)
+        .map(|candidate| candidate.stamp().clone()))
 }
 
 pub(super) fn resolve_write_once(

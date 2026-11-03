@@ -76,6 +76,21 @@ impl MoneroWallet for BrowserMoneroWallet {
         .await
     }
 
+    async fn has_confirmed_double_spent(
+        &self,
+        tx: &Transaction<NotPruned>,
+        restore_height: BlockHeight,
+        required_confirmations: u64,
+    ) -> Result<bool> {
+        let tx = tx.clone();
+
+        self.with_daemon(|daemon| async move {
+            ops::has_confirmed_double_spent(&daemon, &tx, restore_height, required_confirmations)
+                .await
+        })
+        .await
+    }
+
     async fn wait_until_confirmed(
         &self,
         tx_hash: &TxHash,

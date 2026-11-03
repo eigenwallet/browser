@@ -118,7 +118,9 @@ pub trait BitcoinWallet: Send + Sync {
 
     fn release_outpoint(&self, outpoint: &bitcoin::OutPoint);
 
-    async fn wallet_spending_transactions(&self) -> Vec<std::sync::Arc<bitcoin::Transaction>>;
+    async fn wallet_spending_transactions(
+        &self,
+    ) -> Result<Vec<std::sync::Arc<bitcoin::Transaction>>>;
 
     async fn sweep_balance_to_address_dynamic_fee(
         &self,

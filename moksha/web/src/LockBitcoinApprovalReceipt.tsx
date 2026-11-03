@@ -160,11 +160,22 @@ export default function LockBitcoinApprovalReceipt({
           <ReceiptRow label="Network fee">
             <SatsAmount amount={details.btc_network_fee} />
           </ReceiptRow>
+          {details.btc_apollo_fee != null && (
+            <ReceiptRow label="On-chain backup fee">
+              <span data-testid="lock-bitcoin-apollo-fee">
+                <SatsAmount amount={details.btc_apollo_fee} />
+              </span>
+            </ReceiptRow>
+          )}
           <Divider />
           <ReceiptRow label="Total from your wallet" strong>
             <span data-testid="lock-bitcoin-total">
               <SatsAmount
-                amount={details.btc_lock_amount + details.btc_network_fee}
+                amount={
+                  details.btc_lock_amount +
+                  details.btc_network_fee +
+                  (details.btc_apollo_fee ?? 0)
+                }
               />
             </span>
           </ReceiptRow>

@@ -1,5 +1,5 @@
 import { createSlice, PayloadAction } from "@reduxjs/toolkit";
-import { ApolloStatus } from "models/tauriModel";
+import { ApolloStatus } from "#models/tauriModel.ts";
 
 interface ApolloSlice {
   status: ApolloStatus | null;

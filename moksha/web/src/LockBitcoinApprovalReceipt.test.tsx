@@ -89,6 +89,19 @@ describe("LockBitcoinApprovalReceipt", () => {
     expect(markup).toContain("Offer ends in 42 s");
   });
 
+  it("adds the on-chain backup fee to the total when the swap has one", () => {
+    const markup = renderToStaticMarkup(
+      <LockBitcoinApprovalReceipt request={offer({ btc_apollo_fee: 1_500 })} />,
+    );
+
+    expect(markup).toContain("On-chain backup fee");
+    expect(markup).toContain("1500 sats");
+    expect(markup).toContain("2501500 sats");
+    expect(
+      renderToStaticMarkup(<LockBitcoinApprovalReceipt request={offer({})} />),
+    ).not.toContain("On-chain backup fee");
+  });
+
   it("names the requesting site and the refund address it chose", () => {
     const markup = renderToStaticMarkup(
       <LockBitcoinApprovalReceipt

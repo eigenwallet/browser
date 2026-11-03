@@ -3,6 +3,7 @@ compile_error!("moksha-engine only supports wasm32-unknown-unknown");
 
 use getrandom_02 as _;
 
+mod apollo;
 mod backup;
 mod btc_wallet;
 mod cache;

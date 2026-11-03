@@ -179,10 +179,15 @@ impl Document {
                 stored.insert(Change::from_bytes(change.bytes)?.hash());
             }
         }
+        let mut merged = false;
         for change in changes {
             if stored.insert(change.hash()) {
                 self.receive(change.raw_bytes().to_vec()).await?;
+                merged = true;
             }
+        }
+        if merged {
+            crate::apollo::wake();
         }
         Ok(())
     }

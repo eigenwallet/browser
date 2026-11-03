@@ -37,6 +37,8 @@ pub enum Command {
         network: BitcoinNetwork,
         #[typeshare(serialized_as = "number")]
         monero_double_spend_safe_confirmations: u64,
+        #[serde(default)]
+        enable_apollo: bool,
         remembered_wallet: Option<String>,
     },
     ResolveSetup {
@@ -118,6 +120,7 @@ pub enum Command {
         fingerprint: String,
     },
     MoneroScannerWorkload,
+    ApolloStatus,
 }
 
 #[typeshare]
@@ -149,6 +152,7 @@ pub enum CommandName {
     GetSeedPhrase,
     ExportWalletBackup,
     MoneroScannerWorkload,
+    ApolloStatus,
 }
 
 impl Command {
@@ -179,6 +183,7 @@ impl Command {
             Self::GetSeedPhrase { .. } => CommandName::GetSeedPhrase,
             Self::ExportWalletBackup { .. } => CommandName::ExportWalletBackup,
             Self::MoneroScannerWorkload => CommandName::MoneroScannerWorkload,
+            Self::ApolloStatus => CommandName::ApolloStatus,
         }
     }
 }
@@ -211,6 +216,7 @@ impl std::fmt::Display for CommandName {
             Self::GetSeedPhrase => "get_seed_phrase",
             Self::ExportWalletBackup => "export_wallet_backup",
             Self::MoneroScannerWorkload => "monero_scanner_workload",
+            Self::ApolloStatus => "apollo_status",
         };
 
         formatter.write_str(name)
@@ -262,6 +268,9 @@ pub struct BitcoinLockAmountEstimate {
     pub lock_sats: u64,
     #[typeshare(serialized_as = "number")]
     pub fee_sats: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[typeshare(serialized_as = "Option<number>")]
+    pub apollo_fee_sats: Option<u64>,
 }
 
 impl From<BitcoinNetwork> for bdk_wallet::bitcoin::Network {
@@ -560,6 +569,7 @@ pub enum StorageKeyClass {
     MoneroAddress,
     TransferProof,
     AutoResume,
+    ApolloProgress,
     StateEntry,
     PeerAddress,
 }
@@ -873,6 +883,11 @@ pub enum EngineEvent {
     SeedPhrase(SeedPhrase),
     WalletBackup(WalletBackupExport),
     MoneroScannerWorkload(monero_wallet_ng::scanner::MoneroScannerWorkloadStatus),
+    ApolloStatus(swap_bob::apollo::ApolloStatus),
+    ApolloRecovered {
+        #[typeshare(serialized_as = "Vec<string>")]
+        swap_ids: Vec<Uuid>,
+    },
     CommandDone {
         request_id: String,
         command: CommandName,
@@ -1459,6 +1474,7 @@ mod channel_tests {
             entered_sats: 100_000_000,
             lock_sats: 99_999_000,
             fee_sats: 1_000,
+            apollo_fee_sats: None,
         });
         assert_eq!(
             serde_json::to_value(event).expect("the lock estimate should serialize"),
@@ -1472,6 +1488,20 @@ mod channel_tests {
                     "fee_sats": 1_000
                 }
             })
+        );
+
+        let with_backup = EngineEvent::BitcoinLockAmountEstimate(BitcoinLockAmountEstimate {
+            query_id: "amount-2".to_owned(),
+            purpose: BitcoinLockEstimatePurpose::Entered,
+            entered_sats: 100_000_000,
+            lock_sats: 99_997_406,
+            fee_sats: 2_594,
+            apollo_fee_sats: Some(1_594),
+        });
+        assert_eq!(
+            serde_json::to_value(with_backup).expect("the lock estimate should serialize")["event"]
+                ["apollo_fee_sats"],
+            serde_json::json!(1_594)
         );
     }
 

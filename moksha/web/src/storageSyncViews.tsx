@@ -151,6 +151,8 @@ function storageKeyClassLabel(keyClass: StorageKeyClass): string {
       return "transfer proof";
     case StorageKeyClass.AutoResume:
       return "auto-resume preference";
+    case StorageKeyClass.ApolloProgress:
+      return "on-chain backup progress";
     case StorageKeyClass.StateEntry:
       return "state entry";
     case StorageKeyClass.PeerAddress:

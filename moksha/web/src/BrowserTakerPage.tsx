@@ -157,10 +157,7 @@ import {
   type MakerOfferView,
 } from "./makerOffer";
 import { useBrowserSelector } from "./store";
-import {
-  EngineQueryFailureAlert,
-  ResumableSwapRows,
-} from "./storageSyncViews";
+import { EngineQueryFailureAlert, ResumableSwapRows } from "./storageSyncViews";
 import { EngineState, useEngine, useReloadEngine } from "./useEngine";
 import { useWalletAutoSync } from "./useWalletAutoSync";
 import {
@@ -811,6 +808,9 @@ function WalletSetupRetry({ engine }: { engine: EngineState }) {
   const confirmations = useBrowserSelector(
     (state) => state.browserTaker.moneroLockConfirmations,
   );
+  const onChainBackup = useBrowserSelector(
+    (state) => state.browserTaker.onChainBackup,
+  );
   return (
     <Box
       sx={{
@@ -834,6 +834,7 @@ function WalletSetupRetry({ engine }: { engine: EngineState }) {
             syncServers,
             network,
             confirmations,
+            onChainBackup,
             null,
           )
         }

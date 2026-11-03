@@ -3,15 +3,13 @@ use monero_oxide_ext::PrivateKey;
 use swap_core::monero::{MoneroAddressPool, TransferProof, TxHash};
 use swap_machine::{
     alice::AliceState,
-    bob::BobState,
-    common::{Database, State},
+    bob::{ApolloProgress, BobState},
+    common::{Database, RecoveredSwap, State},
 };
 use uuid::Uuid;
 
-const ADDRESS_A: &str =
-    "44Ato7HveWidJYUAVw5QffEcEtSH1DwzSP3FPPkHxNAS4LX9CqgucphTisH978FLHE34YNEx7FcbBfQLQUU8m3NUC4VqsRa";
-const ADDRESS_B: &str =
-    "53gEuGZUhP9JMEBZoGaFNzhwEgiG7hwQdMCqFxiyiTeFPmkbt1mAoNybEUvYBKHcnrSgxnVWgZsTvRBaHBNXPa8tHiCU51a";
+const ADDRESS_A: &str = "44Ato7HveWidJYUAVw5QffEcEtSH1DwzSP3FPPkHxNAS4LX9CqgucphTisH978FLHE34YNEx7FcbBfQLQUU8m3NUC4VqsRa";
+const ADDRESS_B: &str = "53gEuGZUhP9JMEBZoGaFNzhwEgiG7hwQdMCqFxiyiTeFPmkbt1mAoNybEUvYBKHcnrSgxnVWgZsTvRBaHBNXPa8tHiCU51a";
 
 #[derive(Clone, Copy)]
 #[allow(dead_code)]
@@ -30,6 +28,137 @@ pub(crate) async fn assert_database_contract(
     peer_addresses(database).await;
     state_log_and_queries(database).await;
     transfer_proofs(database, writes).await;
+    apollo_progress(database).await;
+    recovered_swaps(database).await;
+}
+
+fn apollo_transaction(seed: u8) -> bitcoin::Transaction {
+    bitcoin::Transaction {
+        version: bitcoin::transaction::Version::TWO,
+        lock_time: bitcoin::absolute::LockTime::ZERO,
+        input: vec![bitcoin::TxIn {
+            previous_output: bitcoin::OutPoint {
+                txid: bitcoin::Txid::from_raw_hash(bitcoin::hashes::Hash::from_byte_array(
+                    [seed; 32],
+                )),
+                vout: 1,
+            },
+            script_sig: bitcoin::ScriptBuf::new(),
+            sequence: bitcoin::Sequence::ENABLE_RBF_NO_LOCKTIME,
+            witness: bitcoin::Witness::new(),
+        }],
+        output: vec![],
+    }
+}
+
+async fn apollo_progress(database: &(impl Database + Sync + ?Sized)) {
+    let swap = uuid(40);
+    let other = uuid(41);
+    let tx = apollo_transaction(40);
+    let other_tx = apollo_transaction(41);
+
+    assert_eq!(
+        database
+            .get_apollo_progress(swap)
+            .await
+            .expect("read progress"),
+        None
+    );
+    assert!(database
+        .pending_apollo_progress()
+        .await
+        .expect("list pending")
+        .ready
+        .is_empty());
+
+    assert!(database
+        .insert_apollo_if_absent(swap, ApolloProgress::Constructed(tx.clone()))
+        .await
+        .expect("first insert"));
+    assert!(!database
+        .insert_apollo_if_absent(swap, ApolloProgress::Published(tx.clone()))
+        .await
+        .expect("second insert"));
+    assert_eq!(
+        database
+            .get_apollo_progress(swap)
+            .await
+            .expect("read progress"),
+        Some(ApolloProgress::Constructed(tx.clone()))
+    );
+
+    database
+        .append_apollo_progress(swap, ApolloProgress::Published(tx.clone()))
+        .await
+        .expect("append published");
+    database
+        .insert_apollo_if_absent(other, ApolloProgress::Constructed(other_tx.clone()))
+        .await
+        .expect("insert other");
+    let pending = database
+        .pending_apollo_progress()
+        .await
+        .expect("list pending");
+    let mut ready = pending.ready;
+    ready.sort_by_key(|(swap_id, _)| *swap_id);
+    assert_eq!(
+        ready,
+        vec![
+            (swap, ApolloProgress::Published(tx.clone())),
+            (other, ApolloProgress::Constructed(other_tx)),
+        ]
+    );
+    assert!(pending.corrupt.is_empty());
+
+    database
+        .append_apollo_progress(swap, ApolloProgress::Confirmed(tx.clone()))
+        .await
+        .expect("append confirmed");
+    assert_eq!(
+        database
+            .get_apollo_progress(swap)
+            .await
+            .expect("read progress"),
+        Some(ApolloProgress::Confirmed(tx))
+    );
+    let pending = database
+        .pending_apollo_progress()
+        .await
+        .expect("list pending");
+    assert_eq!(pending.ready.len(), 1);
+    assert_eq!(pending.ready[0].0, other);
+}
+
+async fn recovered_swaps(database: &(impl Database + Sync + ?Sized)) {
+    let swap = uuid(42);
+    let maker = peer(42);
+    let tx = apollo_transaction(42);
+    let recovered = || RecoveredSwap {
+        swap_id: swap,
+        alice_peer_id: maker,
+        monero_receive_pool: MoneroAddressPool::from(monero_address(ADDRESS_A)),
+        state: BobState::SafelyAborted,
+        apollo: ApolloProgress::Published(tx.clone()),
+    };
+
+    assert!(database
+        .insert_recovered_swap(recovered())
+        .await
+        .expect("insert recovered swap"));
+    assert!(!database
+        .insert_recovered_swap(recovered())
+        .await
+        .expect("insert recovered swap again"));
+    assert!(database.has_swap(swap).await.expect("has swap"));
+    assert_eq!(database.get_peer_id(swap).await.expect("peer"), maker);
+    assert_eq!(
+        database.get_state(swap).await.expect("state"),
+        State::Bob(BobState::SafelyAborted)
+    );
+    assert_eq!(
+        database.get_apollo_progress(swap).await.expect("progress"),
+        Some(ApolloProgress::Published(tx))
+    );
 }
 
 async fn absent_values(database: &(impl Database + Sync + ?Sized)) {

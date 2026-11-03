@@ -37,6 +37,21 @@ impl MoneroWallet for MoneroSysWallet {
         Ok(())
     }
 
+    async fn has_confirmed_double_spent(
+        &self,
+        tx: &Transaction<NotPruned>,
+        restore_height: BlockHeight,
+        required_confirmations: u64,
+    ) -> Result<bool> {
+        monero::Wallets::has_confirmed_double_spent(
+            self,
+            tx,
+            restore_height,
+            required_confirmations,
+        )
+        .await
+    }
+
     async fn wait_until_confirmed(
         &self,
         tx_hash: &TxHash,

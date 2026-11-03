@@ -6337,7 +6337,7 @@ dependencies = [
 
 [[package]]
 name = "moksha-orchestrator"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "anyhow",
  "clap 4.6.0",
@@ -6352,7 +6352,7 @@ dependencies = [
 
 [[package]]
 name = "moksha-sync-server"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -10916,6 +10916,7 @@ dependencies = [
  "bitcoin 0.32.8",
  "bitcoin-wallet",
  "bmrng",
+ "chacha20poly1305",
  "curve25519-dalek",
  "futures",
  "futures-timer",
@@ -10928,8 +10929,10 @@ dependencies = [
  "monero-wallet 0.1.0 (git+https://github.com/kayabaNerve/monero-oxide.git)",
  "monero-wallet-ng",
  "rand 0.8.5",
+ "rust_decimal",
  "semver",
  "serde",
+ "serde_json",
  "serde_with 1.14.0",
  "strum 0.26.3",
  "swap-core",

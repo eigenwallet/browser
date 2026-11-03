@@ -9,6 +9,7 @@ import {
   BitcoinNetwork,
   type BitcoinWalletStatus,
   type Command,
+  type ApolloStatus,
   type CaptchaChallenge,
   type CaptchaFinished,
   ConnectionStatus,
@@ -60,6 +61,7 @@ export interface BrowserTakerState {
   endpoints: Record<BitcoinNetwork, NetworkEndpoints>;
   syncServers: Record<BitcoinNetwork, string>;
   moneroLockConfirmations: MoneroLockConfirmations;
+  onChainBackup: boolean;
   preferredSwapSite: string | null;
   bitcoinAmountInput: string;
   selectedBitcoinLockAmount: BitcoinLockAmountEstimate | null;
@@ -99,6 +101,8 @@ export interface BrowserTakerState {
   memoryStatus: EngineQueryStatus;
   moneroScannerWorkload: MoneroScannerWorkloadStatus | null;
   moneroScannerWorkloadStatus: EngineQueryStatus;
+  apolloStatus: ApolloStatus | null;
+  apolloStatusStatus: EngineQueryStatus;
   syncSummary: SyncSummary | null;
   syncSummaryStatus: EngineQueryStatus;
   walletOperations: Partial<
@@ -111,7 +115,9 @@ export interface BrowserTakerState {
 }
 
 export type CaptchaRequest =
-  { type: "idle" } | { type: "pending" } | { type: "failed"; error: string };
+  | { type: "idle" }
+  | { type: "pending" }
+  | { type: "failed"; error: string };
 
 export interface BrowserCaptchaChallenge extends CaptchaChallenge {
   received_at_ms: number;
@@ -177,6 +183,7 @@ const initialState: BrowserTakerState = {
       import.meta.env.VITE_TESTNET_SYNC_SERVER_URLS?.trim() ?? "",
   },
   moneroLockConfirmations: 5,
+  onChainBackup: false,
   preferredSwapSite: null,
   bitcoinAmountInput: "",
   selectedBitcoinLockAmount: null,
@@ -213,6 +220,8 @@ const initialState: BrowserTakerState = {
   memoryStatus: idleEngineQuery(),
   moneroScannerWorkload: null,
   moneroScannerWorkloadStatus: idleEngineQuery(),
+  apolloStatus: null,
+  apolloStatusStatus: idleEngineQuery(),
   syncSummary: null,
   syncSummaryStatus: idleEngineQuery(),
   walletOperations: {},
@@ -228,6 +237,7 @@ export const PERSISTED_BROWSER_TAKER_FIELDS = [
   "lastKnownBalance",
   "swapTutorial",
   "moneroLockConfirmations",
+  "onChainBackup",
   "preferredSwapSite",
   "activeWallet",
 ] as const satisfies readonly (keyof BrowserTakerState)[];
@@ -249,6 +259,7 @@ export function setupWalletCommand(
   syncServers: string,
   network: BitcoinNetwork,
   moneroLockConfirmations: MoneroLockConfirmations,
+  onChainBackup: boolean,
   rememberedWallet: string | null,
 ): Command {
   return {
@@ -258,6 +269,7 @@ export function setupWalletCommand(
       sync_servers: endpointUrls(syncServers),
       network,
       monero_double_spend_safe_confirmations: moneroLockConfirmations,
+      enable_apollo: onChainBackup,
       ...(rememberedWallet === null
         ? {}
         : { remembered_wallet: rememberedWallet }),
@@ -289,6 +301,7 @@ const browserTakerSlice = createSlice({
       slice.syncServers[slice.network] =
         initialState.syncServers[slice.network];
       slice.moneroLockConfirmations = initialState.moneroLockConfirmations;
+      slice.onChainBackup = initialState.onChainBackup;
     },
     setEsploraUrl(slice, action: PayloadAction<string>) {
       slice.endpoints[slice.network].esploraUrl = action.payload;
@@ -304,6 +317,9 @@ const browserTakerSlice = createSlice({
     },
     setMoneroNode(slice, action: PayloadAction<string>) {
       slice.endpoints[slice.network].moneroNode = action.payload;
+    },
+    setOnChainBackup(slice, action: PayloadAction<boolean>) {
+      slice.onChainBackup = action.payload;
     },
     setMoneroAddress(slice, action: PayloadAction<string>) {
       slice.endpoints[slice.network].moneroAddress = action.payload.replace(
@@ -607,6 +623,8 @@ const browserTakerSlice = createSlice({
       slice.quotes = {};
       slice.syncSummary = null;
       slice.syncSummaryStatus = idleEngineQuery();
+      slice.apolloStatus = null;
+      slice.apolloStatusStatus = idleEngineQuery();
       slice.walletOperations = {};
       slice.selectedBitcoinLockAmount = null;
       slice.bitcoinLockEstimates = {};
@@ -791,6 +809,35 @@ const browserTakerSlice = createSlice({
         action.payload,
       );
     },
+    apolloStatusReceived(slice, action: PayloadAction<ApolloStatus>) {
+      slice.apolloStatus = action.payload;
+      slice.apolloStatusStatus = engineQueryResponseReceived(
+        slice.apolloStatusStatus,
+      );
+    },
+    apolloStatusRequested(slice, action: PayloadAction<string>) {
+      slice.apolloStatusStatus = {
+        type: "pending",
+        request_id: action.payload,
+        response_received: false,
+      };
+    },
+    apolloStatusSucceeded(slice, action: PayloadAction<string>) {
+      slice.apolloStatusStatus = engineQuerySucceeded(
+        slice.apolloStatusStatus,
+        action.payload,
+        "The engine completed the backup query without returning a status",
+      );
+    },
+    apolloStatusFailed(
+      slice,
+      action: PayloadAction<{ request_id: string; error: string }>,
+    ) {
+      slice.apolloStatusStatus = engineQueryFailed(
+        slice.apolloStatusStatus,
+        action.payload,
+      );
+    },
     syncSummaryReceived(slice, action: PayloadAction<SyncSummary>) {
       slice.syncSummary = action.payload;
       slice.syncSummaryStatus = engineQueryResponseReceived(
@@ -834,6 +881,7 @@ const browserTakerSlice = createSlice({
       slice.walletTransactionsStatus = failedEngineQuery(action.payload);
       slice.memoryStatus = failedEngineQuery(action.payload);
       slice.moneroScannerWorkloadStatus = failedEngineQuery(action.payload);
+      slice.apolloStatusStatus = failedEngineQuery(action.payload);
       slice.syncSummaryStatus = failedEngineQuery(action.payload);
       for (const purpose of Object.values(BitcoinLockEstimatePurpose)) {
         slice.bitcoinLockEstimateStatus[purpose] = failedEngineQuery(
@@ -920,6 +968,7 @@ export const {
   setEsploraUrl,
   setSyncServers,
   setMoneroLockConfirmations,
+  setOnChainBackup,
   setMoneroNode,
   setMoneroAddress,
   setBitcoinRefundAddress,
@@ -967,6 +1016,10 @@ export const {
   memoryUsageSucceeded,
   memoryUsageFailed,
   moneroScannerWorkloadReceived,
+  apolloStatusReceived,
+  apolloStatusRequested,
+  apolloStatusSucceeded,
+  apolloStatusFailed,
   moneroScannerWorkloadRequested,
   moneroScannerWorkloadSucceeded,
   moneroScannerWorkloadFailed,

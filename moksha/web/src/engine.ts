@@ -122,6 +122,10 @@ import {
   moneroScannerWorkloadReceived,
   moneroScannerWorkloadRequested,
   moneroScannerWorkloadSucceeded,
+  apolloStatusFailed,
+  apolloStatusReceived,
+  apolloStatusRequested,
+  apolloStatusSucceeded,
   pastSwapsFailed,
   pastSwapsReceived,
   pastSwapsReloaded,
@@ -315,6 +319,26 @@ export function requestMemoryUsage(): void {
   );
 }
 
+export function requestApolloStatus(): void {
+  if (uiClient !== null) return delegateQuery("requestApolloStatus");
+  if (store.getState().browserTaker.apolloStatusStatus.type === "pending") {
+    return;
+  }
+
+  const requestId = crypto.randomUUID();
+  store.dispatch(apolloStatusRequested(requestId));
+  sendCommand({ cmd: "apollo_status" }).then(
+    () => store.dispatch(apolloStatusSucceeded(requestId)),
+    (error: unknown) =>
+      store.dispatch(
+        apolloStatusFailed({
+          request_id: requestId,
+          error: errorMessage(error),
+        }),
+      ),
+  );
+}
+
 export function requestMoneroScannerWorkload(): void {
   if (uiClient !== null) return delegateQuery("requestMoneroScannerWorkload");
   if (
@@ -440,6 +464,7 @@ export function requestSwapDrivers(): void {
 function requestDiagnostics(): void {
   requestMemoryUsage();
   requestMoneroScannerWorkload();
+  requestApolloStatus();
   requestSwapDrivers();
   if (store.getState().browserTaker.wallet != null) {
     requestSyncSummary();
@@ -908,6 +933,17 @@ function handleEngineMessage(data: string): void {
 
     case "MoneroScannerWorkload":
       store.dispatch(moneroScannerWorkloadReceived(message.event));
+      break;
+
+    case "ApolloStatus":
+      store.dispatch(apolloStatusReceived(message.event));
+      break;
+
+    case "ApolloRecovered":
+      refreshResumableSwaps();
+      refreshPastSwaps();
+      refreshWalletTransactions();
+      requestAutoResume();
       break;
 
     case "SyncSummary": {
@@ -1613,6 +1649,7 @@ async function startWalletSetup(): Promise<void> {
         selectSyncServers(state),
         state.browserTaker.network,
         state.browserTaker.moneroLockConfirmations,
+        state.browserTaker.onChainBackup,
         fingerprint,
       ),
     );
@@ -1749,6 +1786,7 @@ export async function startExtensionOwner({
       exportWalletBackup,
       requestMemoryUsage,
       requestMoneroScannerWorkload,
+      requestApolloStatus,
       requestBitcoinLockEstimate,
       requestSyncSummary,
       requestSwapDrivers,

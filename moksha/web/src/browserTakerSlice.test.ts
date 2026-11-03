@@ -10,6 +10,7 @@ import {
   type SyncSummary,
   WalletOperationKind,
   type WalletSetupRequest,
+  ApolloSwapState,
 } from "gui-shared/models";
 import { describe, expect, it } from "vitest";
 import defaultMoneroNodes from "../../default-monero-nodes.json";
@@ -40,6 +41,10 @@ import browserTakerReducer, {
   resumableSwapsRequested,
   resumableSwapsSucceeded,
   resetSettings,
+  engineQueriesStopped,
+  apolloStatusRequested,
+  apolloStatusReceived,
+  setOnChainBackup,
   syncSummaryReceived,
   setSyncServers,
   setMoneroAddress,
@@ -366,6 +371,7 @@ describe("browserTakerReducer storage decisions", () => {
       "lastKnownBalance",
       "swapTutorial",
       "moneroLockConfirmations",
+      "onChainBackup",
       "preferredSwapSite",
       "activeWallet",
     ]);
@@ -382,6 +388,7 @@ describe("browserTakerReducer storage decisions", () => {
       ...initial,
       bitcoinAmountInput: "0.123",
       moneroLockConfirmations: 10 as const,
+      onChainBackup: true,
       captchaError: "old maker error",
       endpoints: {
         ...initial.endpoints,
@@ -415,6 +422,7 @@ describe("browserTakerReducer storage decisions", () => {
     expect(reset.endpoints[other]).toEqual(customized.endpoints[other]);
     expect(reset.syncServers[other]).toBe("https://other.example/sync");
     expect(reset.moneroLockConfirmations).toBe(initial.moneroLockConfirmations);
+    expect(reset.onChainBackup).toBe(false);
     expect(reset.bitcoinAmountInput).toBe("0.123");
     expect(reset.wallet).toBe(customized.wallet);
     expect(reset.captchaError).toBe(customized.captchaError);
@@ -670,6 +678,12 @@ describe("browserTakerReducer storage decisions", () => {
     );
     state = browserTakerReducer(
       state,
+      apolloStatusReceived({
+        swaps: [{ swap_id: "old-swap", state: ApolloSwapState.Published }],
+      }),
+    );
+    state = browserTakerReducer(
+      state,
       walletReady({
         mnemonic: "new seed",
         fingerprint: "new-wallet",
@@ -684,6 +698,15 @@ describe("browserTakerReducer storage decisions", () => {
     expect(state.resumableSwapsStatus).toEqual({ type: "idle" });
     expect(state.syncSummary).toBeNull();
     expect(state.syncSummaryStatus).toEqual({ type: "idle" });
+    expect(state.apolloStatus).toBeNull();
+    expect(state.apolloStatusStatus).toEqual({ type: "idle" });
+  });
+
+  it("fails a pending backup query when the engine stops", () => {
+    let state = browserTakerReducer(undefined, apolloStatusRequested("query"));
+    state = browserTakerReducer(state, engineQueriesStopped("engine gone"));
+
+    expect(state.apolloStatusStatus.type).toBe("failed");
   });
 
   it("names a wallet in setup only when the background page reopens one", () => {
@@ -692,6 +715,7 @@ describe("browserTakerReducer storage decisions", () => {
       "",
       BitcoinNetwork.Testnet,
       5,
+      false,
       null,
     );
     expect(
@@ -703,9 +727,39 @@ describe("browserTakerReducer storage decisions", () => {
         "",
         BitcoinNetwork.Testnet,
         5,
+        false,
         "fingerprint",
       ),
     ).toMatchObject({ args: { remembered_wallet: "fingerprint" } });
+  });
+
+  it("sends the on-chain backup setting with the wallet setup", () => {
+    expect(
+      setupWalletCommand(
+        "https://esplora.test",
+        "",
+        BitcoinNetwork.Testnet,
+        5,
+        true,
+        null,
+      ),
+    ).toMatchObject({ args: { enable_apollo: true } });
+    expect(
+      setupWalletCommand(
+        "https://esplora.test",
+        "",
+        BitcoinNetwork.Testnet,
+        5,
+        false,
+        null,
+      ),
+    ).toMatchObject({ args: { enable_apollo: false } });
+
+    const on = browserTakerReducer(undefined, setOnChainBackup(true));
+    expect(on.onChainBackup).toBe(true);
+    expect(browserTakerReducer(on, setOnChainBackup(false)).onChainBackup).toBe(
+      false,
+    );
   });
 
   it("selects the wallet that opened, and forgets it only when told", () => {

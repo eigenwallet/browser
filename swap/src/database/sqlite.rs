@@ -1398,14 +1398,14 @@ mod tests {
             .await?;
 
         let mut reserved = Vec::new();
-        let error = reserve_pending_apollo_outpoints(&db, |outpoints| reserved = outpoints)
+        let invalid = reserve_pending_apollo_outpoints(&db, |outpoints| reserved = outpoints)
             .await
-            .unwrap_err();
+            .unwrap();
 
         let mut vouts: Vec<u32> = reserved.iter().map(|outpoint| outpoint.vout).collect();
         vouts.sort();
         assert_eq!(vouts, vec![1, 2, 3]);
-        let message = format!("{error:#}");
+        let message = invalid.join("; ");
         assert!(message.contains("corrupt-id"), "{message}");
         assert!(message.contains(&two_inputs.to_string()), "{message}");
         assert!(!message.contains(&confirmed.to_string()), "{message}");

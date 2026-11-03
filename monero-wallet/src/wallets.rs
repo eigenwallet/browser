@@ -338,18 +338,8 @@ impl Wallets {
     /// in the blockchain. Combined with `tx` itself not being present on-chain, this indicates
     /// a different transaction spent our inputs (a confirmed double spend).
     pub async fn has_input_confirmed_spent(&self, tx: &Transaction<NotPruned>) -> Result<bool> {
-        use monero_wallet_ng::rpc::IsKeyImageSpent;
-
-        let key_images = tx_key_images(tx);
-
-        let statuses = self
-            .rpc_client()
-            .await?
-            .is_key_image_spent(&key_images)
+        monero_wallet_ng::double_spend::has_input_confirmed_spent(&self.rpc_client().await?, tx)
             .await
-            .context("Failed to query key image spend status")?;
-
-        Ok(any_confirmed_spent(&statuses))
     }
 
     /// May scan from `restore_height` to the latest sufficiently confirmed block for a conflict; this can take a long time.
@@ -359,24 +349,13 @@ impl Wallets {
         restore_height: BlockHeight,
         required_confirmations: u64,
     ) -> Result<bool> {
-        anyhow::ensure!(
-            required_confirmations > 0,
-            "Rebuild confirmations must be positive"
-        );
-        if !self.has_input_confirmed_spent(tx).await? {
-            return Ok(false);
-        }
-
-        monero_wallet_ng::double_spend::has_confirmed_conflict(
+        monero_wallet_ng::double_spend::has_confirmed_double_spent(
             &self.rpc_client().await?,
-            tx.hash(),
-            &tx_key_images(tx),
-            usize::try_from(restore_height.height).context("Restore height exceeds usize")?,
-            usize::try_from(required_confirmations)
-                .context("Rebuild confirmations exceed usize")?,
+            tx,
+            restore_height.height,
+            required_confirmations,
         )
         .await
-        .context("Failed to establish confirmed Monero input conflict depth")
     }
 
     pub async fn direct_rpc_block_height(&self) -> Result<u64> {
@@ -710,68 +689,4 @@ fn swap_wallet_path(swap_id: Uuid, wallet_dir: &PathBuf, spendable: bool) -> Pat
     let name = format!("swap_{}_{}", &swap_id.to_string(), suffix);
 
     wallet_dir.join(name)
-}
-
-/// Extracts the key images of all `ToKey` inputs of `tx`.
-fn tx_key_images(tx: &Transaction<NotPruned>) -> Vec<[u8; 32]> {
-    use monero_oxide_wallet::transaction::Input;
-
-    tx.prefix()
-        .inputs
-        .iter()
-        .filter_map(|input| match input {
-            Input::ToKey { key_image, .. } => Some(key_image.to_bytes()),
-            Input::Gen(_) => None,
-        })
-        .collect()
-}
-
-/// Returns true if any key image was spent by a transaction confirmed in the
-/// blockchain. A spend that only exists in the mempool does not count: the
-/// conflicting transaction may still be displaced by our own transaction.
-fn any_confirmed_spent(statuses: &[monero_wallet_ng::rpc::KeyImageSpentStatus]) -> bool {
-    use monero_wallet_ng::rpc::KeyImageSpentStatus;
-
-    statuses
-        .iter()
-        .any(|status| matches!(status, KeyImageSpentStatus::SpentInBlockchain))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::any_confirmed_spent;
-    use monero_wallet_ng::rpc::KeyImageSpentStatus;
-
-    #[test]
-    fn no_statuses_is_not_a_confirmed_spend() {
-        assert!(!any_confirmed_spent(&[]));
-    }
-
-    #[test]
-    fn unspent_is_not_a_confirmed_spend() {
-        assert!(!any_confirmed_spent(&[KeyImageSpentStatus::Unspent]));
-    }
-
-    /// Crucial anti-manipulation property: a key image spent only by a mempool
-    /// transaction must never be treated as a confirmed double spend.
-    #[test]
-    fn pool_spend_is_not_a_confirmed_spend() {
-        assert!(!any_confirmed_spent(&[KeyImageSpentStatus::SpentInPool]));
-        assert!(!any_confirmed_spent(&[
-            KeyImageSpentStatus::Unspent,
-            KeyImageSpentStatus::SpentInPool,
-        ]));
-    }
-
-    #[test]
-    fn blockchain_spend_is_a_confirmed_spend() {
-        assert!(any_confirmed_spent(&[
-            KeyImageSpentStatus::SpentInBlockchain
-        ]));
-        assert!(any_confirmed_spent(&[
-            KeyImageSpentStatus::Unspent,
-            KeyImageSpentStatus::SpentInPool,
-            KeyImageSpentStatus::SpentInBlockchain,
-        ]));
-    }
 }

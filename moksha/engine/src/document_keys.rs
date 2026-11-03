@@ -37,6 +37,7 @@ pub(crate) enum SwapField {
     MoneroAddress,
     TransferProof,
     AutoResume,
+    ApolloProgress,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

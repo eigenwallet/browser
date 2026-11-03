@@ -720,6 +720,7 @@ async fn browser_swap() {
         crate::channel::SyncServerUrls::default(),
         Network::Regtest,
         5,
+        false,
         replacement,
         &TestEmitter,
     )
@@ -751,6 +752,7 @@ async fn browser_swap() {
         crate::channel::SyncServerUrls::default(),
         Network::Regtest,
         5,
+        false,
         replacement,
         &TestEmitter,
     )

@@ -156,7 +156,7 @@ export type SwapRecordDetails = Omit<PastSwap, "finished_at_micros"> & {
   finished_at_micros?: number;
 };
 
-function PastSwapDetailsDialog({ swap }: { swap: PastSwap }) {
+export function PastSwapDetailsDialog({ swap }: { swap: PastSwap }) {
   const [open, setOpen] = useState(false);
 
   return (

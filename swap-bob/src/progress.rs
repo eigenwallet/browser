@@ -29,6 +29,8 @@ pub struct LockBitcoinDetails {
     pub has_full_refund_signature: bool,
     pub cancel_timelock: bitcoin::CancelTimelock,
     pub punish_timelock: bitcoin::PunishTimelock,
+    #[typeshare(serialized_as = "Option<number>")]
+    pub btc_apollo_fee: Option<bitcoin::Amount>,
 }
 
 #[typeshare]
@@ -72,9 +74,13 @@ pub enum TauriSwapProgressEvent {
         #[typeshare(serialized_as = "string")]
         deposit_address: bitcoin::Address,
         #[typeshare(serialized_as = "number")]
+        balance: bitcoin::Amount,
+        #[typeshare(serialized_as = "number")]
         max_giveable: bitcoin::Amount,
         #[typeshare(serialized_as = "number")]
         min_bitcoin_lock_tx_fee: bitcoin::Amount,
+        #[typeshare(serialized_as = "Option<number>")]
+        apollo_fee: Option<bitcoin::Amount>,
         known_quotes: Vec<QuoteWithAddress>,
     },
     SwapSetupInflight {

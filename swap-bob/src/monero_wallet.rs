@@ -4,7 +4,7 @@ use monero_oxide_wallet::interface::{
     ProvidesTransactions,
 };
 use monero_oxide_wallet::transaction::{NotPruned, Transaction};
-use monero_wallet_ng::rpc::{ProvidesTransactionStatus, TransactionStatus};
+use monero_wallet_ng::rpc::{IsKeyImageSpent, ProvidesTransactionStatus, TransactionStatus};
 use monero_wallet_ng::{confirmations, scanner, sweep, verify};
 use std::sync::Arc;
 use std::time::Duration;
@@ -24,6 +24,13 @@ pub trait MoneroWallet: Send + Sync + 'static {
     async fn is_transaction_present(&self, tx_hash: &TxHash) -> Result<bool>;
 
     async fn publish_transaction(&self, tx: &Transaction<NotPruned>) -> Result<()>;
+
+    async fn has_confirmed_double_spent(
+        &self,
+        tx: &Transaction<NotPruned>,
+        restore_height: BlockHeight,
+        required_confirmations: u64,
+    ) -> Result<bool>;
 
     async fn wait_until_confirmed(
         &self,
@@ -110,6 +117,21 @@ pub async fn is_transaction_present(
         .context("Failed to query Monero transaction status")?;
 
     Ok(!matches!(status, TransactionStatus::Unknown))
+}
+
+pub async fn has_confirmed_double_spent(
+    provider: &(impl IsKeyImageSpent + ProvidesBlockchainMeta + ProvidesScannableBlocks),
+    tx: &Transaction<NotPruned>,
+    restore_height: BlockHeight,
+    required_confirmations: u64,
+) -> Result<bool> {
+    monero_wallet_ng::double_spend::has_confirmed_double_spent(
+        provider,
+        tx,
+        restore_height.height,
+        required_confirmations,
+    )
+    .await
 }
 
 pub async fn wait_until_confirmed(

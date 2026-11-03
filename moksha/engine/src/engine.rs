@@ -120,6 +120,7 @@ async fn execute<
             sync_servers,
             network,
             monero_double_spend_safe_confirmations,
+            enable_apollo,
             remembered_wallet,
         } => {
             async {
@@ -135,6 +136,7 @@ async fn execute<
                             sync_servers,
                             network.into(),
                             monero_double_spend_safe_confirmations,
+                            enable_apollo,
                             remembered_wallet,
                             replacement,
                             &operation_emitter,
@@ -184,14 +186,15 @@ async fn execute<
             input,
         } => crate::btc_wallet::estimate_lock_amount(input)
             .await
-            .map(|(entered, lock, fee)| {
+            .map(|estimate| {
                 emitter.emit(EngineEvent::BitcoinLockAmountEstimate(
                     BitcoinLockAmountEstimate {
                         query_id,
                         purpose,
-                        entered_sats: entered.to_sat(),
-                        lock_sats: lock.to_sat(),
-                        fee_sats: fee.to_sat(),
+                        entered_sats: estimate.entered.to_sat(),
+                        lock_sats: estimate.lock.to_sat(),
+                        fee_sats: estimate.fee.to_sat(),
+                        apollo_fee_sats: estimate.apollo_fee.map(|fee| fee.to_sat()),
                     },
                 ));
             })
@@ -212,8 +215,7 @@ async fn execute<
             let driver_handle = swap_drivers.clone();
             swap_drivers
                 .start(move |identity, cancellation| async move {
-                    let crate::swap_drivers::DriverKind::Start { flow_id } = identity.kind
-                    else {
+                    let crate::swap_drivers::DriverKind::Start { flow_id } = identity.kind else {
                         bail!("The swap-driver actor assigned a resume identity to a start");
                     };
 
@@ -253,9 +255,7 @@ async fn execute<
                     .with_context(|| format!("{swap_id} is not a swap id"))?;
                 crate::database::set_auto_resume(parsed, true)
                     .await
-                    .with_context(|| {
-                        format!("Failed to enable auto-resume for swap {parsed}")
-                    })?;
+                    .with_context(|| format!("Failed to enable auto-resume for swap {parsed}"))?;
                 resume_swap_driver(&swap_drivers, parsed, monero_nodes, emitter.clone()).await
             }
             .await
@@ -345,8 +345,7 @@ async fn execute<
         } => {
             async {
                 let network = network.into();
-                let (filename, archive) =
-                    crate::backup::export_zip(network, &fingerprint).await?;
+                let (filename, archive) = crate::backup::export_zip(network, &fingerprint).await?;
                 emitter.emit(EngineEvent::WalletBackup(
                     crate::channel::WalletBackupExport {
                         query_id,
@@ -362,6 +361,10 @@ async fn execute<
             emitter.emit(EngineEvent::MoneroScannerWorkload(
                 monero_wallet_ng::scanner::workload_status(),
             ));
+            Ok(())
+        }
+        Command::ApolloStatus => {
+            emitter.emit(EngineEvent::ApolloStatus(crate::apollo::status()));
             Ok(())
         }
     };

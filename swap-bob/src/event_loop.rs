@@ -3,7 +3,6 @@ use crate::emitter::EventLoopEmitter;
 use crate::quote::QuoteWithAddress;
 use crate::retry;
 use crate::state::has_already_processed_transfer_proof;
-use swap_p2p::protocols::swap_setup::bob::PendingCommit;
 use anyhow::{Context, Result, anyhow, bail};
 use futures::channel::oneshot;
 use futures::future::BoxFuture;
@@ -28,6 +27,7 @@ use swap_p2p::protocols::redial;
 #[cfg(feature = "tor")]
 use swap_p2p::protocols::rendezvous;
 use swap_p2p::protocols::swap_setup::bob::NewSwap;
+use swap_p2p::protocols::swap_setup::bob::PendingCommit;
 use swap_p2p::timer;
 use uuid::Uuid;
 
@@ -1162,6 +1162,40 @@ mod transfer_proof_tests {
             _address: MoneroAddressPool,
         ) -> Result<()> {
             unused_database_call()
+        }
+
+        async fn insert_recovered_swap(
+            &self,
+            _recovered: swap_machine::common::RecoveredSwap,
+        ) -> Result<bool> {
+            unimplemented!("the event loop tests never recover a swap")
+        }
+
+        async fn get_apollo_progress(
+            &self,
+            _swap_id: Uuid,
+        ) -> Result<Option<swap_machine::bob::ApolloProgress>> {
+            unimplemented!("the event loop tests never read Apollo progress")
+        }
+
+        async fn insert_apollo_if_absent(
+            &self,
+            _swap_id: Uuid,
+            _progress: swap_machine::bob::ApolloProgress,
+        ) -> Result<bool> {
+            unimplemented!("the event loop tests never write Apollo progress")
+        }
+
+        async fn append_apollo_progress(
+            &self,
+            _swap_id: Uuid,
+            _progress: swap_machine::bob::ApolloProgress,
+        ) -> Result<()> {
+            unimplemented!("the event loop tests never write Apollo progress")
+        }
+
+        async fn pending_apollo_progress(&self) -> Result<swap_machine::common::PendingApollo> {
+            unimplemented!("the event loop tests never read Apollo progress")
         }
 
         async fn get_monero_address_pool(&self, _swap_id: Uuid) -> Result<MoneroAddressPool> {

@@ -34,6 +34,7 @@ import CircularProgressWithSubtitle from "../components/CircularProgressWithSubt
 import CheckIcon from "@mui/icons-material/Check";
 import ArrowRightAltIcon from "@mui/icons-material/ArrowRightAlt";
 import TruncatedText from "#renderer/components/other/TruncatedText.tsx";
+import OnChainStorageFeeLabel from "#renderer/components/other/OnChainStorageFeeLabel.tsx";
 import { parseOfferExpiration } from "#utils/protocolValues.ts";
 import SwapSetupMarkupWarningDialog from "./SwapSetupMarkupWarningDialog";
 
@@ -167,6 +168,7 @@ export function LockBitcoinApprovalContent({
   const {
     btc_lock_amount,
     btc_network_fee,
+    btc_apollo_fee,
     monero_receive_pool,
     xmr_receive_amount,
     cancel_timelock,
@@ -221,6 +223,7 @@ export function LockBitcoinApprovalContent({
           <BitcoinMainBox
             btc_lock_amount={btc_lock_amount}
             btc_network_fee={btc_network_fee}
+            btc_apollo_fee={btc_apollo_fee}
           />
         </Box>
 
@@ -463,11 +466,13 @@ export function LockBitcoinApprovalContent({
 interface BitcoinSendSectionProps {
   btc_lock_amount: number;
   btc_network_fee: number;
+  btc_apollo_fee?: number;
 }
 
 function BitcoinMainBox({
   btc_lock_amount,
   btc_network_fee,
+  btc_apollo_fee,
 }: BitcoinSendSectionProps) {
   return (
     <Box
@@ -533,6 +538,26 @@ function BitcoinMainBox({
       >
         Network fee: <SatsAmount amount={btc_network_fee} />
       </Box>
+
+      {/* Box for the Apollo transaction fee */}
+      {btc_apollo_fee != null && (
+        <Box
+          data-testid="on-chain-storage-fee"
+          sx={{
+            padding: "0.25rem 0.75rem",
+            backgroundColor: (theme) => theme.palette.warning.main,
+            color: (theme) => theme.palette.warning.contrastText,
+            borderRadius: "4px",
+            fontSize: "0.75rem",
+            fontWeight: 600,
+            boxShadow: "0 2px 4px rgba(0,0,0,0.1)",
+            whiteSpace: "nowrap",
+            zIndex: 1,
+          }}
+        >
+          <OnChainStorageFeeLabel />: <SatsAmount amount={btc_apollo_fee} />
+        </Box>
+      )}
     </Box>
   );
 }

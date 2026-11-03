@@ -1,6 +1,7 @@
 #[cfg(target_arch = "wasm32")]
 use getrandom as _;
 
+pub mod apollo;
 pub mod behaviour;
 pub mod driver;
 pub mod emitter;

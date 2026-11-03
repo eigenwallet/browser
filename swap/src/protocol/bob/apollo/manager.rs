@@ -5,26 +5,22 @@
 //! The database is the source of truth. The manager reads the pending rows on every wake and on every poll tick,
 //! so a lost wake or a stopped publisher only delays a publish.
 
-use anyhow::{Context, Result, ensure};
-use bitcoin::{OutPoint, Transaction};
+use anyhow::{Context, Result};
 use bitcoin_wallet::BitcoinWallet;
-use bitcoin_wallet::primitives::ScriptStatus;
-use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
+use swap_bob::apollo::{
+    ApolloManager, ApolloStatus, ApolloSwapState, ApolloSwapStatus, Pass, PassEvent,
+    TX_APOLLO_MIN_CONFIRMATIONS, is_decode_error, publish_pass, retry_db,
+};
 use swap_machine::bob::ApolloProgress;
 use tokio::sync::{mpsc, watch};
 use tokio::task::{AbortHandle, JoinHandle, JoinSet};
 use tokio::time::{Instant, MissedTickBehavior};
 use tokio_util::sync::CancellationToken;
-use typeshare::typeshare;
 use uuid::Uuid;
 
-use super::{
-    TX_APOLLO_MIN_CONFIRMATIONS, ensure_tx_apollo_published, lock_conflicted, lock_is_seen,
-    retry_db,
-};
 use crate::protocol::Database;
 
 /// Concurrent publishers. More pending swaps wait for a free slot.
@@ -36,37 +32,6 @@ const MAX_RESTART_BACKOFF: Duration = Duration::from_secs(5 * 60);
 /// A wake is a hint. One queued wake covers all wakes that follow, so a tiny queue is enough.
 const COMMAND_QUEUE_SIZE: usize = 4;
 const EVENT_QUEUE_SIZE: usize = 64;
-
-/// What the UI shows for the Apollo transaction of one swap.
-#[typeshare]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-pub enum ApolloSwapState {
-    /// The swap is pending but has no publisher yet (all slots are busy or the publisher restarts soon).
-    Waiting,
-    /// The publisher is sending the Apollo transaction.
-    Publishing,
-    /// The Apollo transaction was sent and is not confirmed yet.
-    Published,
-    Confirmed,
-    Abandoned,
-    /// The last attempt failed or the lock transaction is not seen yet. The publisher tries again.
-    Retrying,
-}
-
-#[typeshare]
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct ApolloSwapStatus {
-    #[typeshare(serialized_as = "string")]
-    pub swap_id: Uuid,
-    pub state: ApolloSwapState,
-}
-
-/// The Apollo state of all swaps that the manager knows about since it started.
-#[typeshare]
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
-pub struct ApolloStatus {
-    pub swaps: Vec<ApolloSwapStatus>,
-}
 
 #[derive(Clone, Copy, Debug)]
 pub struct ApolloManagerConfig {
@@ -119,6 +84,12 @@ impl ApolloManagerHandle {
     /// Stops the manager and all its publishers. They resume on the next start.
     pub fn shutdown(&self) {
         self.shutdown.cancel();
+    }
+}
+
+impl ApolloManager for ApolloManagerHandle {
+    fn wake(&self) {
+        ApolloManagerHandle::wake(self)
     }
 }
 
@@ -321,7 +292,7 @@ impl Manager {
 
         self.running.remove(&swap_id);
         // A row that cannot be decoded never becomes decodable
-        if error.chain().any(|cause| cause.is::<serde_json::Error>()) {
+        if is_decode_error(&error) {
             tracing::error!(%swap_id, ?error, "Apollo progress cannot be decoded, the swap is skipped");
             self.poisoned.insert(swap_id);
             return;
@@ -372,14 +343,6 @@ struct Publisher {
     rebroadcast_interval: Duration,
 }
 
-/// What the lock transaction of an Apollo transaction looks like on the network.
-enum LockCheck {
-    Seen,
-    Unseen,
-    /// The lock transaction has no such output. This never changes.
-    MissingOutput,
-}
-
 impl Publisher {
     async fn run(self) -> Result<()> {
         let required_confirmations =
@@ -412,103 +375,25 @@ impl Publisher {
     /// One attempt to move the Apollo transaction forward.
     /// Every step comes from the chain state, so the caller can drop this future at any time.
     async fn pass(&self, progress: &ApolloProgress, required_confirmations: u32) -> Result<Pass> {
-        let swap_id = self.swap_id;
-        let tx = progress.tx();
-        let txid = tx.compute_txid();
+        let (pass, event) = publish_pass(
+            self.bitcoin_wallet.as_ref(),
+            self.db.as_ref(),
+            self.swap_id,
+            progress,
+            required_confirmations,
+        )
+        .await?;
 
-        let [input] = tx.input.as_slice() else {
-            tracing::error!(%swap_id, %txid, "Apollo transaction must have exactly one input, abandoning it");
-            return self.give_up(tx, Event::Failed(swap_id)).await;
+        let event = match event {
+            PassEvent::Published => Event::Published(self.swap_id),
+            PassEvent::Confirmed => Event::Confirmed(self.swap_id),
+            PassEvent::Abandoned => Event::Abandoned(self.swap_id),
+            PassEvent::Failed => Event::Failed(self.swap_id),
+            PassEvent::Transient => Event::Transient(self.swap_id),
         };
-        let outpoint = input.previous_output;
-
-        if lock_conflicted(self.bitcoin_wallet.as_ref(), tx, required_confirmations).await? {
-            tracing::warn!(%swap_id, %txid, "The lock transaction was replaced, abandoning Apollo");
-            return self.give_up(tx, Event::Abandoned(swap_id)).await;
-        }
-
-        // The Apollo transaction is only valid after the lock transaction. Bob's swap broadcasts the lock.
-        match self.check_lock(outpoint).await? {
-            LockCheck::Seen => {}
-            LockCheck::MissingOutput => {
-                tracing::error!(%swap_id, %outpoint, "The lock transaction has no Apollo output, abandoning Apollo");
-                return self.give_up(tx, Event::Failed(swap_id)).await;
-            }
-            // Never final. A swap only has Apollo once its lock may be public, so the lock can still appear.
-            LockCheck::Unseen => {
-                tracing::warn!(%swap_id, "The lock transaction is not seen yet, Apollo waits");
-                self.send(Event::Transient(swap_id)).await;
-                return Ok(Pass::Wait);
-            }
-        }
-
-        let status =
-            ensure_tx_apollo_published(self.bitcoin_wallet.as_ref(), tx, required_confirmations)
-                .await?;
-
-        if matches!(progress, ApolloProgress::Constructed(_)) {
-            self.append(ApolloProgress::Published(tx.clone())).await?;
-            self.send(Event::Published(swap_id)).await;
-            return Ok(Pass::Advanced);
-        }
-        if let ScriptStatus::Confirmed(confirmed) = status
-            && confirmed.meets_target(required_confirmations)
-        {
-            tracing::debug!(%txid, "Apollo transaction is confirmed");
-            self.append(ApolloProgress::Confirmed(tx.clone())).await?;
-            self.send(Event::Confirmed(swap_id)).await;
-            return Ok(Pass::Done);
-        }
-
-        tracing::debug!(%txid, %status, "Apollo transaction is not confirmed yet");
-        self.send(Event::Published(swap_id)).await;
-
-        Ok(Pass::Wait)
-    }
-
-    /// Looks up the lock transaction that the Apollo transaction spends.
-    async fn check_lock(&self, outpoint: OutPoint) -> Result<LockCheck> {
-        let wallet = self.bitcoin_wallet.as_ref();
-        let Some(lock) = wallet.get_raw_transaction(outpoint.txid).await? else {
-            return Ok(LockCheck::Unseen);
-        };
-        // A malicious Electrum server must not be able to substitute another transaction
-        ensure!(
-            lock.compute_txid() == outpoint.txid,
-            "The server returned another transaction than the lock transaction {}",
-            outpoint.txid
-        );
-        let Some(output) = usize::try_from(outpoint.vout)
-            .ok()
-            .and_then(|vout| lock.output.get(vout))
-        else {
-            return Ok(LockCheck::MissingOutput);
-        };
-
-        if lock_is_seen(wallet, outpoint.txid, output.script_pubkey.clone()).await? {
-            return Ok(LockCheck::Seen);
-        }
-
-        Ok(LockCheck::Unseen)
-    }
-
-    /// Gives up on the Apollo transaction and lets the wallet spend its parent output again.
-    async fn give_up(&self, tx: &Transaction, event: Event) -> Result<Pass> {
-        self.append(ApolloProgress::Abandoned(tx.clone())).await?;
-        for input in &tx.input {
-            self.bitcoin_wallet.release_outpoint(&input.previous_output);
-        }
         self.send(event).await;
 
-        Ok(Pass::Done)
-    }
-
-    async fn append(&self, progress: ApolloProgress) -> Result<()> {
-        retry_db("Persisting the Apollo progress", || {
-            self.db
-                .append_apollo_progress(self.swap_id, progress.clone())
-        })
-        .await
+        Ok(pass)
     }
 
     async fn send(&self, event: Event) {
@@ -516,15 +401,6 @@ impl Publisher {
             tracing::debug!(swap_id = %self.swap_id, "Apollo manager is gone, dropping the event");
         }
     }
-}
-
-enum Pass {
-    /// The progress is final.
-    Done,
-    /// A new row was written. Run the next pass without a delay.
-    Advanced,
-    /// Nothing to do until the rebroadcast interval passed.
-    Wait,
 }
 
 #[cfg(test)]
@@ -538,7 +414,9 @@ mod tests {
     use bitcoin::absolute::LockTime;
     use bitcoin::transaction::Version;
     use bitcoin::{Address, Amount, FeeRate, Network, Psbt, ScriptBuf, TxIn, TxOut, Txid, Weight};
+    use bitcoin::{OutPoint, Transaction};
     use bitcoin_wallet::primitives::Confirmed;
+    use bitcoin_wallet::primitives::ScriptStatus;
     use bitcoin_wallet::{ApolloOutputShape, Subscription, Watchable};
     use std::sync::{Mutex, MutexGuard};
     use swap_machine::bob::BobState;
@@ -679,7 +557,7 @@ mod tests {
             unimplemented!()
         }
 
-        async fn wallet_spending_transactions(&self) -> Vec<Arc<Transaction>> {
+        async fn wallet_spending_transactions(&self) -> Result<Vec<Arc<Transaction>>> {
             unimplemented!()
         }
 
