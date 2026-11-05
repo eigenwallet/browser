@@ -215,12 +215,12 @@ export default function BrowserSettingsPanel({
               data-testid="on-chain-backup"
             />
           }
-          label="Store an encrypted backup of each new swap on the Bitcoin chain"
+          label="Backup swap data on chain"
         />
         <Typography variant="caption" color="text.secondary" component="p">
-          The backup costs one extra Bitcoin transaction per swap. With it, the
-          swap can be restored from the recovery phrase alone. Applies to swaps
-          started after restarting the wallet engine.
+          The backup costs about $1.50 per swap. With it, the swap can be
+          restored from the recovery phrase alone. Applies to swaps started
+          after restarting the wallet engine.
         </Typography>
       </SettingsSection>
 

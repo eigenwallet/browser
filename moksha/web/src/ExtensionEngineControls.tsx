@@ -12,7 +12,7 @@ export default function ExtensionEngineControls() {
   };
   return (
     <>
-      <Tooltip title="Applies changed sync servers and lock confirmations and reopens the selected wallet. Not available while a swap is running.">
+      <Tooltip title="Applies changed sync servers and lock confirmations and reopens the selected wallet. Running swaps continue when the wallet is open again.">
         <Button
           variant="outlined"
           size="small"

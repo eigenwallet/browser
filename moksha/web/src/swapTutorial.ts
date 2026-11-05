@@ -22,6 +22,7 @@ export function swapTutorialIsDue(
 export const SWAP_TUTORIAL_TARGETS = [
   "wallet",
   "amount",
+  "receive",
   "monero-address",
   "start",
 ] as const;
@@ -58,16 +59,21 @@ export const SWAP_TUTORIAL_STEPS: readonly SwapTutorialStep[] = [
 ];
 
 export const WEBSITE_SWAP_TUTORIAL_STEPS: readonly SwapTutorialStep[] =
-  SWAP_TUTORIAL_STEPS.filter((step) => step.target !== "monero-address").map(
-    (step) =>
-      step.target === "start"
-        ? {
-            ...step,
-            title: "Continue in extension",
-            text: "You enter your addresses and see the final offer in the extension. Bitcoin is locked only after you accept it.",
-          }
-        : step,
-  );
+  SWAP_TUTORIAL_STEPS.map((step) => {
+    if (step.target === "monero-address")
+      return {
+        target: "receive",
+        title: "You receive",
+        text: "This is an estimate of how much you receive. The final amount will be confirmed in the extension.",
+      };
+    if (step.target === "start")
+      return {
+        ...step,
+        title: "Finalize in extension",
+        text: "Enter your receive address and confirm the final offer in the extension.",
+      };
+    return step;
+  });
 
 const ANCHOR_ATTRIBUTE = "data-swap-tutorial";
 

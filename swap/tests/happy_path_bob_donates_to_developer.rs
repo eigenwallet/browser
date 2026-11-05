@@ -1,10 +1,11 @@
 pub mod harness;
 
 use harness::SlowCancelConfig;
+use harness::bob;
 use rust_decimal::Decimal;
 use swap::asb::FixedRate;
 use swap::monero::{LabeledMoneroAddress, MoneroAddressPool};
-use swap::protocol::{alice, bob};
+use swap::protocol::alice;
 use tokio::join;
 
 const DONATION_RATIO: f32 = 0.1;

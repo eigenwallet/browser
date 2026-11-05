@@ -14,25 +14,27 @@ export function extensionStorageBridge(
   area: StorageArea = (
     globalThis as unknown as { browser: { storage: { local: StorageArea } } }
   ).browser.storage.local,
-): (worker: Worker) => void {
+): (worker: Worker) => () => Promise<void> {
   let queue = Promise.resolve();
+  let connected = false;
   const run = async ({ operation, key, value }: StorageRequest) => {
     if (typeof key !== "string" || !/^(file|cache):.+/.test(key))
       throw new Error("Invalid wallet storage key");
     const name = `moksha:${key}`;
     if (operation === "get") {
       const values = await area.get(name);
+      connected = true;
       return Object.hasOwn(values, name) ? values[name] : null;
     }
-    if (operation === "set") {
-      await area.set({ [name]: value });
-      return null;
+    if (operation !== "set" && operation !== "remove")
+      throw new Error("Unknown wallet storage operation");
+    if (!connected) {
+      await area.get(name);
+      connected = true;
     }
-    if (operation === "remove") {
-      await area.remove(name);
-      return null;
-    }
-    throw new Error("Unknown wallet storage operation");
+    if (operation === "set") await area.set({ [name]: value });
+    else await area.remove(name);
+    return null;
   };
   return (worker) => {
     worker.addEventListener("message", (event) => {
@@ -56,5 +58,6 @@ export function extensionStorageBridge(
           });
         });
     });
+    return () => queue;
   };
 }

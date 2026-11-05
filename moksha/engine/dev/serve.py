@@ -4,7 +4,7 @@
 `python3 -m http.server` does not compress anything, which for this directory
 is the difference between a 13.6 MB download and about 4.6 MB: the wasm module
 alone is 12.2 MB raw and 4.2 MB gzipped. Measured against the hosted demo, the
-uncompressed transfer was the single largest cost a visitor paid — far larger
+uncompressed transfer was the largest cost a visitor paid. It was far larger
 than anything an optimiser pass could recover (`wasm-opt -Oz` removes 12% of the
 raw bytes and 0.5% of the compressed ones).
 
@@ -43,9 +43,9 @@ def _compressed(path: str, mtime: float, size: int) -> bytes:
 
     The mtime and size are part of the key rather than decoration: `just
     swap-wasm` rewrites this directory in place, so a cache keyed on the path
-    alone would serve the previous build forever. That failure mode is not
-    hypothetical — a stale bundle cost an hour of this project's time when a
-    browser cache did the same thing.
+    alone would serve the previous build forever. This failure has happened:
+    a stale bundle cost an hour of this project's time when a browser cache did
+    the same thing.
     """
     del mtime, size
 
@@ -64,10 +64,10 @@ def cache_policy(path: str) -> str:
     hashed releases remain on disk as a second line of defence for tabs that
     were already loading when a deployment replaced the shell.
 
-    That is not hypothetical: it is what a whole day of redeploys did here. The
-    file had no `Cache-Control` at all, and a response without one is subject to
-    heuristic caching — the browser invents a lifetime from `Last-Modified` and
-    may not revalidate at all.
+    This happened here during a whole day of redeploys. The file had no
+    `Cache-Control` at all, and a response without one is subject to heuristic
+    caching: the browser invents a lifetime from `Last-Modified` and may not
+    revalidate at all.
 
     The HTML is tiny and uniquely chooses a release, so do not store it at all.
     The larger worker and wasm-bindgen files still use `no-cache`: it means
@@ -116,10 +116,10 @@ class Handler(SimpleHTTPRequestHandler):
         """Attach the cache policy to *every* response.
 
         Not at the point each response is built: this server has three of those
-        — the gzip path below, `SimpleHTTPRequestHandler`'s own, and its 304 —
+        (the gzip path below, `SimpleHTTPRequestHandler`'s own, and its 304),
         and `index.html` takes the second, because it is smaller than the
-        compression threshold. That is precisely how it ended up as the one
-        file with no `Cache-Control`, which is the file where it mattered most.
+        compression threshold. That is how it ended up as the one file with no
+        `Cache-Control`, which is the file where it mattered most.
         """
         if not self._cache_control_sent:
             self._cache_control_sent = True

@@ -119,7 +119,7 @@ def run(browser, site, extension, screenshots, network, permissions_only=False, 
     assert browser.find_tab("/index.html") is None, "Asking for access opened a wallet tab"
     browser.select(permission_tab)
     wait_for(lambda: browser.script("return document.querySelector('#origin').textContent") == site.rstrip("/"))
-    assert browser.script("return document.querySelector('#warning').textContent.includes('not a standard swap site')")
+    assert browser.script("return document.querySelector('#warning').textContent.includes('not a known swap site')")
     assert browser.script("return document.querySelector('#allow').disabled")
     assert browser.script("return document.querySelector('#allow').getBoundingClientRect().bottom <= innerHeight"), "Permission actions require scrolling at the default popup size"
     browser.screenshot(screenshots / "unknown-site-warning.png")
@@ -383,8 +383,6 @@ def run(browser, site, extension, screenshots, network, permissions_only=False, 
         browser.select(new_tab)
         browser.request("POST", "/refresh", {})
         wait_for(lambda: browser.script("return !!document.querySelector('[data-testid=browser-app]')"))
-        wait_for(lambda: browser.script("return !!document.querySelector('[data-testid=captcha-offer] button:not(:disabled)')"), 90)
-        browser.script("document.querySelector('[data-testid=captcha-offer] button').click()")
         browser.select(wallet_tab)
         wait_for(lambda: browser.script("return !!document.querySelector('[data-testid=captcha-dialog]')"), 60)
         assert browser.script("return !document.querySelector('[data-testid=extension-dashboard]')"), "CAPTCHA did not hide the diagram"

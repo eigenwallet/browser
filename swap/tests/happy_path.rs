@@ -1,8 +1,9 @@
 pub mod harness;
 
 use harness::SlowCancelConfig;
+use harness::bob;
 use swap::asb::FixedRate;
-use swap::protocol::{alice, bob};
+use swap::protocol::alice;
 use tokio::join;
 
 #[tokio::test]

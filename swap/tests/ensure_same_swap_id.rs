@@ -1,7 +1,7 @@
 pub mod harness;
 
 use harness::SlowCancelConfig;
-use swap::protocol::bob;
+use harness::bob;
 
 #[tokio::test]
 async fn ensure_same_swap_id_for_alice_and_bob() {

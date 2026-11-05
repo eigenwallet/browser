@@ -2,11 +2,12 @@ pub mod harness;
 
 use harness::FastPunishConfig;
 use harness::alice_run_until::is_xmr_lock_transaction_sent;
+use harness::bob;
 use harness::bob_run_until::is_btc_locked;
 use swap::asb::FixedRate;
+use swap::protocol::alice;
 use swap::protocol::alice::AliceState;
 use swap::protocol::bob::BobState;
-use swap::protocol::{alice, bob};
 
 /// Bob locks Btc and Alice locks Xmr. Bob does not act; he fails to send Alice
 /// the encsig and fail to refund or redeem. Alice cancels and punishes. Bob then cooperates with Alice and redeems XMR with her key.

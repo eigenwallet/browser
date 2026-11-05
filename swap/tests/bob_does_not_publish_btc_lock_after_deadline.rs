@@ -1,11 +1,12 @@
 pub mod harness;
 
 use harness::SlowCancelConfig;
+use harness::bob;
 use harness::bob_run_until::is_btc_lock_ready_to_publish;
 use swap::asb::FixedRate;
+use swap::protocol::alice;
 use swap::protocol::alice::AliceState;
 use swap::protocol::bob::BobState;
-use swap::protocol::{alice, bob};
 
 /// Bob stops after Alice confirmed the swap but before he broadcast the lock
 /// transaction, and resumes only after Alice stopped waiting for it. He must not

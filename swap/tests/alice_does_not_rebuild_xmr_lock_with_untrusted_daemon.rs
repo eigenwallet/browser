@@ -2,9 +2,10 @@ pub mod harness;
 
 use anyhow::bail;
 use harness::SlowCancelConfig;
+use harness::bob;
 use swap::asb::FixedRate;
+use swap::protocol::alice;
 use swap::protocol::alice::AliceState;
-use swap::protocol::{alice, bob};
 
 /// Without a trusted daemon, the ASB must NEVER rebuild the Monero lock
 /// transaction, even if the daemon reports the lock transaction's inputs as

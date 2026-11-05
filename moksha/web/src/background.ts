@@ -3,7 +3,7 @@ import {
   installBackground,
   openMoksha,
   openPrompt,
-  setPromptPending,
+  setPromptQuestions,
 } from "../firefox/background";
 import { extensionRole } from "./extensionRole";
 import { installBootstrap } from "./backgroundBootstrap";
@@ -21,8 +21,11 @@ const focusPrompt = async () => {
 };
 
 const websites = import("./engine").then(
-  ({ promptPending, startExtensionOwner }) => {
-    setPromptPending(promptPending);
+  ({ promptPending, cancelPromptQuestions, startExtensionOwner }) => {
+    setPromptQuestions({
+      pending: promptPending,
+      cancel: cancelPromptQuestions,
+    });
     return startExtensionOwner({ focusWallet, focusPrompt });
   },
 );

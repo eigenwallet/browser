@@ -4,12 +4,13 @@ use std::time::Duration;
 
 use harness::SlowAmnestyConfig;
 use harness::alice_run_until::is_xmr_lock_transaction_sent;
+use harness::bob;
 use harness::bob_run_until::is_btc_locked;
 use rust_decimal::Decimal;
 use swap::asb::FixedRate;
+use swap::protocol::alice;
 use swap::protocol::alice::AliceState;
 use swap::protocol::bob::BobState;
-use swap::protocol::{alice, bob};
 use swap::{asb, cli};
 use swap_env::config::RefundPolicy;
 
@@ -69,7 +70,7 @@ async fn given_partial_refund_alice_withholds_deposit_while_bob_reclaims_via_cli
             bob_join_handle.abort();
             let bob_state = cli::cancel_and_refund(
                 bob_swap.id,
-                bob_swap.bitcoin_wallet.clone(),
+                bob_swap.desktop().bitcoin_wallet.clone(),
                 bob_swap.db.clone(),
             )
             .await?;
@@ -93,7 +94,12 @@ async fn given_partial_refund_alice_withholds_deposit_while_bob_reclaims_via_cli
 
             // Bob calls refund again — races reclaim against Alice's TxWithhold
             // Alice's withhold should win because SlowAmnestyConfig has a long timelock
-            let bob_state = cli::refund(bob_swap.id, bob_swap.bitcoin_wallet, bob_swap.db).await?;
+            let bob_state = cli::refund(
+                bob_swap.id,
+                bob_swap.desktop().bitcoin_wallet.clone(),
+                bob_swap.db,
+            )
+            .await?;
 
             ctx.assert_bob_withheld(bob_state).await;
 

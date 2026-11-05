@@ -1,10 +1,11 @@
 pub mod harness;
 
 use harness::SlowCancelConfig;
+use harness::bob;
 use harness::bob_run_until::is_swap_setup_completed;
 use swap::asb::FixedRate;
+use swap::protocol::alice;
 use swap::protocol::bob::BobState;
-use swap::protocol::{alice, bob};
 
 /// Bob negotiates a swap but stops before he commits to it (e.g. the GUI is
 /// closed while the approval dialog is open). Alice must not keep the swap, and

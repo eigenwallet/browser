@@ -3,11 +3,12 @@ pub mod harness;
 use std::time::Duration;
 
 use harness::FastAmnestyConfig;
+use harness::bob;
 use harness::bob_run_until::is_remaining_refund_timelock_expired;
 use rust_decimal::Decimal;
 use swap::asb::FixedRate;
+use swap::protocol::alice;
 use swap::protocol::bob::BobState;
-use swap::protocol::{alice, bob};
 use swap_env::config::RefundPolicy;
 
 /// Bob does a partial refund, reaches ReclaimTimelockExpired, then crashes.

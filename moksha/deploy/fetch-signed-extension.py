@@ -8,6 +8,11 @@ the tag `moksha-<version>`. It must contain exactly the files of the package
 this build just produced, plus Mozilla's `META-INF/` signature. The build is
 reproducible across hosts, so any other difference means the release does not
 belong to this source, and the build fails.
+
+The site also serves the maintainer's detached PGP signature
+`eigenwallet-<network>-<version>.xpi.asc` from the same release, so people can
+check the file by hand. `deploy.py publish` makes it and `deploy.py verify`
+checks it.
 """
 import io
 import json
@@ -70,6 +75,9 @@ def main(site, packages, network, repository, token_file):
     asset = next((a for a in release["assets"] if a["name"] == signed_name), None)
     if asset is None:
         fail(f"release {tag} has no {signed_name}; sign this version before deploying it")
+    signature_asset = next((a for a in release["assets"] if a["name"] == signed_name + ".asc"), None)
+    if signature_asset is None:
+        fail(f"release {tag} has no {signed_name}.asc; publish it with deploy.py publish")
     signed = get(asset["url"], token, "application/octet-stream")
 
     built, release_files = contents(unsigned.read_bytes()), contents(signed)
@@ -87,7 +95,9 @@ def main(site, packages, network, repository, token_file):
         if not same:
             fail(f"{name} in {signed_name} differs from this build")
 
+    signature = get(signature_asset["url"], token, "application/octet-stream")
     (site / signed_name).write_bytes(signed)
+    (site / (signed_name + ".asc")).write_bytes(signature)
     print(f"Serving {signed_name} from {tag}, verified against this build")
 
 

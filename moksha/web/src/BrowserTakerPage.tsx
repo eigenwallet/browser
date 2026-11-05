@@ -1,4 +1,4 @@
-import { PROMPT_WINDOW } from "./promptWindow";
+import { closeIdlePrompt, PROMPT_WINDOW } from "./promptWindow";
 import SwapStepFrame, { SwapStepBox } from "./SwapStepFrame";
 import WebsiteControlDialog from "./WebsiteControlDialog";
 import WebsiteOrigin from "./WebsiteOrigin";
@@ -115,7 +115,6 @@ import {
 } from "./browserTakerSlice";
 import {
   inSetup,
-  isDriverEvent,
   selectAnySwapDriverLive,
   selectSwapCardIds,
   selectSwapPlaybackAction,
@@ -148,6 +147,7 @@ import LockBitcoinApprovalReceipt from "./LockBitcoinApprovalReceipt";
 import SectionHeading from "./SectionHeading";
 import SwapAmountsToolbar, { selectSwapAmounts } from "./SwapAmountsToolbar";
 import { estimateSwapEtaMinutes } from "./swapEta";
+import { SWAP_RUN_STEPS, swapSteps } from "./swapSteps";
 import SwapStartFailureAlert from "./SwapStartFailureAlert";
 import {
   selectMakerOfferView,
@@ -187,7 +187,6 @@ import BrowserAppShell from "./BrowserAppShell";
 import BrowserDiagnosticsPanel from "./BrowserDiagnosticsPanel";
 import BrowserSettingsPanel from "./BrowserSettingsPanel";
 import CaptchaDialogs from "./CaptchaDialogs";
-import CaptchaOffer from "./CaptchaOffer";
 import ExpandableErrorDetails from "./ExpandableErrorDetails";
 import EngineLoadPage from "./EngineLoadPage";
 import SwapCardFrame from "./SwapCardFrame";
@@ -886,7 +885,11 @@ function PromptWindow({ engine }: { engine: EngineState }) {
   if (pending && !opened) setOpened(true);
   useEffect(() => {
     if (pending || stopped) return;
-    const timer = setTimeout(() => window.close(), PROMPT_CLOSE_DELAY_MS);
+    const timer = setTimeout(() => {
+      closeIdlePrompt().catch((error: unknown) => {
+        console.error("Could not close the extension dialog", error);
+      });
+    }, PROMPT_CLOSE_DELAY_MS);
     return () => clearTimeout(timer);
   }, [pending, stopped]);
 
@@ -1224,9 +1227,6 @@ export function SwapPage({ engine }: { engine: EngineState }) {
       ) : null}
       <AutoResumeFailure />
       <SwapDriverRegistryFailure />
-      {maker.trim() === "" || captchaChallenge != null ? null : (
-        <CaptchaOffer />
-      )}
       <SwapCards engine={engine} ref={swapCardsRef} />
       {setupVisibility === "new-swap-button" ? (
         <Button
@@ -1752,7 +1752,7 @@ function SwapSetupWidgetView({ live }: { live: LiveSwapSetupView | null }) {
           <QuickAmountButtons live={live} />
         </AssetPanel>
 
-        <AssetPanel>
+        <AssetPanel tutorialTarget="receive">
           <Typography variant="body2" color="text.secondary" fontWeight={500}>
             You receive
           </Typography>
@@ -2150,7 +2150,7 @@ function WebsiteAddressesStep({
           variant="body2"
           fontWeight={700}
         >
-          Refund Bitcoin to
+          If necessary, where should the Bitcoin refund go?
         </Typography>
         <RadioGroup
           aria-labelledby="swap-addresses-refund-label"
@@ -2163,14 +2163,14 @@ function WebsiteAddressesStep({
             disabled={checking}
             data-testid="swap-addresses-refund-to-wallet"
             control={<Radio size="small" />}
-            label="Internal browser wallet"
+            label="This extension's wallet, stored in the browser"
           />
           <FormControlLabel
             value="address"
             disabled={checking}
             data-testid="swap-addresses-refund-to-address"
             control={<Radio size="small" />}
-            label="Enter an address"
+            label="Another wallet's address"
           />
         </RadioGroup>
         {refundToAddress && (
@@ -3953,7 +3953,7 @@ function ExtensionReviewPopup() {
 
 const ENGINE_STOPPED_TITLE = "The engine stopped";
 const ENGINE_STOPPED_SWAPS =
-  "Any swap in progress is no longer being watched, but its state is saved.";
+  "Swaps are not being executed and will not complete until the wallet engine runs again.";
 
 function EngineDeathReason({ reason }: { reason: string }) {
   return (
@@ -4074,64 +4074,11 @@ function Waiting({ label }: { label: ReactNode }) {
   return <CircularProgressWithSubtitle description={label} />;
 }
 
-const SWAP_RUN_STEPS = [
-  { label: "You lock Bitcoin", asset: "BTC" },
-  { label: "Seller locks Monero", asset: "XMR" },
-  { label: "Seller redeems Bitcoin", asset: "BTC" },
-  { label: "You redeem Monero", asset: "XMR" },
-] as const;
-
-function protocolEvent(state: SwapState | null) {
-  if (state == null) return null;
-  const event = isDriverEvent(state.curr) ? state.prev : state.curr;
-  return event == null || isDriverEvent(event) ? null : event;
-}
-
-function swapRunPosition(state: SwapState | null): number | null {
-  const event = protocolEvent(state);
-  if (event == null) return null;
-  const type = event.type;
-
-  if (type === "XmrRedeemed") return SWAP_RUN_STEPS.length;
-
-  if (
-    type === "WaitingForXmrConfirmationsBeforeRedeem" ||
-    type === "ConstructingMoneroRedeem" ||
-    type === "PublishingMoneroRedeem" ||
-    type === "XmrRedeemPublished"
-  ) {
-    return 3;
-  }
-
-  if (type === "InflightEncSig" || type === "EncryptedSignatureSent") {
-    return 2;
-  }
-
-  if (type === "XmrLockTxInMempool" || type === "VerifyingXmrLockTx") {
-    return 1;
-  }
-
-  return 0;
-}
-
-function isRecoveryState(state: SwapState | null): boolean {
-  const type = protocolEvent(state)?.type;
-  if (type == null) return false;
-  return (
-    type.includes("Refund") ||
-    type.includes("Cancel") ||
-    type.includes("Punish") ||
-    type.includes("Withhold") ||
-    type.includes("Mercy") ||
-    type.includes("Amnesty") ||
-    type.includes("Cooperative")
-  );
-}
-
 function SwapRunStepper({ state }: { state: SwapState | null }) {
-  const activeStep = swapRunPosition(state);
-  const recovery = isRecoveryState(state);
-  const currentStep = activeStep == null ? null : SWAP_RUN_STEPS[activeStep];
+  const progress = swapSteps(state);
+  const steps = progress?.steps ?? SWAP_RUN_STEPS;
+  const active = progress?.active ?? null;
+  const currentStep = active == null ? null : steps[active];
 
   return (
     <Box>
@@ -4143,13 +4090,14 @@ function SwapRunStepper({ state }: { state: SwapState | null }) {
           m: 0,
           p: 0,
           display: "grid",
-          gridTemplateColumns: `repeat(${SWAP_RUN_STEPS.length}, minmax(0, 1fr))`,
+          gridTemplateColumns: `repeat(${steps.length}, minmax(0, 1fr))`,
           columnGap: 0.75,
         }}
       >
-        {SWAP_RUN_STEPS.map((step, index) => {
-          const current = index === activeStep;
-          const reached = activeStep != null && index <= activeStep;
+        {steps.map((step, index) => {
+          const current = index === active;
+          const reached = active != null && index <= active;
+          const color = step.loss ? "error.main" : "primary.main";
           const Coin = step.asset === "BTC" ? BitcoinIcon : MoneroIcon;
 
           return (
@@ -4163,14 +4111,9 @@ function SwapRunStepper({ state }: { state: SwapState | null }) {
                 sx={{
                   height: 4,
                   borderRadius: 2,
-                  bgcolor:
-                    current && recovery
-                      ? "error.main"
-                      : reached
-                        ? "primary.main"
-                        : "divider",
+                  bgcolor: reached ? color : "divider",
                   ...(current &&
-                    !recovery && {
+                    !step.loss && {
                       opacity: 0.5,
                       "@media (prefers-reduced-motion: no-preference)": {
                         animation: "swap-leg-pulse 1.6s ease-in-out infinite",
@@ -4183,7 +4126,13 @@ function SwapRunStepper({ state }: { state: SwapState | null }) {
               />
               <Typography
                 variant="caption"
-                color={reached ? "text.primary" : "text.secondary"}
+                color={
+                  !reached
+                    ? "text.secondary"
+                    : step.loss
+                      ? "error.main"
+                      : "text.primary"
+                }
                 fontWeight={current ? 700 : 400}
                 sx={{ lineHeight: 1.3, display: { xs: "none", sm: "block" } }}
               >
@@ -4192,7 +4141,7 @@ function SwapRunStepper({ state }: { state: SwapState | null }) {
                     fontSize: 12,
                     mr: 0.5,
                     verticalAlign: "-1px",
-                    color: reached ? "primary.main" : "text.disabled",
+                    color: reached ? color : "text.disabled",
                   }}
                 />
                 {step.label}
@@ -4203,16 +4152,16 @@ function SwapRunStepper({ state }: { state: SwapState | null }) {
       </Box>
       <Typography
         variant="caption"
-        color={recovery ? "error.main" : "text.secondary"}
+        color={currentStep?.loss ? "error.main" : "text.secondary"}
         sx={{ display: { xs: "block", sm: "none" }, mt: 1 }}
       >
-        {activeStep == null ? (
-          "\u00a0"
+        {active == null ? (
+          " "
         ) : currentStep == null ? (
-          "All four steps done"
+          "All steps done"
         ) : (
           <>
-            Step {activeStep + 1} of {SWAP_RUN_STEPS.length} ·{" "}
+            Step {active + 1} of {steps.length} ·{" "}
             <Box component="strong" sx={{ color: "text.primary" }}>
               {currentStep.label}
             </Box>

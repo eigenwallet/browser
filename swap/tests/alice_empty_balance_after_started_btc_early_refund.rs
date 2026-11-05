@@ -1,10 +1,11 @@
 pub mod harness;
 
+use harness::bob;
 use harness::bob_run_until::is_btc_locked;
 use swap::asb::FixedRate;
+use swap::protocol::alice;
 use swap::protocol::alice::AliceState;
 use swap::protocol::bob::BobState;
-use swap::protocol::{alice, bob};
 
 use crate::harness::SlowCancelConfig;
 

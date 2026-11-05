@@ -17,15 +17,27 @@ case "${MOKSHA_ALLOW_UNSIGNED_EXTENSION-0}" in
   0|1) ;;
   *) echo "MOKSHA_ALLOW_UNSIGNED_EXTENSION must be 0 or 1" >&2; exit 1 ;;
 esac
-www=www
-[ "${VITE_NETWORK:-}" = mainnet ] && www=www-mainnet
-site="$root/target/moksha-site"
-[ "$www" = www ] || site="$site-mainnet"
+suffix=
+[ "${VITE_NETWORK:-}" = mainnet ] && suffix=-mainnet
+if [ "${MOKSHA_E2E:-}" = 1 ]; then
+  [ -z "$suffix" ] || { echo "build-release.sh: MOKSHA_E2E=1 is a testnet build" >&2; exit 1; }
+  suffix=-e2e
+fi
+out="$root/target"
+if [ "$suffix" = -e2e ]; then
+  [ -n "${MOKSHA_E2E_BUILD_DIR:-}" ] || { echo "build-release.sh: MOKSHA_E2E=1 needs MOKSHA_E2E_BUILD_DIR" >&2; exit 1; }
+  out="$MOKSHA_E2E_BUILD_DIR"
+elif [ -n "${MOKSHA_E2E_BUILD_DIR:-}" ]; then
+  echo "build-release.sh: MOKSHA_E2E_BUILD_DIR is only for MOKSHA_E2E=1" >&2
+  exit 1
+fi
+www="www$suffix"
+site="$out/moksha-site$suffix"
 wasm="$root/moksha/engine/$www/moksha_engine_bg.wasm"
 test -f "$wasm" || { echo "build-release.sh: $wasm is missing; run wasm-bindgen first" >&2; exit 1; }
 
 sync_var=VITE_TESTNET_SYNC_SERVER_URLS
-[ "$www" = www ] || sync_var=VITE_MAINNET_SYNC_SERVER_URLS
+[ "$suffix" = -mainnet ] && sync_var=VITE_MAINNET_SYNC_SERVER_URLS
 eval "sync_urls=\${$sync_var:-}"
 [ -n "$(printf '%s' "$sync_urls" | tr -d '[:space:]')" ] || {
   echo "build-release.sh: $sync_var is not set; the page needs the sync-server URLs (newline-separated, https://) at build time" >&2
@@ -41,17 +53,15 @@ cd "$root/moksha/web"
 MOKSHA_BUILD_TARGET=website VITE_ENGINE_WASM_HASH="$(sha256sum "$wasm" | cut -c1-16)" yarn build
 
 MOKSHA_BUILD_TARGET=firefox VITE_ENGINE_WASM_HASH="$(sha256sum "$wasm" | cut -c1-16)" yarn build
-extension_dir="$root/target/moksha-firefox"
-[ "$www" = www ] || extension_dir="$extension_dir-mainnet"
-packages="$root/target/moksha-extension-packages"
-[ "$www" = www ] || packages="$packages-mainnet"
+extension_dir="$out/moksha-firefox$suffix"
+packages="$out/moksha-extension-packages$suffix"
 mkdir -p "$packages"
 find "$site" -maxdepth 1 -type f \( -name '*.xpi' -o -name '*.xpi.sha256' \) -delete
 python3 "$root/moksha/web/package-firefox.py" "$extension_dir" "$packages"
 if [ "${MOKSHA_ALLOW_UNSIGNED_EXTENSION-0}" = 1 ]; then
   version="$(node -p 'require("./package.json").version')"
   network=testnet
-  [ "$www" = www ] || network=mainnet
+  [ "$suffix" = -mainnet ] && network=mainnet
   cp "$packages/moksha-$network-$version-unsigned.xpi" "$site/"
   cp "$packages/moksha-$network-$version-unsigned.xpi.sha256" "$site/"
 fi

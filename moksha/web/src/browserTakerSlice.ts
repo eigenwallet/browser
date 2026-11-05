@@ -78,7 +78,6 @@ export interface BrowserTakerState {
   walletSetupInProgress: boolean;
   captchaChallenges: BrowserCaptchaChallenge[];
   captchaError: string | null;
-  captchaAvailable: boolean;
   captchaRequest: CaptchaRequest;
   resumableSwaps: ResumableSwap[];
   resumableSwapsStatus: EngineQueryStatus;
@@ -183,7 +182,7 @@ const initialState: BrowserTakerState = {
       import.meta.env.VITE_TESTNET_SYNC_SERVER_URLS?.trim() ?? "",
   },
   moneroLockConfirmations: 5,
-  onChainBackup: false,
+  onChainBackup: true,
   preferredSwapSite: null,
   bitcoinAmountInput: "",
   selectedBitcoinLockAmount: null,
@@ -197,7 +196,6 @@ const initialState: BrowserTakerState = {
   walletSetupInProgress: false,
   captchaChallenges: [],
   captchaError: null,
-  captchaAvailable: false,
   captchaRequest: { type: "idle" },
   resumableSwaps: [],
   resumableSwapsStatus: idleEngineQuery(),
@@ -462,25 +460,12 @@ const browserTakerSlice = createSlice({
       slice.captchaChallenges.push(action.payload);
       slice.captchaError = null;
     },
-    captchaAvailableReceived(slice, action: PayloadAction<string>) {
-      if (
-        slice.makerSubscription?.type !== "subscribed" ||
-        slice.makerSubscription.peer_id !== action.payload
-      ) {
-        return;
-      }
-      slice.captchaAvailable = true;
-    },
-    captchaRequested(slice) {
-      slice.captchaRequest = { type: "pending" };
-    },
     captchaRequestSettled(slice, action: PayloadAction<string | null>) {
       if (action.payload != null) {
         slice.captchaRequest = { type: "failed", error: action.payload };
         return;
       }
       slice.captchaRequest = { type: "idle" };
-      slice.captchaAvailable = false;
     },
     captchaFinished(slice, action: PayloadAction<CaptchaFinished>) {
       const finished = slice.captchaChallenges.find(
@@ -493,7 +478,6 @@ const browserTakerSlice = createSlice({
         return;
       }
       if (action.payload.resolution.type === "Verified") {
-        slice.captchaAvailable = false;
         slice.captchaError = null;
         return;
       }
@@ -742,7 +726,6 @@ const browserTakerSlice = createSlice({
         slice.makerSubscription?.type === "subscribed" &&
         slice.makerSubscription.peer_id === action.payload.peer_id
       ) {
-        slice.captchaAvailable = false;
         slice.captchaError = null;
       }
     },
@@ -954,7 +937,6 @@ const browserTakerSlice = createSlice({
       slice.activeWalletOperation = null;
       slice.died = slice.died ?? action.payload;
       slice.captchaChallenges = [];
-      slice.captchaAvailable = false;
       slice.captchaRequest = { type: "idle" };
     },
   },
@@ -983,8 +965,6 @@ export const {
   moneroNodeSuggestionsLoaded,
   walletSetupStepReceived,
   captchaChallengeReceived,
-  captchaAvailableReceived,
-  captchaRequested,
   captchaRequestSettled,
   captchaFinished,
   resumableSwapsReceived,

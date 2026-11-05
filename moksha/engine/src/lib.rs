@@ -3,6 +3,9 @@ compile_error!("moksha-engine only supports wasm32-unknown-unknown");
 
 use getrandom_02 as _;
 
+#[cfg(test)]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
 mod apollo;
 mod backup;
 mod btc_wallet;
@@ -31,8 +34,6 @@ mod swap_drivers;
 mod sync;
 #[cfg(test)]
 mod test_storage;
-#[cfg(test)]
-mod tests;
 mod tracing_bridge;
 mod transport;
 mod wallet;

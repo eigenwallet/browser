@@ -2,11 +2,12 @@ pub mod harness;
 
 use harness::SlowCancelConfig;
 use harness::alice_run_until::is_btc_lock_transaction_seen;
+use harness::bob;
 use harness::bob_run_until::is_btc_locked;
 use swap::asb::FixedRate;
+use swap::protocol::alice;
 use swap::protocol::alice::AliceState;
 use swap::protocol::bob::BobState;
-use swap::protocol::{alice, bob};
 
 /// Bob and Alice lose their p2p connection for good once Bob has locked his
 /// Bitcoin. The swap must still succeed: Alice detects the Bitcoin lock and

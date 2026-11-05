@@ -3,11 +3,12 @@ pub mod harness;
 use crate::harness::alice_run_until::is_encsig_learned;
 use crate::harness::bob_run_until::is_encsig_sent;
 use harness::SlowCancelConfig;
+use harness::bob;
 use std::time::Duration;
 use swap::asb::FixedRate;
+use swap::protocol::alice;
 use swap::protocol::alice::AliceState;
 use swap::protocol::bob::BobState;
-use swap::protocol::{alice, bob};
 use tokio::join;
 
 /// Alice redeems the Bitcoin while Bob is gone, then Bob loses his database. After recovery,
@@ -73,22 +74,23 @@ async fn given_bob_loses_database_and_alice_redeemed_then_bob_recovers_and_redee
             .wait_until_confirmed_with(state3.cancel_timelock)
             .await?;
 
-        // Cancel/refund must fail fast instead of waiting for transactions that can never confirm
-        let result = tokio::time::timeout(
-            Duration::from_secs(60),
-            swap::cli::cancel_and_refund(
-                swap_id,
-                bob_swap.bitcoin_wallet.clone(),
-                bob_swap.db.clone(),
-            ),
-        )
-        .await
-        .expect("cancel_and_refund hung after Alice redeemed");
-        let err = result.expect_err("cancel_and_refund must fail after Alice redeemed");
-        assert!(
-            err.to_string().contains("Alice has already redeemed"),
-            "unexpected error: {err:#}"
-        );
+        if bob_swap.is_desktop() {
+            let result = tokio::time::timeout(
+                Duration::from_secs(60),
+                swap::cli::cancel_and_refund(
+                    swap_id,
+                    bob_swap.desktop().bitcoin_wallet.clone(),
+                    bob_swap.db.clone(),
+                ),
+            )
+            .await
+            .expect("cancel_and_refund hung after Alice redeemed");
+            let err = result.expect_err("cancel_and_refund must fail after Alice redeemed");
+            assert!(
+                err.to_string().contains("Alice has already redeemed"),
+                "unexpected error: {err:#}"
+            );
+        }
 
         let bob_state = bob::run(bob_swap).await?;
         ctx.assert_bob_redeemed(bob_state).await;

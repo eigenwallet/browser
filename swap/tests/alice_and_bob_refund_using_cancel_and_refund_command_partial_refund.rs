@@ -2,12 +2,13 @@ pub mod harness;
 
 use harness::FastAmnestyConfig;
 use harness::alice_run_until::is_xmr_lock_transaction_sent;
+use harness::bob;
 use harness::bob_run_until::is_btc_locked;
 use rust_decimal::Decimal;
 use swap::asb::FixedRate;
+use swap::protocol::alice;
 use swap::protocol::alice::AliceState;
 use swap::protocol::bob::BobState;
-use swap::protocol::{alice, bob};
 use swap::{asb, cli};
 use swap_env::config::RefundPolicy;
 
@@ -67,7 +68,7 @@ async fn given_partial_refund_bob_manually_reclaims_deposit_via_cli() {
             bob_join_handle.abort();
             let bob_state = cli::cancel_and_refund(
                 bob_swap.id,
-                bob_swap.bitcoin_wallet.clone(),
+                bob_swap.desktop().bitcoin_wallet.clone(),
                 bob_swap.db.clone(),
             )
             .await?;
@@ -79,7 +80,11 @@ async fn given_partial_refund_bob_manually_reclaims_deposit_via_cli() {
 
             // Run Bob's reclaim and Alice's manual refund in parallel
             let (bob_state, alice_state) = tokio::try_join!(
-                cli::refund(bob_swap.id, bob_swap.bitcoin_wallet, bob_swap.db),
+                cli::refund(
+                    bob_swap.id,
+                    bob_swap.desktop().bitcoin_wallet.clone(),
+                    bob_swap.db
+                ),
                 asb::refund(
                     alice_swap.swap_id,
                     alice_swap.bitcoin_wallet,

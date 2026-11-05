@@ -2,10 +2,11 @@ pub mod harness;
 
 use crate::harness::alice_run_until::is_encsig_learned;
 use crate::harness::bob_run_until::is_encsig_sent;
+use harness::bob;
 use swap::asb::FixedRate;
+use swap::protocol::alice;
 use swap::protocol::alice::AliceState;
 use swap::protocol::bob::BobState;
-use swap::protocol::{alice, bob};
 use tokio::join;
 
 #[tokio::test]

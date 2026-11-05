@@ -2,13 +2,14 @@ pub mod harness;
 
 use harness::FastPunishConfig;
 use harness::alice_run_until::is_xmr_lock_transaction_sent;
+use harness::bob;
 use harness::bob_run_until::is_btc_locked;
 use swap::asb;
 use swap::asb::FixedRate;
 use swap::cli;
+use swap::protocol::alice;
 use swap::protocol::alice::AliceState;
 use swap::protocol::bob::BobState;
-use swap::protocol::{alice, bob};
 /// Bob locks Btc and Alice locks Xmr. Bob does not act; he fails to send Alice
 /// the encsig and fail to refund or redeem. Alice punishes using the cancel and
 /// punish command. Then Bob tries to refund.
@@ -76,7 +77,7 @@ async fn alice_manually_punishes_after_bob_dead_and_bob_cancels() {
         assert!(matches!(bob_swap.state, BobState::BtcLocked { .. }));
         bob_join_handle.abort();
 
-        let (_, state) = cli::cancel(bob_swap_id, bob_swap.bitcoin_wallet, bob_swap.db).await?;
+        let (_, state) = cli::cancel(bob_swap_id, bob_swap.desktop().bitcoin_wallet.clone(), bob_swap.db).await?;
         // Bob should be in BtcCancelPublished state now.
         assert!(matches!(state, BobState::BtcCancelPublished { .. }));
 
@@ -85,7 +86,7 @@ async fn alice_manually_punishes_after_bob_dead_and_bob_cancels() {
             .await;
         assert!(matches!(bob_swap.state, BobState::BtcCancelPublished { .. }));
         // Alice punished Bob, so he should be in the BtcPunished state.
-        let error = cli::refund(bob_swap_id, bob_swap.bitcoin_wallet, bob_swap.db)
+        let error = cli::refund(bob_swap_id, bob_swap.desktop().bitcoin_wallet.clone(), bob_swap.db)
             .await
             .unwrap_err();
         assert_eq!(

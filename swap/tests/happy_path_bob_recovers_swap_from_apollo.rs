@@ -1,11 +1,12 @@
 pub mod harness;
 
 use harness::SlowCancelConfig;
+use harness::bob;
 use harness::bob_run_until::is_btc_locked;
 use std::time::Duration;
 use swap::asb::FixedRate;
+use swap::protocol::alice;
 use swap::protocol::bob::BobState;
-use swap::protocol::{alice, bob};
 
 async fn wait_for_confirmed_apollo(
     db: &(dyn swap::protocol::Database + Send + Sync),

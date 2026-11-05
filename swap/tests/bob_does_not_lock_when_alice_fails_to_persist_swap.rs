@@ -1,7 +1,7 @@
 pub mod harness;
 
 use harness::SlowCancelConfig;
-use swap::protocol::bob;
+use harness::bob;
 use swap::protocol::bob::BobState;
 
 /// Bob commits to the swap, but Alice fails to persist it. Without her

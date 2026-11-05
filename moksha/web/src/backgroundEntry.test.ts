@@ -10,12 +10,19 @@ vi.mock("./extensionRole", async (original) => ({
     return role.value;
   },
 }));
-vi.mock("./engine", () => ({ promptPending: vi.fn(), startExtensionOwner }));
+const promptPending = vi.hoisted(() => vi.fn());
+const cancelPromptQuestions = vi.hoisted(() => vi.fn());
+const setPromptQuestions = vi.hoisted(() => vi.fn());
+vi.mock("./engine", () => ({
+  promptPending,
+  cancelPromptQuestions,
+  startExtensionOwner,
+}));
 vi.mock("../firefox/background", () => ({
   installBackground,
   openMoksha: vi.fn(),
   openPrompt: vi.fn(),
-  setPromptPending: vi.fn(),
+  setPromptQuestions,
 }));
 vi.mock("virtual:moksha-site-config", () => ({
   default: {
@@ -59,6 +66,10 @@ it("starts the engine and site access only in the background view", async () => 
   });
   await import("./background");
   await vi.waitFor(() => expect(startExtensionOwner).toHaveBeenCalledOnce());
+  expect(setPromptQuestions).toHaveBeenCalledWith({
+    pending: promptPending,
+    cancel: cancelPromptQuestions,
+  });
   expect(installBackground).toHaveBeenCalledWith(
     expect.objectContaining({
       network: "testnet",

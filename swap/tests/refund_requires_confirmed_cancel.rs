@@ -1,8 +1,3 @@
-// Shared with the docker test harness, which uses more of it than this test.
-#[allow(dead_code)]
-#[path = "harness/bitcoind.rs"]
-mod bitcoind;
-
 use anyhow::{Context, Result, ensure};
 use bitcoin::consensus::encode::{deserialize_hex, serialize_hex};
 use bitcoin::{Address, Amount, Network, Psbt, Transaction};
@@ -11,6 +6,7 @@ use swap_core::bitcoin::{
     CancelRefundVersion, CancelTimelock, RedeemFeeMultiplier, SecretKey, TxCancel, TxFullRefund,
     TxLock, TxPartialRefund, TxRedeem, build_shared_output_descriptor,
 };
+use swap_test_harness::bitcoind;
 
 struct Node {
     url: String,

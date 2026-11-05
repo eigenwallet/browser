@@ -1,10 +1,11 @@
 pub mod harness;
 
 use harness::SlowCancelConfig;
+use harness::bob;
 use harness::bob_run_until::is_xmr_locked;
 use swap::asb::FixedRate;
+use swap::protocol::alice;
 use swap::protocol::bob::BobState;
-use swap::protocol::{alice, bob};
 
 #[tokio::test]
 async fn given_bob_restarts_after_xmr_is_locked_resume_swap() {

@@ -1,0 +1,46 @@
+[package]
+name = "swap-test-harness"
+version = "0.1.0"
+edition = "2024"
+description = "The docker environment the swap integration tests run in: bitcoind, electrs, monerod, and an in-process maker."
+publish = false
+
+[dependencies]
+anyhow = { workspace = true }
+async-trait = { workspace = true }
+bitcoin = { workspace = true }
+bitcoin-harness = { git = "https://github.com/eigenwallet/bitcoin-harness-rs", branch = "master" }
+bitcoin-wallet = { path = "../bitcoin-wallet", features = ["test-utils"] }
+futures = { workspace = true }
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+jsonrpsee = { workspace = true, features = ["server"] }
+libp2p = { workspace = true }
+monero-address = { workspace = true }
+monero-harness = { path = "../monero-harness" }
+monero-sys = { path = "../monero-sys" }
+rand = { workspace = true }
+reqwest = { workspace = true }
+rust_decimal = { version = "1", features = ["serde-float"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sqlx = { version = "0.8", features = ["sqlite", "runtime-tokio-rustls"] }
+swap = { path = "../swap" }
+swap-bob = { path = "../swap-bob" }
+swap-core = { path = "../swap-core" }
+swap-env = { path = "../swap-env" }
+swap-fs = { path = "../swap-fs" }
+tempfile = "3"
+testcontainers = "0.15"
+tokio = { workspace = true, features = ["process", "fs", "net", "rt", "macros", "time"] }
+tokio-tungstenite = "0.15"
+tokio-util = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+url = { workspace = true }
+uuid = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,0 +1,24 @@
+[package]
+name = "moksha-e2e"
+version = "0.1.0"
+edition = "2024"
+description = "Swaps through the real Moksha website and Firefox extension, against the docker harness."
+publish = false
+
+[dependencies]
+anyhow = { workspace = true }
+axum = "0.8"
+base64 = "0.22"
+bitcoin = { workspace = true }
+moksha-sync-server = { path = "../sync-server" }
+reqwest = { workspace = true, features = ["json"] }
+serde_json = { workspace = true }
+swap-test-harness = { path = "../../swap-test-harness" }
+tokio = { workspace = true, features = ["fs", "macros", "net", "process", "rt-multi-thread", "time"] }
+tracing = { workspace = true }
+
+[dev-dependencies]
+bip39 = "2"
+rust_decimal = { workspace = true }
+swap = { path = "../../swap" }
+swap-env = { path = "../../swap-env" }

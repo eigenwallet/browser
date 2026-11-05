@@ -1,10 +1,11 @@
 pub mod harness;
 
 use harness::SlowCancelConfig;
+use harness::bob;
 use swap::asb::FixedRate;
+use swap::protocol::alice;
 use swap::protocol::alice::AliceState;
 use swap::protocol::bob::BobState;
-use swap::protocol::{alice, bob};
 use swap_core::monero::Amount;
 
 fn lower_by_one_pico(state: AliceState) -> AliceState {

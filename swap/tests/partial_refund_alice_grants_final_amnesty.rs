@@ -3,10 +3,11 @@ pub mod harness;
 use std::time::Duration;
 
 use harness::FastAmnestyConfig;
+use harness::bob;
 use rust_decimal::Decimal;
 use swap::asb::FixedRate;
+use swap::protocol::alice;
 use swap::protocol::alice::AliceState;
-use swap::protocol::{alice, bob};
 use swap_controller_api::AsbApiClient;
 use swap_env::config::RefundPolicy;
 use swap_machine::bob::BobState;

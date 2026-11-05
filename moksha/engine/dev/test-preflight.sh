@@ -2,12 +2,6 @@
 
 set -euo pipefail
 
-mode="${1:-}"
-if [[ "$mode" != "node" && "$mode" != "browser" ]]; then
-    echo "usage: $0 node|browser" >&2
-    exit 2
-fi
-
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 engine_dir="$(cd "$script_dir/.." && pwd)"
 lockfile="$engine_dir/Cargo.lock"
@@ -42,49 +36,21 @@ if [[ "$installed_runner" != "$locked_runner" ]]; then
     exit 1
 fi
 
-if ! command -v node >/dev/null; then
-    echo "missing Node.js; Moksha tests require Node 20 or newer" >&2
+if ! command -v docker >/dev/null; then
+    echo "missing docker, which runs the Firefox the tests run in" >&2
     exit 1
 fi
-node_version="$(node --version)"
-node_major="${node_version#v}"
-node_major="${node_major%%.*}"
-if (( node_major < 20 )); then
-    echo "Node.js $node_version is unsupported; Moksha tests require Node 20 or newer" >&2
-    exit 1
-fi
-
-if [[ "$mode" == "node" ]]; then
-    echo "Moksha Node preflight passed (Node ${node_version#v}, wasm-bindgen $installed_runner)"
-    exit 0
-fi
-
-if [[ -z "${CHROMEDRIVER:-}" ]]; then
-    echo "CHROMEDRIVER is not set" >&2
-    exit 1
-fi
-if [[ ! -x "$CHROMEDRIVER" ]]; then
-    echo "CHROMEDRIVER is not executable: $CHROMEDRIVER" >&2
-    exit 1
-fi
-if ! command -v chrome >/dev/null; then
-    echo "missing a 'chrome' executable on PATH" >&2
+if ! docker info >/dev/null 2>&1; then
+    echo "docker is installed, but its daemon does not answer" >&2
     exit 1
 fi
 if ! command -v curl >/dev/null; then
-    echo "missing curl, which starts and probes the native browser fixture" >&2
+    echo "missing curl, which starts and probes the native browser fixture and geckodriver" >&2
+    exit 1
+fi
+if ! command -v python3 >/dev/null; then
+    echo "missing python3, which picks a free port for geckodriver and writes the report" >&2
     exit 1
 fi
 
-chrome_version="$(chrome --version | grep -oE '[0-9]+(\.[0-9]+){3}' | head -n1)"
-driver_version="$("$CHROMEDRIVER" --version | grep -oE '[0-9]+(\.[0-9]+){3}' | head -n1)"
-if [[ -z "$chrome_version" || -z "$driver_version" ]]; then
-    echo "could not determine Chrome and ChromeDriver versions" >&2
-    exit 1
-fi
-if [[ "$chrome_version" != "$driver_version" ]]; then
-    echo "Chrome $chrome_version does not match ChromeDriver $driver_version" >&2
-    exit 1
-fi
-
-echo "Moksha browser preflight passed (Chrome $chrome_version, wasm-bindgen $installed_runner)"
+echo "Moksha test preflight passed (Firefox ESR in Docker, wasm-bindgen $installed_runner)"

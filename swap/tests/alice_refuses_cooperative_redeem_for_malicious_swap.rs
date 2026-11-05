@@ -1,12 +1,13 @@
 pub mod harness;
 
 use harness::FastPunishConfig;
+use harness::bob;
 use harness::bob_run_until::is_btc_locked;
 use swap::asb::FixedRate;
 use swap::network::cooperative_xmr_redeem_after_punish::CooperativeXmrRedeemRejectReason;
+use swap::protocol::alice;
 use swap::protocol::alice::AliceState;
 use swap::protocol::bob::BobState;
-use swap::protocol::{alice, bob};
 
 /// Bob locks BTC, Alice locks XMR, Bob goes dark, Alice punishes. We then tamper
 /// with Alice's persisted state so the swap looks malicious (abnormally high

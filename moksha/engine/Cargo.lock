@@ -2762,7 +2762,7 @@ dependencies = [
 
 [[package]]
 name = "moksha-engine"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2791,6 +2791,7 @@ dependencies = [
  "monero-oxide-ext",
  "monero-wallet",
  "monero-wallet-ng",
+ "rust_decimal",
  "send_wrapper",
  "serde",
  "serde-wasm-bindgen",

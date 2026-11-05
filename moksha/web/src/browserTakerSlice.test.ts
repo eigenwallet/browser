@@ -20,7 +20,6 @@ import browserTakerReducer, {
   bitcoinLockEstimateRequested,
   bitcoinWalletStatusReceived,
   setBitcoinAmountInput,
-  captchaAvailableReceived,
   captchaChallengeReceived,
   captchaFinished,
   captchaRequestSettled,
@@ -388,7 +387,7 @@ describe("browserTakerReducer storage decisions", () => {
       ...initial,
       bitcoinAmountInput: "0.123",
       moneroLockConfirmations: 10 as const,
-      onChainBackup: true,
+      onChainBackup: false,
       captchaError: "old maker error",
       endpoints: {
         ...initial.endpoints,
@@ -422,7 +421,7 @@ describe("browserTakerReducer storage decisions", () => {
     expect(reset.endpoints[other]).toEqual(customized.endpoints[other]);
     expect(reset.syncServers[other]).toBe("https://other.example/sync");
     expect(reset.moneroLockConfirmations).toBe(initial.moneroLockConfirmations);
-    expect(reset.onChainBackup).toBe(false);
+    expect(reset.onChainBackup).toBe(true);
     expect(reset.bitcoinAmountInput).toBe("0.123");
     expect(reset.wallet).toBe(customized.wallet);
     expect(reset.captchaError).toBe(customized.captchaError);
@@ -755,10 +754,10 @@ describe("browserTakerReducer storage decisions", () => {
       ),
     ).toMatchObject({ args: { enable_apollo: false } });
 
-    const on = browserTakerReducer(undefined, setOnChainBackup(true));
-    expect(on.onChainBackup).toBe(true);
-    expect(browserTakerReducer(on, setOnChainBackup(false)).onChainBackup).toBe(
-      false,
+    const off = browserTakerReducer(undefined, setOnChainBackup(false));
+    expect(off.onChainBackup).toBe(false);
+    expect(browserTakerReducer(off, setOnChainBackup(true)).onChainBackup).toBe(
+      true,
     );
   });
 
@@ -883,29 +882,13 @@ function pastSwap(swapId: string, finishedAt: number): PastSwap {
 }
 
 describe("maker subscription state", () => {
-  it("offers a CAPTCHA only for the subscribed maker", () => {
+  it("clears the CAPTCHA error when the subscribed maker connects", () => {
     let state = readyWalletState();
     const maker = deploymentMaker(state.network).address;
     state = browserTakerReducer(
       state,
       makerSubscribed({ maker, peer_id: "maker-peer" }),
     );
-
-    state = browserTakerReducer(state, captchaAvailableReceived("other-peer"));
-    expect(state.captchaAvailable).toBe(false);
-
-    state = browserTakerReducer(state, captchaAvailableReceived("maker-peer"));
-    expect(state.captchaAvailable).toBe(true);
-  });
-
-  it("clears the CAPTCHA offer when the subscribed maker connects", () => {
-    let state = readyWalletState();
-    const maker = deploymentMaker(state.network).address;
-    state = browserTakerReducer(
-      state,
-      makerSubscribed({ maker, peer_id: "maker-peer" }),
-    );
-    state = browserTakerReducer(state, captchaAvailableReceived("maker-peer"));
     state = browserTakerReducer(
       state,
       captchaFinished({
@@ -922,7 +905,6 @@ describe("maker subscription state", () => {
       }),
     );
 
-    expect(state.captchaAvailable).toBe(false);
     expect(state.captchaError).toBeNull();
   });
 
@@ -933,7 +915,6 @@ describe("maker subscription state", () => {
       state,
       makerSubscribed({ maker, peer_id: "maker-peer" }),
     );
-    state = browserTakerReducer(state, captchaAvailableReceived("maker-peer"));
 
     state = browserTakerReducer(
       state,
@@ -946,7 +927,6 @@ describe("maker subscription state", () => {
 
     state = browserTakerReducer(state, captchaRequestSettled(null));
     expect(state.captchaRequest).toEqual({ type: "idle" });
-    expect(state.captchaAvailable).toBe(false);
   });
 
   it("clears a scheduled deadline when its dial goes in flight", () => {

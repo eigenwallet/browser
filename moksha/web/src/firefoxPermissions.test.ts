@@ -131,6 +131,10 @@ it("explicit development builds include loopback hosts without opening arbitrary
   expect((await build("https://other.example")).config).toEqual(
     (await build()).config,
   );
+  expect((await build("http://localhost:5173")).config).toEqual({
+    ...(await build()).config,
+    standardOrigins: [...origins, "http://localhost:5173"],
+  });
 });
 
 it("ignores website sync-server settings in the shared extension", async () => {

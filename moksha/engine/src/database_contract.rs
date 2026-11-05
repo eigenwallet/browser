@@ -276,7 +276,7 @@ async fn monero_addresses(
             .get_monero_address_pool(first_swap)
             .await
             .expect("read Monero address"),
-        MoneroAddressPool::from(expected)
+        crate::database::single_address_pool(expected).expect("build the expected pool")
     );
 
     let mut expected_all = vec![first, expected];

@@ -129,30 +129,38 @@ fn spawn_backend(state: &State, specification: SpawnRequest) -> Result<SpawnResp
 }
 
 fn serve_backend(listener: TcpListener, specification: SpawnRequest, requests: Arc<AtomicUsize>) {
-    let mut held = Vec::new();
+    let specification = Arc::new(specification);
     for stream in listener.incoming() {
-        let Ok(mut stream) = stream else {
+        let Ok(stream) = stream else {
             continue;
         };
-        let Ok(request) = read_request(&mut stream) else {
-            continue;
-        };
-        if request.method == "OPTIONS" {
-            let _ = write_response(&mut stream, 204, "text/plain", "");
-            continue;
-        }
+        let specification = Arc::clone(&specification);
+        let requests = Arc::clone(&requests);
+        std::thread::spawn(move || serve_connection(stream, &specification, &requests));
+    }
+}
 
-        requests.fetch_add(1, Ordering::Relaxed);
-        match &specification {
-            SpawnRequest::Canned {
-                status,
-                content_type,
-                body,
-            } => {
-                let _ = write_response(&mut stream, *status, content_type, body);
-            }
-            SpawnRequest::BlackHole => held.push(stream),
+fn serve_connection(mut stream: TcpStream, specification: &SpawnRequest, requests: &AtomicUsize) {
+    let Ok(request) = read_request(&mut stream) else {
+        return;
+    };
+    if request.method == "OPTIONS" {
+        let _ = write_response(&mut stream, 204, "text/plain", "");
+        return;
+    }
+
+    requests.fetch_add(1, Ordering::Relaxed);
+    match specification {
+        SpawnRequest::Canned {
+            status,
+            content_type,
+            body,
+        } => {
+            let _ = write_response(&mut stream, *status, content_type, body);
         }
+        SpawnRequest::BlackHole => loop {
+            std::thread::park();
+        },
     }
 }
 

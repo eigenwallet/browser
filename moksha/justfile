@@ -1,0 +1,76 @@
+set working-directory := ".."
+
+root := parent_directory(source_directory())
+
+mod test "test.just"
+
+[private]
+default:
+	@{{ just_executable() }} --justfile "{{ root }}/justfile" --list moksha --list-submodules
+
+[doc("Build the testnet website, engine and downloadable XPI")]
+engine:
+	cd moksha/engine && env -u CC -u CXX cargo build --release --target wasm32-unknown-unknown
+	cd moksha/engine && wasm-bindgen --keep-debug --target web --no-typescript --out-dir www \
+		../../target/wasm32-unknown-unknown/release/moksha_engine.wasm
+	VITE_MAINNET_SYNC_SERVER_URLS="$MOKSHA_MAINNET_SYNC_SERVER_URLS" \
+		VITE_TESTNET_SYNC_SERVER_URLS="$MOKSHA_TESTNET_SYNC_SERVER_URLS" \
+		VITE_GIT_COMMIT="$(git rev-parse HEAD)" moksha/web/build-release.sh
+
+[doc("Type-check the browser-only crates for wasm32")]
+check:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	for crate in engine esplora-balancer monero-balancer; do
+		cd "{{ root }}/moksha/$crate"
+		env -u CC -u CXX cargo check --locked --all-features --target wasm32-unknown-unknown
+		env -u CC -u CXX cargo check --locked --tests --target wasm32-unknown-unknown
+		env -u CC -u CXX cargo check --locked --all-targets --target wasm32-unknown-unknown
+	done
+
+[doc("Build the mainnet website, engine and downloadable XPI")]
+mainnet:
+	cd moksha/engine && env -u CC -u CXX cargo build --release --target wasm32-unknown-unknown
+	cd moksha/engine && wasm-bindgen --keep-debug --target web --no-typescript --out-dir www-mainnet \
+		../../target/wasm32-unknown-unknown/release/moksha_engine.wasm
+	VITE_NETWORK=mainnet \
+		VITE_MAINNET_SYNC_SERVER_URLS="$MOKSHA_MAINNET_SYNC_SERVER_URLS" \
+		VITE_TESTNET_SYNC_SERVER_URLS="$MOKSHA_TESTNET_SYNC_SERVER_URLS" \
+		VITE_GIT_COMMIT="$(git rev-parse HEAD)" moksha/web/build-release.sh
+
+[doc("Build and serve the mainnet website on :8093")]
+mainnet-serve: mainnet
+	python3 moksha/engine/dev/serve.py 8093 target/moksha-site-mainnet
+
+[doc("Build the website in a pinned Docker environment")]
+engine-container output="target/moksha-engine-container":
+	test ! -e "{{ output }}"
+	docker buildx build --file Dockerfile.wasm --target artifact --build-arg VITE_GIT_COMMIT="$(git rev-parse HEAD)" \
+		--build-arg VITE_SITE_URL="${VITE_SITE_URL:?Set VITE_SITE_URL to the swap site URL}" \
+		--build-arg VITE_NETWORK \
+		--build-arg VITE_MAINNET_SYNC_SERVER_URLS --build-arg VITE_TESTNET_SYNC_SERVER_URLS \
+		--output "type=local,dest={{ output }}" .
+
+[doc("Build twice without caches and compare every output")]
+engine-reproducible:
+	moksha/engine/dev/verify-reproducible-build.sh
+
+[doc("Build and serve the testnet website on :8090")]
+engine-serve: engine
+	python3 moksha/engine/dev/serve.py 8090 target/moksha-site
+
+[doc("Hot-reload the testnet website")]
+web-dev:
+	cd moksha/web && yarn dev
+
+[doc("Hot-reload the mainnet website")]
+web-dev-mainnet:
+	cd moksha/web && VITE_NETWORK=mainnet yarn dev
+
+[doc("Run the testnet extension in Firefox, reloading on changes")]
+firefox-dev:
+	yarn workspace moksha-web dev:firefox
+
+[doc("Run the mainnet extension in Firefox, reloading on changes")]
+firefox-dev-mainnet:
+	yarn workspace moksha-web dev:firefox --network mainnet

@@ -1,3 +1,5 @@
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
 mod browser_tests {
     use futures::future::{select, Either};
     use moksha_esplora_balancer::{Balancer, CachedEsploraClient, Error, TimerSleeper};
@@ -68,7 +70,6 @@ mod browser_tests {
     }
 
     #[wasm_bindgen_test::wasm_bindgen_test]
-    #[ignore = "requires CORS-enabled native browser fixture"]
     async fn concurrent_client_clones_share_one_fee_fetch() {
         let backend = fee_estimates().await;
         let client = cached_client(&backend, Duration::from_secs(30));
@@ -95,7 +96,6 @@ mod browser_tests {
     }
 
     #[wasm_bindgen_test::wasm_bindgen_test]
-    #[ignore = "requires CORS-enabled native browser fixture"]
     async fn expired_fee_estimates_are_fetched_again() {
         let backend = fee_estimates().await;
         let client = cached_client(&backend, Duration::from_millis(20));
@@ -111,7 +111,6 @@ mod browser_tests {
     }
 
     #[wasm_bindgen_test::wasm_bindgen_test]
-    #[ignore = "requires CORS-enabled native browser fixture"]
     async fn independently_created_clients_have_separate_fee_caches() {
         let first = fee_estimates().await;
         let second = canned(200, "application/json", r#"{"6":30.0}"#).await;
@@ -140,7 +139,6 @@ mod browser_tests {
     }
 
     #[wasm_bindgen_test::wasm_bindgen_test]
-    #[ignore = "requires CORS-enabled native browser fixture"]
     async fn failed_fee_fetches_are_not_cached() {
         for (status, body) in [(503, "unavailable"), (200, "invalid JSON")] {
             let backend = canned(status, "application/json", body).await;
@@ -152,7 +150,6 @@ mod browser_tests {
     }
 
     #[wasm_bindgen_test::wasm_bindgen_test]
-    #[ignore = "requires CORS-enabled native browser fixture"]
     async fn balancer_reuses_empty_fee_estimates() {
         let backend = canned(200, "application/json", "{}").await;
         let balancer = balancer([backend.url.clone()]);
@@ -208,7 +205,6 @@ mod browser_tests {
     }
 
     #[wasm_bindgen_test::wasm_bindgen_test]
-    #[ignore = "requires CORS-enabled native browser fixture"]
     async fn a_missing_transaction_is_answered_by_the_first_backend() {
         let missing = canned(404, "text/plain", "Not Found").await;
         let stalled = black_hole().await;
@@ -227,7 +223,6 @@ mod browser_tests {
     }
 
     #[wasm_bindgen_test::wasm_bindgen_test]
-    #[ignore = "requires CORS-enabled native browser fixture"]
     async fn a_missing_endpoint_is_not_an_answer() {
         let missing = canned(404, "text/plain", "Not Found").await;
         let healthy = fee_estimates().await;
@@ -242,7 +237,6 @@ mod browser_tests {
     }
 
     #[wasm_bindgen_test::wasm_bindgen_test]
-    #[ignore = "requires CORS-enabled native browser fixture"]
     async fn a_server_error_moves_on_and_a_working_backend_answers() {
         let bad_gateway = canned(502, "text/plain", "bad gateway").await;
         let timeout = canned(504, "text/plain", "gateway timeout").await;
@@ -259,7 +253,6 @@ mod browser_tests {
     }
 
     #[wasm_bindgen_test::wasm_bindgen_test]
-    #[ignore = "requires CORS-enabled native browser fixture"]
     async fn a_backend_that_is_not_an_esplora_is_passed_over() {
         let nonsense = canned(200, "text/html", "<html>hello</html>").await;
         let healthy = healthy_tip("800000").await;
@@ -275,7 +268,6 @@ mod browser_tests {
     }
 
     #[wasm_bindgen_test::wasm_bindgen_test]
-    #[ignore = "requires CORS-enabled native browser fixture"]
     async fn a_stalled_backend_does_not_stop_the_wallet() {
         let stalled = black_hole().await;
         let healthy = healthy_tip("800000").await;
@@ -288,7 +280,6 @@ mod browser_tests {
     }
 
     #[wasm_bindgen_test::wasm_bindgen_test]
-    #[ignore = "requires CORS-enabled native browser fixture"]
     async fn every_backend_failing_is_an_error_and_never_an_empty_answer() {
         let first = canned(502, "text/plain", "bad gateway").await;
         let second = canned(503, "text/plain", "unavailable").await;
@@ -308,7 +299,6 @@ mod browser_tests {
     }
 
     #[wasm_bindgen_test::wasm_bindgen_test]
-    #[ignore = "requires CORS-enabled native browser fixture"]
     async fn a_rejected_broadcast_is_the_node_speaking_and_stands() {
         let first = canned(
             400,
@@ -331,7 +321,6 @@ mod browser_tests {
     }
 
     #[wasm_bindgen_test::wasm_bindgen_test]
-    #[ignore = "requires CORS-enabled native browser fixture"]
     async fn a_broadcast_that_already_landed_is_not_reported_as_a_failure() {
         let known = canned(
             400,
@@ -346,7 +335,6 @@ mod browser_tests {
     }
 
     #[wasm_bindgen_test::wasm_bindgen_test]
-    #[ignore = "requires CORS-enabled native browser fixture"]
     async fn a_quorum_ignores_a_backend_that_is_behind() {
         let behind = healthy_tip("799000").await;
         let first = healthy_tip("800000").await;
@@ -359,7 +347,6 @@ mod browser_tests {
     }
 
     #[wasm_bindgen_test::wasm_bindgen_test]
-    #[ignore = "requires CORS-enabled native browser fixture"]
     async fn a_quorum_that_cannot_form_says_so() {
         let healthy = healthy_tip("800000").await;
         let broken = canned(502, "text/plain", "nope").await;

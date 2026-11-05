@@ -56,7 +56,7 @@ it("invalidates a website's selected fee estimate when extension wallet status c
 it("preserves fee estimates and wallet identity during unrelated status pushes", () => {
   const previous = store.getState().browserTaker;
   const snapshot = JSON.parse(JSON.stringify(extensionSnapshot(store.getState())));
-  snapshot.browserTaker.captchaAvailable = true;
+  snapshot.browserTaker.captchaError = "unrelated";
   store.dispatch(extensionSnapshotReceived(snapshot));
   const state = store.getState().browserTaker;
   expect(state.bitcoin).toBe(previous.bitcoin);

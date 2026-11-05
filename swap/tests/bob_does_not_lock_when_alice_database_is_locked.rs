@@ -1,9 +1,10 @@
 pub mod harness;
 
 use harness::SlowCancelConfig;
+use harness::bob;
 use swap::asb::FixedRate;
+use swap::protocol::alice;
 use swap::protocol::bob::BobState;
-use swap::protocol::{alice, bob};
 
 /// Bob commits to the swap while Alice cannot write to her database. Alice must
 /// persist nothing and release the reserved inputs, and Bob must not lock his

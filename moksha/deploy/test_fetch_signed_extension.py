@@ -34,17 +34,21 @@ class SignedExtensionTests(unittest.TestCase):
         self.token = self.root / "token"
         self.token.write_text("test-token")
 
-    def fetch(self, network, signed_files, *, available=True):
+    def fetch(self, network, signed_files, *, available=True, signature=True):
         files = {"manifest.json": '{"version":"' + VERSION + '"}', "wallet.js": "wallet"}
         unsigned = self.packages / f"moksha-{network}-{VERSION}-unsigned.xpi"
         unsigned.write_bytes(archive(files))
         name = f"eigenwallet-{network}-{VERSION}.xpi"
         assets = [{"name": name, "url": "https://api.github.com/test-asset"}] if available else []
-        with patch.object(fetch_signed, "get", side_effect=[json.dumps({"assets": assets}), archive(signed_files)]) as get:
+        if signature:
+            assets.append({"name": name + ".asc", "url": "https://api.github.com/test-signature"})
+        responses = [json.dumps({"assets": assets}), archive(signed_files), b"test signature"]
+        with patch.object(fetch_signed, "get", side_effect=responses) as get:
             with contextlib.redirect_stdout(io.StringIO()):
                 fetch_signed.main(self.site, self.packages, network, "owner/releases", self.token)
             self.assertTrue(unsigned.is_file())
-            self.assertEqual([p.name for p in self.site.iterdir()], [name])
+            self.assertEqual(sorted(p.name for p in self.site.iterdir()), [name, name + ".asc"])
+            self.assertEqual((self.site / (name + ".asc")).read_bytes(), b"test signature")
             self.assertEqual(get.call_args_list[0].args[1], "test-token")
         return self.site / name
 
@@ -57,10 +61,16 @@ class SignedExtensionTests(unittest.TestCase):
                 signed = self.fetch(network, self.signed_files())
                 self.assertIn("META-INF/cose.sig", zipfile.ZipFile(signed).namelist())
                 signed.unlink()
+                signed.with_name(signed.name + ".asc").unlink()
 
     def test_missing_release_asset_does_not_publish_unsigned_package(self):
         with self.assertRaisesRegex(SystemExit, "sign this version"):
             self.fetch("testnet", self.signed_files(), available=False)
+        self.assertEqual(list(self.site.iterdir()), [])
+
+    def test_missing_pgp_signature_does_not_publish_package(self):
+        with self.assertRaisesRegex(SystemExit, "no eigenwallet-testnet-.*\\.xpi\\.asc"):
+            self.fetch("testnet", self.signed_files(), signature=False)
         self.assertEqual(list(self.site.iterdir()), [])
 
     def test_missing_signature_does_not_publish_package(self):

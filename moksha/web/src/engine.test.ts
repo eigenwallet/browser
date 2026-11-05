@@ -19,7 +19,7 @@ vi.mock("./extensionTransport", () => ({
   ExtensionTransport: class {},
 }));
 vi.mock("./extensionStorage", () => ({
-  extensionStorageBridge: () => () => undefined,
+  extensionStorageBridge: () => () => async () => undefined,
 }));
 
 const crashRecord = vi.hoisted(() => vi.fn());

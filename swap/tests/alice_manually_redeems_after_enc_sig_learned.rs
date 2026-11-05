@@ -2,10 +2,11 @@ pub mod harness;
 
 use harness::SlowCancelConfig;
 use harness::alice_run_until::is_encsig_learned;
+use harness::bob;
 use swap::asb;
 use swap::asb::{Finality, FixedRate};
+use swap::protocol::alice;
 use swap::protocol::alice::AliceState;
-use swap::protocol::{alice, bob};
 
 /// Bob locks Btc and Alice locks Xmr. Alice redeems using manual redeem command
 /// after learning encsig from Bob

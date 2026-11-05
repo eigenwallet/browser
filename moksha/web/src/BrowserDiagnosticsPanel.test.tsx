@@ -94,7 +94,7 @@ it("names every section in the rail with its status and shows one at a time", as
 it("lists each on-chain backup with its state", async () => {
   const store = await render();
 
-  expect(section("backups").textContent).toContain("Off for new swaps");
+  expect(section("backups").textContent).toContain("Not read yet");
 
   await act(async () => section("backups").click());
   expect(container.textContent).toContain("Reading the on-chain backups");

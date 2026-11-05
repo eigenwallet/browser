@@ -1,3 +1,10 @@
+import { extensionApi } from "./extensionApi";
+import { PROMPT_IDLE } from "./walletTab";
+
 export const PROMPT_WINDOW =
   import.meta.env.VITE_FIREFOX_EXTENSION === true &&
   location.search === "?prompt";
+
+export function closeIdlePrompt(): Promise<unknown> {
+  return extensionApi().runtime.sendMessage({ type: PROMPT_IDLE });
+}

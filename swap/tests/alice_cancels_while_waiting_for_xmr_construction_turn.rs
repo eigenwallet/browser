@@ -1,10 +1,11 @@
 pub mod harness;
 
 use harness::FastCancelConfig;
+use harness::bob;
 use std::time::Duration;
 use swap::asb::FixedRate;
+use swap::protocol::alice;
 use swap::protocol::alice::AliceState;
-use swap::protocol::{alice, bob};
 use swap_env::env::{Config, GetConfig};
 
 struct LongConstructionTurn;

@@ -1,6 +1,7 @@
 import { extensionApi, type ExtensionPort } from "./extensionApi";
 
 export const PROMPT_PAGE = "index.html?prompt";
+export const PROMPT_IDLE = "moksha-prompt-idle";
 
 export function fromWalletTab(
   sender: ExtensionPort["sender"],

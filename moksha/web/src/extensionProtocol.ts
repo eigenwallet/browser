@@ -150,7 +150,6 @@ export function extensionSnapshot(state: {
         taker.pastSwapsNextOffset === undefined
           ? null
           : taker.pastSwapsNextOffset,
-      captchaAvailable: taker.captchaAvailable,
       captchaChallenges: taker.captchaChallenges,
       captchaError:
         taker.captchaError === null

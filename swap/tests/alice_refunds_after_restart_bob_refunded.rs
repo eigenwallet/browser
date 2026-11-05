@@ -2,9 +2,10 @@ pub mod harness;
 
 use harness::FastCancelConfig;
 use harness::alice_run_until::is_xmr_lock_transaction_sent;
+use harness::bob;
 use swap::asb::FixedRate;
+use swap::protocol::alice;
 use swap::protocol::alice::AliceState;
-use swap::protocol::{alice, bob};
 
 /// Bob locks Btc and Alice locks Xmr. Alice does not act so Bob refunds.
 /// Eventually Alice comes back online and refunds as well.

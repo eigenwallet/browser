@@ -23,17 +23,29 @@ export async function extensionScript(file: string): Promise<string> {
   return code;
 }
 
+function developmentSiteOrigins(
+  development: boolean,
+  siteUrl: string | undefined,
+): string[] {
+  if (!development || siteUrl === undefined) return [];
+  const { origin, hostname } = new URL(siteUrl);
+  return localhostNames.includes(hostname) && !standardOrigins.includes(origin)
+    ? [origin]
+    : [];
+}
+
 export function firefoxExtension(engineDirectory: string): Plugin {
   let outputDirectory: string;
   let siteUrl: URL;
   let development: boolean;
   let siteMatches: string[];
+  let siteOrigins: string[];
   let nodeMatches: string[];
   const siteConfig = () => ({
     network: process.env.VITE_NETWORK === "mainnet" ? "mainnet" : "testnet",
     development,
     siteMatches,
-    standardOrigins,
+    standardOrigins: siteOrigins,
     defaultSites: [{ origin: siteUrl.origin, url: siteUrl.href }],
   });
   return {
@@ -60,6 +72,10 @@ export function firefoxExtension(engineDirectory: string): Plugin {
             `https://${host}/*`,
           ]),
         );
+      siteOrigins = [
+        ...standardOrigins,
+        ...developmentSiteOrigins(development, config.env.VITE_SITE_URL),
+      ];
       const syncServers = release.syncServerUrls;
       nodeMatches = [
         ...new Set(

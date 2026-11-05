@@ -118,6 +118,9 @@ function fixture(standardOrigins: string[] = [], development = true) {
     closePrompt: () => {
       for (const fn of removed) fn(7);
     },
+    closeWindow: (windowId: number) => {
+      for (const fn of removed) fn(windowId);
+    },
   };
 }
 
@@ -502,6 +505,73 @@ it("handles closing a pending warning after background suspension", async () => 
     pending: true,
     state: "permission_pending",
   });
+});
+
+const grants = (session: Record<string, unknown>) =>
+  Object.keys(session).filter((key) => key.startsWith("moksha-site:"));
+
+it("denies a warning that closes before Firefox reports its window", async () => {
+  const f = fixture();
+  let created!: (window: { id: number }) => void;
+  f.api.windows.create.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        created = resolve;
+      }),
+  );
+  const connection = f.connect("http://localhost:8888");
+  await vi.waitFor(() => expect(f.api.windows.create).toHaveBeenCalledOnce());
+  f.closePrompt();
+  created({ id: 7 });
+
+  expect(await connection).toEqual({
+    pending: true,
+    state: "permission_pending",
+  });
+  await vi.waitFor(() =>
+    expect(f.session["moksha-site-pending"]).toBeUndefined(),
+  );
+  expect(f.api.tabs.sendMessage).toHaveBeenCalledOnce();
+  expect(f.api.tabs.sendMessage).toHaveBeenCalledWith(
+    1,
+    expect.objectContaining({ allowed: false }),
+    { frameId: 0 },
+  );
+  expect(grants(f.session)).toEqual([]);
+  expect(f.websites.attach).not.toHaveBeenCalled();
+});
+
+it("grants nothing for an allow that arrives after its warning closed", async () => {
+  const f = fixture();
+  await f.connect("http://localhost:8888");
+  const { id, sender } = f.prompt();
+  f.closePrompt();
+  await expect(
+    f.send({ type: "moksha-site-decision", id, action: "allow" }, sender),
+  ).rejects.toThrow("expired");
+
+  expect(grants(f.session)).toEqual([]);
+  expect(f.api.tabs.sendMessage).toHaveBeenCalledOnce();
+  expect(f.api.tabs.sendMessage).toHaveBeenCalledWith(
+    1,
+    expect.objectContaining({ allowed: false }),
+    { frameId: 0 },
+  );
+  expect(f.websites.attach).not.toHaveBeenCalled();
+});
+
+it("keeps the warning when another window closes", async () => {
+  const f = fixture();
+  await f.connect("http://localhost:8888");
+  f.closeWindow(99);
+  await new Promise((resolve) => setTimeout(resolve));
+
+  expect(f.session["moksha-site-pending"]).toMatchObject({ windowId: 7 });
+  expect(f.api.tabs.sendMessage).not.toHaveBeenCalled();
+  await f.decide("allow");
+  expect(grants(f.session)).toEqual([
+    "moksha-site:normal:http://localhost:8888",
+  ]);
 });
 
 it("opens only one warning for simultaneous unknown-site requests", async () => {

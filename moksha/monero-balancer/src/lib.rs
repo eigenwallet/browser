@@ -1,5 +1,8 @@
 #![warn(unused_crate_dependencies)]
 
+#[cfg(test)]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 compile_error!("moksha-monero-balancer only supports wasm32-unknown-unknown");
 

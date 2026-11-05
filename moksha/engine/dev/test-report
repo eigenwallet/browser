@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+"""Summarise `just moksha test firefox` from the runner's raw output.
+
+Usage: test-report <crate>=<log> [<crate>=<log> ...]
+
+Each log is one crate's `cargo test` standard output, and `<log>` with
+`.log` replaced by `.cargo.log` is cargo's standard error, which names each
+test binary it runs. A binary prints a `test <path> ... ok|FAILED|ignored`
+line per test, which the runner can interleave with progress output, and one
+`test result: ...` line, whose counts are the totals. The report groups the
+results by the first segment of the test path, lists failures at the end with
+what the test printed, and exits non-zero if a test failed or a binary
+reported no result.
+"""
+
+import re
+import sys
+from collections import OrderedDict
+
+COLOR = sys.stdout.isatty()
+
+
+def paint(code, text):
+    return f"\033[{code}m{text}\033[0m" if COLOR else text
+
+
+GREEN, RED, DIM, BOLD = "32", "31", "2", "1"
+RESULT = re.compile(r"test ([\w:]+) \.\.\. (ok|FAILED|ignored)\b")
+SUMMARY = re.compile(r"test result: (\w+)\. (\d+) passed; (\d+) failed; (\d+) ignored.*?finished in ([\d.]+)s")
+BINARY = re.compile(r"^\s+Running ")
+FAILURE_HEADER = re.compile(r"^---- (\S+) (?:stdout|output) ----")
+
+
+def parse(log):
+    text = open(log, errors="replace").read()
+    lines = text.splitlines()
+    cargo_log = log[: -len(".log")] + ".cargo.log"
+    try:
+        binaries = sum(1 for line in open(cargo_log, errors="replace") if BINARY.match(line))
+    except OSError:
+        binaries = 0
+    results = OrderedDict()
+    summaries = []
+    output = {}
+    current = None
+    for line in lines:
+        for m in RESULT.finditer(line):
+            results[m.group(1)] = m.group(2)
+        m = SUMMARY.search(line)
+        if m:
+            summaries.append(tuple(int(m.group(i)) for i in (2, 3, 4)) + (float(m.group(5)),))
+            current = None
+            continue
+        m = FAILURE_HEADER.match(line)
+        if m:
+            current = m.group(1)
+            output[current] = []
+            continue
+        if current is not None:
+            if line.strip() == "failures:":
+                current = None
+            else:
+                output[current].append(line)
+    return results, summaries, binaries, output, lines, cargo_log
+
+
+def group(path):
+    return path.split("::", 1)[0] if "::" in path else "(crate root)"
+
+
+def main():
+    if len(sys.argv) < 2:
+        sys.exit(__doc__)
+    ok = True
+    failures = []
+    total = {"ok": 0, "FAILED": 0, "ignored": 0}
+    for arg in sys.argv[1:]:
+        crate, log = arg.split("=", 1)
+        results, summaries, binaries, output, lines, cargo_log = parse(log)
+        counts = {
+            "ok": sum(s[0] for s in summaries),
+            "FAILED": sum(s[1] for s in summaries),
+            "ignored": sum(s[2] for s in summaries),
+        }
+        groups = OrderedDict()
+        for path, status in results.items():
+            groups.setdefault(group(path), {"ok": 0, "FAILED": 0, "ignored": 0, "failed": []})
+            groups[group(path)][status] += 1
+            if status == "FAILED":
+                groups[group(path)]["failed"].append(path)
+                failures.append((crate, path, output.get(path, [])))
+        for key in total:
+            total[key] += counts[key]
+
+        complete = binaries > 0 and len(summaries) == binaries
+        head = f"{crate:<18} {counts['ok']:>4} passed"
+        if counts["FAILED"]:
+            head += paint(RED, f"  {counts['FAILED']} failed")
+        if counts["ignored"]:
+            head += paint(DIM, f"  {counts['ignored']} ignored")
+        if summaries:
+            head += paint(DIM, f"  {sum(s[3] for s in summaries):.1f}s")
+        print(paint(BOLD, head) if complete else head)
+        if not complete:
+            ok = False
+            print(paint(RED, f"  {len(summaries)} of {binaries} test binaries reported a result; the end of {cargo_log}:"))
+            try:
+                tail = open(cargo_log, errors="replace").read().splitlines()[-15:]
+            except OSError:
+                tail = lines[-15:]
+            for line in tail:
+                print("    " + line)
+        for name, g in sorted(groups.items()):
+            row = f"  {name:<24} " + paint(GREEN, f"✔ {g['ok']:<4}")
+            if g["FAILED"]:
+                row += paint(RED, f" ✖ {g['FAILED']}")
+            if g["ignored"]:
+                row += paint(DIM, f" ignored {g['ignored']}")
+            print(row)
+            for path in g["failed"]:
+                print(paint(RED, f"      ✖ {path.split('::', 1)[-1]}"))
+
+    if total["FAILED"]:
+        ok = False
+    for crate, path, out in failures:
+        ok = False
+        print()
+        print(paint(RED + ";" + BOLD, f"FAILED {crate} {path}"))
+        shown = [l for l in out if l.strip()][:60]
+        for line in shown:
+            print("  " + line)
+        if not shown:
+            print(paint(DIM, "  (no output; see the log)"))
+
+    print()
+    line = f"{total['ok']} passed, {total['FAILED']} failed"
+    if total["ignored"]:
+        line += f", {total['ignored']} ignored"
+    print(paint(BOLD + ";" + (GREEN if ok else RED), line))
+    sys.exit(0 if ok else 1)
+
+
+if __name__ == "__main__":
+    main()

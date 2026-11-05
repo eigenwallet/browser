@@ -2,11 +2,12 @@ pub mod harness;
 
 use harness::FastCancelConfig;
 use harness::alice_run_until::is_xmr_lock_transaction_sent;
+use harness::bob;
 use harness::bob_run_until::is_btc_locked;
 use swap::asb::FixedRate;
+use swap::protocol::alice;
 use swap::protocol::alice::AliceState;
 use swap::protocol::bob::BobState;
-use swap::protocol::{alice, bob};
 use swap::{asb, cli};
 
 #[tokio::test]
@@ -50,7 +51,12 @@ async fn given_alice_and_bob_manually_refund_after_funds_locked_both_refund() {
 
         // Bob manually cancels
         bob_join_handle.abort();
-        let (_, state) = cli::cancel(bob_swap.id, bob_swap.bitcoin_wallet, bob_swap.db).await?;
+        let (_, state) = cli::cancel(
+            bob_swap.id,
+            bob_swap.desktop().bitcoin_wallet.clone(),
+            bob_swap.db,
+        )
+        .await?;
         assert!(matches!(state, BobState::BtcCancelPublished { .. }));
 
         let (bob_swap, bob_join_handle) = ctx
@@ -63,7 +69,12 @@ async fn given_alice_and_bob_manually_refund_after_funds_locked_both_refund() {
 
         // Bob manually refunds
         bob_join_handle.abort();
-        let bob_state = cli::refund(bob_swap.id, bob_swap.bitcoin_wallet, bob_swap.db).await?;
+        let bob_state = cli::refund(
+            bob_swap.id,
+            bob_swap.desktop().bitcoin_wallet.clone(),
+            bob_swap.db,
+        )
+        .await?;
 
         ctx.assert_bob_refunded(bob_state).await;
 

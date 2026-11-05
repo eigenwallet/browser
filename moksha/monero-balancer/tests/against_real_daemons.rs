@@ -1,3 +1,5 @@
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
 mod browser_tests {
     use futures::future::{select, Either};
     use moksha_monero_balancer::{Balanced, Error, NoNodes};
@@ -191,7 +193,6 @@ mod browser_tests {
     }
 
     #[wasm_bindgen_test::wasm_bindgen_test]
-    #[ignore = "requires CORS-enabled native browser fixture"]
     async fn a_dead_node_is_passed_over_and_a_healthy_one_answers() {
         let dead = bad_gateway().await;
         let alive = healthy().await;
@@ -207,7 +208,6 @@ mod browser_tests {
     }
 
     #[wasm_bindgen_test::wasm_bindgen_test]
-    #[ignore = "requires CORS-enabled native browser fixture"]
     async fn a_stalled_node_is_failed_over_from_within_the_deadline() {
         let stalled = black_hole().await;
         let alive = healthy().await;
@@ -221,7 +221,6 @@ mod browser_tests {
     }
 
     #[wasm_bindgen_test::wasm_bindgen_test]
-    #[ignore = "requires CORS-enabled native browser fixture"]
     async fn a_daemons_own_refusal_comes_back_verbatim_and_does_not_fan_out() {
         let refused = refusing().await;
         let spare = healthy().await;
@@ -238,7 +237,6 @@ mod browser_tests {
     }
 
     #[wasm_bindgen_test::wasm_bindgen_test]
-    #[ignore = "requires CORS-enabled native browser fixture"]
     async fn every_node_failing_is_an_error_that_names_all_of_them() {
         let first = bad_gateway().await;
         let second = canned(500, "no").await;
@@ -262,7 +260,6 @@ mod browser_tests {
     }
 
     #[wasm_bindgen_test::wasm_bindgen_test]
-    #[ignore = "requires CORS-enabled native browser fixture"]
     async fn the_node_that_answered_keeps_the_starting_position() {
         let dead = bad_gateway().await;
         let alive = healthy().await;
@@ -279,7 +276,6 @@ mod browser_tests {
     }
 
     #[wasm_bindgen_test::wasm_bindgen_test]
-    #[ignore = "requires CORS-enabled native browser fixture"]
     async fn a_stalled_node_is_reported_as_possibly_having_received_the_request() {
         let stalled = black_hole().await;
         let balancer = balanced([stalled.url]);
@@ -292,7 +288,6 @@ mod browser_tests {
     }
 
     #[wasm_bindgen_test::wasm_bindgen_test]
-    #[ignore = "requires CORS-enabled native browser fixture"]
     async fn a_balancer_over_no_urls_is_refused_at_construction() {
         let empty: [String; 0] = [];
         let result = Balanced::from_urls(empty, |url| Fetch {
@@ -302,7 +297,6 @@ mod browser_tests {
     }
 
     #[wasm_bindgen_test::wasm_bindgen_test]
-    #[ignore = "requires CORS-enabled native browser fixture"]
     async fn a_daemon_can_be_opened_on_a_balancer_whose_first_node_is_down() {
         let dead = bad_gateway().await;
         let alive = canned(200, r#"[{"id":0,"jsonrpc":"2.0","result":"00"}]"#).await;

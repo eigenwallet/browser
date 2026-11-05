@@ -83,9 +83,6 @@ async function main() {
   const port = Number(values.port);
   if (!Number.isInteger(port) || port < 1 || port > 65535)
     throw new Error("--port must be between 1 and 65535");
-  const syncName = `VITE_${network.toUpperCase()}_SYNC_SERVER_URLS`;
-  if (!process.env[syncName]?.trim())
-    throw new Error(`Set ${syncName} to the sync servers for this development wallet`);
 
   const directory = path.join(repoRoot, "target", "moksha-firefox-dev", network);
   const staging = path.join(directory, "build");

@@ -15,7 +15,7 @@ send("inspect")
     element("origin").textContent = origin;
     element("warning").textContent = standard
       ? "This is a standard swap site. Connect only if you opened it yourself."
-      : "This is not a standard swap site. Only connect if you trust it.";
+      : "This is not a known swap site. Only connect if you trust it.";
   })
   .catch(error);
 element("understood").addEventListener("change", (event) => {

@@ -2,11 +2,12 @@ pub mod harness;
 
 use harness::SlowCancelConfig;
 use harness::alice_run_until::is_xmr_lock_transaction_sent;
+use harness::bob;
 use harness::bob_run_until::is_xmr_locked;
 use swap::asb::FixedRate;
+use swap::protocol::alice;
 use swap::protocol::alice::AliceState;
 use swap::protocol::bob::BobState;
-use swap::protocol::{alice, bob};
 
 /// Test that Bob can detect the Monero lock transaction using the view key
 /// even when Alice goes offline and doesn't send the transfer proof.

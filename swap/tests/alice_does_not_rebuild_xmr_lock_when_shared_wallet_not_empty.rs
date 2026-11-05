@@ -2,10 +2,11 @@ pub mod harness;
 
 use anyhow::bail;
 use harness::TrustedDaemonConfig;
+use harness::bob;
 use swap::asb::FixedRate;
 use swap::monero;
+use swap::protocol::alice;
 use swap::protocol::alice::AliceState;
-use swap::protocol::{alice, bob};
 
 /// Even with a trusted daemon and a confirmed double spend of the lock
 /// transaction's inputs, the ASB must NOT rebuild the lock transaction if the

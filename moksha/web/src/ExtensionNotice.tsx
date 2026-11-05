@@ -35,6 +35,7 @@ export function ExtensionAction({
     >
       <Typography variant="body2">{children}</Typography>
       <Button
+        data-testid="extension-action-open-wallet"
         onClick={openExtensionWallet}
         endIcon={<OpenInNew fontSize="small" />}
       >
@@ -54,6 +55,7 @@ export function ExtensionNotice() {
     <>
       <Button
         color="inherit"
+        data-testid="extension-notice"
         onClick={(event) => setAnchor(event.currentTarget)}
         aria-expanded={anchor !== null}
         sx={{
@@ -103,7 +105,11 @@ export function ExtensionNotice() {
                 ? "You enter your addresses and approve the offer in the extension. The swap runs there, so after you accept the offer you can close this website and the wallet tab. Keep Firefox running until the swap is complete."
                 : "Open the extension to create or restore your wallet. This page will update automatically."}
           </Typography>
-          <Button variant="contained" onClick={openExtensionWallet}>
+          <Button
+            variant="contained"
+            data-testid="extension-notice-open-wallet"
+            onClick={openExtensionWallet}
+          >
             Open wallet
           </Button>
           {died && (

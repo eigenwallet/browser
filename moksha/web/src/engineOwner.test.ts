@@ -125,7 +125,7 @@ async function startOwner() {
       event: { request_id: request.request_id, command: cmd },
     });
   };
-  return { store, emit, sent, complete, focusWallet, websites };
+  return { store, emit, sent, complete, focusWallet, websites, worker };
 }
 
 function setupStep(wallets: string[]) {
@@ -280,6 +280,101 @@ it("counts a website's held start as a step for the popup window", async () => {
   expect(promptPending()).toBe(false);
 });
 
+async function promptQuestionsWaiting() {
+  persisted({});
+  const owner = await startOwner();
+  const engine = await import("./engine");
+  owner.emit({ engineLoad: { phase: "ready" } });
+  owner.emit({
+    channelName: "SwapStart",
+    event: {
+      flow_id: "offer-flow",
+      request_id: "offer",
+      step: {
+        type: "Approve",
+        content: {
+          details: {
+            btc_lock_amount: 100_000,
+            btc_network_fee: 1_000,
+            xmr_receive_amount: 2_000_000_000_000,
+            monero_receive_pool: [],
+            swap_id: "offered-swap",
+            btc_amnesty_amount: 0,
+            has_full_refund_signature: true,
+            cancel_timelock: 20,
+            punish_timelock: 40,
+          },
+          context: {},
+          expiration_ts: Math.floor(Date.now() / 1000) + 60,
+          answer: null,
+        },
+      },
+      answered: false,
+    },
+  });
+  owner.emit({
+    channelName: "SwapStart",
+    event: {
+      flow_id: "setup-flow",
+      request_id: null,
+      step: { type: "Starting", content: { swap_id: "setup-swap" } },
+      answered: false,
+    },
+  });
+  const answers = () =>
+    owner
+      .sent()
+      .filter(({ command }) =>
+        ["resolve_swap_start", "cancel_swap"].includes(command.cmd),
+      );
+  const completeAll = () => {
+    for (const { request_id, command } of answers())
+      owner.emit({
+        channelName: "CommandDone",
+        event: { request_id, command: command.cmd },
+      });
+  };
+  return { engine, answers, completeAll };
+}
+
+it("declines the offer and cancels the setup when the prompt window closes", async () => {
+  const { engine, answers, completeAll } = await promptQuestionsWaiting();
+
+  const closing = engine.cancelPromptQuestions();
+  expect(answers().map(({ command }) => command)).toEqual([
+    {
+      cmd: "resolve_swap_start",
+      args: {
+        request_id: "offer",
+        response: { type: "Approval", content: false },
+      },
+    },
+    {
+      cmd: "cancel_swap",
+      args: { swap_id: "setup-swap", disable_auto_resume: true },
+    },
+  ]);
+  completeAll();
+  await closing;
+});
+
+it("keeps an answer from the window as the only answer when the window then closes", async () => {
+  const { engine, answers, completeAll } = await promptQuestionsWaiting();
+  const accepted = engine.resolveApproval("offer", true);
+  const cancelled = engine.cancelSwap("setup-swap", true);
+
+  const closing = engine.cancelPromptQuestions();
+  expect(answers().map(({ command }) => command.cmd)).toEqual([
+    "resolve_swap_start",
+    "cancel_swap",
+  ]);
+  expect(answers()[0].command).toMatchObject({
+    args: { response: { type: "Approval", content: true } },
+  });
+  completeAll();
+  await Promise.all([accepted, cancelled, closing]);
+});
+
 it("never starts a worker in a background.html opened manually in a tab", async () => {
   role.value = "rejected";
   persisted({});
@@ -336,7 +431,6 @@ it("leaves a CAPTCHA to connected websites and surfaces it when the last one clo
       required: true,
     },
   });
-  emit({ channelName: "CaptchaAvailable", event: { peer_id: "peer" } });
   first();
   await new Promise((resolve) => setTimeout(resolve, 10));
   expect(focusWallet).not.toHaveBeenCalled();
@@ -390,118 +484,202 @@ it.each([false, true])(
   },
 );
 
-it("restarts the engine only when it reports no swap, keeping the wallet", async () => {
+const walletReady = {
+  channelName: "WalletReady",
+  event: {
+    fingerprint: "fingerprint-b",
+    mnemonic: "",
+    address: "tb1q",
+    network: "testnet",
+    peer_id: "peer",
+  },
+};
+
+it("restarts a stuck engine with running swaps and resumes them on the next start", async () => {
   persisted({ activeWallet: "fingerprint-b" });
   const reload = vi.fn();
   vi.stubGlobal("location", { reload });
-  const { emit, store, sent } = await startOwner();
+  const { emit, store, sent, worker } = await startOwner();
   const engine = await import("./engine");
   await (
     await import("./store")
   ).storeHydrated;
-  const answer = (cmd: string, event?: object) => {
-    const request = sent()
-      .filter((r) => r.command.cmd === cmd)
-      .at(-1)!;
-    if (event) emit(event);
-    emit({
-      channelName: "CommandDone",
-      event: { request_id: request.request_id, command: cmd },
-    });
-  };
-  emit({
-    channelName: "WalletReady",
-    event: {
-      fingerprint: "fingerprint-b",
-      mnemonic: "",
-      address: "tb1q",
-      network: "testnet",
-      peer_id: "peer",
-    },
-  });
+  emit(walletReady);
   await vi.waitFor(() =>
     expect(store.getState().browserSwaps.autoResumeStatus.type).toBe("pending"),
   );
-  answer("resume_all_swaps");
-  await vi.waitFor(() =>
-    expect(store.getState().browserSwaps.autoResumeStatus.type).toBe("ready"),
-  );
-  answer("list_swap_drivers", { channelName: "SwapDrivers", event: [] });
-  const driverQueries = () =>
-    sent().filter((r) => r.command.cmd === "list_swap_drivers").length;
-  let checked = driverQueries();
+  emit({
+    channelName: "SwapDrivers",
+    event: [{ swap_id: "swap", kind: "Resume", phase: "Running" }],
+  });
+  emit({
+    channelName: "SwapStart",
+    event: {
+      flow_id: "flow",
+      step: { type: "Starting", content: { swap_id: "new-swap" } },
+      answered: false,
+    },
+  });
+  expect(Object.keys(store.getState().browserSwaps.startFlows)).toEqual([
+    "flow",
+  ]);
+  void engine
+    .sendCommand({
+      cmd: "resume_swap",
+      args: { swap_id: "swap", monero_nodes: [] },
+    })
+    .catch(() => undefined);
+  const before = sent().length;
 
-  const refused = engine.reloadEngine();
-  await vi.waitFor(() => expect(driverQueries()).toBe(checked + 1));
-  checked += 1;
+  await engine.reloadEngine();
+
+  expect(sent()).toHaveLength(before);
+  expect(worker.terminate).toHaveBeenCalledOnce();
+  await vi.waitFor(() => expect(reload).toHaveBeenCalledOnce());
+  expect(worker.terminate.mock.invocationCallOrder[0]).toBeLessThan(
+    reload.mock.invocationCallOrder[0],
+  );
   await expect(
     engine.sendCommand({
       cmd: "resume_swap",
       args: { swap_id: "swap", monero_nodes: [] },
     }),
   ).rejects.toThrow("restarting");
-  answer("list_swap_drivers", {
-    channelName: "SwapDrivers",
-    event: [{ swap_id: "swap", kind: "Resume", phase: "Running" }],
-  });
-  await expect(refused).rejects.toThrow("running swaps");
-  expect(reload).not.toHaveBeenCalled();
-
-  const resume = engine.sendCommand({
-    cmd: "resume_swap",
-    args: { swap_id: "swap", monero_nodes: [] },
-  });
-  await expect(engine.reloadEngine()).rejects.toThrow("still being processed");
-  const resumeRequest = sent().find((r) => r.command.cmd === "resume_swap")!;
-  emit({
-    channelName: "CommandDone",
-    event: { request_id: resumeRequest.request_id, command: "resume_swap" },
-  });
-  await resume;
-
-  const restarted = engine.reloadEngine();
-  await vi.waitFor(() => expect(driverQueries()).toBe(checked + 1));
-  answer("list_swap_drivers", { channelName: "SwapDrivers", event: [] });
-  await restarted;
-  await vi.waitFor(() => expect(reload).toHaveBeenCalledOnce());
   expect(store.getState().browserTaker.activeWallet).toBe("fingerprint-b");
+
+  const next = await startOwner();
+  next.emit({ engineLoad: { phase: "ready" } });
+  await vi.waitFor(() =>
+    expect(
+      next.sent().find((r) => r.command.cmd === "setup_wallet")?.command,
+    ).toMatchObject({ args: { remembered_wallet: "fingerprint-b" } }),
+  );
+  next.emit(walletReady);
+  await vi.waitFor(() =>
+    expect(next.sent().map((r) => r.command.cmd)).toContain("resume_all_swaps"),
+  );
 });
 
-it("does not restart during a pending auto-resume, but restarts a dead engine", async () => {
+it("lets the storage writes the engine sent finish before it reloads", async () => {
   persisted({ activeWallet: "fingerprint-b" });
   const reload = vi.fn();
   vi.stubGlobal("location", { reload });
-  const { emit, store, sent } = await startOwner();
+  let finishWrite!: () => void;
+  const local = (
+    globalThis as unknown as {
+      browser: { storage: { local: { set: ReturnType<typeof vi.fn> } } };
+    }
+  ).browser.storage.local;
+  local.set.mockImplementationOnce(
+    () => new Promise<void>((resolve) => (finishWrite = resolve)),
+  );
+  const { worker } = await startOwner();
   const engine = await import("./engine");
   await (
     await import("./store")
   ).storeHydrated;
-  const answer = (cmd: string, event?: object) => {
-    const request = sent()
-      .filter((r) => r.command.cmd === cmd)
-      .at(-1)!;
-    if (event) emit(event);
-    emit({
-      channelName: "CommandDone",
-      event: { request_id: request.request_id, command: cmd },
-    });
-  };
+  worker.dispatchEvent(
+    new MessageEvent("message", {
+      data: {
+        storageRequest: {
+          id: 1,
+          operation: "set",
+          key: "file:swaps",
+          value: [1],
+        },
+      },
+    }),
+  );
+  await vi.waitFor(() => expect(local.set).toHaveBeenCalledOnce());
+
+  const restart = engine.reloadEngine();
+  await vi.waitFor(() => expect(worker.terminate).toHaveBeenCalledOnce());
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  expect(reload).not.toHaveBeenCalled();
+  finishWrite();
+  await restart;
+  await vi.waitFor(() => expect(reload).toHaveBeenCalledOnce());
+});
+
+it("restarts after the deadline when a storage write never finishes, and the next start resumes swaps", async () => {
+  persisted({ activeWallet: "fingerprint-b" });
+  const reload = vi.fn();
+  vi.stubGlobal("location", { reload });
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+  const local = (
+    globalThis as unknown as {
+      browser: { storage: { local: { set: ReturnType<typeof vi.fn> } } };
+    }
+  ).browser.storage.local;
+  local.set.mockImplementationOnce(() => new Promise<void>(() => {}));
+  const { worker, emit, store } = await startOwner();
+  const engine = await import("./engine");
+  await (
+    await import("./store")
+  ).storeHydrated;
+  emit(walletReady);
   emit({
-    channelName: "WalletReady",
-    event: {
-      fingerprint: "fingerprint-b",
-      mnemonic: "",
-      address: "tb1q",
-      network: "testnet",
-      peer_id: "peer",
-    },
+    channelName: "SwapDrivers",
+    event: [{ swap_id: "swap", kind: "Resume", phase: "Running" }],
   });
+  worker.dispatchEvent(
+    new MessageEvent("message", {
+      data: {
+        storageRequest: {
+          id: 1,
+          operation: "set",
+          key: "file:swaps",
+          value: [1],
+        },
+      },
+    }),
+  );
+  await vi.waitFor(() => expect(local.set).toHaveBeenCalledOnce());
+
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const restart = engine.reloadEngine();
+    await vi.advanceTimersByTimeAsync(9_000);
+    expect(reload).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(3_000);
+    await restart;
+    await vi.advanceTimersByTimeAsync(0);
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(reload).toHaveBeenCalledOnce();
+  expect(worker.terminate).toHaveBeenCalledOnce();
+  expect(logged).toHaveBeenCalledWith(
+    expect.stringContaining("did not finish within 10 s"),
+  );
+  expect(store.getState().browserTaker.activeWallet).toBe("fingerprint-b");
+
+  const next = await startOwner();
+  next.emit({ engineLoad: { phase: "ready" } });
+  await vi.waitFor(() =>
+    expect(
+      next.sent().find((r) => r.command.cmd === "setup_wallet")?.command,
+    ).toMatchObject({ args: { remembered_wallet: "fingerprint-b" } }),
+  );
+  next.emit(walletReady);
+  await vi.waitFor(() =>
+    expect(next.sent().map((r) => r.command.cmd)).toContain("resume_all_swaps"),
+  );
+});
+
+it("restarts a dead engine, keeping the wallet", async () => {
+  persisted({ activeWallet: "fingerprint-b" });
+  const reload = vi.fn();
+  vi.stubGlobal("location", { reload });
+  const { emit, store } = await startOwner();
+  const engine = await import("./engine");
+  await (
+    await import("./store")
+  ).storeHydrated;
+  emit(walletReady);
   await vi.waitFor(() =>
     expect(store.getState().browserSwaps.autoResumeStatus.type).toBe("pending"),
   );
-  await expect(engine.reloadEngine()).rejects.toThrow("still being resumed");
-  expect(reload).not.toHaveBeenCalled();
-
   emit({ engineDied: { reason: "panicked" } });
   await engine.reloadEngine();
   await vi.waitFor(() => expect(reload).toHaveBeenCalledOnce());
@@ -593,72 +771,6 @@ it("always closes the wallet: running, unfinished and unreadable swaps wait for 
     ),
   ).toBeNull();
   await vi.waitFor(() => expect(reload).toHaveBeenCalledOnce());
-});
-
-it("gives up a restart whose engine check never answers, and a late answer changes nothing", async () => {
-  persisted({ activeWallet: "fingerprint-b" });
-  const reload = vi.fn();
-  vi.stubGlobal("location", { reload });
-  const { emit, store, sent } = await startOwner();
-  const engine = await import("./engine");
-  await (
-    await import("./store")
-  ).storeHydrated;
-  const answer = (cmd: string, event?: object) => {
-    const request = sent()
-      .filter((r) => r.command.cmd === cmd)
-      .at(-1)!;
-    if (event) emit(event);
-    emit({
-      channelName: "CommandDone",
-      event: { request_id: request.request_id, command: cmd },
-    });
-  };
-  emit({
-    channelName: "WalletReady",
-    event: {
-      fingerprint: "fingerprint-b",
-      mnemonic: "",
-      address: "tb1q",
-      network: "testnet",
-      peer_id: "peer",
-    },
-  });
-  await vi.waitFor(() =>
-    expect(store.getState().browserSwaps.autoResumeStatus.type).toBe("pending"),
-  );
-  answer("resume_all_swaps");
-  await vi.waitFor(() =>
-    expect(store.getState().browserSwaps.autoResumeStatus.type).toBe("ready"),
-  );
-  answer("list_swap_drivers", { channelName: "SwapDrivers", event: [] });
-  const queries = () =>
-    sent().filter((r) => r.command.cmd === "list_swap_drivers").length;
-  const before = queries();
-  vi.useFakeTimers({ shouldAdvanceTime: true });
-  try {
-    const restarting = engine.reloadEngine();
-    await vi.waitFor(() => expect(queries()).toBe(before + 1));
-    const refused = expect(restarting).rejects.toThrow("did not answer");
-    await vi.advanceTimersByTimeAsync(30_000);
-    await refused;
-  } finally {
-    vi.useRealTimers();
-  }
-  const sync = engine.sendCommand({ cmd: "sync_wallet" });
-  answer("sync_wallet");
-  await sync;
-  const late = sent().filter((r) => r.command.cmd === "list_swap_drivers")[
-    before
-  ];
-  emit({ channelName: "SwapDrivers", event: [] });
-  emit({
-    channelName: "CommandDone",
-    event: { request_id: late.request_id, command: "list_swap_drivers" },
-  });
-  await new Promise((resolve) => setTimeout(resolve, 10));
-  expect(reload).not.toHaveBeenCalled();
-  expect(store.getState().browserTaker.activeWallet).toBe("fingerprint-b");
 });
 
 it("does not close the wallet when its cleared selection cannot be saved", async () => {
@@ -777,22 +889,7 @@ it("restarts a crashing engine once without reopening its wallet, and blocks wal
   expect(recovery.store.getState().browserSwaps.autoResumeStatus.type).toBe(
     "idle",
   );
-  const restart = engine.reloadEngine();
-  await vi.waitFor(() =>
-    expect(recovery.sent().map((r) => r.command.cmd)).toContain(
-      "list_swap_drivers",
-    ),
-  );
-  const drivers = recovery
-    .sent()
-    .filter((r) => r.command.cmd === "list_swap_drivers")
-    .at(-1)!;
-  recovery.emit({ channelName: "SwapDrivers", event: [] });
-  recovery.emit({
-    channelName: "CommandDone",
-    event: { request_id: drivers.request_id, command: "list_swap_drivers" },
-  });
-  await restart;
+  await engine.reloadEngine();
   await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(2));
   const normal = await startOwner();
   expect((await import("./recoveryMode")).recoveryModeSnapshot()).toBe(false);

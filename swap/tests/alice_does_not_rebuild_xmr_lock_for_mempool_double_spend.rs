@@ -2,11 +2,12 @@ pub mod harness;
 
 use anyhow::bail;
 use harness::TrustedDaemonLongCancelConfig;
+use harness::bob;
 use std::time::Duration;
 use swap::asb::FixedRate;
 use swap::monero;
+use swap::protocol::alice;
 use swap::protocol::alice::AliceState;
-use swap::protocol::{alice, bob};
 
 /// A double spend that only exists in the mempool must NEVER trigger a rebuild
 /// of the Monero lock transaction — the conflicting transaction may still be

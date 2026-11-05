@@ -42,6 +42,7 @@ import {
   websiteRequestCountReceived,
 } from "./extensionActivity";
 import { extensionCaptchas } from "./connectedCaptcha";
+import { cancelQuestions } from "./promptQuestions";
 import {
   RECOVERY_STARTUP_KEY,
   recoveryModeReceived,
@@ -94,7 +95,6 @@ import {
   swapDriversSucceeded,
   swapProgressReceived,
   swapStartStepReceived,
-  selectAnySwapDriverLive,
 } from "./browserSwapsSlice";
 import {
   bitcoinLockEstimateFailed,
@@ -103,7 +103,6 @@ import {
   bitcoinLockEstimateSucceeded,
   bitcoinWalletStatusReceived,
   captchaChallengeReceived,
-  captchaAvailableReceived,
   captchaRequestSettled,
   captchaFinished,
   engineDeathReceived,
@@ -170,17 +169,24 @@ function versionedAssetUrl(asset: string): URL {
 if (extensionRole === "rejected")
   throw new Error("Only the extension's background view may start the engine");
 
-function ownerWorker(): Worker {
+function ownerWorker(): OwnerWorker {
   const worker = new Worker(versionedAssetUrl("extension-worker.js"), {
     type: "module",
   });
-  extensionStorageBridge()(worker);
-  return worker;
+  const storageSettled = extensionStorageBridge()(worker);
+  return { worker, storageSettled };
 }
 
+interface OwnerWorker {
+  worker: Worker;
+  storageSettled: () => Promise<void>;
+}
+
+const owner = extensionRole === "owner" ? ownerWorker() : null;
+
 const worker =
-  extensionRole === "owner"
-    ? ownerWorker()
+  owner !== null
+    ? owner.worker
     : extensionRole === "ui"
       ? null
       : new ExtensionTransport();
@@ -587,6 +593,7 @@ function errorMessage(error: unknown): string {
 
 interface PendingCommand {
   command: CommandDiscriminant;
+  answers: string | null;
   resolve: () => void;
   reject: (error: Error) => void;
 }
@@ -822,9 +829,6 @@ function handleEngineMessage(data: string): void {
       break;
     case "CaptchaFinished":
       store.dispatch(captchaFinished(message.event));
-      break;
-    case "CaptchaAvailable":
-      store.dispatch(captchaAvailableReceived(message.event.peer_id));
       break;
     case "CaptchaRequestSettled":
       store.dispatch(captchaRequestSettled(message.event.error ?? null));
@@ -1184,6 +1188,40 @@ const RECOVERY_BLOCKED: readonly CommandDiscriminant[] = [
   "resolve_swap_start",
 ];
 
+function answeredQuestion(
+  command: Command | WebsiteStartCommand,
+): string | null {
+  switch (command.cmd) {
+    case "resolve_swap_start":
+    case "resolve_approval":
+      return command.args.request_id;
+    case "cancel_swap":
+      return command.args.swap_id;
+    default:
+      return null;
+  }
+}
+
+const answerSent = (id: string) =>
+  [...outstanding.values()].some(({ answers }) => answers === id);
+
+export function cancelPromptQuestions(): Promise<void> {
+  const { browserSwaps, browserTaker } = store.getState();
+  return cancelQuestions(
+    {
+      review: websiteControlSnapshot(),
+      start: websiteStartSnapshot(),
+      swaps: browserSwaps,
+      engineRunning: browserTaker.died === null,
+    },
+    {
+      sent: answerSent,
+      declineOffer: (requestId) => resolveApproval(requestId, false),
+      cancelSetup: (swapId) => cancelSwap(swapId, true),
+    },
+  );
+}
+
 function postCommand(command: Command | WebsiteStartCommand): Promise<void> {
   ensureEngineIsAlive();
 
@@ -1193,7 +1231,12 @@ function postCommand(command: Command | WebsiteStartCommand): Promise<void> {
       request_id: requestId,
       command: command as Command,
     };
-    outstanding.set(requestId, { command: command.cmd, resolve, reject });
+    outstanding.set(requestId, {
+      command: command.cmd,
+      answers: answeredQuestion(command),
+      resolve,
+      reject,
+    });
 
     try {
       if (worker === null) throw new Error("This document has no engine");
@@ -1499,8 +1542,7 @@ export async function restartInRecovery(): Promise<void> {
     restarting = false;
     throw error;
   }
-  announceRestart();
-  setTimeout(() => location.reload(), 0);
+  await reloadOwnerPage();
 }
 
 export async function closeWallet(): Promise<void> {
@@ -1515,34 +1557,7 @@ function cancelCaptcha(requestId: string): Promise<void> {
   return extensionCaptchas.submit(requestId);
 }
 
-const SWAP_COMMANDS: readonly CommandDiscriminant[] = [
-  "start_swap",
-  "resume_swap",
-  "resume_all_swaps",
-  "resolve_swap_start",
-  "resolve_approval",
-];
-
 let restarting = false;
-
-const RESTART_CHECK_TIMEOUT_MS = 30_000;
-
-function restartCheck(command: Command): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(
-      () =>
-        reject(
-          new Error(
-            `The engine did not answer ${command.cmd} in time, so nothing was restarted. Try again.`,
-          ),
-        ),
-      RESTART_CHECK_TIMEOUT_MS,
-    );
-    postCommand(command)
-      .then(resolve, reject)
-      .finally(() => clearTimeout(timer));
-  });
-}
 
 let announceRestart: () => void = () => {};
 
@@ -1550,32 +1565,9 @@ async function restartOwner(clearWallet: boolean): Promise<void> {
   if (extensionRole !== "owner" || persistor === null)
     throw new Error("Only the extension's background page restarts its engine");
   if (restarting) throw new Error("The wallet engine is already restarting");
-  const { died, activeWallet } = store.getState().browserTaker;
+  const { activeWallet } = store.getState().browserTaker;
   restarting = true;
   try {
-    if (!clearWallet && died === null) {
-      if (store.getState().browserSwaps.autoResumeStatus.type === "pending")
-        throw new Error(
-          "Unfinished swaps are still being resumed; try again when they are running",
-        );
-      if (
-        [...outstanding.values()].some(({ command }) =>
-          SWAP_COMMANDS.includes(command),
-        )
-      )
-        throw new Error(
-          "A swap request is still being processed; try again when it has finished",
-        );
-      await restartCheck({ cmd: "list_swap_drivers" });
-      const { browserSwaps } = store.getState();
-      if (
-        selectAnySwapDriverLive(browserSwaps) ||
-        Object.keys(browserSwaps.startFlows).length > 0
-      )
-        throw new Error(
-          "Stop or finish the running swaps before restarting the wallet engine",
-        );
-    }
     if (clearWallet) store.dispatch(activeWalletCleared());
     try {
       await saveSettings();
@@ -1590,8 +1582,51 @@ async function restartOwner(clearWallet: boolean): Promise<void> {
     restarting = false;
     throw error;
   }
+  await reloadOwnerPage();
+}
+
+const RESTART_STORAGE_DEADLINE_MS = 10_000;
+
+const RESTART_LOG_DEADLINE_MS = 2_000;
+
+async function reloadOwnerPage(): Promise<void> {
+  if (owner === null)
+    throw new Error("Only the extension's background page restarts its engine");
+  owner.worker.terminate();
+  if (
+    !(await settlesWithin(owner.storageSettled(), RESTART_STORAGE_DEADLINE_MS))
+  )
+    await reportUnfinishedStorageWrite();
   announceRestart();
   setTimeout(() => location.reload(), 0);
+}
+
+async function reportUnfinishedStorageWrite(): Promise<void> {
+  const message = `A wallet storage write did not finish within ${RESTART_STORAGE_DEADLINE_MS / 1000} s, so the engine restarted without it. The engine did not act on this write. The browser runs it before any storage request of the restarted engine.`;
+  console.error(message);
+  browserLogs.record({
+    buffer: JSON.stringify({
+      timestamp: new Date().toISOString(),
+      level: "WARN",
+      target: "engine_restart",
+      fields: { message },
+    }),
+  });
+  const stored = browserLogs.flush().catch((error: unknown) => {
+    console.error("The restart log line could not be stored", error);
+  });
+  if (!(await settlesWithin(stored, RESTART_LOG_DEADLINE_MS)))
+    console.error("The restart log line was not stored before the reload");
+}
+
+function settlesWithin(promise: Promise<void>, ms: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(false), ms);
+    void promise.then(() => {
+      clearTimeout(timer);
+      resolve(true);
+    });
+  });
 }
 
 export const logSource: LogStore["observe"] = (listener) => {

@@ -31,23 +31,39 @@ describe("swapTutorialIsDue", () => {
 });
 
 describe("WEBSITE_SWAP_TUTORIAL_STEPS", () => {
-  it("skips the address, which the extension asks for", () => {
+  it("explains the estimated receive amount instead of the address", () => {
     expect(WEBSITE_SWAP_TUTORIAL_STEPS.map((step) => step.target)).toEqual([
       "wallet",
       "amount",
+      "receive",
       "start",
     ]);
+    expect(WEBSITE_SWAP_TUTORIAL_STEPS[2].text).toContain("estimate");
     expect(WEBSITE_SWAP_TUTORIAL_STEPS.at(-1)?.title).toBe(
-      "Continue in extension",
+      "Finalize in extension",
     );
   });
 });
 
 describe("SWAP_TUTORIAL_STEPS", () => {
-  it("walks every target once, in the declared order", () => {
+  it("walks the extension's form, which has the address", () => {
     expect(SWAP_TUTORIAL_STEPS.map((step) => step.target)).toEqual([
-      ...SWAP_TUTORIAL_TARGETS,
+      "wallet",
+      "amount",
+      "monero-address",
+      "start",
     ]);
+  });
+
+  it("uses every target in one of the two tours", () => {
+    const used = new Set(
+      [...SWAP_TUTORIAL_STEPS, ...WEBSITE_SWAP_TUTORIAL_STEPS].map(
+        (step) => step.target,
+      ),
+    );
+    expect([...SWAP_TUTORIAL_TARGETS].filter((t) => !used.has(t))).toEqual(
+      [],
+    );
   });
 
   it("marks and finds a control by the same attribute", () => {

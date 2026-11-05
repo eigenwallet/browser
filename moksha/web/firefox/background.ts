@@ -1,4 +1,4 @@
-import { openMoksha, PROMPT_PAGE } from "../src/walletTab";
+import { openMoksha, PROMPT_IDLE, PROMPT_PAGE } from "../src/walletTab";
 import { installSiteAccess, type SiteAccessConfig } from "./site-access";
 
 export { openMoksha };
@@ -49,12 +49,42 @@ export function openPrompt(): Promise<void> {
   return openingPrompt;
 }
 
-let promptPending = () => false;
-export function setPromptPending(pending: () => boolean) {
-  promptPending = pending;
+interface PromptQuestions {
+  pending(): boolean;
+  cancel(): Promise<void>;
+}
+let questions: PromptQuestions | null = null;
+export function setPromptQuestions(engine: PromptQuestions) {
+  questions = engine;
 }
 
-const openFromSite = () => (promptPending() ? openPrompt() : openMoksha());
+const openFromSite = () =>
+  questions?.pending() === true ? openPrompt() : openMoksha();
+
+async function promptClosed(windowId: number) {
+  if (windowId !== promptWindow) return;
+  promptWindow = null;
+  if (questions === null)
+    throw new Error("The prompt window closed before the engine loaded");
+  await questions.cancel();
+}
+
+async function closeIdlePrompt(sender: ExtensionSender) {
+  if (
+    sender.id !== browser.runtime.id ||
+    sender.url !== browser.runtime.getURL(PROMPT_PAGE) ||
+    sender.frameId !== 0 ||
+    sender.tab === undefined
+  )
+    throw new Error("Only the prompt window can ask to close itself");
+  if (questions === null)
+    throw new Error("The wallet engine has not loaded yet");
+  if (questions.pending()) return { closed: false };
+  const { windowId } = sender.tab;
+  if (windowId === promptWindow) promptWindow = null;
+  await browser.windows.remove(windowId);
+  return { closed: true };
+}
 
 async function attachExistingPages(siteMatches: string[]) {
   const tabs = await browser.tabs.query({ url: siteMatches });
@@ -90,8 +120,16 @@ export function installBackground({
     websites,
   });
   browser.windows.onRemoved.addListener((windowId) => {
-    if (windowId === promptWindow) promptWindow = null;
+    void promptClosed(windowId).catch((error: unknown) => {
+      console.error(
+        "Could not cancel the questions of the closed prompt",
+        error,
+      );
+    });
   });
+  browser.runtime.onMessage.addListener((message, sender) =>
+    message?.type === PROMPT_IDLE ? closeIdlePrompt(sender) : undefined,
+  );
   browser.browserAction.onClicked.addListener(() => {
     void openMoksha().catch(console.error);
   });

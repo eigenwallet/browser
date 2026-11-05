@@ -123,7 +123,7 @@ pub async fn run_until(mut swap: Swap, is_target_state: fn(&BobState) -> bool) -
 
 pub async fn run_swap_until(
     swap: &mut Swap,
-    is_target_state: fn(&BobState) -> bool,
+    mut is_target_state: impl FnMut(&BobState) -> bool,
 ) -> Result<BobState> {
     let mut current_state = swap.state.clone();
 
@@ -1174,6 +1174,11 @@ async fn advance_state(
                 _ = tx_early_refund_sub.wait_until_final() => {
                     tracing::info!(%tx_early_refund_txid, "Alice refunded us our Bitcoin early while waiting for TxCancel confirmation");
 
+                    event_emitter.emit_swap_progress_event(
+                        swap_id,
+                        TauriSwapProgressEvent::BtcEarlyRefunded { btc_early_refund_txid: tx_early_refund_txid },
+                    );
+
                     BobState::BtcEarlyRefunded(state)
                 },
                 state5 = wait_for_tx_redeem_and_xmr_lock(&state, &*bitcoin_wallet, &*monero_wallet) => {
@@ -1280,7 +1285,7 @@ async fn advance_state(
 
                     event_emitter.emit_swap_progress_event(
                         swap_id,
-                        TauriSwapProgressEvent::BtcRefunded { btc_refund_txid: tx_early_refund_txid },
+                        TauriSwapProgressEvent::BtcEarlyRefunded { btc_early_refund_txid: tx_early_refund_txid },
                     );
 
                     BobState::BtcEarlyRefunded(state)
@@ -1315,7 +1320,7 @@ async fn advance_state(
 
                     event_emitter.emit_swap_progress_event(
                         swap_id,
-                        TauriSwapProgressEvent::BtcRefunded { btc_refund_txid: tx_early_refund_txid },
+                        TauriSwapProgressEvent::BtcEarlyRefunded { btc_early_refund_txid: tx_early_refund_txid },
                     );
 
                     BobState::BtcEarlyRefunded(state)
@@ -1351,6 +1356,10 @@ async fn advance_state(
                 }
                 _ = tx_early_refund_status.wait_until_final() => {
                     tracing::info!("TxEarlyRefund has been confirmed");
+                    event_emitter.emit_swap_progress_event(
+                        swap_id,
+                        TauriSwapProgressEvent::BtcEarlyRefunded { btc_early_refund_txid: tx_early_refund.txid() },
+                    );
                     BobState::BtcEarlyRefunded(state)
                 }
                 infallible = keep_bitcoin_tx_published(&*bitcoin_wallet, swap_id, "partial btc refund", signed_tx_partial_refund, BTC_REFUND_REPUBLISH_INTERVAL) => match infallible {},

@@ -22,7 +22,8 @@ import browserSwapsReducer, {
 import BrowserTakerPage from "./BrowserTakerPage";
 import { connectWalletUi } from "./walletUiClient";
 
-vi.mock("./promptWindow", () => ({ PROMPT_WINDOW: true }));
+const closeIdlePrompt = vi.hoisted(() => vi.fn(async () => ({})));
+vi.mock("./promptWindow", () => ({ PROMPT_WINDOW: true, closeIdlePrompt }));
 vi.mock("./store", async () => ({
   useBrowserSelector: (await import("react-redux")).useSelector,
 }));
@@ -184,6 +185,11 @@ beforeEach(() => {
   vi.spyOn(window, "close").mockImplementation(() => {});
 });
 
+const expectClosedTimes = (times: number) => {
+  expect(window.close).not.toHaveBeenCalled();
+  expect(closeIdlePrompt).toHaveBeenCalledTimes(times);
+};
+
 afterEach(async () => {
   await act(async () => {
     for (const unmount of roots.splice(0)) unmount();
@@ -247,7 +253,7 @@ it.each([
   await act(async () => {
     await vi.advanceTimersByTimeAsync(60_000);
   });
-  expect(window.close).not.toHaveBeenCalled();
+  expectClosedTimes(0);
 
   await act(async () => {
     (testId("prompt-open-wallet") as HTMLElement).click();
@@ -259,7 +265,7 @@ it.each([
   });
   expect(browser.windows.update).toHaveBeenCalledWith(2, { focused: true });
   expect(testId("prompt-engine-stopped")).not.toBeNull();
-  expect(window.close).not.toHaveBeenCalled();
+  expectClosedTimes(0);
 });
 
 it("closes with nothing left to answer, unless the engine stopped", async () => {
@@ -276,16 +282,27 @@ it("closes with nothing left to answer, unless the engine stopped", async () => 
     await vi.advanceTimersByTimeAsync(60_000);
   });
   expect(testId("prompt-engine-stopped")?.textContent).toContain(stopReason);
-  expect(window.close).not.toHaveBeenCalled();
+  expectClosedTimes(0);
 });
 
-it("closes when nothing is left to answer and the engine runs", async () => {
+it("asks the background page to close it when nothing is left to answer", async () => {
   stubBrowser();
   await render(makeStore());
   await act(async () => {
     await vi.advanceTimersByTimeAsync(1_500);
   });
-  expect(window.close).toHaveBeenCalledOnce();
+  expectClosedTimes(1);
+});
+
+it("does not ask to close while a step waits for an answer", async () => {
+  stubBrowser();
+  const store = makeStore();
+  offerSwap(store);
+  await render(store);
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(30_000);
+  });
+  expectClosedTimes(0);
 });
 
 it("shows a background page that failed before the first state", async () => {

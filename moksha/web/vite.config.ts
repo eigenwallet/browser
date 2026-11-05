@@ -8,12 +8,13 @@ import topLevelAwait from "vite-plugin-top-level-await";
 import tsconfigPaths from "vite-tsconfig-paths";
 import { firefoxExtension } from "./firefox-extension";
 
-const ENGINE_DIR = path.resolve(
-  __dirname,
+const BUILD_SUFFIX =
   process.env.VITE_NETWORK === "mainnet"
-    ? "../engine/www-mainnet"
-    : "../engine/www",
-);
+    ? "-mainnet"
+    : process.env.MOKSHA_E2E === "1"
+      ? "-e2e"
+      : "";
+const ENGINE_DIR = path.resolve(__dirname, `../engine/www${BUILD_SUFFIX}`);
 const BUILD_COMMIT = sourceCommit();
 const unsignedSetting = process.env.MOKSHA_ALLOW_UNSIGNED_EXTENSION;
 if (
@@ -35,15 +36,20 @@ const walletDefines = {
   "import.meta.env.VITE_MAKER_ADDRESS": "undefined",
   "import.meta.env.VITE_SITE_MAKER": "undefined",
 };
-const OUT_DIR = isFirefox
-  ? path.resolve(
-      __dirname,
-      `../../target/moksha-firefox${process.env.VITE_NETWORK === "mainnet" ? "-mainnet" : ""}`,
-    )
-  : path.resolve(
-      __dirname,
-      `../../target/moksha-site${process.env.VITE_NETWORK === "mainnet" ? "-mainnet" : ""}`,
-    );
+const OUT_ROOT =
+  BUILD_SUFFIX === "-e2e"
+    ? e2eBuildDir()
+    : path.resolve(__dirname, "../../target");
+const OUT_DIR = path.join(
+  OUT_ROOT,
+  `moksha-${isFirefox ? "firefox" : "site"}${BUILD_SUFFIX}`,
+);
+
+function e2eBuildDir(): string {
+  const directory = process.env.MOKSHA_E2E_BUILD_DIR;
+  if (!directory) throw new Error("MOKSHA_E2E=1 needs MOKSHA_E2E_BUILD_DIR");
+  return path.resolve(directory);
+}
 const ASSETS_DIR = "assets";
 
 const MOKSHA_VERSION: string = JSON.parse(

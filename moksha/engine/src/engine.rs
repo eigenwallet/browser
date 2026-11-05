@@ -169,6 +169,9 @@ async fn execute<
         Command::ValidateMoneroAddress { address, network } => {
             let network = match network {
                 crate::channel::BitcoinNetwork::Mainnet => monero_address::Network::Mainnet,
+                crate::channel::BitcoinNetwork::Testnet if cfg!(feature = "regtest") => {
+                    monero_address::Network::Mainnet
+                }
                 crate::channel::BitcoinNetwork::Testnet => monero_address::Network::Stagenet,
             };
             monero_address::MoneroAddress::from_str(network, address.trim())

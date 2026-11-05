@@ -1,6 +1,8 @@
 # Show help for each of the justfile recipes
 help:
-	@just --list
+	@just --list --list-submodules
+
+mod moksha
 
 # Build Monero C++ Codebase (currently disabled)
 # build_monero_cpp:
@@ -42,145 +44,6 @@ gui_install:
 web: gui_install bindings
 	cd src-gui && yarn dev
 
-moksha-engine:
-	cd moksha/engine && env -u CC -u CXX cargo build --release --target wasm32-unknown-unknown
-	cd moksha/engine && wasm-bindgen --keep-debug --target web --no-typescript --out-dir www \
-		../../target/wasm32-unknown-unknown/release/moksha_engine.wasm
-	VITE_MAINNET_SYNC_SERVER_URLS="$MOKSHA_MAINNET_SYNC_SERVER_URLS" \
-		VITE_TESTNET_SYNC_SERVER_URLS="$MOKSHA_TESTNET_SYNC_SERVER_URLS" \
-		VITE_GIT_COMMIT="$(git rev-parse HEAD)" moksha/web/build-release.sh
-
-moksha-test-preflight host="node":
-	moksha/engine/dev/test-preflight.sh {{ host }}
-
-[private]
-_moksha-engine-test-build:
-	cd moksha/engine && env -u CC -u CXX cargo test --locked --release --lib --no-run --target wasm32-unknown-unknown
-
-[private]
-_moksha-test-build: _moksha-engine-test-build
-	cargo build --locked --package moksha-browser-test-fixture
-	cd moksha/esplora-balancer && env -u CC -u CXX cargo test --locked --release --tests --no-run --target wasm32-unknown-unknown
-	cd moksha/monero-balancer && env -u CC -u CXX cargo test --locked --release --tests --no-run --target wasm32-unknown-unknown
-
-moksha-test-node: (moksha-test-preflight "node") _moksha-test-build
-	#!/usr/bin/env bash
-	set -euo pipefail
-	SECONDS=0
-	cd "{{ justfile_directory() }}/moksha/engine"
-	env -u CC -u CXX cargo test --locked --release --lib --target wasm32-unknown-unknown -- --nocapture
-	cd "{{ justfile_directory() }}/moksha/esplora-balancer"
-	env -u CC -u CXX cargo test --locked --release --lib --target wasm32-unknown-unknown -- --nocapture
-	cd "{{ justfile_directory() }}/moksha/monero-balancer"
-	env -u CC -u CXX cargo test --locked --release --lib --target wasm32-unknown-unknown -- --nocapture
-	elapsed=$SECONDS
-	echo "Moksha Node test execution: ${elapsed}s (budget: <10s)"
-	if (( elapsed >= 10 )); then
-		echo "Moksha Node test execution exceeded its 10s warm-run budget" >&2
-		exit 1
-	fi
-
-moksha-test-browser: (moksha-test-preflight "browser") _moksha-test-build
-	#!/usr/bin/env bash
-	set -euo pipefail
-	fixture_url="http://127.0.0.1:57346/health"
-	if curl --fail --silent "$fixture_url" >/dev/null 2>&1; then
-		echo "a process is already serving the Moksha browser fixture port" >&2
-		exit 1
-	fi
-	cd "{{ justfile_directory() }}"
-	cargo run --locked --quiet --package moksha-browser-test-fixture &
-	fixture_pid=$!
-	cleanup() {
-		kill "$fixture_pid" >/dev/null 2>&1 || true
-		wait "$fixture_pid" >/dev/null 2>&1 || true
-	}
-	trap cleanup EXIT INT TERM
-	for _ in {1..100}; do
-		if curl --fail --silent "$fixture_url" >/dev/null 2>&1; then
-			break
-		fi
-		if ! kill -0 "$fixture_pid" >/dev/null 2>&1; then
-			echo "the Moksha browser fixture exited during startup" >&2
-			exit 1
-		fi
-		sleep 0.1
-	done
-	curl --fail --silent "$fixture_url" >/dev/null
-	SECONDS=0
-	for test_target in \
-		"engine --lib" \
-		"esplora-balancer --test against_real_backends" \
-		"monero-balancer --test against_real_daemons"; do
-		read -r crate selector integration_test <<<"$test_target"
-		if [[ "$selector" == "--lib" ]]; then
-			target_args=(--lib)
-		else
-			target_args=(--test "$integration_test")
-		fi
-		cd "{{ justfile_directory() }}/moksha/$crate"
-		env -u CC -u CXX \
-			WASM_BINDGEN_TEST_WEBDRIVER_JSON="{{ justfile_directory() }}/moksha/engine/webdriver.json" \
-			WASM_BINDGEN_TEST_NO_ORIGIN_ISOLATION=1 \
-			WASM_BINDGEN_USE_DEDICATED_WORKER=1 \
-			cargo test --locked --release "${target_args[@]}" --target wasm32-unknown-unknown -- \
-			browser_tests --include-ignored --nocapture
-	done
-	elapsed=$SECONDS
-	echo "Moksha Chrome test execution: ${elapsed}s (budget: <20s)"
-	if (( elapsed >= 20 )); then
-		echo "Moksha Chrome test execution exceeded its 20s warm-run budget" >&2
-		exit 1
-	fi
-
-moksha-browser-check:
-	#!/usr/bin/env bash
-	set -euo pipefail
-	for crate in engine esplora-balancer monero-balancer; do
-		cd "{{ justfile_directory() }}/moksha/$crate"
-		env -u CC -u CXX cargo check --locked --all-features --target wasm32-unknown-unknown
-		env -u CC -u CXX cargo check --locked --tests --target wasm32-unknown-unknown
-		env -u CC -u CXX cargo check --locked --all-targets --target wasm32-unknown-unknown
-	done
-
-moksha-mainnet:
-	cd moksha/engine && env -u CC -u CXX cargo build --release --target wasm32-unknown-unknown
-	cd moksha/engine && wasm-bindgen --keep-debug --target web --no-typescript --out-dir www-mainnet \
-		../../target/wasm32-unknown-unknown/release/moksha_engine.wasm
-	VITE_NETWORK=mainnet \
-		VITE_MAINNET_SYNC_SERVER_URLS="$MOKSHA_MAINNET_SYNC_SERVER_URLS" \
-		VITE_TESTNET_SYNC_SERVER_URLS="$MOKSHA_TESTNET_SYNC_SERVER_URLS" \
-		VITE_GIT_COMMIT="$(git rev-parse HEAD)" moksha/web/build-release.sh
-
-moksha-mainnet-serve: moksha-mainnet
-	python3 moksha/engine/dev/serve.py 8093 target/moksha-site-mainnet
-
-moksha-engine-container output="target/moksha-engine-container":
-	test ! -e "{{ output }}"
-	docker buildx build --file Dockerfile.wasm --target artifact --build-arg VITE_GIT_COMMIT="$(git rev-parse HEAD)" \
-		--build-arg VITE_SITE_URL="${VITE_SITE_URL:?Set VITE_SITE_URL to the swap site URL}" \
-		--build-arg VITE_NETWORK \
-		--build-arg VITE_MAINNET_SYNC_SERVER_URLS --build-arg VITE_TESTNET_SYNC_SERVER_URLS \
-		--output "type=local,dest={{ output }}" .
-
-moksha-engine-reproducible:
-	moksha/engine/dev/verify-reproducible-build.sh
-
-moksha-engine-serve: moksha-engine
-	python3 moksha/engine/dev/serve.py 8090 target/moksha-site
-
-moksha-web-dev:
-	cd moksha/web && yarn dev
-
-moksha-web-dev-mainnet:
-	cd moksha/web && VITE_NETWORK=mainnet yarn dev
-
-moksha-firefox-dev:
-	VITE_TESTNET_SYNC_SERVER_URLS="$MOKSHA_TESTNET_SYNC_SERVER_URLS" yarn workspace moksha-web dev:firefox
-
-moksha-firefox-dev-mainnet:
-	VITE_MAINNET_SYNC_SERVER_URLS="$MOKSHA_MAINNET_SYNC_SERVER_URLS" yarn workspace moksha-web dev:firefox --network mainnet
-
 gui:
 	just web & just tauri
 
@@ -214,38 +77,6 @@ docker_test_happy_path_with_developer_tip:
 
 docker_test_refund_path:
 	just docker_test alice_refunds_after_restart_bob_refunded
-
-docker_test_happy_path_browser:
-	just _moksha-engine-test-build
-	just docker_test happy_path_browser
-
-docker_test_happy_path_browser_without_p2p:
-	just _moksha-engine-test-build
-	just docker_test happy_path_browser_without_p2p
-
-docker_test_refund_path_browser:
-	just _moksha-engine-test-build
-	just docker_test refund_browser
-
-docker_test_happy_path_hermes_disabled_browser:
-	just _moksha-engine-test-build
-	just docker_test happy_path_hermes_disabled_browser
-
-docker_test_happy_path_restart_alice_after_xmr_locked_browser:
-	just _moksha-engine-test-build
-	just docker_test happy_path_restart_alice_after_xmr_locked_browser
-
-docker_test_swap_rejected_deposit_too_small_browser:
-	just _moksha-engine-test-build
-	just docker_test swap_rejected_deposit_too_small_browser
-
-docker_test_denied_browser:
-	just _moksha-engine-test-build
-	just docker_test denied_browser
-
-docker_test_concurrent_browser_swaps:
-	just _moksha-engine-test-build
-	just docker_test concurrent_browser_swaps
 
 # Tests the Rust bindings for Monero
 test_monero_sys:

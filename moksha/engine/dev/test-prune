@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""Remove what killed Moksha test runs leave behind in Docker.
+
+Usage: test-prune <repository root>
+
+A test that ends, passed or failed, removes its own containers, volume and
+networks. A killed one cannot. This removes, by the names and images the tests
+use and nothing else:
+
+- the swap harness' containers (`<prefix>_bitcoind`, `<prefix>_electrs`,
+  `<prefix>_monerod`) and every container of the moksha/e2e/firefox image.
+  A running one younger than two hours may belong to a test that still runs,
+  so it is kept and reported;
+- the harness' networks (`<prefix>`, `<prefix>_monero_network`) that no
+  container uses;
+- the harness' bitcoind volumes that no container uses;
+- old, untagged builds of the moksha/e2e/firefox image;
+- the e2e site builds in target/moksha-e2e-build.
+
+Docker's build cache is shared with every other project, so it is left alone.
+"""
+
+import json
+import re
+import shutil
+import subprocess
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+FIREFOX_IMAGE = "moksha-e2e-firefox"
+IMAGE_LABEL = "org.eigenwallet.moksha-test=firefox"
+HARNESS_IMAGES = ("bitcoin/bitcoin", "vulpemventures/electrs", "ghcr.io/sethforprivacy/simple-monerod")
+HARNESS_CONTAINER = re.compile(r"^[A-Za-z0-9]{4}(?:[A-Za-z0-9]{4})?_(bitcoind|electrs|monerod)$")
+HARNESS_NETWORK = re.compile(r"^(?:[A-Za-z0-9]{8}|[A-Za-z0-9]{4}_monero_network)$")
+HARNESS_VOLUME = re.compile(r"^[A-Za-z0-9]{8}$")
+YOUNG = timedelta(hours=2)
+
+
+def docker(*args, check=True):
+    result = subprocess.run(["docker", *args], capture_output=True, text=True)
+    if check and result.returncode != 0:
+        sys.exit(f"docker {args[0]} failed: {result.stderr.strip()}")
+    return result
+
+
+def random_name(name):
+    stem = name.split("_", 1)[0]
+    return any(c.islower() for c in stem) and any(c.isupper() or c.isdigit() for c in stem)
+
+
+def containers():
+    ids = docker("ps", "--all", "--quiet").stdout.split()
+    if not ids:
+        return []
+    found = []
+    for c in json.loads(docker("inspect", *ids).stdout):
+        name = c["Name"].lstrip("/")
+        image = c["Config"]["Image"]
+        harness = HARNESS_CONTAINER.match(name) and random_name(name) and image.startswith(HARNESS_IMAGES)
+        firefox = image.split(":", 1)[0] == FIREFOX_IMAGE
+        if not (harness or firefox):
+            continue
+        created = datetime.fromisoformat(c["Created"][:26].rstrip("Z") + "+00:00")
+        found.append((c["Id"], name, c["State"]["Running"], datetime.now(timezone.utc) - created))
+    return found
+
+
+def main():
+    root = Path(sys.argv[1]) if len(sys.argv) > 1 else Path.cwd()
+    kept = []
+    removed = []
+    for cid, name, running, age in containers():
+        if running and age < YOUNG:
+            kept.append(name)
+            continue
+        docker("rm", "--force", "--volumes", cid)
+        removed.append(name)
+    print(f"containers: removed {len(removed)}" + (f" ({', '.join(sorted(removed))})" if removed else ""))
+    if kept:
+        print(f"  kept {len(kept)} running for less than two hours, which a test may still use: "
+              f"{', '.join(sorted(kept))}")
+
+    networks = [
+        n for n in docker("network", "ls", "--format", "{{.Name}}").stdout.split()
+        if HARNESS_NETWORK.match(n) and random_name(n)
+    ]
+    existing = set(docker("ps", "--all", "--format", "{{.Names}}").stdout.split())
+    gone = []
+    for network in networks:
+        endpoints = json.loads(docker("network", "inspect", "--format", "{{json .Containers}}", network).stdout or "{}")
+        for endpoint in (endpoints or {}).values():
+            if endpoint["Name"] not in existing:
+                docker("network", "disconnect", "--force", network, endpoint["Name"], check=False)
+        if docker("network", "rm", network, check=False).returncode == 0:
+            gone.append(network)
+    print(f"networks: removed {len(gone)}, {len(networks) - len(gone)} still in use")
+
+    volumes = [
+        v for v in docker("volume", "ls", "--quiet", "--filter", "dangling=true").stdout.split()
+        if HARNESS_VOLUME.match(v) and random_name(v)
+    ]
+    gone = [v for v in volumes if docker("volume", "rm", v, check=False).returncode == 0]
+    print(f"volumes: removed {len(gone)}")
+
+    images = docker("image", "prune", "--force", "--filter", f"label={IMAGE_LABEL}").stdout.strip()
+    print("images: " + (images.splitlines()[-1] if images else "nothing to remove"))
+
+    builds = root / "target" / "moksha-e2e-build"
+    if builds.exists():
+        shutil.rmtree(builds)
+        print(f"removed {builds}")
+
+
+if __name__ == "__main__":
+    main()
