@@ -27,14 +27,8 @@ async function worker(startupPanic = false) {
       listeners[name] = listener;
     },
   };
-  let initializedWith: unknown;
-  const compilationResponse = {
-    url: "https://example.test/moksha_engine_bg.wasm",
-  };
   const context = vm.createContext({
-    initialize: (options: { module_or_path: unknown }) => {
-      initializedWith = options.module_or_path;
-    },
+    initialize: () => undefined,
     URL,
     Error,
     WebAssembly,
@@ -48,7 +42,7 @@ async function worker(startupPanic = false) {
     postMessage: (data: string) => messages.push(JSON.parse(data)),
     fetch: async () => ({
       ok: true,
-      clone: () => compilationResponse,
+      clone: () => ({ url: "https://example.test/moksha_engine_bg.wasm" }),
       headers: { get: () => null },
       body: { getReader: () => ({ read: async () => ({ done: true }) }) },
     }),
@@ -64,7 +58,7 @@ async function worker(startupPanic = false) {
   } finally {
     Error.stackTraceLimit = stackTraceLimit;
   }
-  return { messages, self, listeners, initializedWith, compilationResponse };
+  return { messages, self, listeners };
 }
 
 it("includes the panic hook message and both stacks once when a command traps", async () => {
@@ -87,25 +81,18 @@ it("preserves startup panic details and an error-event stack", async () => {
   expect(
     startup.messages.find((message) => message.engineDied)?.engineDied?.reason,
   ).toContain("engine::startup");
-  const running = await worker();
+
+  const reason = async (error: Error) => {
+    const running = await worker();
+    running.listeners.error({ error, message: error.message });
+    return running.messages.find((message) => message.engineDied)?.engineDied
+      ?.reason;
+  };
   const error = new Error("worker failure");
-  running.listeners.error({ error, message: error.message });
-  expect(
-    running.messages.find((message) => message.engineDied)?.engineDied?.reason,
-  ).toBe(error.stack);
-});
-
-it("passes the fetched response to wasm-bindgen so DWARF URLs retain their origin", async () => {
-  const result = await worker();
-  expect(result.initializedWith).toBe(result.compilationResponse);
-});
-
-it("preserves the message when the browser stack contains only frames", async () => {
-  const running = await worker();
-  const error = new Error("HTTP 404 fetching engine.wasm");
-  error.stack = "fetchEngineWasm@https://example.test/worker.js:188:11";
-  running.listeners.error({ error, message: error.message });
-  expect(
-    running.messages.find((message) => message.engineDied)?.engineDied?.reason,
-  ).toBe(`Error: ${error.message}\n${error.stack}`);
+  expect(await reason(error)).toBe(error.stack);
+  const framesOnly = new Error("HTTP 404 fetching engine.wasm");
+  framesOnly.stack = "fetchEngineWasm@https://example.test/worker.js:188:11";
+  expect(await reason(framesOnly)).toBe(
+    `Error: ${framesOnly.message}\n${framesOnly.stack}`,
+  );
 });

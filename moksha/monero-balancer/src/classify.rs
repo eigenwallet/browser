@@ -27,30 +27,30 @@ mod tests {
     use super::*;
 
     #[wasm_bindgen_test::wasm_bindgen_test]
-    fn an_unreachable_node_is_not_an_answer() {
-        let unreachable = InterfaceError::InterfaceError("connection refused".into());
-
-        assert_eq!(unreachable.verdict(), Verdict::TryAnother);
-    }
-
-    #[wasm_bindgen_test::wasm_bindgen_test]
-    fn a_node_that_refuses_the_browser_is_passed_over_rather_than_retried() {
-        let cors = InterfaceError::InterfaceError("failed to fetch".into());
-
-        assert_eq!(cors.verdict(), Verdict::TryAnother);
-    }
-
-    #[wasm_bindgen_test::wasm_bindgen_test]
-    fn a_node_that_is_not_a_daemon_is_not_an_answer() {
-        let nonsense = InterfaceError::InvalidInterface("response wasn't utf-8".into());
-
-        assert_eq!(nonsense.verdict(), Verdict::TryAnother);
-    }
-
-    #[wasm_bindgen_test::wasm_bindgen_test]
-    fn a_fault_on_our_side_is_not_run_once_per_node() {
-        let ours = InterfaceError::InternalError("range's from wasn't representable".into());
-
-        assert_eq!(ours.verdict(), Verdict::Answer);
+    fn only_a_fault_on_our_side_stops_the_search() {
+        for (case, error, verdict) in [
+            (
+                "an unreachable node",
+                InterfaceError::InterfaceError("connection refused".into()),
+                Verdict::TryAnother,
+            ),
+            (
+                "a node that refuses the browser",
+                InterfaceError::InterfaceError("failed to fetch".into()),
+                Verdict::TryAnother,
+            ),
+            (
+                "a node that is not a daemon",
+                InterfaceError::InvalidInterface("response wasn't utf-8".into()),
+                Verdict::TryAnother,
+            ),
+            (
+                "a fault on our side",
+                InterfaceError::InternalError("range's from wasn't representable".into()),
+                Verdict::Answer,
+            ),
+        ] {
+            assert_eq!(error.verdict(), verdict, "{case}");
+        }
     }
 }

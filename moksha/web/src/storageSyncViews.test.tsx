@@ -13,20 +13,17 @@ import {
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import {
-  ResumableSwapRows,
   EngineQueryFailureAlert,
+  ResumableSwapRows,
   SYNC_ROWS_PER_PAGE,
   SyncSummaryFailureAlert,
   SyncSummaryTable,
 } from "./storageSyncViews";
 
-vi.mock("gui-shared/components", () => ({
+vi.mock("gui-shared/components", async () => ({
+  ...(await import("./testSupport")).displayComponents,
   ActionableMonospaceTextBox: ({ content }: { content: string }) => (
     <span data-testid="copyable-text">{content}</span>
-  ),
-  SatsAmount: ({ amount }: { amount: number }) => <span>{amount} sats</span>,
-  PiconeroAmount: ({ amount }: { amount: number }) => (
-    <span>{amount} piconero</span>
   ),
 }));
 
@@ -81,130 +78,104 @@ describe("ResumableSwapRows", () => {
 });
 
 describe("SyncSummaryTable", () => {
-  it("renders every transfer status supplied by the engine", () => {
-    const rows = [
-      syncRow("pending-download", {
-        type: "Missing",
-        content: { source_count: 1 },
-      }),
-      syncRow("downloading", {
+  const authored: SyncLocalState = {
+    type: "Applied",
+    content: { authored_here: true, received_remotely: false },
+  };
+
+  it.each<
+    [string, SyncLocalState, Partial<SyncReplicaCoverage>, string | null]
+  >([
+    [
+      "Pending download",
+      { type: "Missing", content: { source_count: 1 } },
+      {},
+      null,
+    ],
+    [
+      "Downloading",
+      {
         type: "Downloading",
         content: { from_server_id: "server-a", source_count: 2 },
-      }),
-      syncRow("downloaded", {
+      },
+      {},
+      null,
+    ],
+    [
+      "Downloaded and applied",
+      {
         type: "Applied",
         content: { authored_here: false, received_remotely: true },
-      }),
-      syncRow(
-        "pending-upload",
-        {
-          type: "Applied",
-          content: { authored_here: true, received_remotely: false },
-        },
-        { confirmed_targets: 0, missing_targets: 1 },
-      ),
-      syncRow(
-        "uploading",
-        {
-          type: "Applied",
-          content: { authored_here: true, received_remotely: false },
-        },
-        { confirmed_targets: 0, uploading_targets: 1 },
-      ),
-      syncRow("uploaded", {
-        type: "Applied",
-        content: { authored_here: true, received_remotely: false },
-      }),
-      syncRow("skipped", { type: "Skipped" }),
-      syncRow(
-        "unconfirmed",
-        {
-          type: "Applied",
-          content: { authored_here: true, received_remotely: false },
-        },
-        { confirmed_targets: 0, unconfirmed_targets: 1 },
-      ),
-    ];
-    const summary = configuredSummary(rows);
-
-    const markup = renderToStaticMarkup(
-      <SyncSummaryTable summary={summary} page={0} onPageChange={() => {}} />,
-    );
-
-    for (const label of [
-      "Pending download",
-      "Downloading",
-      "Downloaded and applied",
+      },
+      {},
+      null,
+    ],
+    [
       "Pending upload",
+      authored,
+      { confirmed_targets: 0, missing_targets: 1 },
+      "0/1 uploaded",
+    ],
+    [
       "Uploading",
-      "Uploaded",
-      "Skipped",
+      authored,
+      { confirmed_targets: 0, uploading_targets: 1 },
+      null,
+    ],
+    ["Uploaded", authored, {}, null],
+    ["Skipped", { type: "Skipped" }, {}, null],
+    [
       "Replication unconfirmed",
-    ]) {
-      expect(markup).toContain(label);
-    }
-  });
-
-  it("keeps configured targets in counts and marks unreachable evidence unconfirmed", () => {
-    const applied: SyncLocalState = {
-      type: "Applied",
-      content: { authored_here: true, received_remotely: false },
-    };
-    const summary = configuredSummary([
-      syncRow("pending", applied, {
+      authored,
+      { confirmed_targets: 0, unconfirmed_targets: 1 },
+      null,
+    ],
+    [
+      "Pending upload (1/4 uploaded, 1 unconfirmed)",
+      authored,
+      {
         confirmed_targets: 1,
         configured_targets: 4,
         missing_targets: 2,
         unconfirmed_targets: 1,
-      }),
-      syncRow("uploading", applied, {
+      },
+      null,
+    ],
+    [
+      "Uploading (1/4 uploaded, 1 unconfirmed)",
+      authored,
+      {
         confirmed_targets: 1,
         configured_targets: 4,
         missing_targets: 1,
         uploading_targets: 1,
         unconfirmed_targets: 1,
-      }),
-      syncRow("unknown", applied, {
-        confirmed_targets: 1,
-        configured_targets: 4,
-        unconfirmed_targets: 3,
-      }),
-      syncRow("complete", applied, {
-        confirmed_targets: 4,
-        configured_targets: 4,
-      }),
-    ]);
-
-    const markup = renderToStaticMarkup(
-      <SyncSummaryTable summary={summary} page={0} onPageChange={() => {}} />,
-    );
-
-    expect(markup).toContain("Pending upload (1/4 uploaded, 1 unconfirmed)");
-    expect(markup).toContain("Uploading (1/4 uploaded, 1 unconfirmed)");
-    expect(markup).toContain(
+      },
+      null,
+    ],
+    [
       "Replication unconfirmed (1/4 uploaded, 3 unconfirmed)",
-    );
-    expect(markup).toContain("Replicated to all 4 targets");
-  });
-
-  it("omits the degenerate count for one configured server", () => {
-    const summary = configuredSummary([
-      syncRow(
-        "single-pending",
-        {
-          type: "Applied",
-          content: { authored_here: true, received_remotely: false },
-        },
-        { confirmed_targets: 0, missing_targets: 1 },
-      ),
-    ]);
-
+      authored,
+      { confirmed_targets: 1, configured_targets: 4, unconfirmed_targets: 3 },
+      null,
+    ],
+    [
+      "Replicated to all 4 targets",
+      authored,
+      { confirmed_targets: 4, configured_targets: 4 },
+      null,
+    ],
+  ])("labels a change %s", (label, local, replicas, absent) => {
     const markup = renderToStaticMarkup(
-      <SyncSummaryTable summary={summary} page={0} onPageChange={() => {}} />,
+      <SyncSummaryTable
+        summary={configuredSummary([syncRow("change", local, replicas)])}
+        page={0}
+        onPageChange={() => {}}
+      />,
     );
 
-    expect(markup).toContain("Pending upload");
-    expect(markup).not.toContain("0/1 uploaded");
+    expect(markup).toContain(label);
+    if (absent !== null) expect(markup).not.toContain(absent);
   });
 
   it("renders healthy, unavailable, and integrity-failure server health", () => {
@@ -277,7 +248,6 @@ describe("SyncSummaryTable", () => {
     expect(markup).toContain("Request timeout: request timed out");
     expect(markup).toContain("Untrusted · Integrity failure");
     expect(markup).toContain("body hash did not match");
-    expect(markup).not.toContain("Local wallet changes remain durable");
   });
 
   it("renders expandable per-server replica evidence", () => {
@@ -363,30 +333,48 @@ describe("SyncSummaryTable", () => {
 });
 
 describe("synchronization failures", () => {
-  it("renders a rejected query instead of its empty data value", () => {
-    const markup = renderToStaticMarkup(
-      <EngineQueryFailureAlert
-        status={{ type: "failed", error: "actor stopped" }}
-        title="Could not read synchronization state"
-      />,
-    );
-
-    expect(markup).toContain("Could not read synchronization state");
-    expect(markup).toContain("actor stopped");
-  });
-
-  it("renders an operational sync failure emitted during backoff", () => {
-    const markup = renderToStaticMarkup(
-      <SyncSummaryFailureAlert
-        summary={{
-          type: "Failed",
-          content: { error: "Could not upload wallet changes: offline" },
-        }}
-      />,
-    );
-
-    expect(markup).toContain("Wallet synchronization failed");
-    expect(markup).toContain("Could not upload wallet changes: offline");
+  it.each([
+    [
+      "a rejected query instead of its empty data value",
+      () => (
+        <EngineQueryFailureAlert
+          status={{ type: "failed", error: "actor stopped" }}
+          title="Could not read synchronization state"
+        />
+      ),
+      "actor stopped",
+    ],
+    [
+      "nothing for a query that succeeded",
+      () => (
+        <EngineQueryFailureAlert
+          status={{ type: "ready" }}
+          title="Could not read synchronization state"
+        />
+      ),
+      null,
+    ],
+    [
+      "an operational sync failure emitted during backoff",
+      () => (
+        <SyncSummaryFailureAlert
+          summary={{
+            type: "Failed",
+            content: { error: "Could not upload wallet changes: offline" },
+          }}
+        />
+      ),
+      "Could not upload wallet changes: offline",
+    ],
+  ])("renders %s", (_name, render, error) => {
+    const alert = new DOMParser()
+      .parseFromString(renderToStaticMarkup(render()), "text/html")
+      .querySelector('[role="alert"]');
+    if (error === null) {
+      expect(alert).toBeNull();
+      return;
+    }
+    expect(alert?.textContent).toContain(error);
   });
 });
 
@@ -442,10 +430,12 @@ describe("Sync server cards", () => {
   const render = (overrides: Partial<SyncServerSummary> = {}) => {
     const markup = renderToStaticMarkup(
       <SyncSummaryTable
-        summary={configuredSummary([], { servers: [
-          { ...server, server_id: "healthy", whitelist_pending: false },
-          { ...server, ...overrides },
-        ] })}
+        summary={configuredSummary([], {
+          servers: [
+            { ...server, server_id: "healthy", whitelist_pending: false },
+            { ...server, ...overrides },
+          ],
+        })}
         page={0}
         onPageChange={() => {}}
       />,
@@ -453,25 +443,41 @@ describe("Sync server cards", () => {
     return new DOMParser().parseFromString(markup, "text/html");
   };
 
-  it("attaches the whitelist explanation only to the affected server", () => {
-    const document = render();
-    const card = document.querySelector('[data-testid="sync-server-waiting"]')!;
-    expect(card.tagName).toBe("ARTICLE");
-    expect(card.textContent).toContain("will likely admit your wallet to the whitelist once you’ve started a swap");
-    expect(card.querySelector('[data-testid="sync-whitelist-pending"]')).not.toBeNull();
-    expect(document.querySelector('[data-testid="sync-server-healthy"]')!.textContent).not.toContain("whitelist");
-    expect(document.querySelector('[role="alert"]')).toBeNull();
-    expect(document.body.textContent).not.toContain("Your keys stay on this device");
-  });
-
-  it("attaches upload limits to the affected card and clears resolved notices", () => {
-    const document = render({ whitelist_pending: false, quota_exceeded: true });
-    const notice = document.querySelector('[data-testid="sync-quota-exceeded"]')!;
-    expect(notice.closest("article")!.getAttribute("data-testid")).toBe("sync-server-waiting");
-    expect(notice.textContent).toContain("This sync server refused a change");
-    expect(document.querySelector('[role="alert"]')).toBeNull();
-    const resolved = render({ whitelist_pending: false });
-    expect(resolved.querySelector('[data-testid="sync-quota-exceeded"]')).toBeNull();
-    expect(resolved.querySelector('[data-testid="sync-whitelist-pending"]')).toBeNull();
-  });
+  it.each<[Partial<SyncServerSummary>, string | null, string | null]>([
+    [
+      {},
+      "sync-whitelist-pending",
+      "will likely admit your wallet to the whitelist once you’ve started a swap",
+    ],
+    [
+      { whitelist_pending: false, quota_exceeded: true },
+      "sync-quota-exceeded",
+      "This sync server refused a change",
+    ],
+    [{ whitelist_pending: false }, null, null],
+  ])(
+    "attaches a server's notice %o only to its card",
+    (overrides, noticeTestId, text) => {
+      const document = render(overrides);
+      expect(document.querySelector('[role="alert"]')).toBeNull();
+      expect(
+        document.querySelector('[data-testid="sync-server-healthy"]')!
+          .textContent,
+      ).not.toContain("whitelist");
+      if (noticeTestId === null) {
+        expect(
+          document.querySelector('[data-testid="sync-quota-exceeded"]'),
+        ).toBeNull();
+        expect(
+          document.querySelector('[data-testid="sync-whitelist-pending"]'),
+        ).toBeNull();
+        return;
+      }
+      const notice = document.querySelector(`[data-testid="${noticeTestId}"]`)!;
+      expect(notice.closest("article")!.getAttribute("data-testid")).toBe(
+        "sync-server-waiting",
+      );
+      expect(notice.textContent).toContain(text);
+    },
+  );
 });

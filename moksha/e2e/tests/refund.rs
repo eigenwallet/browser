@@ -1,4 +1,4 @@
-use anyhow::{Context, ensure};
+use anyhow::ensure;
 use moksha_e2e::{Run, steps};
 use std::time::Duration;
 use swap::asb::FixedRate;
@@ -23,17 +23,8 @@ async fn refund() {
 
         let btc = ctx.btc_amount();
         let funding = btc * 10;
-        let deposit =
-            steps::request_swap(firefox, tabs, btc, &ctx.bob_monero_receive_address().await)
-                .await?;
-        ctx.fund_bitcoin(&deposit, funding)
-            .await
-            .context("Could not fund the deposit address")?;
-        steps::sync_deposit(firefox, tabs).await?;
-
-        steps::wait_for_offer(firefox, tabs).await?;
-        steps::approve_lock(firefox, tabs).await?;
-        let swap = ctx.alice_next_swap().await;
+        run.deposit(&ctx, btc, funding).await?;
+        let swap = run.approve_offer(&mut ctx).await?;
 
         let (alice, ()) = tokio::try_join!(
             async {

@@ -19,7 +19,7 @@ export default function WaitingForXmrConfirmationsBeforeRedeemPage({
 
   return (
     <Box>
-      <DialogContentText>
+      <DialogContentText color="text.primary">
         We are waiting for the Monero lock transaction to receive enough
         confirmations before we can sweep them to your address.
       </DialogContentText>

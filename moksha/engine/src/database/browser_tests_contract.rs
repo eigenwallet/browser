@@ -181,6 +181,12 @@ async fn persisted_database_contract() {
         assert!(!database
             .auto_resume(healthy_swap)
             .expect("read the merged auto-resume preference"));
+        assert_eq!(
+            database
+                .auto_resume_candidates(vec![healthy_swap, divergent_swap])
+                .expect("select the startup auto-resume candidates"),
+            vec![divergent_swap]
+        );
         let page = database
             .all_paginated(10, 0)
             .await

@@ -11,23 +11,13 @@ use uuid::Uuid;
 const ADDRESS_A: &str = "44Ato7HveWidJYUAVw5QffEcEtSH1DwzSP3FPPkHxNAS4LX9CqgucphTisH978FLHE34YNEx7FcbBfQLQUU8m3NUC4VqsRa";
 const ADDRESS_B: &str = "53gEuGZUhP9JMEBZoGaFNzhwEgiG7hwQdMCqFxiyiTeFPmkbt1mAoNybEUvYBKHcnrSgxnVWgZsTvRBaHBNXPa8tHiCU51a";
 
-#[derive(Clone, Copy)]
-#[allow(dead_code)]
-pub(crate) enum InsertOnceExpectation {
-    Replaces,
-    Rejects,
-}
-
-pub(crate) async fn assert_database_contract(
-    database: &(impl Database + Sync + ?Sized),
-    writes: InsertOnceExpectation,
-) {
+pub(crate) async fn assert_database_contract(database: &(impl Database + Sync + ?Sized)) {
     absent_values(database).await;
-    peers_and_swap_presence(database, writes).await;
-    monero_addresses(database, writes).await;
+    peers_and_swap_presence(database).await;
+    monero_addresses(database).await;
     peer_addresses(database).await;
     state_log_and_queries(database).await;
-    transfer_proofs(database, writes).await;
+    transfer_proofs(database).await;
     apollo_progress(database).await;
     recovered_swaps(database).await;
 }
@@ -190,10 +180,7 @@ async fn absent_values(database: &(impl Database + Sync + ?Sized)) {
         .is_err());
 }
 
-async fn peers_and_swap_presence(
-    database: &(impl Database + Sync + ?Sized),
-    writes: InsertOnceExpectation,
-) {
+async fn peers_and_swap_presence(database: &(impl Database + Sync + ?Sized)) {
     let swap = uuid(2);
     let first = peer(1);
     let second = peer(2);
@@ -211,39 +198,31 @@ async fn peers_and_swap_presence(
         .await
         .expect("look up metadata-only swap"));
 
-    let outcome = database.insert_peer_id(swap, second).await;
-    assert_insert_once(outcome, writes, "peer id");
-    let expected = if matches!(writes, InsertOnceExpectation::Replaces) {
-        second
-    } else {
-        first
-    };
+    assert!(
+        database.insert_peer_id(swap, second).await.is_err(),
+        "replaced the peer id"
+    );
     assert_eq!(
         database.get_peer_id(swap).await.expect("read peer id"),
-        expected
+        first
     );
 
-    if matches!(writes, InsertOnceExpectation::Rejects) {
-        let later_swap = uuid(200);
-        let later_proof = transfer_proof("after-rejection", 200);
+    let later_swap = uuid(200);
+    let later_proof = transfer_proof("after-rejection", 200);
+    database
+        .insert_buffered_transfer_proof(later_swap, later_proof.clone())
+        .await
+        .expect("write after rejecting a known replacement");
+    assert_eq!(
         database
-            .insert_buffered_transfer_proof(later_swap, later_proof.clone())
+            .get_buffered_transfer_proof(later_swap)
             .await
-            .expect("write after rejecting a known replacement");
-        assert_eq!(
-            database
-                .get_buffered_transfer_proof(later_swap)
-                .await
-                .expect("read the later write"),
-            Some(later_proof)
-        );
-    }
+            .expect("read the later write"),
+        Some(later_proof)
+    );
 }
 
-async fn monero_addresses(
-    database: &(impl Database + Sync + ?Sized),
-    writes: InsertOnceExpectation,
-) {
+async fn monero_addresses(database: &(impl Database + Sync + ?Sized)) {
     let first_swap = uuid(3);
     let second_swap = uuid(4);
     let first = monero_address(ADDRESS_A);
@@ -257,37 +236,31 @@ async fn monero_addresses(
         .insert_monero_address_pool(first_swap, first.into())
         .await
         .expect("repeat an equal Monero address");
-    let outcome = database
-        .insert_monero_address_pool(first_swap, second.into())
-        .await;
-    assert_insert_once(outcome, writes, "Monero address");
+    assert!(
+        database
+            .insert_monero_address_pool(first_swap, second.into())
+            .await
+            .is_err(),
+        "replaced the Monero address"
+    );
     database
         .insert_monero_address_pool(second_swap, first.into())
         .await
         .expect("insert a duplicate address for another swap");
 
-    let expected = if matches!(writes, InsertOnceExpectation::Replaces) {
-        second
-    } else {
-        first
-    };
     assert_eq!(
         database
             .get_monero_address_pool(first_swap)
             .await
             .expect("read Monero address"),
-        crate::database::single_address_pool(expected).expect("build the expected pool")
+        crate::database::single_address_pool(first).expect("build the expected pool")
     );
-
-    let mut expected_all = vec![first, expected];
-    expected_all.sort_by_key(ToString::to_string);
-    expected_all.dedup();
     assert_eq!(
         database
             .get_monero_addresses()
             .await
             .expect("read all Monero addresses"),
-        expected_all
+        vec![first]
     );
 
     let multiple = MoneroAddressPool::new(vec![
@@ -468,10 +441,7 @@ async fn state_log_and_queries(database: &(impl Database + Sync + ?Sized)) {
     );
 }
 
-async fn transfer_proofs(
-    database: &(impl Database + Sync + ?Sized),
-    writes: InsertOnceExpectation,
-) {
+async fn transfer_proofs(database: &(impl Database + Sync + ?Sized)) {
     let swap = uuid(20);
     let first = transfer_proof("first", 1);
     let second = transfer_proof("second", 2);
@@ -484,29 +454,20 @@ async fn transfer_proofs(
         .insert_buffered_transfer_proof(swap, first.clone())
         .await
         .expect("repeat equal proof");
-    let outcome = database
-        .insert_buffered_transfer_proof(swap, second.clone())
-        .await;
-    assert_insert_once(outcome, writes, "transfer proof");
-    let expected = if matches!(writes, InsertOnceExpectation::Replaces) {
-        second
-    } else {
-        first
-    };
+    assert!(
+        database
+            .insert_buffered_transfer_proof(swap, second)
+            .await
+            .is_err(),
+        "replaced the transfer proof"
+    );
     assert_eq!(
         database
             .get_buffered_transfer_proof(swap)
             .await
             .expect("read proof"),
-        Some(expected)
+        Some(first)
     );
-}
-
-fn assert_insert_once(result: anyhow::Result<()>, expectation: InsertOnceExpectation, field: &str) {
-    match expectation {
-        InsertOnceExpectation::Replaces => result.expect("SQLite should replace the value"),
-        InsertOnceExpectation::Rejects => assert!(result.is_err(), "Automerge replaced {field}"),
-    }
 }
 
 fn uuid(last: u128) -> Uuid {

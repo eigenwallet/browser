@@ -26,19 +26,19 @@ function labels(phase: SwapSetupPhase, amount: ReactNode): ReactNode[] {
     case "preparing":
       return [
         "Getting your swap ready",
-        "Preparing to ask the maker for an offer",
+        "Connecting to the maker",
         "Starting the swap",
       ];
     case "negotiating":
       return [
-        <>Asking the maker how much Monero you get{forAmount}</>,
-        <>Waiting for the maker&apos;s offer{forAmount}</>,
+        <>Negotiating the final offer{forAmount}</>,
+        "Confirming the final Monero amount with the maker",
         "Setting up the swap with the maker",
       ];
     case "accepted":
       return [
         "Starting the swap",
-        "You accepted the offer",
+        "You accepted the final offer",
         "Preparing to lock your Bitcoin",
       ];
   }

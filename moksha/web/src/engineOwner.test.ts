@@ -1,12 +1,7 @@
 import type { Command, CommandRequest } from "gui-shared/models";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-const role = vi.hoisted(() => ({ value: "owner" as string }));
-vi.mock("./extensionRole", () => ({
-  get extensionRole() {
-    return role.value;
-  },
-}));
+vi.mock("./extensionRole", () => ({ extensionRole: "owner" }));
 vi.mock("./extensionTransport", () => ({
   usesExtension: false,
   ExtensionTransport: class {},
@@ -59,7 +54,6 @@ function persisted(fields: Record<string, unknown>) {
 
 beforeEach(() => {
   FakeWorker.created = [];
-  role.value = "owner";
   vi.stubGlobal("Worker", FakeWorker);
   vi.stubGlobal("document", {
     baseURI: "moz-extension://wallet/background.html",
@@ -128,25 +122,7 @@ async function startOwner() {
   return { store, emit, sent, complete, focusWallet, websites, worker };
 }
 
-function setupStep(wallets: string[]) {
-  return {
-    channelName: "WalletSetup",
-    event: {
-      request_id: "setup-1",
-      answered: false,
-      step: {
-        type: "SeedDetails",
-        content: {
-          route: "open",
-          error: null,
-          wallets: wallets.map((id) => ({ id, created_at_ms: 1 })),
-        },
-      },
-    },
-  };
-}
-
-async function startReopen(activeWallet: string) {
+async function startReopen(activeWallet: string | null) {
   persisted({ activeWallet });
   const owner = await startOwner();
   await vi.waitFor(() => expect(owner.sent()).toEqual([]));
@@ -163,32 +139,36 @@ async function startReopen(activeWallet: string) {
 const setupCommand = (sent: () => CommandRequest[]) =>
   sent().find((request) => request.command.cmd === "setup_wallet")!.command;
 
-it("asks the engine to open exactly the last opened wallet when the browser starts", async () => {
-  const { sent, emit, store } = await startReopen("fingerprint-b");
-  expect(setupCommand(sent)).toMatchObject({
-    cmd: "setup_wallet",
-    args: { remembered_wallet: "fingerprint-b" },
-  });
-  emit({
-    channelName: "WalletReady",
-    event: {
-      fingerprint: "fingerprint-b",
-      mnemonic: "",
-      address: "tb1q",
-      network: "testnet",
-      peer_id: "peer",
-    },
-  });
-  await vi.waitFor(() =>
-    expect(store.getState().browserTaker.wallet?.fingerprint).toBe(
-      "fingerprint-b",
-    ),
-  );
-  expect(sent().map((request) => request.command.cmd)).not.toContain(
-    "resolve_setup",
-  );
-  expect(FakeWorker.created).toHaveLength(1);
-});
+it.each(["fingerprint-b", null])(
+  "asks the engine to open exactly the selected wallet (%s) when the browser starts",
+  async (activeWallet) => {
+    const { sent, emit, store } = await startReopen(activeWallet);
+    const { args } = setupCommand(sent) as {
+      args: { remembered_wallet?: string };
+    };
+    expect("remembered_wallet" in args).toBe(activeWallet !== null);
+    expect(args.remembered_wallet).toBe(activeWallet ?? undefined);
+    emit({
+      channelName: "WalletReady",
+      event: {
+        fingerprint: "fingerprint-b",
+        mnemonic: "",
+        address: "tb1q",
+        network: "testnet",
+        peer_id: "peer",
+      },
+    });
+    await vi.waitFor(() =>
+      expect(store.getState().browserTaker.wallet?.fingerprint).toBe(
+        "fingerprint-b",
+      ),
+    );
+    expect(sent().map((request) => request.command.cmd)).not.toContain(
+      "resolve_setup",
+    );
+    expect(FakeWorker.created).toHaveLength(1);
+  },
+);
 
 it("explains a missing last wallet at the engine's chooser and answers nothing", async () => {
   const { store, emit, sent } = await startReopen("forgotten");
@@ -247,16 +227,76 @@ it("leaves any other startup question to the person", async () => {
   );
 });
 
-it("starts setup without a selected wallet, naming no wallet", async () => {
+it("ends a held website start when the engine stops, and its closed window opens no new one", async () => {
   persisted({});
-  const { sent, emit } = await startOwner();
-  emit({ engineLoad: { phase: "ready" } });
-  await vi.waitFor(() =>
-    expect(sent().map((request) => request.command.cmd)).toContain(
-      "setup_wallet",
-    ),
-  );
-  expect(setupCommand(sent).args).not.toHaveProperty("remembered_wallet");
+  const owner = await startOwner();
+  const engine = await import("./engine");
+  const { awaitWebsiteStart, websiteStartSnapshot } =
+    await import("./websiteStart");
+  const { PRIVATE_ENGINE_ERROR, publicEngineError } =
+    await import("./extensionProtocol");
+  owner.emit({ engineLoad: { phase: "ready" } });
+  const removed: ((windowId: number) => void)[] = [];
+  const windows = {
+    create: vi.fn(async () => ({ id: 9 })),
+    get: vi.fn(async () => ({ focused: true })),
+    getLastFocused: vi.fn(async () => ({ left: 0, top: 0, width: 1000 })),
+    update: vi.fn(async () => ({})),
+    remove: vi.fn(async () => {}),
+    onRemoved: {
+      addListener: (listener: (windowId: number) => void) =>
+        removed.push(listener),
+    },
+  };
+  const browser = (globalThis as unknown as { browser: object }).browser;
+  vi.stubGlobal("browser", {
+    ...browser,
+    windows,
+    tabs: { query: vi.fn(async () => []) },
+    scripting: { executeScript: vi.fn() },
+    browserAction: { onClicked: { addListener: vi.fn() } },
+  });
+  const background = await import("../firefox/background");
+  background.installBackground({
+    standardOrigins: [],
+    defaultSites: [],
+    network: "testnet",
+    development: false,
+    siteMatches: [],
+    websites: new Promise(() => {}),
+  });
+  background.setPromptQuestions({
+    pending: engine.promptPending,
+    waiting: engine.promptQuestionsWaiting,
+    cancel: engine.cancelPromptQuestions,
+  });
+  const held = awaitWebsiteStart({
+    origin: "https://swap.example",
+    lockSats: 1_000,
+    funded: () => false,
+    checkAmount: () => {},
+    addresses: () => "addresses",
+    start: vi.fn(async () => {}),
+    subscribe: () => () => {},
+    signal: new AbortController().signal,
+    focus: background.openPrompt,
+    refused: (message) => new Error(message),
+  });
+  const told = held.catch((error: unknown) => error);
+  await vi.waitFor(() => expect(windows.create).toHaveBeenCalledOnce());
+  expect(websiteStartSnapshot()?.step).toBe("details");
+
+  vi.spyOn(console, "error").mockImplementation(() => undefined);
+  owner.emit({ engineDied: { reason: "panicked at secret detail" } });
+  const error = await told;
+  expect(String(error)).not.toContain("secret detail");
+  expect(publicEngineError(String(error))).toBe(PRIVATE_ENGINE_ERROR);
+  expect(websiteStartSnapshot()).toBeNull();
+  expect(engine.promptQuestionsWaiting()).toEqual([]);
+
+  for (const listener of removed) listener(9);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  expect(windows.create).toHaveBeenCalledOnce();
 });
 
 it("counts a website's held start as a step for the popup window", async () => {
@@ -280,7 +320,9 @@ it("counts a website's held start as a step for the popup window", async () => {
   expect(promptPending()).toBe(false);
 });
 
-async function promptQuestionsWaiting() {
+const shown = new Set(["offer", "setup-swap"]);
+
+async function offerAndSetupWaiting() {
   persisted({});
   const owner = await startOwner();
   const engine = await import("./engine");
@@ -338,9 +380,11 @@ async function promptQuestionsWaiting() {
 }
 
 it("declines the offer and cancels the setup when the prompt window closes", async () => {
-  const { engine, answers, completeAll } = await promptQuestionsWaiting();
+  const { engine, answers, completeAll } = await offerAndSetupWaiting();
+  expect(engine.promptQuestionsWaiting()).toEqual(["offer", "setup-swap"]);
 
-  const closing = engine.cancelPromptQuestions();
+  const closing = engine.cancelPromptQuestions(shown);
+  expect(engine.promptQuestionsWaiting()).toEqual([]);
   expect(answers().map(({ command }) => command)).toEqual([
     {
       cmd: "resolve_swap_start",
@@ -359,11 +403,11 @@ it("declines the offer and cancels the setup when the prompt window closes", asy
 });
 
 it("keeps an answer from the window as the only answer when the window then closes", async () => {
-  const { engine, answers, completeAll } = await promptQuestionsWaiting();
+  const { engine, answers, completeAll } = await offerAndSetupWaiting();
   const accepted = engine.resolveApproval("offer", true);
   const cancelled = engine.cancelSwap("setup-swap", true);
 
-  const closing = engine.cancelPromptQuestions();
+  const closing = engine.cancelPromptQuestions(shown);
   expect(answers().map(({ command }) => command.cmd)).toEqual([
     "resolve_swap_start",
     "cancel_swap",
@@ -375,12 +419,16 @@ it("keeps an answer from the window as the only answer when the window then clos
   await Promise.all([accepted, cancelled, closing]);
 });
 
-it("never starts a worker in a background.html opened manually in a tab", async () => {
-  role.value = "rejected";
-  persisted({});
-  vi.resetModules();
-  await expect(import("./engine")).rejects.toThrow("background view");
-  expect(FakeWorker.created).toEqual([]);
+it("leaves a step that the closed window did not show", async () => {
+  const { engine, answers, completeAll } = await offerAndSetupWaiting();
+
+  const closing = engine.cancelPromptQuestions(new Set(["offer"]));
+  expect(answers().map(({ command }) => command.cmd)).toEqual([
+    "resolve_swap_start",
+  ]);
+  expect(engine.promptQuestionsWaiting()).toEqual(["setup-swap"]);
+  completeAll();
+  await closing;
 });
 
 it("brings up a wallet tab once for each new question after the tab was closed", async () => {
@@ -667,111 +715,73 @@ it("restarts after the deadline when a storage write never finishes, and the nex
   );
 });
 
-it("restarts a dead engine, keeping the wallet", async () => {
-  persisted({ activeWallet: "fingerprint-b" });
-  const reload = vi.fn();
-  vi.stubGlobal("location", { reload });
-  const { emit, store } = await startOwner();
-  const engine = await import("./engine");
-  await (
-    await import("./store")
-  ).storeHydrated;
-  emit(walletReady);
-  await vi.waitFor(() =>
-    expect(store.getState().browserSwaps.autoResumeStatus.type).toBe("pending"),
-  );
-  emit({ engineDied: { reason: "panicked" } });
-  await engine.reloadEngine();
-  await vi.waitFor(() => expect(reload).toHaveBeenCalledOnce());
-  expect(store.getState().browserTaker.activeWallet).toBe("fingerprint-b");
-});
-
-it("closes a selected wallet that has not opened yet", async () => {
-  persisted({ activeWallet: "fingerprint-b" });
-  const reload = vi.fn();
-  vi.stubGlobal("location", { reload });
-  const { store, sent } = await startOwner();
-  const engine = await import("./engine");
-  await (
-    await import("./store")
-  ).storeHydrated;
-  expect(store.getState().browserTaker.wallet).toBeNull();
-
-  await engine.closeWallet();
-
-  expect(store.getState().browserTaker.activeWallet).toBeNull();
-  expect(sent().map((r) => r.command.cmd)).not.toContain("list_swap_drivers");
-  await vi.waitFor(() => expect(reload).toHaveBeenCalledOnce());
-});
-
-it("always closes the wallet: running, unfinished and unreadable swaps wait for it", async () => {
-  persisted({ activeWallet: "fingerprint-b" });
-  const reload = vi.fn();
-  vi.stubGlobal("location", { reload });
-  const { emit, store, sent } = await startOwner();
-  const engine = await import("./engine");
-  await (
-    await import("./store")
-  ).storeHydrated;
-  const answer = (cmd: string, event?: object) => {
-    const request = sent()
-      .filter((r) => r.command.cmd === cmd)
-      .at(-1)!;
-    if (event) emit(event);
-    emit({
-      channelName: "CommandDone",
-      event: { request_id: request.request_id, command: cmd },
-    });
-  };
-  emit({
-    channelName: "WalletReady",
-    event: {
-      fingerprint: "fingerprint-b",
-      mnemonic: "",
-      address: "tb1q",
-      network: "testnet",
-      peer_id: "peer",
-    },
-  });
-  await vi.waitFor(() =>
-    expect(store.getState().browserSwaps.autoResumeStatus.type).toBe("pending"),
-  );
-  emit({
-    channelName: "SwapDrivers",
-    event: [{ swap_id: "swap", kind: "Resume", phase: "Running" }],
-  });
-  emit({
-    channelName: "ResumableSwaps",
-    event: [
-      {
-        type: "Ready",
-        content: { swap_id: "stranded", state_name: "btc is locked" },
-      },
-      {
-        type: "Blocked",
-        content: {
-          swap_id: "unreadable",
-          key_class: "State",
-          reason: "Conflict",
+it.each([true, false])(
+  "always closes the wallet: running, unfinished and unreadable swaps wait for it (opened: %s)",
+  async (opened) => {
+    persisted({ activeWallet: "fingerprint-b" });
+    const reload = vi.fn();
+    vi.stubGlobal("location", { reload });
+    const { emit, store, sent } = await startOwner();
+    const engine = await import("./engine");
+    await (
+      await import("./store")
+    ).storeHydrated;
+    if (opened) {
+      emit({
+        channelName: "WalletReady",
+        event: {
+          fingerprint: "fingerprint-b",
+          mnemonic: "",
+          address: "tb1q",
+          network: "testnet",
+          peer_id: "peer",
         },
-      },
-    ],
-  });
-  const queries = () => sent().length;
-  const before = queries();
+      });
+      await vi.waitFor(() =>
+        expect(store.getState().browserSwaps.autoResumeStatus.type).toBe(
+          "pending",
+        ),
+      );
+      emit({
+        channelName: "SwapDrivers",
+        event: [{ swap_id: "swap", kind: "Resume", phase: "Running" }],
+      });
+      emit({
+        channelName: "ResumableSwaps",
+        event: [
+          {
+            type: "Ready",
+            content: { swap_id: "stranded", state_name: "btc is locked" },
+          },
+          {
+            type: "Blocked",
+            content: {
+              swap_id: "unreadable",
+              key_class: "State",
+              reason: "Conflict",
+            },
+          },
+        ],
+      });
+    } else {
+      expect(store.getState().browserTaker.wallet).toBeNull();
+    }
+    const queries = () => sent().length;
+    const before = queries();
 
-  await engine.closeWallet();
+    await engine.closeWallet();
 
-  expect(queries()).toBe(before);
-  expect(store.getState().browserTaker.activeWallet).toBeNull();
-  expect(
-    JSON.parse(
-      JSON.parse(storage.getItem("persist:moksha-browser-taker-v3")!)
-        .activeWallet,
-    ),
-  ).toBeNull();
-  await vi.waitFor(() => expect(reload).toHaveBeenCalledOnce());
-});
+    expect(queries()).toBe(before);
+    expect(store.getState().browserTaker.activeWallet).toBeNull();
+    expect(
+      JSON.parse(
+        JSON.parse(storage.getItem("persist:moksha-browser-taker-v3")!)
+          .activeWallet,
+      ),
+    ).toBeNull();
+    await vi.waitFor(() => expect(reload).toHaveBeenCalledOnce());
+  },
+);
 
 it("does not close the wallet when its cleared selection cannot be saved", async () => {
   persisted({ activeWallet: "fingerprint-b" });

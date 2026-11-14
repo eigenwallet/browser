@@ -195,11 +195,13 @@ export function HcaptchaChallengeView({
   error,
   widget,
   onCancel,
+  onSetAside,
 }: {
   submitting: boolean;
   error: string | null;
   widget: ReactNode;
   onCancel: () => void;
+  onSetAside: () => void;
 }) {
   return (
     <Box
@@ -235,13 +237,18 @@ export function HcaptchaChallengeView({
           {error}
         </Alert>
       )}
-      <Button
-        disabled={submitting}
-        onClick={onCancel}
-        sx={{ alignSelf: "flex-end" }}
-      >
-        Cancel
-      </Button>
+      <Box sx={{ display: "flex", justifyContent: "space-between", gap: 1 }}>
+        <Button
+          color="inherit"
+          data-testid="captcha-not-now"
+          onClick={onSetAside}
+        >
+          Not now
+        </Button>
+        <Button disabled={submitting} onClick={onCancel}>
+          Cancel
+        </Button>
+      </Box>
     </Box>
   );
 }
@@ -268,17 +275,29 @@ export function HcaptchaFailure({
 
 export default function HcaptchaChallenge({
   challenge,
+  onSetAside,
 }: {
   challenge: BrowserCaptchaChallenge;
+  onSetAside: () => void;
 }) {
-  if (usesExtension) return <WebsiteHcaptchaChallenge challenge={challenge} />;
-  return <ExtensionCaptchaPrompt requestId={challenge.request_id} />;
+  if (usesExtension)
+    return (
+      <WebsiteHcaptchaChallenge challenge={challenge} onSetAside={onSetAside} />
+    );
+  return (
+    <ExtensionCaptchaPrompt
+      requestId={challenge.request_id}
+      onSetAside={onSetAside}
+    />
+  );
 }
 
 function WebsiteHcaptchaChallenge({
   challenge,
+  onSetAside,
 }: {
   challenge: BrowserCaptchaChallenge;
+  onSetAside: () => void;
 }) {
   const requests = useSyncExternalStore(
     subscribeWebsiteCaptcha,
@@ -299,6 +318,7 @@ function WebsiteHcaptchaChallenge({
       submitting={request.submitted}
       error={request.error}
       onCancel={() => submit()}
+      onSetAside={onSetAside}
       widget={<HcaptchaWidget challenge={challenge} onToken={submit} />}
     />
   );

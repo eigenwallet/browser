@@ -14,13 +14,12 @@ import {
   SettingsOutlined,
 } from "@mui/icons-material";
 import { useSyncExternalStore, type ReactNode } from "react";
-import { selectSwapCardIds } from "./browserSwapsSlice";
+import {
+  selectFirstSwapSetupError,
+  selectSwapCardIds,
+} from "./browserSwapsSlice";
 import { selectVisibleResumableSwaps } from "./makerOffer";
 import { useBrowserSelector } from "./store";
-import {
-  subscribeWebsiteControl,
-  websiteControlSnapshot,
-} from "./websiteControl";
 import {
   subscribeWebsiteStart,
   websiteStartSnapshot,
@@ -35,11 +34,6 @@ export default function ExtensionHome({
   setup: ReactNode;
   balance: ReactNode;
 }) {
-  const review = useSyncExternalStore(
-    subscribeWebsiteControl,
-    websiteControlSnapshot,
-    websiteControlSnapshot,
-  );
   const deposit = useSyncExternalStore(
     subscribeWebsiteStart,
     websiteStartSnapshot,
@@ -50,8 +44,9 @@ export default function ExtensionHome({
       state.browserTaker.wallet === null ||
       state.browserTaker.walletSetup !== null ||
       state.browserTaker.walletSetupInProgress ||
-      state.browserTaker.died !== null ||
+      state.browserTaker.lifecycle.phase === "dead" ||
       state.browserSwaps.backupReminderVisible ||
+      selectFirstSwapSetupError(state.browserSwaps) !== null ||
       Object.values(state.browserSwaps.startFlows).some(
         (flow) => flow.request.step.type !== "Run",
       ) ||
@@ -77,7 +72,6 @@ export default function ExtensionHome({
       {setup}
       {swaps}
       {!promptActive &&
-        review === null &&
         deposit === null &&
         !hasSwaps &&
         resumable.length === 0 && <ExtensionDashboard balance={balance} />}

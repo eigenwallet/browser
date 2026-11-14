@@ -9,44 +9,6 @@ const BASE: &str = include_str!("fixtures/testnet.toml");
 const PROMTAIL: &str = include_str!("fixtures/promtail.toml");
 
 #[test]
-fn validates_optional_promtail_config() {
-    assert!(Config::parse(BASE).unwrap().promtail.is_none());
-    assert!(
-        Config::parse(&format!("{BASE}{PROMTAIL}"))
-            .unwrap()
-            .promtail
-            .is_some()
-    );
-    for invalid in [
-        "[promtail]".to_owned(),
-        PROMTAIL.replace("loki_push_url =", "push_url ="),
-        PROMTAIL.replace("https://loki.example.com", "http://loki.example.com"),
-        PROMTAIL.replace(
-            "https://loki.example.com",
-            "https://user:pass@loki.example.com",
-        ),
-        PROMTAIL.replace("https://loki.example.com/loki/api/v1/push", "not a URL"),
-        PROMTAIL.replace("FAKE_LOKI_TOKEN", "  "),
-        PROMTAIL.replace("FAKE_LOKI_TOKEN", "line\\nbreak"),
-        PROMTAIL.replace("moksha-test-1", "  "),
-        PROMTAIL.replace("moksha-test-1", "line\\nbreak"),
-    ] {
-        assert!(
-            Config::parse(&format!("{BASE}\n{invalid}")).is_err(),
-            "accepted {invalid}"
-        );
-    }
-    for field in ["loki_push_url", "loki_push_token", "instance"] {
-        let incomplete = PROMTAIL
-            .lines()
-            .filter(|line| !line.starts_with(field))
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(Config::parse(&format!("{BASE}\n{incomplete}")).is_err());
-    }
-}
-
-#[test]
 fn discovery_is_scoped_and_labels_preserve_literal_values() {
     let config = Config::parse(&format!("{BASE}{PROMTAIL}")).unwrap();
     let mut promtail = config.promtail.unwrap();

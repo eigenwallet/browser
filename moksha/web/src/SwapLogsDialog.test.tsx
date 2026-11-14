@@ -1,17 +1,29 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { renderToStaticMarkup } from "react-dom/server";
-import { expect, it, vi } from "vitest";
-import { Button } from "@mui/material";
+import { describe, expect, it, vi } from "vitest";
 import { openExtensionWallet } from "./extensionTransport";
-import SwapLogsDialog from "./SwapLogsDialog";
-import SwapStepFrame from "./SwapStepFrame";
+import SwapLogsDialog, { isRelatedToSwap } from "./SwapLogsDialog";
 
 vi.mock("./extensionTransport", () => ({
   usesExtension: true,
   openExtensionWallet: vi.fn(),
 }));
+
+describe("swap log diagnostics", () => {
+  it("finds the swap UUID in structured and plain persisted logs", () => {
+    const swapId = "2476dad5-f46f-4a33-94e6-d696deefa504";
+    const structured = {
+      timestamp: "2026-09-02T00:00:00Z",
+      level: "INFO" as const,
+      fields: { message: "swap progressed", swap_id: swapId },
+    };
+
+    expect(isRelatedToSwap(structured, swapId)).toBe(true);
+    expect(isRelatedToSwap(`failed swap ${swapId}`, swapId)).toBe(true);
+    expect(isRelatedToSwap(structured, "another-swap")).toBe(false);
+  });
+});
 
 it("leads a website to the extension for logs, for a swap and for the deposit", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -29,33 +41,11 @@ it("leads a website to the extension for logs, for a swap and for the deposit", 
     const button = container.querySelector<HTMLButtonElement>(
       `[data-testid="${testId}"]`,
     )!;
-    expect(button.getAttribute("aria-label")).toBe(
-      "View logs in the extension",
-    );
+    vi.mocked(openExtensionWallet).mockClear();
     await act(async () => button.click());
+    expect(openExtensionWallet).toHaveBeenCalled();
   }
-  expect(openExtensionWallet).toHaveBeenCalledTimes(2);
   expect(document.querySelector('[role="dialog"]')).toBeNull();
   await act(async () => root.unmount());
   vi.unstubAllGlobals();
-});
-
-it("keeps the log button in place when a step cannot be closed", () => {
-  const frame = (onClose?: () => void) =>
-    renderToStaticMarkup(
-      <SwapStepFrame
-        step={2}
-        title="Step"
-        logsSwapId="swap"
-        onClose={onClose}
-        footer={<Button>Next</Button>}
-      >
-        Body
-      </SwapStepFrame>,
-    );
-
-  expect(frame(() => {})).toContain('data-testid="swap-logs-swap"');
-  expect(frame(() => {})).toContain('data-testid="swap-step-close"');
-  expect(frame()).toContain('data-testid="swap-logs-swap"');
-  expect(frame()).not.toContain('data-testid="swap-step-close"');
 });

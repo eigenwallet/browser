@@ -9,6 +9,24 @@ import { extensionCaptchas } from "./connectedCaptcha";
 import { websiteConnected } from "./extensionConnections";
 import browserTakerReducer, { setPreferredSwapSite } from "./browserTakerSlice";
 
+function button(root: HTMLElement, text: string): HTMLButtonElement {
+  const found = [...root.querySelectorAll("button")].find(
+    (candidate) => candidate.textContent === text,
+  );
+  if (found === undefined) throw new Error(`No button "${text}"`);
+  return found;
+}
+
+function openButton(root: HTMLElement): HTMLButtonElement {
+  const found = [...root.querySelectorAll("button")].filter((candidate) =>
+    candidate.textContent?.startsWith("Open "),
+  );
+  if (found.length !== 1) {
+    throw new Error(`Expected one website button, found ${found.length}`);
+  }
+  return found[0];
+}
+
 afterEach(() => {
   extensionCaptchas.sync([], async () => {});
   vi.unstubAllGlobals();
@@ -52,11 +70,11 @@ it.each([
       await act(async () =>
         root.render(
           <Provider store={store}>
-            <ExtensionCaptchaPrompt requestId="pending" />
+            <ExtensionCaptchaPrompt requestId="pending" onSetAside={() => {}} />
           </Provider>,
         ),
       );
-      await act(async () => rootElement.querySelector("button")!.click());
+      await act(async () => openButton(rootElement).click());
       expect(rootElement.querySelector('[role="alert"]')?.textContent).toBe(
         shown,
       );
@@ -72,6 +90,7 @@ it("shows a website prompt without an iframe and cancels through the shared regi
   vi.stubGlobal("browser", { runtime: { sendMessage } });
   vi.stubEnv("VITE_SITE_URL", "https://configured.test/");
   const answer = vi.fn(async () => {});
+  const setAside = vi.fn();
   extensionCaptchas.sync(
     [
       {
@@ -93,16 +112,19 @@ it("shows a website prompt without an iframe and cancels through the shared regi
     await act(async () =>
       root.render(
         <Provider store={store}>
-          <ExtensionCaptchaPrompt requestId="pending" />
+          <ExtensionCaptchaPrompt requestId="pending" onSetAside={setAside} />
         </Provider>,
       ),
     );
+    await act(async () => button(rootElement, "Not now").click());
+    expect(setAside).toHaveBeenCalledOnce();
+    expect(answer).not.toHaveBeenCalled();
     expect(rootElement.textContent).toContain(
       "Complete it on the swap website.",
     );
     expect(rootElement.querySelector("iframe, script")).toBeNull();
     expect(rootElement.textContent).toContain("Open configured.test");
-    await act(async () => rootElement.querySelector("button")!.click());
+    await act(async () => openButton(rootElement).click());
     expect(sendMessage).toHaveBeenLastCalledWith({
       type: "moksha-open-site",
       origin: "https://configured.test",
@@ -111,7 +133,7 @@ it("shows a website prompt without an iframe and cancels through the shared regi
       store.dispatch(setPreferredSwapSite("https://picked.test"));
     });
     expect(rootElement.textContent).toContain("Open picked.test");
-    await act(async () => rootElement.querySelector("button")!.click());
+    await act(async () => openButton(rootElement).click());
     expect(sendMessage).toHaveBeenLastCalledWith({
       type: "moksha-open-site",
       origin: "https://picked.test",
@@ -120,16 +142,12 @@ it("shows a website prompt without an iframe and cancels through the shared regi
       disconnect = websiteConnected("https://connected.test", false);
     });
     expect(rootElement.textContent).toContain("Open connected.test");
-    await act(async () => rootElement.querySelector("button")!.click());
+    await act(async () => openButton(rootElement).click());
     expect(sendMessage).toHaveBeenLastCalledWith({
       type: "moksha-open-site",
       origin: "https://connected.test",
     });
-    await act(async () =>
-      [...rootElement.querySelectorAll("button")]
-        .find((button) => button.textContent === "Cancel connection")!
-        .click(),
-    );
+    await act(async () => button(rootElement, "Cancel connection").click());
     expect(answer).toHaveBeenCalledWith("pending", undefined);
     expect(rootElement.textContent).toContain("Waiting for the maker");
     await act(async () => extensionCaptchas.sync([], answer));

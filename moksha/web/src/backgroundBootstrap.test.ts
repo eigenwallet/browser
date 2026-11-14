@@ -37,38 +37,38 @@ function fixture() {
   return { ask, finish, restart, receive };
 }
 
-it("reports a failed start to the wallet tab and retries only that", async () => {
-  vi.useFakeTimers();
-  try {
-    const f = fixture();
-    expect(await f.ask("moksha-bootstrap-status")).toEqual({
-      state: "starting",
-    });
-    await expect(f.ask("moksha-bootstrap-retry")).rejects.toThrow(
-      "did not fail",
-    );
-    f.finish(new Error("module missing"));
-    await Promise.resolve();
-    expect(await f.ask("moksha-bootstrap-status")).toEqual({
-      state: "failed",
-      error: "module missing",
-    });
-    expect(await f.ask("moksha-bootstrap-retry")).toEqual({ ok: true });
-    await vi.advanceTimersByTimeAsync(0);
-    expect(f.restart).toHaveBeenCalledOnce();
-  } finally {
-    vi.useRealTimers();
-  }
-});
-
-it("never restarts a healthy background page", async () => {
-  const f = fixture();
-  f.finish();
-  await Promise.resolve();
-  expect(await f.ask("moksha-bootstrap-status")).toEqual({ state: "ready" });
-  await expect(f.ask("moksha-bootstrap-retry")).rejects.toThrow("did not fail");
-  expect(f.restart).not.toHaveBeenCalled();
-});
+it.each([
+  [new Error("module missing"), { state: "failed", error: "module missing" }],
+  [undefined, { state: "ready" }],
+])(
+  "reports the start (%s) to the wallet tab and retries only a failed one",
+  async (error, status) => {
+    vi.useFakeTimers();
+    try {
+      const f = fixture();
+      expect(await f.ask("moksha-bootstrap-status")).toEqual({
+        state: "starting",
+      });
+      await expect(f.ask("moksha-bootstrap-retry")).rejects.toThrow(
+        "did not fail",
+      );
+      f.finish(error);
+      await Promise.resolve();
+      expect(await f.ask("moksha-bootstrap-status")).toEqual(status);
+      if (error === undefined) {
+        await expect(f.ask("moksha-bootstrap-retry")).rejects.toThrow(
+          "did not fail",
+        );
+      } else {
+        expect(await f.ask("moksha-bootstrap-retry")).toEqual({ ok: true });
+      }
+      await vi.advanceTimersByTimeAsync(0);
+      expect(f.restart).toHaveBeenCalledTimes(error === undefined ? 0 : 1);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
 
 it.each([
   [
@@ -116,5 +116,39 @@ it("retries a failed start from a wallet tab, and only reconnects otherwise", as
     expect(await backgroundStartupFailure(api)).toBe(
       status.state === "failed" ? "module missing" : null,
     );
+  }
+});
+
+it("reloads a wallet tab when the background page refuses its startup query", async () => {
+  const sendMessage = vi.fn(() =>
+    Promise.reject(
+      new Error(
+        "Could not establish connection. Receiving end does not exist.",
+      ),
+    ),
+  );
+  const reload = vi.fn();
+  await recoverBackground(reload, { runtime: { sendMessage } } as never);
+  expect(reload).toHaveBeenCalledOnce();
+  expect(sendMessage).toHaveBeenCalledOnce();
+  expect(sendMessage).toHaveBeenCalledWith({ type: "moksha-bootstrap-status" });
+});
+
+it("reloads a wallet tab when the background page never answers", async () => {
+  vi.useFakeTimers();
+  try {
+    const sendMessage = vi.fn(() => new Promise(() => undefined));
+    const reload = vi.fn();
+    const recovered = recoverBackground(reload, {
+      runtime: { sendMessage },
+    } as never);
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(reload).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await recovered;
+    expect(reload).toHaveBeenCalledOnce();
+    expect(sendMessage).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
   }
 });

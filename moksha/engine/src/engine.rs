@@ -275,20 +275,15 @@ async fn execute<
                 let swap_ids = crate::database::auto_resumable_swap_ids()
                     .await
                     .context("Failed to read auto-resume preferences")?;
-                for swap_id in swap_ids {
-                    if live.contains(&swap_id.to_string()) {
-                        continue;
-                    }
+                resume_each(swap_ids, live, |swap_id| {
                     resume_swap_driver(
                         &swap_drivers,
                         swap_id,
                         monero_nodes.clone(),
                         emitter.clone(),
                     )
-                    .await
-                    .with_context(|| format!("Failed to auto-resume swap {swap_id}"))?;
-                }
-                Ok(())
+                })
+                .await
             }
             .await
         }
@@ -313,21 +308,12 @@ async fn execute<
             swap_id,
             disable_auto_resume,
         } => {
-            async {
-                let swap_id = uuid::Uuid::parse_str(&swap_id)
-                    .with_context(|| format!("{swap_id} is not a swap id"))?;
-                if disable_auto_resume {
-                    crate::database::set_auto_resume(swap_id, false)
-                        .await
-                        .with_context(|| {
-                            format!("Failed to disable auto-resume for swap {swap_id}")
-                        })?;
-                }
-                swap_drivers
-                    .cancel(swap_id)
-                    .await
-                    .with_context(|| format!("Cannot cancel swap {swap_id}"))
-            }
+            cancel_swap(
+                &swap_drivers,
+                &swap_id,
+                disable_auto_resume,
+                crate::database::set_auto_resume,
+            )
             .await
         }
         Command::MemoryUsage => {
@@ -374,10 +360,10 @@ async fn execute<
 
     let error = outcome
         .err()
-        .map(|error| crate::channel::error_chain(&error));
+        .map(|error| crate::channel::CommandFailure::new(&error));
 
     if let Some(error) = &error {
-        tracing::error!(target: "moksha_engine", %error, command = %name, "Command failed");
+        tracing::error!(target: "moksha_engine", error = %error.message, kind = ?error.kind, command = %name, "Command failed");
     }
 
     emitter.emit(EngineEvent::CommandDone {
@@ -387,10 +373,80 @@ async fn execute<
     });
 }
 
+async fn resume_each<F, Fut>(
+    swap_ids: Vec<uuid::Uuid>,
+    live: std::collections::HashSet<String>,
+    mut resume: F,
+) -> Result<()>
+where
+    F: FnMut(uuid::Uuid) -> Fut,
+    Fut: std::future::Future<Output = Result<()>>,
+{
+    let mut failures = Vec::new();
+    for swap_id in swap_ids {
+        if live.contains(&swap_id.to_string()) {
+            continue;
+        }
+        if let Err(error) = resume(swap_id).await {
+            failures.push(format!(
+                "{swap_id}: {}",
+                crate::channel::error_chain(&error)
+            ));
+        }
+    }
+
+    anyhow::ensure!(
+        failures.is_empty(),
+        "Failed to auto-resume {} swap(s): {}",
+        failures.len(),
+        failures.join("; ")
+    );
+    Ok(())
+}
+
+async fn cancel_swap<F, Fut>(
+    swap_drivers: &crate::swap_drivers::SwapDriverHandle,
+    swap_id: &str,
+    disable_auto_resume: bool,
+    set_auto_resume: F,
+) -> Result<()>
+where
+    F: FnOnce(uuid::Uuid, bool) -> Fut,
+    Fut: std::future::Future<Output = Result<()>>,
+{
+    let swap_id =
+        uuid::Uuid::parse_str(swap_id).with_context(|| format!("{swap_id} is not a swap id"))?;
+    let stopped = swap_drivers
+        .cancel(swap_id)
+        .await
+        .with_context(|| format!("Cannot cancel swap {swap_id}"));
+
+    if !disable_auto_resume {
+        return stopped;
+    }
+
+    let recorded = set_auto_resume(swap_id, false)
+        .await
+        .with_context(|| format!("Failed to disable auto-resume for swap {swap_id}"));
+
+    let Err(stopped) = stopped else {
+        return recorded;
+    };
+    let Err(recorded) = recorded else {
+        return Err(stopped);
+    };
+
+    Err(anyhow::anyhow!(
+        "{}; {}",
+        crate::channel::error_chain(&stopped),
+        crate::channel::error_chain(&recorded)
+    ))
+}
+
 async fn resume_swap_driver<E>(
     swap_drivers: &crate::swap_drivers::SwapDriverHandle,
     swap_id: uuid::Uuid,
-    monero_nodes: Vec<crate::channel::MoneroNodeUrl>,
+    monero_nodes: Vec<String>,
     emitter: E,
 ) -> Result<()>
 where
@@ -414,3 +470,6 @@ where
         .await
         .map(|_| ())
 }
+
+#[cfg(test)]
+mod tests;

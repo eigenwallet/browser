@@ -6,6 +6,7 @@ import {
   type SwapDriverSnapshot,
   type SwapDriverTransition,
   type SwapDriverTransitionKind,
+  type SwapSetupErrorKind,
   type SwapStartRequest,
   type SwapStartStep,
   type SwapState,
@@ -14,6 +15,7 @@ import {
 import { exhaustiveGuard } from "gui-shared/utils";
 import { resumableSwapsReceived } from "./browserTakerSlice";
 import { extensionSnapshotReceived } from "./extensionProtocol";
+import type { SwapSetupErrorView } from "./swapSetupErrors";
 import {
   engineQueryFailed,
   engineQueryResponseReceived,
@@ -25,7 +27,7 @@ import {
 
 export type TerminalSwapDriverTransition = Extract<
   SwapDriverTransitionKind,
-  { type: "Completed" | "Cancelled" | "Failed" }
+  { type: "Completed" | "Cancelled" | "Failed" | "StoppedBeforeLock" }
 >;
 
 export interface BrowserSwapDriver {
@@ -62,6 +64,7 @@ export interface SwapAmounts {
 export interface BrowserStartFlow {
   swap_id: string;
   request: SwapStartRequest;
+  settled?: true;
 }
 
 export type DismissedSwapCard =
@@ -82,7 +85,7 @@ export interface BrowserSwapsState {
   startFlows: Record<string, BrowserStartFlow>;
   dismissedCards: Record<string, DismissedSwapCard>;
   swapSetupView: SwapSetupView;
-  websiteStart: { held: boolean; error: string | null };
+  websiteStart: { held: boolean; error: SwapSetupErrorKind | null };
   collapsedCards: Record<string, true>;
   approvedAmounts: Record<string, SwapAmounts>;
   approvedDetails: Record<string, LockBitcoinDetails>;
@@ -105,7 +108,7 @@ export function selectPreRunStartFlow(
   );
 }
 
-export function selectSwapCardIds(state: BrowserSwapsState): string[] {
+function selectSwapSurfaceIds(state: BrowserSwapsState): string[] {
   const preRunIds = new Set(
     Object.values(state.startFlows)
       .filter(({ request }) => request.step.type !== "Run")
@@ -123,6 +126,22 @@ export function selectSwapCardIds(state: BrowserSwapsState): string[] {
   return [...ids].filter(
     (swapId) => !preRunIds.has(swapId) && state.dismissedCards[swapId] == null,
   );
+}
+
+export function selectStoppedSetups(
+  state: BrowserSwapsState,
+): { swapId: string; error: SwapSetupErrorView }[] {
+  return selectSwapSurfaceIds(state).flatMap((swapId) => {
+    const error = swapSetupError(state.drivers[swapId], state.progress[swapId]);
+    return error === null ? [] : [{ swapId, error }];
+  });
+}
+
+export function selectSwapCardIds(state: BrowserSwapsState): string[] {
+  const stopped = new Set(
+    selectStoppedSetups(state).map(({ swapId }) => swapId),
+  );
+  return selectSwapSurfaceIds(state).filter((swapId) => !stopped.has(swapId));
 }
 
 export function isDriverEvent(event: SwapState["curr"]): boolean {
@@ -152,6 +171,40 @@ export function selectSwapStopsBeforeLock(
       (step.type === "Starting" ||
         (step.type === "Approve" && step.content.answer !== true)),
   );
+}
+
+export function selectStartBeforeLock(state: BrowserSwapsState): boolean {
+  return Object.values(state.startFlows).some((flow) => !flow.settled);
+}
+
+export function selectStartConfirming(state: BrowserSwapsState): boolean {
+  return Object.values(state.startFlows).some(
+    (flow) => flow.request.step.type === "Run" && !flow.settled,
+  );
+}
+
+export function swapSetupError(
+  driver: BrowserSwapDriver | null | undefined,
+  progress: SwapState | null | undefined,
+): SwapSetupErrorView | null {
+  if (driver?.terminal?.type === "StoppedBeforeLock") {
+    return { kind: driver.terminal.content.kind, details: null };
+  }
+  if (
+    driver?.kind !== SwapDriverKind.Start ||
+    driver.terminal?.type !== "Failed" ||
+    !inSetup(progress)
+  ) {
+    return null;
+  }
+  const { kind, error } = driver.terminal.content;
+  return { kind, details: error };
+}
+
+export function selectFirstSwapSetupError(
+  state: BrowserSwapsState,
+): { swapId: string; error: SwapSetupErrorView } | null {
+  return selectStoppedSetups(state)[0] ?? null;
 }
 
 export function selectAnySwapDriverLive(state: BrowserSwapsState): boolean {
@@ -202,6 +255,9 @@ const browserSwapsSlice = createSlice({
       action: PayloadAction<TauriSwapProgressEventWrapper>,
     ) {
       const { swap_id, event } = action.payload;
+      if (event.type === "BtcLockPublishInflight")
+        for (const flow of Object.values(slice.startFlows))
+          if (flow.swap_id === swap_id) flow.settled = true;
       if (
         event.type === "BtcLockPublishInflight" &&
         !Object.hasOwn(slice.backupReminderShownFor, swap_id) &&
@@ -376,7 +432,10 @@ const browserSwapsSlice = createSlice({
     websiteStartHeld(slice, action: PayloadAction<boolean>) {
       slice.websiteStart.held = action.payload;
     },
-    swapStartErrorChanged(slice, action: PayloadAction<string | null>) {
+    swapStartErrorChanged(
+      slice,
+      action: PayloadAction<SwapSetupErrorKind | null>,
+    ) {
       slice.websiteStart.error = action.payload;
     },
     swapCardCollapsed(slice, action: PayloadAction<string>) {
@@ -444,6 +503,7 @@ const browserSwapsSlice = createSlice({
           return;
         case "Completed":
         case "Cancelled":
+        case "StoppedBeforeLock":
         case "Failed":
           if (kind === SwapDriverKind.Start && flow_id != null) {
             delete slice.startFlows[flow_id];
@@ -451,6 +511,7 @@ const browserSwapsSlice = createSlice({
           if (
             kind === SwapDriverKind.Start &&
             transition.type !== "Failed" &&
+            transition.type !== "StoppedBeforeLock" &&
             inSetup(slice.progress[swap_id])
           ) {
             delete slice.progress[swap_id];
@@ -459,6 +520,9 @@ const browserSwapsSlice = createSlice({
             delete slice.approvedDetails[swap_id];
             slice.dismissedCards[swap_id] = { type: "hidden" };
             return;
+          }
+          if (transition.type === "StoppedBeforeLock") {
+            delete slice.dismissedCards[swap_id];
           }
           slice.drivers[swap_id] = {
             kind,
@@ -483,7 +547,7 @@ const browserSwapsSlice = createSlice({
     builder.addCase(extensionSnapshotReceived, (slice, action) => {
       const { drivers } = action.payload.browserSwaps;
       for (const [swapId, driver] of Object.entries(drivers)) {
-        if (driver.phase != null) {
+        if (driver.phase != null && driver.terminal == null) {
           delete slice.dismissedCards[swapId];
         }
       }

@@ -6,87 +6,6 @@ afterEach(() => {
   vi.resetModules();
 });
 
-it("resumes only the current document's approval from the extension background", async () => {
-  let pageMessage!: (event: unknown) => void;
-  let extensionMessage!: (message: unknown, sender: unknown) => unknown;
-  const window = {
-    postMessage: vi.fn(),
-    addEventListener: (_: string, fn: typeof pageMessage) => {
-      pageMessage = fn;
-    },
-  };
-  const runtime = {
-    id: "moksha",
-    getURL: (path: string) => `moz-extension://wallet/${path}`,
-    sendMessage: vi.fn().mockResolvedValue({ pending: true }),
-    onMessage: {
-      addListener: (fn: typeof extensionMessage) => {
-        extensionMessage = fn;
-      },
-    },
-    onConnect: { addListener: vi.fn() },
-  };
-  vi.stubGlobal("window", window);
-  vi.stubGlobal("location", { origin: "https://site.test" });
-  vi.stubGlobal("browser", { runtime });
-  // @ts-expect-error This script is packaged directly in the extension.
-  await import("../firefox/content.ts");
-  pageMessage({
-    source: window,
-    origin: "https://site.test",
-    data: {
-      channel: "moksha-page",
-      network: "__MOKSHA_NETWORK__",
-      session: "current",
-      type: "connect",
-      buildCommit: "wrong-build",
-    },
-  });
-  expect(runtime.sendMessage).not.toHaveBeenCalled();
-  expect(window.postMessage).toHaveBeenLastCalledWith(
-    expect.objectContaining({ state: "update_required" }),
-    "https://site.test",
-  );
-  pageMessage({
-    source: window,
-    origin: "https://site.test",
-    data: {
-      channel: "moksha-page",
-      network: "__MOKSHA_NETWORK__",
-      buildCommit: "__MOKSHA_COMMIT__",
-      session: "current",
-      type: "connect",
-    },
-  });
-  expect(runtime.sendMessage).toHaveBeenCalledOnce();
-  await Promise.resolve();
-  const decision = {
-    type: "moksha-site-access-result",
-    session: "current",
-    allowed: true,
-  };
-  const background = {
-    id: "moksha",
-    url: "moz-extension://wallet/background.html",
-  };
-  extensionMessage(decision, { ...background, tab: { id: 5 } });
-  extensionMessage(decision, { id: "moksha", url: "https://site.test" });
-  extensionMessage({ ...decision, session: "previous" }, background);
-  expect(runtime.sendMessage).toHaveBeenCalledOnce();
-  await extensionMessage(decision, background);
-  expect(runtime.sendMessage).toHaveBeenCalledTimes(2);
-  await extensionMessage({ ...decision, allowed: false }, background);
-  expect(runtime.sendMessage).toHaveBeenCalledTimes(2);
-  expect(window.postMessage).toHaveBeenLastCalledWith(
-    expect.objectContaining({
-      type: "status",
-      state: "permission_required",
-      session: "current",
-    }),
-    "https://site.test",
-  );
-});
-
 type BridgeMessage = Record<string, unknown>;
 async function bridgeFixture() {
   let receivePage!: (event: unknown) => void;
@@ -180,6 +99,8 @@ async function bridgeFixture() {
     window,
     page,
     attach,
+    extension: (message: unknown, sender: unknown) =>
+      receiveExtension(message, sender),
     grant: () =>
       receiveExtension(
         {
@@ -191,6 +112,45 @@ async function bridgeFixture() {
       ),
   };
 }
+
+it("resumes only the current document's approval from the extension background", async () => {
+  const f = await bridgeFixture();
+  f.runtime.sendMessage.mockResolvedValue({ pending: true });
+  f.page("connect", "current", { buildCommit: "wrong-build" });
+  expect(f.runtime.sendMessage).not.toHaveBeenCalled();
+  expect(f.window.postMessage).toHaveBeenLastCalledWith(
+    expect.objectContaining({ state: "update_required" }),
+    "https://site.test",
+  );
+  f.page("connect");
+  expect(f.runtime.sendMessage).toHaveBeenCalledOnce();
+  await Promise.resolve();
+  const decision = {
+    type: "moksha-site-access-result",
+    session: "current",
+    allowed: true,
+  };
+  const background = {
+    id: "moksha",
+    url: "moz-extension://wallet/background.html",
+  };
+  f.extension(decision, { ...background, tab: { id: 5 } });
+  f.extension(decision, { id: "moksha", url: "https://site.test" });
+  f.extension({ ...decision, session: "previous" }, background);
+  expect(f.runtime.sendMessage).toHaveBeenCalledOnce();
+  await f.extension(decision, background);
+  expect(f.runtime.sendMessage).toHaveBeenCalledTimes(2);
+  await f.extension({ ...decision, allowed: false }, background);
+  expect(f.runtime.sendMessage).toHaveBeenCalledTimes(2);
+  expect(f.window.postMessage).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      type: "status",
+      state: "permission_required",
+      session: "current",
+    }),
+    "https://site.test",
+  );
+});
 
 it("queues an explicit connection when permission arrives during a passive probe", async () => {
   const f = await bridgeFixture();
@@ -213,11 +173,47 @@ it("queues an explicit connection when permission arrives during a passive probe
   );
 });
 
-it("never reports a lost port as connected and rejects commands instead of dropping them", async () => {
+it("reports a port state from its snapshots until it is lost, then rejects commands instead of dropping them", async () => {
   const f = await bridgeFixture();
   f.page("connect");
   await Promise.resolve();
   const channel = f.attach();
+  f.page("probe");
+  expect(f.window.postMessage).toHaveBeenLastCalledWith(
+    expect.objectContaining({ state: "connecting" }),
+    "https://site.test",
+  );
+  expect(channel.port.disconnect).not.toHaveBeenCalled();
+  channel.receive({
+    type: "event",
+    data: JSON.stringify({
+      extensionSnapshot: { browserTaker: { lifecycle: { phase: "ready" } } },
+    }),
+  });
+  f.page("probe");
+  expect(f.window.postMessage).toHaveBeenLastCalledWith(
+    expect.objectContaining({ state: "connected" }),
+    "https://site.test",
+  );
+  channel.receive({
+    type: "event",
+    data: JSON.stringify({
+      extensionSnapshot: {
+        browserTaker: {
+          lifecycle: {
+            phase: "dead",
+            death: { reason: "stopped" },
+            wasReady: true,
+          },
+        },
+      },
+    }),
+  });
+  f.page("probe");
+  expect(f.window.postMessage).toHaveBeenLastCalledWith(
+    expect.objectContaining({ state: "engine_stopped" }),
+    "https://site.test",
+  );
   channel.disconnect();
   let resolve!: (value: unknown) => void;
   f.runtime.sendMessage.mockImplementationOnce(
@@ -263,31 +259,7 @@ it("ignores an old connection result after a new channel session starts", async 
   expect(f.runtime.sendMessage).toHaveBeenCalledTimes(2);
 });
 
-it("waits for the first snapshot before reporting a port as connected", async () => {
-  const f = await bridgeFixture();
-  f.page("connect");
-  await Promise.resolve();
-  const channel = f.attach();
-  f.page("probe");
-  expect(f.window.postMessage).toHaveBeenLastCalledWith(
-    expect.objectContaining({ state: "connecting" }),
-    "https://site.test",
-  );
-  expect(channel.port.disconnect).not.toHaveBeenCalled();
-  channel.receive({
-    type: "event",
-    data: JSON.stringify({
-      extensionSnapshot: { browserTaker: { died: null } },
-    }),
-  });
-  f.page("probe");
-  expect(f.window.postMessage).toHaveBeenLastCalledWith(
-    expect.objectContaining({ state: "connected" }),
-    "https://site.test",
-  );
-});
-
-it("requires user activation before a site can focus the extension", async () => {
+it("opens the extension only after a click, and reports a failed open without its error", async () => {
   const f = await bridgeFixture();
   vi.stubGlobal("navigator", { userActivation: { isActive: false } });
   f.page("probe");
@@ -304,15 +276,10 @@ it("requires user activation before a site can focus the extension", async () =>
   expect(f.runtime.sendMessage).toHaveBeenCalledWith({
     type: "moksha-open-wallet",
   });
-});
 
-it("tells the page when the extension could not open, without its error", async () => {
-  const f = await bridgeFixture();
-  vi.stubGlobal("navigator", { userActivation: { isActive: true } });
-  f.page("probe");
-  await Promise.resolve();
   f.runtime.sendMessage.mockRejectedValueOnce(new Error("private detail"));
   const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  f.window.postMessage.mockClear();
   f.page("open");
   await vi.waitFor(() =>
     expect(f.window.postMessage).toHaveBeenLastCalledWith(
@@ -324,9 +291,14 @@ it("tells the page when the extension could not open, without its error", async 
   error.mockRestore();
 });
 
-it.each(["start_swap", "resume_swap", "cancel_swap"])(
-  "sends %s only after a click, and says so when there was none",
-  async (cmd) => {
+it.each([
+  ["start_swap", true],
+  ["resume_swap", true],
+  ["cancel_swap", true],
+  ["sync_wallet", false],
+])(
+  "sends %s only after a click (%s), and says so when there was none",
+  async (cmd, needsClick) => {
     const f = await bridgeFixture();
     f.page("connect");
     await Promise.resolve();
@@ -337,15 +309,21 @@ it.each(["start_swap", "resume_swap", "cancel_swap"])(
 
     vi.stubGlobal("navigator", { userActivation: { isActive: false } });
     send("scripted");
-    expect(channel.port.postMessage).not.toHaveBeenCalled();
-    expect(f.window.postMessage).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        type: "rejected",
-        id: "scripted",
-        error: "This needs a click on the page. Your request was not sent.",
-      }),
-      "https://site.test",
-    );
+    if (needsClick) {
+      expect(channel.port.postMessage).not.toHaveBeenCalled();
+      expect(f.window.postMessage).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          type: "rejected",
+          id: "scripted",
+          error: "This needs a click on the page. Your request was not sent.",
+        }),
+        "https://site.test",
+      );
+    } else {
+      expect(channel.port.postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({ type: "command", id: "scripted" }),
+      );
+    }
 
     vi.stubGlobal("navigator", { userActivation: { isActive: true } });
     send("clicked");
@@ -354,22 +332,6 @@ it.each(["start_swap", "resume_swap", "cancel_swap"])(
     );
   },
 );
-
-it("sends other commands without a click, because they run on their own", async () => {
-  const f = await bridgeFixture();
-  vi.stubGlobal("navigator", { userActivation: { isActive: false } });
-  f.page("connect");
-  await Promise.resolve();
-  const channel = f.attach();
-  channel.port.postMessage.mockClear();
-  f.page("command", "current", {
-    id: "auto-sync",
-    command: { cmd: "sync_wallet" },
-  });
-  expect(channel.port.postMessage).toHaveBeenCalledWith(
-    expect.objectContaining({ type: "command", id: "auto-sync" }),
-  );
-});
 
 it.each([
   [

@@ -19,6 +19,7 @@ import {
   getMoneroTxExplorerUrl,
 } from "gui-shared/utils";
 import { useState, type ReactNode } from "react";
+import { ActivityTile } from "./activityTiles";
 import type { EngineQueryStatus } from "./engineQuery";
 import {
   exactAmount,
@@ -253,10 +254,11 @@ const dayWithYearFormat = new Intl.DateTimeFormat(undefined, {
 });
 const timeFormat = new Intl.DateTimeFormat(undefined, { timeStyle: "short" });
 
-function dateOf(seconds: number): Date {
+function dateOf(seconds: number | undefined): Date | undefined {
+  if (seconds === undefined) return undefined;
   const date = new Date(seconds * 1_000);
   if (Number.isNaN(date.getTime())) {
-    throw new Error(`Invalid transaction timestamp: ${seconds}`);
+    return undefined;
   }
   return date;
 }
@@ -278,10 +280,8 @@ function groupByDay(
 ): { label: string; entries: ActivityEntry[] }[] {
   const groups: { label: string; entries: ActivityEntry[] }[] = [];
   for (const entry of entries) {
-    const label =
-      entry.seconds === undefined
-        ? "Pending"
-        : dayLabel(dateOf(entry.seconds), now);
+    const date = dateOf(entry.seconds);
+    const label = date !== undefined ? dayLabel(date, now) : entry.pending ? "Pending" : "Date unknown";
     const last = groups.at(-1);
     if (last?.label === label) last.entries.push(entry);
     else groups.push({ label, entries: [entry] });
@@ -322,6 +322,7 @@ function ActivityRow({
 }) {
   const { amount, credit, detail, pending, seconds, swap, tile, title, txid } =
     entry;
+  const date = dateOf(seconds);
 
   const content = (
     <>
@@ -392,9 +393,9 @@ function ActivityRow({
         >
           {amount}
         </Typography>
-        {seconds !== undefined && (
+        {date !== undefined && (
           <Typography variant="body2" color="text.secondary">
-            {timeFormat.format(dateOf(seconds))}
+            {timeFormat.format(date)}
             {swap !== undefined && " ›"}
           </Typography>
         )}
@@ -579,35 +580,7 @@ export function WalletActivity({
       )}
       {groupByDay(shown, now).map((group, index) => (
         <Box key={`${index}-${group.label}`} component="section">
-          <Typography
-            component="h3"
-            variant="caption"
-            color="text.secondary"
-            sx={{
-              display: "block",
-              mt: 1,
-              mb: 0.75,
-              textTransform: "uppercase",
-              letterSpacing: "0.05em",
-            }}
-          >
-            {group.label}
-          </Typography>
-          <Box
-            component="ul"
-            aria-label={group.label}
-            sx={{
-              listStyle: "none",
-              m: 0,
-              p: 0,
-              overflow: "hidden",
-              borderRadius: 3.5,
-              bgcolor: "action.hover",
-              "& > li + li": {
-                borderTop: "1px solid rgba(127, 127, 127, 0.22)",
-              },
-            }}
-          >
+          <ActivityTile label={group.label}>
             {group.entries.map((entry) => (
               <ActivityRow
                 key={entry.txid}
@@ -615,7 +588,7 @@ export function WalletActivity({
                 onOpenSwap={setOpenSwap}
               />
             ))}
-          </Box>
+          </ActivityTile>
         </Box>
       ))}
       {openSwap !== null && (

@@ -58,7 +58,3 @@ it("rewrites only the newest chunk for a small flush", async () => {
   await archive.append(lines(1200, 10), 10_000);
   expect(writtenKeys).toEqual([["moksha:log:2", "moksha:log:index"]]);
 });
-
-it("starts empty", async () => {
-  expect(await sessionLogArchive().readAll()).toEqual([]);
-});

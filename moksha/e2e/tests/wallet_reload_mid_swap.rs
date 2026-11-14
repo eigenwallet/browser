@@ -1,6 +1,5 @@
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, ensure};
 use moksha_e2e::{Run, steps};
-use serde_json::Value;
 use std::time::Duration;
 use swap::asb::FixedRate;
 use swap::protocol::alice::{self, AliceState};
@@ -43,7 +42,7 @@ async fn wallet_reload_mid_swap() {
         let (alice, ()) = tokio::try_join!(
             async { alice::run(swap, FixedRate::default()).await },
             async {
-                wait_until_spent(&esplora, &deposit).await?;
+                steps::wait_until_spent(&esplora, &deposit, LOCK).await?;
                 steps::reopen_wallet(&run.firefox, &mut run.tabs).await?;
                 steps::wait_for_result(&run.firefox, &run.tabs, "Completed", SWAP).await
             },
@@ -58,34 +57,4 @@ async fn wallet_reload_mid_swap() {
         Ok(())
     })
     .await;
-}
-
-async fn wait_until_spent(esplora: &str, address: &str) -> Result<()> {
-    let url = format!("{esplora}/address/{address}");
-    let deadline = tokio::time::Instant::now() + LOCK;
-    loop {
-        let stats: Value = reqwest::get(&url)
-            .await
-            .with_context(|| format!("Could not ask electrs about {address}"))?
-            .json()
-            .await
-            .with_context(|| {
-                format!("electrs answered with something other than JSON for {address}")
-            })?;
-        let mut spent = 0;
-        for part in ["chain_stats", "mempool_stats"] {
-            spent += stats[part]["spent_txo_count"]
-                .as_u64()
-                .with_context(|| format!("electrs gave no {part}.spent_txo_count for {address}"))?;
-        }
-        if spent > 0 {
-            return Ok(());
-        }
-
-        ensure!(
-            tokio::time::Instant::now() < deadline,
-            "Nothing spent the deposit at {address} within {LOCK:?} of the approval"
-        );
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
 }

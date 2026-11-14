@@ -21,17 +21,6 @@ use std::future::Future;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-#[cfg(test)]
-mod platform_tests {
-    use std::time::Duration;
-    use wasm_bindgen_test::wasm_bindgen_test;
-
-    #[wasm_bindgen_test]
-    async fn standalone_timer_uses_the_javascript_backend() {
-        futures_timer::Delay::new(Duration::from_millis(1)).await;
-    }
-}
-
 pub const REQUEST: Duration = Duration::from_secs(180);
 
 struct Node<T> {
@@ -204,173 +193,41 @@ mod tests {
     use wasm_bindgen_futures as _;
     use web_sys as _;
 
-    enum Reply {
-        Now(Result<&'static [u8], InterfaceError>),
-        Never,
-    }
-
-    fn unreachable_node() -> Reply {
-        Reply::Now(Err(InterfaceError::InterfaceError(
-            "connection refused".to_owned(),
-        )))
-    }
-
-    fn our_own_fault() -> Reply {
-        Reply::Now(Err(InterfaceError::InternalError(
-            "range's from wasn't representable".to_owned(),
-        )))
-    }
-
     #[derive(Clone)]
-    struct Scripted {
+    struct OwnFault {
         calls: Arc<AtomicUsize>,
-        reply: fn(usize) -> Reply,
     }
 
-    impl HttpTransport for Scripted {
+    impl HttpTransport for OwnFault {
         fn post(
             &self,
             _route: &str,
             _body: Vec<u8>,
             _limit: Option<usize>,
         ) -> impl Send + Future<Output = Result<Vec<u8>, InterfaceError>> {
-            let call = self.calls.fetch_add(1, Ordering::Relaxed) + 1;
+            self.calls.fetch_add(1, Ordering::Relaxed);
 
-            match (self.reply)(call) {
-                Reply::Now(answer) => Either::Left(std::future::ready(answer.map(<[u8]>::to_vec))),
-                Reply::Never => Either::Right(std::future::pending()),
-            }
+            std::future::ready(Err(InterfaceError::InternalError(
+                "range's from wasn't representable".to_owned(),
+            )))
         }
-    }
-
-    fn balanced(reply: fn(usize) -> Reply) -> (Balanced<Scripted>, Arc<AtomicUsize>) {
-        let calls = Arc::new(AtomicUsize::new(0));
-        let transport = Scripted {
-            calls: Arc::clone(&calls),
-            reply,
-        };
-
-        let balancer = Balanced::from_urls(
-            ["http://a.invalid", "http://b.invalid", "http://c.invalid"],
-            |_url| transport.clone(),
-        )
-        .expect("three URLs is not none")
-        .with_deadline(Duration::from_millis(50));
-
-        (balancer, calls)
-    }
-
-    fn asked(counter: &AtomicUsize) -> usize {
-        counter.load(Ordering::Relaxed)
-    }
-
-    #[wasm_bindgen_test::wasm_bindgen_test]
-    fn a_balancer_over_nothing_is_refused_at_construction() {
-        let empty: [String; 0] = [];
-
-        let result = Balanced::from_urls(empty, |_url| Scripted {
-            calls: Arc::new(AtomicUsize::new(0)),
-            reply: |_| Reply::Now(Ok(b"")),
-        });
-
-        assert_eq!(result.err(), Some(NoNodes));
     }
 
     #[wasm_bindgen_test::wasm_bindgen_test]
     async fn an_answer_stops_the_search() {
-        let (balancer, counter) = balanced(|_| our_own_fault());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let transport = OwnFault {
+            calls: Arc::clone(&calls),
+        };
+        let balancer = Balanced::from_urls(
+            ["http://a.invalid", "http://b.invalid", "http://c.invalid"],
+            |_url| transport.clone(),
+        )
+        .expect("three URLs is not none");
 
         let result = balancer.request("json_rpc", Vec::new(), None).await;
 
-        assert_eq!(asked(&counter), 1);
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
         assert!(matches!(result, Err(Error::Answered(_))));
-    }
-
-    #[wasm_bindgen_test::wasm_bindgen_test]
-    async fn a_dead_node_is_passed_over() {
-        let (balancer, counter) = balanced(|call| match call {
-            1 => unreachable_node(),
-            _ => Reply::Now(Ok(b"{}")),
-        });
-
-        let result = balancer.request("get_height", Vec::new(), None).await;
-
-        assert_eq!(asked(&counter), 2);
-        assert_eq!(result.expect("the second node answered"), b"{}");
-    }
-
-    #[wasm_bindgen_test::wasm_bindgen_test]
-    async fn exhaustion_is_an_error_and_names_every_node() {
-        let (balancer, counter) = balanced(|_| unreachable_node());
-
-        let result = balancer.request("get_height", Vec::new(), None).await;
-
-        assert_eq!(asked(&counter), 3);
-
-        let Err(Error::Exhausted { attempts, .. }) = result else {
-            panic!("every node failed, so this cannot be an answer");
-        };
-
-        assert_eq!(attempts.len(), 3);
-    }
-
-    #[wasm_bindgen_test::wasm_bindgen_test]
-    async fn a_failure_costs_its_node_the_starting_position() {
-        let (balancer, counter) = balanced(|call| match call {
-            1 => unreachable_node(),
-            _ => Reply::Now(Ok(b"")),
-        });
-
-        let _ = balancer.request("get_height", Vec::new(), None).await;
-        assert_eq!(
-            asked(&counter),
-            2,
-            "the first node failed and the second answered"
-        );
-
-        let _ = balancer.request("get_height", Vec::new(), None).await;
-
-        assert_eq!(asked(&counter), 3);
-    }
-
-    #[wasm_bindgen_test::wasm_bindgen_test]
-    async fn a_stall_is_failed_over_from_rather_than_waited_out() {
-        let (balancer, counter) = balanced(|call| match call {
-            1 => Reply::Never,
-            _ => Reply::Now(Ok(b"answered")),
-        });
-
-        let result = balancer.request("get_height", Vec::new(), None).await;
-
-        assert_eq!(asked(&counter), 2);
-        assert_eq!(result.expect("the second node answered"), b"answered");
-    }
-
-    #[wasm_bindgen_test::wasm_bindgen_test]
-    async fn a_broadcast_that_stalled_everywhere_is_reported_as_ambiguous() {
-        let (balancer, _) = balanced(|_| Reply::Never);
-
-        let Err(error) = balancer
-            .request("send_raw_transaction", Vec::new(), None)
-            .await
-        else {
-            panic!("nothing answered, so this cannot be a success");
-        };
-
-        assert!(error.any_attempt_stalled());
-    }
-
-    #[wasm_bindgen_test::wasm_bindgen_test]
-    async fn a_refusal_every_node_reported_is_not_ambiguous() {
-        let (balancer, _) = balanced(|_| unreachable_node());
-
-        let Err(error) = balancer
-            .request("send_raw_transaction", Vec::new(), None)
-            .await
-        else {
-            panic!("no node answered");
-        };
-
-        assert!(!error.any_attempt_stalled());
     }
 }

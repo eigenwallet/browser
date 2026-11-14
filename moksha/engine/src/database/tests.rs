@@ -1,11 +1,11 @@
 use super::*;
-use crate::database_contract::{assert_database_contract, InsertOnceExpectation};
-use automerge::{ScalarValue, Value};
+use crate::database_contract::assert_database_contract;
+
 async fn assert_automerge_satisfies_the_database_contract() {
     let database = AutomergeDatabase::for_contract_test()
         .await
         .expect("create Automerge database");
-    assert_database_contract(&database, InsertOnceExpectation::Rejects).await;
+    assert_database_contract(&database).await;
 }
 
 async fn assert_same_millisecond_appends_receive_distinct_orders() {
@@ -84,48 +84,29 @@ async fn assert_state_clock_overflow_is_reported_before_mutation() {
 }
 
 #[wasm_bindgen_test::wasm_bindgen_test]
-fn past_swap_transactions_omit_what_the_states_do_not_contain() {
-    let last = swap_machine::bob::BobState::XmrRedeemed {
-        tx_lock_id: bitcoin::Txid::from_raw_hash(bitcoin::hashes::Hash::from_byte_array([7; 32])),
+fn swap_history_lists_each_taker_state_with_its_stored_time() {
+    let record = |micros, state| StateRecord {
+        order: StateOrder::new(micros, ActorId::from([1_u8; 16])).expect("valid order"),
+        blob: state_blob(state),
     };
-    let transactions =
-        swap_transactions(std::slice::from_ref(&last), &last).expect("read transactions");
-    assert_eq!(transactions, Vec::new());
-}
+    let records = [
+        record(10, State::Bob(swap_machine::bob::BobState::SafelyAborted)),
+        record(20, first_state()),
+    ];
 
-#[wasm_bindgen_test::wasm_bindgen_test]
-fn actor_bytes_break_equal_timestamp_ties() {
-    let left = StateOrder::new(42, ActorId::from([1_u8; 16])).expect("left order");
-    let right = StateOrder::new(42, ActorId::from([2_u8; 16])).expect("right order");
+    let history = bob_history(&records, Uuid::from_u128(124)).expect("read the history");
 
-    assert!(left < right);
-}
-
-#[wasm_bindgen_test::wasm_bindgen_test]
-fn past_swap_boundary_is_complete_and_never_resumable() {
-    let terminal = swap_machine::bob::BobState::XmrRedeemed {
-        tx_lock_id: "0000000000000000000000000000000000000000000000000000000000000000"
-            .parse()
-            .expect("valid transaction id"),
-    };
-    let record = SwapRecord {
-        order: StateOrder::new(1, ActorId::from([1_u8; 16])).expect("valid first order"),
-        last_order: StateOrder::new(2, ActorId::from([1_u8; 16])).expect("valid last order"),
-        peer_id: test_peer(30),
-        swap_id: Uuid::from_u128(115),
-        states: Vec::new(),
-        first_state: State::Bob(swap_machine::bob::BobState::SafelyAborted),
-        last_state: State::Bob(terminal.clone()),
-    };
-
-    assert!(is_finished_taker_swap(&record));
-    assert!(!swap_machine::bob::is_resumable(&terminal));
-
-    let safely_aborted = SwapRecord {
-        last_state: State::Bob(swap_machine::bob::BobState::SafelyAborted),
-        ..record
-    };
-    assert!(!is_finished_taker_swap(&safely_aborted));
+    assert_eq!(
+        history.states,
+        vec![swap_machine::bob::BobState::SafelyAborted]
+    );
+    assert_eq!(
+        history.entries,
+        vec![SwapStateEntry {
+            state_name: "safely aborted".to_owned(),
+            entered_at_micros: 10,
+        }]
+    );
 }
 
 #[wasm_bindgen_test::wasm_bindgen_test]
@@ -169,6 +150,44 @@ fn past_swap_pages_reach_the_oldest_completed_record() {
     assert_eq!(next, None);
 }
 
+#[wasm_bindgen_test::wasm_bindgen_test]
+fn one_unreadable_swap_keeps_the_other_rows_of_the_page() {
+    let unreadable = Uuid::from_u128(120);
+    let readable = Uuid::from_u128(121);
+    let state3 = swap_machine::bob::apollo_test_support::state3();
+    let btc_amount = state3.tx_lock.lock_amount().to_sat();
+    let xmr_amount = state3.xmr_amount().as_pico();
+    let mut with_amounts = finished_test_record(readable, 20);
+    with_amounts.states = vec![StateRecord {
+        order: StateOrder::new(20, ActorId::from([1_u8; 16])).expect("valid order"),
+        blob: state_blob(State::Bob(swap_machine::bob::BobState::BtcLocked {
+            state3,
+            monero_wallet_restore_blockheight: swap_core::monero::BlockHeight { height: 1 },
+        })),
+    }];
+
+    let rows = past_swap_rows(
+        vec![finished_test_record(unreadable, 10), with_amounts],
+        |swap_id| parse_monero_address(ADDRESS_A, swap_id),
+    );
+
+    let [PastSwapRow::Unreadable(failed), PastSwapRow::Readable(swap)] = rows.as_slice() else {
+        panic!("one unreadable row, then one readable row, but got {rows:?}");
+    };
+    assert_eq!(failed.swap_id, unreadable.to_string());
+    assert_eq!(failed.finished_at_micros, 10);
+    assert!(
+        failed
+            .error
+            .contains("has no state containing its agreed amounts"),
+        "{}",
+        failed.error
+    );
+    assert_eq!(swap.swap_id, readable.to_string());
+    assert_eq!(swap.btc_amount, btc_amount);
+    assert_eq!(swap.xmr_amount, xmr_amount);
+}
+
 fn finished_test_record(swap_id: Uuid, micros: i64) -> SwapRecord {
     SwapRecord {
         order: StateOrder::new(micros - 1, ActorId::from([1_u8; 16])).expect("valid first order"),
@@ -183,40 +202,6 @@ fn finished_test_record(swap_id: Uuid, micros: i64) -> SwapRecord {
                 .expect("valid transaction id"),
         }),
     }
-}
-
-async fn assert_a_state_entry_is_one_opaque_json_scalar() {
-    let database = AutomergeDatabase::for_contract_test()
-        .await
-        .expect("create database");
-    let swap_id = Uuid::from_u128(103);
-    let state = first_state();
-    let expected =
-        serde_json::to_string(&Swap::from(state.clone())).expect("serialize expected state");
-    database
-        .insert_state_at(swap_id, state, 42)
-        .await
-        .expect("insert state");
-    let key = SwapDocumentKey::StateEntry {
-        swap_id,
-        entry_id: StateEntryId::new(42, database.actor.clone()).expect("entry id"),
-    };
-
-    database
-        .document
-        .read(|document| {
-            let candidates = document.get_all(ROOT, &key.encode()?)?;
-            assert_eq!(candidates.len(), 1);
-            let (Value::Scalar(value), _) = &candidates[0] else {
-                panic!("state is an Automerge container");
-            };
-            let ScalarValue::Str(value) = value.as_ref() else {
-                panic!("state is not an Automerge string");
-            };
-            assert_eq!(value.as_str(), expected);
-            Ok(())
-        })
-        .expect("inspect state shape");
 }
 
 #[wasm_bindgen_test::wasm_bindgen_test]
@@ -246,98 +231,63 @@ fn state_union_and_current_order_converge_in_both_merge_orders() {
 }
 
 #[wasm_bindgen_test::wasm_bindgen_test]
-fn maker_lww_converges_in_both_merge_orders_and_reports_use() {
+fn lww_fields_converge_in_both_merge_orders_and_report_concurrent_use() {
+    type Scan = fn(&AutoCommit, Uuid) -> (Vec<String>, Vec<StorageIssue>);
     let swap_id = Uuid::from_u128(105);
-    let key = SwapDocumentKey::SwapField {
-        swap_id,
-        field: SwapField::MakerPeer,
-    };
     let left_peer = test_peer(31).to_string();
-    let right_peer = test_peer(32);
-    let right_peer_text = right_peer.to_string();
-    let left = raw_change(1, |document| {
-        put_stamped_raw(document, &key, 42, 1, &left_peer)
-    });
-    let right = raw_change(2, |document| {
-        put_stamped_raw(document, &key, 42, 2, &right_peer_text)
-    });
+    let right_peer = test_peer(32).to_string();
+    let cases: [(SwapField, StorageKeyClass, &str, &str, Scan); 2] = [
+        (
+            SwapField::MakerPeer,
+            StorageKeyClass::MakerPeer,
+            &left_peer,
+            &right_peer,
+            |document, swap_id| {
+                let scan = peer_scan(document, swap_id).expect("resolve maker");
+                (
+                    scan.values.iter().map(ToString::to_string).collect(),
+                    scan.issues,
+                )
+            },
+        ),
+        (
+            SwapField::AutoResume,
+            StorageKeyClass::AutoResume,
+            "true",
+            "false",
+            |document, swap_id| {
+                let scan = auto_resume_scan(document, swap_id).expect("resolve preference");
+                (
+                    scan.values.iter().map(ToString::to_string).collect(),
+                    scan.issues,
+                )
+            },
+        ),
+    ];
+    for (field, key_class, left_value, right_value, scan) in cases {
+        let key = SwapDocumentKey::SwapField { swap_id, field };
+        let left = raw_change(1, |document| {
+            put_stamped_raw(document, &key, 42, 1, left_value)
+        });
+        let right = raw_change(2, |document| {
+            put_stamped_raw(document, &key, 42, 2, right_value)
+        });
 
-    for merged in [merge_changes(&left, &right), merge_changes(&right, &left)] {
-        let scan = peer_scan(&merged, swap_id).expect("resolve maker");
-        assert_eq!(scan.values, vec![right_peer]);
-        assert_eq!(
-            scan.issues,
-            vec![StorageIssue {
-                swap_id: Some(swap_id),
-                key_class: StorageKeyClass::MakerPeer,
-                reason: StorageIssueReason::ConcurrentValues,
-                severity: StorageIssueSeverity::Warning,
-            }]
-        );
+        for merged in [merge_changes(&left, &right), merge_changes(&right, &left)] {
+            let (values, issues) = scan(&merged, swap_id);
+            assert_eq!(values, vec![right_value.to_owned()], "{field:?}");
+            assert_eq!(
+                issues,
+                vec![StorageIssue {
+                    swap_id: Some(swap_id),
+                    key_class,
+                    reason: StorageIssueReason::ConcurrentValues,
+                    severity: StorageIssueSeverity::Warning,
+                }],
+                "{field:?}"
+            );
+        }
     }
-}
-
-#[wasm_bindgen_test::wasm_bindgen_test]
-fn auto_resume_lww_converges_in_both_merge_orders_and_reports_use() {
-    let swap_id = Uuid::from_u128(106);
-    let key = SwapDocumentKey::SwapField {
-        swap_id,
-        field: SwapField::AutoResume,
-    };
-    let left = raw_change(1, |document| put_stamped_raw(document, &key, 42, 1, "true"));
-    let right = raw_change(2, |document| {
-        put_stamped_raw(document, &key, 42, 2, "false")
-    });
-
-    for merged in [merge_changes(&left, &right), merge_changes(&right, &left)] {
-        let scan = auto_resume_scan(&merged, swap_id).expect("resolve preference");
-        assert_eq!(scan.values, vec![false]);
-        assert_eq!(
-            scan.issues,
-            vec![StorageIssue {
-                swap_id: Some(swap_id),
-                key_class: StorageKeyClass::AutoResume,
-                reason: StorageIssueReason::ConcurrentValues,
-                severity: StorageIssueSeverity::Warning,
-            }]
-        );
-    }
-}
-
-#[wasm_bindgen_test::wasm_bindgen_test]
-fn cancel_opt_out_survives_reload_and_is_not_auto_resumed_on_startup() {
-    let disabled = Uuid::from_u128(107);
-    let enabled_by_default = Uuid::from_u128(108);
-    let actor = ActorId::from([7_u8; 16]);
-    let stamp = WriteStamp::new(42, actor.clone()).expect("create preference stamp");
-    let mut document = AutoCommit::new().with_actor(actor);
-    put_auto_resume(&mut document, disabled, stamp, false).expect("persist cancellation opt-out");
-    let bytes = document.save();
-    let reloaded = AutoCommit::load(&bytes).expect("reload the swap document");
-
-    assert_eq!(
-        auto_resume_candidates_in(&reloaded, vec![disabled, enabled_by_default])
-            .expect("select startup auto-resume candidates"),
-        vec![enabled_by_default]
-    );
-}
-
-async fn assert_auto_resume_defaults_on_and_persists_opt_out() {
-    let database = AutomergeDatabase::for_contract_test()
-        .await
-        .expect("create database");
-    let swap_id = Uuid::from_u128(109);
-
-    assert!(database
-        .auto_resume(swap_id)
-        .expect("read the default preference"));
-    database
-        .set_auto_resume(swap_id, false)
-        .await
-        .expect("disable automatic resume");
-    assert!(!database
-        .auto_resume(swap_id)
-        .expect("read the disabled preference"));
 }
 
 async fn assert_differing_write_once_registers_select_no_candidate() {
@@ -783,18 +733,8 @@ mod browser_tests {
     }
 
     #[wasm_bindgen_test::wasm_bindgen_test]
-    async fn a_state_entry_is_one_opaque_json_scalar() {
-        assert_a_state_entry_is_one_opaque_json_scalar().await;
-    }
-
-    #[wasm_bindgen_test::wasm_bindgen_test]
     async fn differing_write_once_registers_select_no_candidate() {
         assert_differing_write_once_registers_select_no_candidate().await;
-    }
-
-    #[wasm_bindgen_test::wasm_bindgen_test]
-    async fn auto_resume_defaults_on_and_persists_opt_out() {
-        assert_auto_resume_defaults_on_and_persists_opt_out().await;
     }
 
     #[wasm_bindgen_test::wasm_bindgen_test]

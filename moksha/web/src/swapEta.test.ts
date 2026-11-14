@@ -16,72 +16,56 @@ function xmrLock(
   } as TauriSwapProgressEvent;
 }
 
-describe("estimateSwapEtaMinutes", () => {
-  it("budgets the whole swap before the Bitcoin lock confirms", () => {
-    expect(estimateSwapEtaMinutes({ type: "SwapSetupInflight" } as never)).toBe(
-      40,
-    );
-    expect(
-      estimateSwapEtaMinutes({
-        type: "BtcLockTxInMempool",
-        content: { btc_lock_txid: "lock", btc_lock_confirmations: 0 },
-      } as TauriSwapProgressEvent),
-    ).toBe(40);
-  });
+function btcLock(confirmations: number): TauriSwapProgressEvent {
+  return {
+    type: "BtcLockTxInMempool",
+    content: { btc_lock_txid: "lock", btc_lock_confirmations: confirmations },
+  } as TauriSwapProgressEvent;
+}
 
-  it("drops the Bitcoin lock stage once it has a confirmation", () => {
-    expect(
-      estimateSwapEtaMinutes({
-        type: "BtcLockTxInMempool",
-        content: { btc_lock_txid: "lock", btc_lock_confirmations: 1 },
-      } as TauriSwapProgressEvent),
-    ).toBe(30);
-    expect(
-      estimateSwapEtaMinutes({
+const bare = (type: string) => ({ type }) as never;
+
+describe("estimateSwapEtaMinutes", () => {
+  it.each<[string, TauriSwapProgressEvent | null, number | null]>([
+    ["SwapSetupInflight", bare("SwapSetupInflight"), 40],
+    ["BtcLockPublishInflight", bare("BtcLockPublishInflight"), 40],
+    ["RetrievingMoneroBlockheight", bare("RetrievingMoneroBlockheight"), 40],
+    ["unconfirmed Bitcoin lock", btcLock(0), 40],
+    ["confirmed Bitcoin lock", btcLock(1), 30],
+    [
+      "VerifyingXmrLockTx",
+      {
         type: "VerifyingXmrLockTx",
         content: { xmr_lock_txid: "lock" },
-      } as TauriSwapProgressEvent),
-    ).toBe(30);
-  });
-
-  it("scales the Monero lock stage by its confirmations", () => {
-    expect(estimateSwapEtaMinutes(xmrLock(undefined))).toBe(30);
-    expect(estimateSwapEtaMinutes(xmrLock(0))).toBe(30);
-    expect(estimateSwapEtaMinutes(xmrLock(5))).toBe(20);
-    expect(estimateSwapEtaMinutes(xmrLock(10))).toBe(10);
-    expect(estimateSwapEtaMinutes(xmrLock(12))).toBe(10);
-  });
-
-  it("leaves only the redeem stages after the Monero lock is confirmed", () => {
-    expect(
-      estimateSwapEtaMinutes({ type: "EncryptedSignatureSent" } as never),
-    ).toBe(ETA_MINUTES.makerRedeem + ETA_MINUTES.xmrRedeem);
-    expect(
-      estimateSwapEtaMinutes({
+      } as TauriSwapProgressEvent,
+      30,
+    ],
+    ["Monero lock, unknown confirmations", xmrLock(undefined), 30],
+    ["Monero lock, 0 of 10", xmrLock(0), 30],
+    ["Monero lock, 5 of 10", xmrLock(5), 20],
+    ["Monero lock, 10 of 10", xmrLock(10), 10],
+    ["Monero lock, 12 of 10", xmrLock(12), 10],
+    [
+      "EncryptedSignatureSent",
+      bare("EncryptedSignatureSent"),
+      ETA_MINUTES.makerRedeem + ETA_MINUTES.xmrRedeem,
+    ],
+    [
+      "WaitingForXmrConfirmationsBeforeRedeem",
+      {
         type: "WaitingForXmrConfirmationsBeforeRedeem",
         content: {
           xmr_lock_txid: "lock",
           xmr_lock_tx_confirmations: 5,
           xmr_lock_tx_target_confirmations: 10,
         },
-      } as TauriSwapProgressEvent),
-    ).toBe(15);
-    for (const type of ["ConstructingMoneroRedeem", "PublishingMoneroRedeem"]) {
-      expect(estimateSwapEtaMinutes({ type } as never)).toBe(5);
-    }
-    expect(
-      estimateSwapEtaMinutes({ type: "XmrRedeemPublished" } as never),
-    ).toBe(2);
-    for (const type of [
-      "BtcLockPublishInflight",
-      "RetrievingMoneroBlockheight",
-    ]) {
-      expect(estimateSwapEtaMinutes({ type } as never)).toBe(40);
-    }
-  });
-
-  it("gives no estimate off the happy path or once the swap is over", () => {
-    for (const type of [
+      } as TauriSwapProgressEvent,
+      15,
+    ],
+    ["ConstructingMoneroRedeem", bare("ConstructingMoneroRedeem"), 5],
+    ["PublishingMoneroRedeem", bare("PublishingMoneroRedeem"), 5],
+    ["XmrRedeemPublished", bare("XmrRedeemPublished"), 2],
+    ...[
       "CancelTimelockExpired",
       "BtcCancelPublished",
       "BtcCancelled",
@@ -94,9 +78,13 @@ describe("estimateSwapEtaMinutes", () => {
       "XmrRedeemed",
       "Released",
       "Resuming",
-    ]) {
-      expect(estimateSwapEtaMinutes({ type } as never)).toBeNull();
-    }
-    expect(estimateSwapEtaMinutes(null)).toBeNull();
+    ].map((type): [string, TauriSwapProgressEvent, null] => [
+      type,
+      bare(type),
+      null,
+    ]),
+    ["no progress", null, null],
+  ])("estimates %s", (_name, event, minutes) => {
+    expect(estimateSwapEtaMinutes(event)).toBe(minutes);
   });
 });

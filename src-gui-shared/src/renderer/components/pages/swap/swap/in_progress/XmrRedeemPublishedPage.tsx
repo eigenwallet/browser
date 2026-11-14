@@ -14,7 +14,7 @@ export default function XmrRedeemPublishedPage(
 
   return (
     <>
-      <DialogContentText>
+      <DialogContentText color="text.primary">
         We have published the Monero redeem transaction. Waiting for it to be
         included in a block.
       </DialogContentText>

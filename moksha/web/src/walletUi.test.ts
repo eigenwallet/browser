@@ -402,13 +402,26 @@ it("shows why the background page failed to start instead of a bare lost connect
   }
 });
 
-it("reports the lost background page to a log pane opened afterwards", async () => {
+it("reports a refused log subscription and a lost background page to the log pane", async () => {
   const background = owner();
   const connection = background.connect();
   const ui = tab(connection);
   await vi.waitFor(() =>
     expect(ui.store.getState().engine).toEqual({ swaps: 0 }),
   );
+  const postMessage = connection.tabSide.postMessage;
+  connection.tabSide.postMessage = () => {
+    throw new Error("Attempt to postMessage on disconnected port");
+  };
+  const refused: unknown[] = [];
+  const stopRefused = ui.client.observeLogs((update) => refused.push(update));
+  expect(refused).toEqual([
+    { failure: "Attempt to postMessage on disconnected port" },
+  ]);
+  expect(() => stopRefused()).not.toThrow();
+  expect(background.logListeners.size).toBe(0);
+
+  connection.tabSide.postMessage = postMessage;
   connection.stopOwner();
   const updates: unknown[] = [];
   let stop!: () => void;
@@ -425,23 +438,4 @@ it("reports the lost background page to a log pane opened afterwards", async () 
   await expect(ui.client.call("getSeedPhrase", [])).rejects.toThrow(
     "background page stopped",
   );
-});
-
-it("reports a log subscription the port refused instead of throwing", async () => {
-  const background = owner();
-  const connection = background.connect();
-  const ui = tab(connection);
-  await vi.waitFor(() =>
-    expect(ui.store.getState().engine).toEqual({ swaps: 0 }),
-  );
-  connection.tabSide.postMessage = () => {
-    throw new Error("Attempt to postMessage on disconnected port");
-  };
-  const updates: unknown[] = [];
-  const stop = ui.client.observeLogs((update) => updates.push(update));
-  expect(updates).toEqual([
-    { failure: "Attempt to postMessage on disconnected port" },
-  ]);
-  expect(() => stop()).not.toThrow();
-  expect(background.logListeners.size).toBe(0);
 });

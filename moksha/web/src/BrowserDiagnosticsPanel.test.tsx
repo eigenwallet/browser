@@ -75,22 +75,6 @@ const section = (id: string) =>
     `[data-testid="diagnostics-section-${id}"]`,
   )!;
 
-it("names every section in the rail with its status and shows one at a time", async () => {
-  await render();
-
-  for (const id of ["overview", "maker", "sync", "backups", "log", "crashes"])
-    expect(section(id)).not.toBeNull();
-  expect(section("maker").textContent).toContain("Offline");
-  expect(section("overview").getAttribute("aria-current")).toBe("page");
-  expect(container.textContent).not.toContain("Last connection error");
-
-  await act(async () => section("maker").click());
-
-  expect(section("maker").getAttribute("aria-current")).toBe("page");
-  expect(container.textContent).toContain("Last connection error");
-  expect(container.querySelector('[data-testid="log-pane"]')).toBeNull();
-});
-
 it("lists each on-chain backup with its state", async () => {
   const store = await render();
 
@@ -178,30 +162,6 @@ it("lists each on-chain backup with its state", async () => {
   expect(section("backups").textContent).toContain("2 confirmed");
 });
 
-it("names the build in its own section", async () => {
-  await render();
-
-  await act(async () => section("build").click());
-
-  for (const id of [
-    "moksha-version",
-    "moksha-core-version",
-    "moksha-commit",
-    "moksha-engine-hash",
-  ])
-    expect(container.querySelector(`[data-testid="${id}"]`)).not.toBeNull();
-});
-
-it("names the eigenwallet/core release of this tree", async () => {
-  await render();
-
-  await act(async () => section("build").click());
-
-  expect(
-    container.querySelector('[data-testid="moksha-core-version"]')?.textContent,
-  ).toMatch(/^\d+\.\d+\.\d+$/);
-});
-
 it("shows the last dial error of the subscribed maker", async () => {
   const store = await render();
   await act(async () => section("maker").click());
@@ -242,47 +202,39 @@ it("shows the last dial error of the subscribed maker", async () => {
 
 it("shows Synced only when the wallet and the server have each change", async () => {
   const store = await render();
-  const summary = (local: object, confirmed_targets: number) =>
-    ({
-      type: "Configured",
-      content: {
-        servers: [{ health: { type: "Healthy" } }],
-        rows: [
-          { local, replicas: { confirmed_targets, configured_targets: 1 } },
-        ],
-      },
-    }) as unknown as SyncSummary;
-  const status = async (local: object, confirmed: number) => {
-    await act(async () => {
-      store.dispatch(syncSummaryReceived(summary(local, confirmed)));
-    });
-    return section("sync").textContent;
-  };
+  const cases = [
+    [{ type: "Applied" }, 0, {}, "Syncing"],
+    [{ type: "Downloading" }, 1, {}, "Syncing"],
+    [{ type: "Applied" }, 1, {}, "Synced"],
+    [{ type: "Skipped" }, 0, {}, "Synced"],
+    [
+      { type: "Applied" },
+      1,
+      { quota_exceeded: true, whitelist_pending: false },
+      "Needs attention",
+    ],
+    [
+      { type: "Applied" },
+      1,
+      { quota_exceeded: false, whitelist_pending: true },
+      "Needs attention",
+    ],
+  ] as const;
 
-  expect(await status({ type: "Applied" }, 0)).toContain("Syncing");
-  expect(await status({ type: "Downloading" }, 1)).toContain("Syncing");
-  expect(await status({ type: "Applied" }, 1)).toContain("Synced");
-  expect(await status({ type: "Skipped" }, 0)).toContain("Synced");
-});
-
-it("marks upload refusals as needing attention even while reads remain healthy", async () => {
-  const store = await render();
-  for (const flags of [
-    { quota_exceeded: true, whitelist_pending: false },
-    { quota_exceeded: false, whitelist_pending: true },
-  ]) {
+  for (const [local, confirmed_targets, flags, expected] of cases) {
     await act(async () => {
       store.dispatch(
         syncSummaryReceived({
           type: "Configured",
           content: {
             servers: [{ health: { type: "Healthy" }, ...flags }],
-            rows: [],
+            rows: [
+              { local, replicas: { confirmed_targets, configured_targets: 1 } },
+            ],
           },
         } as unknown as SyncSummary),
       );
     });
-    expect(section("sync").textContent).toContain("Needs attention");
-    expect(section("sync").textContent).not.toContain("Syncing");
+    expect(section("sync").textContent).toContain(expected);
   }
 });

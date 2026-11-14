@@ -17,7 +17,9 @@ export default function BitcoinLockTxInMempoolPage({
 
   return (
     <>
-      <DialogContentText>{description()}</DialogContentText>
+      <DialogContentText color="text.primary">
+        {description()}
+      </DialogContentText>
       <Box
         style={{
           display: "flex",

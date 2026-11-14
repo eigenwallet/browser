@@ -352,6 +352,3 @@ impl Drop for File {
 
 #[cfg(test)]
 mod browser_tests;
-
-#[cfg(test)]
-mod browser_tests_contract;

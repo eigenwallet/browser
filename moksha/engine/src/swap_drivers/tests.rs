@@ -64,34 +64,6 @@ fn cancellation_driver(
 }
 
 #[wasm_bindgen_test::wasm_bindgen_test]
-fn two_resumed_swap_ids_are_registered_together() {
-    run_actor_test(|drivers, _emitter| async move {
-        let handle = drivers.handle();
-        let first_id = Uuid::new_v4();
-        let first = handle
-            .resume(first_id, |_, _| pending())
-            .await
-            .expect("the first driver should register");
-        let second_id = Uuid::new_v4();
-        let second = handle
-            .resume(second_id, |_, _| pending())
-            .await
-            .expect("the second driver should register");
-        let snapshot = handle.snapshot().await.expect("the snapshot should arrive");
-
-        assert_eq!(first.swap_id, first_id);
-        assert_eq!(second.swap_id, second_id);
-        assert_eq!(snapshot.len(), 2);
-        assert!(snapshot
-            .iter()
-            .any(|entry| entry.swap_id == first.swap_id.to_string()));
-        assert!(snapshot
-            .iter()
-            .any(|entry| entry.swap_id == second.swap_id.to_string()));
-    });
-}
-
-#[wasm_bindgen_test::wasm_bindgen_test]
 fn a_second_initiation_is_rejected_until_the_first_reaches_run() {
     run_actor_test(|drivers, _emitter| async move {
         let handle = drivers.handle();

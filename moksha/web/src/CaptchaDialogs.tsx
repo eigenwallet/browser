@@ -4,17 +4,25 @@ import {
   Button,
   Dialog,
   DialogContent,
+  Snackbar,
   Typography,
 } from "@mui/material";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { shallowEqual } from "react-redux";
+import { useAppDispatch } from "gui-shared/store";
 import { useBrowserSelector } from "./store";
-import { makerDialAddresses } from "./browserTakerSlice";
+import { keptAside, selectStarts } from "./captchaAside";
+import {
+  captchaFinished,
+  captchaReopened,
+  captchaSetAside,
+  makerDialAddresses,
+  type BrowserCaptchaChallenge,
+} from "./browserTakerSlice";
 import HcaptchaChallenge, {
   startCaptchaExpiryBackstop,
   CAPTCHA_EXPIRED_ERROR,
 } from "./HcaptchaChallenge";
-import { captchaFinished } from "./browserTakerSlice";
-import { useAppDispatch } from "gui-shared/store";
 import { solveCaptcha } from "./engine";
 import { usesExtension } from "./extensionTransport";
 
@@ -22,14 +30,29 @@ export default function CaptchaDialogs() {
   const challenge = useBrowserSelector(
     (state) => state.browserTaker.captchaChallenges[0],
   );
+  const starts = useBrowserSelector(selectStarts, shallowEqual);
+  const aside = useBrowserSelector((state) => state.browserTaker.captchaAside);
   const error = useBrowserSelector((state) => state.browserTaker.captchaError);
+  const captchaRequest = useBrowserSelector(
+    (state) => state.browserTaker.captchaRequest,
+  );
   const network = useBrowserSelector((state) => state.browserTaker.network);
   const dispatch = useAppDispatch();
   const [dismissed, setDismissed] = useState<string | null>(null);
   const [retryError, setRetryError] = useState<string | null>(null);
-  const [retrying, setRetrying] = useState(false);
+  const [retryPhase, setRetryPhase] = useState<"idle" | "sending" | "waiting">(
+    "idle",
+  );
+  const retrying = retryPhase !== "idle";
+  const [shown, setShown] = useState<BrowserCaptchaChallenge | undefined>(
+    undefined,
+  );
+  const reopenButton = useRef<HTMLButtonElement>(null);
+  const focusBar = useRef(false);
+
   useEffect(() => {
     if (!challenge) return;
+    setShown(challenge);
     setDismissed(null);
     setRetryError(null);
     if (usesExtension) return;
@@ -42,73 +65,140 @@ export default function CaptchaDialogs() {
       ),
     );
   }, [challenge, dispatch]);
+  useEffect(() => {
+    if (retryPhase !== "waiting" || captchaRequest.type === "pending") return;
+    setRetryPhase("idle");
+    if (captchaRequest.type === "failed") {
+      setRetryError(captchaRequest.error);
+      return;
+    }
+    setDismissed(error);
+  }, [captchaRequest, error, retryPhase]);
+
+  const pending =
+    challenge !== undefined && !keptAside(aside, starts, challenge)
+      ? challenge
+      : undefined;
+  const failureOpen =
+    pending === undefined &&
+    error !== null &&
+    error !== dismissed &&
+    !(shown !== undefined && keptAside(aside, starts, shown));
+  const barOpen = challenge !== undefined && pending === undefined;
+
+  useEffect(() => {
+    if (!barOpen || !focusBar.current) return;
+    focusBar.current = false;
+    if (reopenButton.current === null) {
+      throw new Error("The CAPTCHA bar opened without its button");
+    }
+    reopenButton.current.focus();
+  }, [barOpen]);
+
+  const setAside = (check: BrowserCaptchaChallenge) => {
+    focusBar.current = true;
+    dispatch(captchaSetAside({ request_id: check.request_id, starts }));
+  };
+  const close = () => {
+    if (pending !== undefined) return setAside(pending);
+    if (!retrying) setDismissed(error);
+  };
   const retry = async () => {
-    setRetrying(true);
+    dispatch(captchaReopened());
+    setRetryPhase("sending");
     setRetryError(null);
     try {
       await solveCaptcha(makerDialAddresses(network));
-      setDismissed(error);
+      setRetryPhase("waiting");
     } catch (failure) {
       setRetryError(
         failure instanceof Error ? failure.message : String(failure),
       );
-    } finally {
-      setRetrying(false);
+      setRetryPhase("idle");
     }
   };
-  const open =
-    challenge !== undefined || (error !== null && error !== dismissed);
+
   return (
-    <Dialog
-      open={open}
-      disableEscapeKeyDown
-      disableEnforceFocus
-      maxWidth={false}
-      fullWidth
-      aria-label={challenge ? "CAPTCHA" : "CAPTCHA failed"}
-      data-testid="maker-captcha-modal"
-      data-dialog-purpose="captcha"
-      slotProps={{
-        paper: {
-          sx: {
-            borderRadius: 4,
-            maxWidth: 360,
-            width: { xs: "calc(100% - 16px)", sm: "calc(100% - 64px)" },
-            m: { xs: 1, sm: 4 },
+    <>
+      <Dialog
+        open={pending !== undefined || failureOpen}
+        onClose={close}
+        disableEnforceFocus
+        maxWidth={false}
+        fullWidth
+        aria-label={failureOpen ? "CAPTCHA failed" : "CAPTCHA"}
+        data-testid="maker-captcha-modal"
+        data-dialog-purpose="captcha"
+        slotProps={{
+          paper: {
+            sx: {
+              borderRadius: 4,
+              maxWidth: 360,
+              width: { xs: "calc(100% - 16px)", sm: "calc(100% - 64px)" },
+              m: { xs: 1, sm: 4 },
+            },
           },
-        },
-      }}
-    >
-      <DialogContent sx={{ p: { xs: 2, sm: 3 } }}>
-        {challenge ? (
-          <HcaptchaChallenge key={challenge.request_id} challenge={challenge} />
-        ) : (
-          <Box
-            sx={{ display: "grid", gap: 2 }}
-            data-testid="captcha-failure-dialog"
-          >
-            <Typography variant="h6" component="h2">
-              CAPTCHA didn’t finish
-            </Typography>
-            <Typography color="text.secondary">
-              The maker hasn’t accepted the CAPTCHA. Retry to get a new CAPTCHA.
-            </Typography>
-            <Alert severity="error">{retryError ?? error}</Alert>
-            <Box sx={{ display: "flex", justifyContent: "flex-end", gap: 1 }}>
-              <Button disabled={retrying} onClick={() => setDismissed(error)}>
-                Close
-              </Button>
-              <Button
-                variant="contained"
-                disabled={retrying}
-                onClick={() => void retry()}
-              >
-                {retrying ? "Opening CAPTCHA…" : "Retry CAPTCHA"}
-              </Button>
+        }}
+      >
+        <DialogContent sx={{ p: { xs: 2, sm: 3 } }}>
+          {!failureOpen && challenge !== undefined ? (
+            <HcaptchaChallenge
+              key={challenge.request_id}
+              challenge={challenge}
+              onSetAside={() => setAside(challenge)}
+            />
+          ) : (
+            <Box
+              sx={{ display: "grid", gap: 2 }}
+              data-testid="captcha-failure-dialog"
+            >
+              <Typography variant="h6" component="h2">
+                CAPTCHA didn’t finish
+              </Typography>
+              <Typography color="text.secondary">
+                The maker hasn’t accepted the CAPTCHA. Retry to get a new
+                CAPTCHA.
+              </Typography>
+              <Alert severity="error">{retryError ?? error}</Alert>
+              <Box sx={{ display: "flex", justifyContent: "flex-end", gap: 1 }}>
+                <Button disabled={retrying} onClick={() => setDismissed(error)}>
+                  Close
+                </Button>
+                <Button
+                  variant="contained"
+                  data-testid="captcha-retry"
+                  disabled={retrying}
+                  onClick={() => void retry()}
+                >
+                  {retrying ? "Opening CAPTCHA…" : "Retry CAPTCHA"}
+                </Button>
+              </Box>
             </Box>
-          </Box>
-        )}
-      </DialogContent>
-    </Dialog>
+          )}
+        </DialogContent>
+      </Dialog>
+      <Snackbar
+        open={barOpen}
+        anchorOrigin={{ vertical: "bottom", horizontal: "right" }}
+        data-testid="captcha-set-aside"
+      >
+        <Alert
+          severity="info"
+          action={
+            <Button
+              ref={reopenButton}
+              color="inherit"
+              size="small"
+              data-testid="captcha-reopen"
+              onClick={() => dispatch(captchaReopened())}
+            >
+              Solve CAPTCHA
+            </Button>
+          }
+        >
+          A maker is waiting for a CAPTCHA.
+        </Alert>
+      </Snackbar>
+    </>
   );
 }

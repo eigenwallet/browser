@@ -56,6 +56,77 @@ class KeychainTests(unittest.TestCase):
             sign.keychain_credentials()
 
 
+class AmoMetadataTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.listing = Path(temporary.name) / "amo-listing.json"
+        self.policy = Path(temporary.name) / "amo-privacy-policy.md"
+        self.write({"summary": {"en-US": "Swap"}, "categories": {"firefox": ["privacy-security"]},
+                    "version": {"license": "GPL-3.0-only"}}, "# Privacy policy\n")
+        for name, path in [("LISTING", self.listing), ("PRIVACY_POLICY", self.policy)]:
+            replacement = patch.object(sign, name, path)
+            replacement.start()
+            self.addCleanup(replacement.stop)
+
+    def write(self, listing, policy):
+        self.listing.write_text(json.dumps(listing))
+        self.policy.write_text(policy)
+
+    def test_unlisted_sends_only_the_approval_notes(self):
+        for network in ["mainnet", "testnet"]:
+            metadata = sign.amo_metadata("1.2.3", "unlisted", network)
+            self.assertEqual(list(metadata), ["version"])
+            self.assertEqual(list(metadata["version"]), ["approval_notes"])
+            self.assertLessEqual(len(metadata["version"]["approval_notes"]), 3000)
+
+    def test_listed_merges_the_listing_and_keeps_its_version_fields(self):
+        metadata = sign.amo_metadata("1.2.3", "listed", "mainnet")
+        self.assertEqual(metadata["summary"], {"en-US": "Swap"})
+        self.assertEqual(metadata["categories"], {"firefox": ["privacy-security"]})
+        self.assertEqual(metadata["version"]["license"], "GPL-3.0-only")
+        self.assertIn("1.2.3 section", metadata["version"]["approval_notes"])
+
+    def test_listed_testnet_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "mainnet"):
+            sign.amo_metadata("1.2.3", "listed", "testnet")
+
+    def test_listed_refuses_a_todo_in_the_listing_or_the_policy(self):
+        for listing, policy in [({"support_email": {"en-US": "TODO: support email"}}, "# Policy\n"),
+                                ({"categories": {"firefox": ["TODO"]}}, "# Policy\n"),
+                                ({"summary": {"en-US": "Swap"}}, "## Contact\n\nTODO: contact address\n")]:
+            self.write(listing, policy)
+            with self.subTest(listing=listing, policy=policy), self.assertRaisesRegex(ValueError, "TODO"):
+                sign.amo_metadata("1.2.3", "listed", "mainnet")
+
+    def test_bad_listing_stops_signing_before_git_and_amo(self):
+        self.write({"support_url": {"en-US": "TODO"}}, "# Policy\n")
+        with patch.object(sign.subprocess, "check_output") as check_output, \
+                patch.object(sign, "keychain_credentials") as keychain, self.assertRaises(ValueError):
+            sign.sign(Path("unused.xpi"), Path("unused"), "a" * 40, "mainnet", "listed")
+        check_output.assert_not_called()
+        keychain.assert_not_called()
+
+    def test_token_is_a_short_lived_hs256_jwt(self):
+        token = sign.amo_token({"jwt_issuer": "user:1", "jwt_secret": "secret"})
+        header, payload, signature = token.split(".")
+        expected = sign.hmac.new(b"secret", f"{header}.{payload}".encode(), sign.hashlib.sha256).digest()
+        self.assertEqual(sign.base64.urlsafe_b64decode(signature + "=" * (-len(signature) % 4)), expected)
+        claims = json.loads(sign.base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+        self.assertEqual(claims["iss"], "user:1")
+        self.assertLessEqual(claims["exp"] - claims["iat"], 300)
+        self.assertNotIn("secret", token)
+
+    def test_privacy_policy_is_patched_on_the_extension(self):
+        with patch.object(sign.urllib.request, "urlopen", return_value=contextlib.nullcontext()) as urlopen:
+            sign.set_privacy_policy({"jwt_issuer": "user:1", "jwt_secret": "secret"})
+        request = urlopen.call_args.args[0]
+        self.assertEqual(request.get_method(), "PATCH")
+        self.assertEqual(request.full_url, "https://addons.mozilla.org/api/v5/addons/addon/moksha%40eigenwallet.org/eula_policy/")
+        self.assertTrue(request.get_header("Authorization").startswith("JWT "))
+        self.assertEqual(json.loads(request.data), {"privacy_policy": {"en-US": "# Privacy policy\n"}})
+
+
 class MirrorTests(unittest.TestCase):
     def test_refuses_a_checkout_that_is_not_source_master(self):
         with patch.object(deploy, "git", return_value="b" * 40 + "\trefs/heads/master"), patch.object(deploy, "run") as run, self.assertRaises(RuntimeError):

@@ -72,10 +72,28 @@ impl RejectionReason {
     fn into_error(self) -> anyhow::Error {
         match self {
             Self::Cancelled => CaptchaCancelled.into(),
-            reason => anyhow::anyhow!(reason),
+            reason => CaptchaError::Rejected(reason.to_string()).into(),
         }
     }
 }
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum CaptchaError {
+    #[error("{0}")]
+    Rejected(String),
+    #[error("The maker did not finish CAPTCHA verification in time")]
+    VerificationTimedOut,
+    #[error("The maker is unavailable after CAPTCHA authorization")]
+    MakerUnavailable,
+}
+
+fn verification_timed_out() -> CaptchaError {
+    CaptchaError::VerificationTimedOut
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("The swarm dial has no CAPTCHA reconnect lease")]
+pub(crate) struct NoCaptchaLease;
 
 #[derive(Debug)]
 pub(crate) struct CaptchaCancelled;
@@ -100,7 +118,7 @@ impl ConnectionOutcome {
         match self {
             Self::Accepted => Ok(()),
             Self::BackendUnavailable => {
-                bail!("The maker is unavailable after CAPTCHA authorization")
+                bail!(CaptchaError::MakerUnavailable)
             }
         }
     }
@@ -302,6 +320,35 @@ where
     C: futures::AsyncRead + futures::AsyncWrite + Unpin,
     E: Emitter + Clone + 'static,
 {
+    let result = captcha_handshake(connection, emitter, remote_address, open_socket).await;
+    match &result {
+        Ok(()) => tracing::info!(
+            %remote_address,
+            "The CAPTCHA guard admitted the dial",
+        ),
+        Err(error) if error.is::<NoCaptchaLease>() => tracing::info!(
+            %remote_address,
+            "The dial has no CAPTCHA lease, so it cancels the guard's challenge",
+        ),
+        Err(error) => tracing::warn!(
+            %remote_address,
+            error = format!("{error:#}"),
+            "The CAPTCHA guard did not admit the dial",
+        ),
+    }
+    result
+}
+
+async fn captcha_handshake<C, E>(
+    connection: &mut C,
+    emitter: &E,
+    remote_address: &Multiaddr,
+    open_socket: OpenLeaseSocket,
+) -> Result<()>
+where
+    C: futures::AsyncRead + futures::AsyncWrite + Unpin,
+    E: Emitter + Clone + 'static,
+{
     let ServerControl::ChallengePrompt {
         request_id,
         site_key: _,
@@ -334,7 +381,7 @@ where
         CaptchaLeaseAction::Missing => show_captcha(remote_address, emitter, open_socket),
     }
     send_control(connection, &ClientControl::Cancel { request_id }).await?;
-    bail!("The swarm dial has no CAPTCHA reconnect lease")
+    bail!(NoCaptchaLease)
 }
 
 fn show_captcha<E>(remote_address: &Multiaddr, emitter: &E, open_socket: OpenLeaseSocket)
@@ -358,19 +405,41 @@ where
     let remote_address = remote_address.clone();
     let emitter = emitter.clone();
     wasm_bindgen_futures::spawn_local(async move {
-        let result = async {
-            let mut socket = open_socket(remote_address).await?;
-            complete_captcha_solve(&mut socket, &emitter, solve, false).await
-        }
-        .await;
-        if let Err(error) = result {
-            tracing::warn!(
-                target: "moksha_engine",
-                error = format!("{error:#}"),
-                "The CAPTCHA for the maker connection did not give a lease",
-            );
-        }
+        let _ = solve_on_lease_socket(remote_address, &emitter, solve, false, open_socket).await;
     });
+}
+
+async fn solve_on_lease_socket<E>(
+    remote_address: Multiaddr,
+    emitter: &E,
+    solve: CaptchaSolve,
+    required: bool,
+    open_socket: OpenLeaseSocket,
+) -> Result<()>
+where
+    E: Emitter,
+{
+    let result = async {
+        let mut socket = open_socket(remote_address.clone()).await?;
+        complete_captcha_solve(&mut socket, emitter, solve, required).await
+    }
+    .await;
+    match &result {
+        Ok(()) => tracing::info!(
+            %remote_address,
+            "The CAPTCHA guard verified the answer and gave a lease",
+        ),
+        Err(error) if error.is::<CaptchaCancelled>() => tracing::info!(
+            %remote_address,
+            "The CAPTCHA was cancelled",
+        ),
+        Err(error) => tracing::warn!(
+            %remote_address,
+            error = format!("{error:#}"),
+            "The CAPTCHA step failed",
+        ),
+    }
+    result
 }
 
 fn open_lease_socket(remote_address: Multiaddr) -> LocalBoxFuture<'static, Result<LeaseSocket>> {
@@ -428,8 +497,14 @@ where
         }
     };
 
-    let mut socket = open_lease_socket(remote_address.clone()).await?;
-    complete_captcha_solve(&mut socket, emitter, solve, required).await
+    solve_on_lease_socket(
+        remote_address.clone(),
+        emitter,
+        solve,
+        required,
+        open_lease_socket,
+    )
+    .await
 }
 
 async fn complete_captcha_solve<C, E>(
@@ -462,6 +537,13 @@ where
         timeout_secs <= MAX_CAPTCHA_TIMEOUT_SECS,
         "The CAPTCHA guard asked for a {timeout_secs}s challenge, longer than the supported \
          {MAX_CAPTCHA_TIMEOUT_SECS}s window"
+    );
+    tracing::info!(
+        lease_scope = %solve.remote_address,
+        %request_id,
+        timeout_secs,
+        required,
+        "The CAPTCHA guard sent a challenge, and the page asks the person",
     );
     solve_captcha(
         connection,
@@ -506,7 +588,7 @@ where
         finish_captcha_answer(solve, answer).await
     })
     .await
-    .context("The maker did not finish CAPTCHA verification in time")
+    .context(verification_timed_out())
     .and_then(|result| result);
     let resolution = if cancelled {
         crate::channel::CaptchaResolution::Cancelled
@@ -735,13 +817,11 @@ async fn await_captcha_lease_cache(
     match operation.await {
         Ok(Ok(())) => {}
         Ok(Err(error)) => tracing::warn!(
-            target: "moksha_engine",
             %error,
             %lease_scope,
             "Could not {action} the CAPTCHA reconnect lease",
         ),
         Err(error) => tracing::warn!(
-            target: "moksha_engine",
             %error,
             %lease_scope,
             "The task to {action} the CAPTCHA reconnect lease stopped",
@@ -954,7 +1034,7 @@ where
         receive_control(connection),
     )
     .await
-    .context("The maker did not finish CAPTCHA verification in time")?
+    .context(verification_timed_out())?
 }
 
 async fn send_control<C: futures::AsyncWrite + Unpin, T: Serialize>(

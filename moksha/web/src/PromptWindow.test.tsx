@@ -17,13 +17,25 @@ import browserTakerReducer, {
   walletReady,
 } from "./browserTakerSlice";
 import browserSwapsReducer, {
+  swapDriverTransitionReceived,
+  swapProgressReceived,
   swapStartStepReceived,
 } from "./browserSwapsSlice";
+import { SwapDriverKind, SwapSetupErrorKind } from "gui-shared/models";
+import { SWAP_SETUP_ERROR_COPY } from "./swapSetupErrors";
 import BrowserTakerPage from "./BrowserTakerPage";
 import { connectWalletUi } from "./walletUiClient";
+import { websiteStartReceived, type WebsiteStartStep } from "./websiteStart";
 
 const closeIdlePrompt = vi.hoisted(() => vi.fn(async () => ({})));
-vi.mock("./promptWindow", () => ({ PROMPT_WINDOW: true, closeIdlePrompt }));
+const reportShownSteps = vi.hoisted(() =>
+  vi.fn(async (_ids: string[]) => ({})),
+);
+vi.mock("./promptWindow", () => ({
+  PROMPT_WINDOW: true,
+  closeIdlePrompt,
+  reportShownSteps,
+}));
 vi.mock("./store", async () => ({
   useBrowserSelector: (await import("react-redux")).useSelector,
 }));
@@ -69,7 +81,7 @@ function makeStore(load: "ready" | "loading" = "ready") {
     preloadedState: {
       browserTaker:
         load === "ready"
-          ? { ...initial, load: { phase: "ready" as const } }
+          ? { ...initial, lifecycle: { phase: "ready" as const } }
           : initial,
     },
   });
@@ -155,6 +167,24 @@ function loseBackgroundPage(store: Store) {
   expect(client.connectionLost()).toBe(true);
 }
 
+function holdWebsiteStart(step: WebsiteStartStep | null) {
+  websiteStartReceived(
+    step === null
+      ? null
+      : {
+          id: "held-start",
+          origin: "https://site.example",
+          lockSats: 100_000,
+          step,
+        },
+    async () => {},
+    async () => {},
+  );
+}
+
+const currentStep = (frame: Element | null) =>
+  frame?.querySelector('[aria-current="step"]')?.textContent;
+
 const roots: (() => void)[] = [];
 async function render(store: Store) {
   const element = document.createElement("div");
@@ -178,6 +208,14 @@ async function render(store: Store) {
 
 const testId = (id: string) => document.querySelector(`[data-testid="${id}"]`);
 
+function expectFrameShowsOnlyTheStep(kind: SwapSetupErrorKind) {
+  const frame = testId("swap-setup-stopped-offered-swap");
+  expect(frame).not.toBeNull();
+  expect(frame?.textContent).toContain("Swap offer");
+  expect(frame?.textContent).not.toContain(SWAP_SETUP_ERROR_COPY[kind].title);
+  expect(frame?.textContent).not.toContain(SWAP_SETUP_ERROR_COPY[kind].body);
+}
+
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubEnv("VITE_SITE_URL", "https://demo-mainnet.eigenwallet.org/");
@@ -191,6 +229,7 @@ const expectClosedTimes = (times: number) => {
 };
 
 afterEach(async () => {
+  holdWebsiteStart(null);
   await act(async () => {
     for (const unmount of roots.splice(0)) unmount();
   });
@@ -209,21 +248,6 @@ it.each([
     (store: Store) =>
       store.dispatch(engineDeathReceived({ reason: stopReason })),
     stopReason,
-  ],
-  [
-    "the wait, when the engine dies",
-    waitForOffer,
-    "swap-start-waiting-swap",
-    (store: Store) =>
-      store.dispatch(engineDeathReceived({ reason: stopReason })),
-    stopReason,
-  ],
-  [
-    "the offer, when the background page is lost",
-    offerSwap,
-    "lock-bitcoin-receipt",
-    loseBackgroundPage,
-    "The extension's background page stopped.",
   ],
   [
     "the wait, when the background page is lost",
@@ -268,41 +292,65 @@ it.each([
   expectClosedTimes(0);
 });
 
-it("closes with nothing left to answer, unless the engine stopped", async () => {
+it.each([
+  ["nothing is left to answer", (_store: Store) => {}, false, 1],
+  ["a step waits for an answer", offerSwap, false, 0],
+  ["the engine stopped", (_store: Store) => {}, true, 0],
+] as const)(
+  "asks the background page to close it only when %s",
+  async (_name, step, dies, closes) => {
+    stubBrowser();
+    const store = makeStore();
+    step(store);
+    await render(store);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    if (dies)
+      await act(async () => {
+        store.dispatch(engineDeathReceived({ reason: stopReason }));
+      });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    if (dies)
+      expect(testId("prompt-engine-stopped")?.textContent).toContain(
+        stopReason,
+      );
+    expectClosedTimes(closes);
+  },
+);
+
+it("reports each step once, after it is on the screen", async () => {
   stubBrowser();
   const store = makeStore();
   await render(store);
+  expect(reportShownSteps).not.toHaveBeenCalled();
+
   await act(async () => {
-    await vi.advanceTimersByTimeAsync(1_000);
+    waitForOffer(store);
   });
+  expect(testId("swap-start-waiting-swap")).not.toBeNull();
+  expect(reportShownSteps.mock.calls).toEqual([[["waiting-swap"]]]);
+
+  await act(async () => {
+    store.dispatch(
+      swapStartStepReceived({
+        flow_id: "second-flow",
+        step: { type: "Starting", content: { swap_id: "second-swap" } },
+        answered: false,
+      }),
+    );
+  });
+  expect(reportShownSteps.mock.calls).toEqual([
+    [["waiting-swap"]],
+    [["second-swap"]],
+  ]);
+
   await act(async () => {
     store.dispatch(engineDeathReceived({ reason: stopReason }));
   });
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(60_000);
-  });
-  expect(testId("prompt-engine-stopped")?.textContent).toContain(stopReason);
-  expectClosedTimes(0);
-});
-
-it("asks the background page to close it when nothing is left to answer", async () => {
-  stubBrowser();
-  await render(makeStore());
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(1_500);
-  });
-  expectClosedTimes(1);
-});
-
-it("does not ask to close while a step waits for an answer", async () => {
-  stubBrowser();
-  const store = makeStore();
-  offerSwap(store);
-  await render(store);
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(30_000);
-  });
-  expectClosedTimes(0);
+  expect(reportShownSteps).toHaveBeenCalledTimes(2);
 });
 
 it("shows a background page that failed before the first state", async () => {
@@ -333,6 +381,123 @@ it("shows a failed open and keeps the reason on screen", async () => {
   expect(stopped?.textContent).toContain(stopReason);
 });
 
+it("explains an expired offer and stays open until the person closes it", async () => {
+  stubBrowser();
+  const store = makeStore();
+  offerSwap(store);
+  await render(store);
+  expect(testId("lock-bitcoin-receipt")).not.toBeNull();
+
+  await act(async () => {
+    store.dispatch(
+      swapDriverTransitionReceived({
+        swap_id: "offered-swap",
+        kind: SwapDriverKind.Start,
+        flow_id: "offered-flow",
+        transition: {
+          type: "StoppedBeforeLock",
+          content: { kind: SwapSetupErrorKind.OfferExpired },
+        },
+      }),
+    );
+  });
+  expect(testId("swap-setup-failure-dialog")?.textContent).toContain(
+    "The offer ran out of time",
+  );
+  expectFrameShowsOnlyTheStep(SwapSetupErrorKind.OfferExpired);
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(60_000);
+  });
+  expectClosedTimes(0);
+
+  await act(async () => {
+    (testId("swap-setup-failure-action") as HTMLElement).click();
+  });
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(1_500);
+  });
+  expect(testId("swap-setup-failure-dialog")).toBeNull();
+  expect(testId("swap-setup-stopped-offered-swap")).toBeNull();
+  expectClosedTimes(1);
+});
+
+async function acceptOffer(store: Store) {
+  offerSwap(store);
+  await render(store);
+  await act(async () => {
+    store.dispatch(
+      swapStartStepReceived({
+        flow_id: "offered-flow",
+        step: { type: "Run", content: { swap_id: "offered-swap" } },
+        answered: false,
+      }),
+    );
+    store.dispatch(
+      swapProgressReceived({
+        swap_id: "offered-swap",
+        event: { type: "RetrievingMoneroBlockheight" },
+      }),
+    );
+  });
+}
+
+it("stays open after an accepted offer until the lock is published", async () => {
+  stubBrowser();
+  const store = makeStore();
+  await acceptOffer(store);
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(60_000);
+  });
+  expectClosedTimes(0);
+
+  await act(async () => {
+    store.dispatch(
+      swapProgressReceived({
+        swap_id: "offered-swap",
+        event: { type: "BtcLockPublishInflight" },
+      }),
+    );
+  });
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(1_500);
+  });
+  expectClosedTimes(1);
+});
+
+it("says that it waits for the maker, until the setup error replaces it", async () => {
+  stubBrowser();
+  const store = makeStore();
+  await acceptOffer(store);
+  expect(testId("prompt-window-status")?.textContent).toBe(
+    "Waiting for the maker to confirm the swap...",
+  );
+
+  await act(async () => {
+    store.dispatch(
+      swapDriverTransitionReceived({
+        swap_id: "offered-swap",
+        kind: SwapDriverKind.Start,
+        flow_id: "offered-flow",
+        transition: {
+          type: "StoppedBeforeLock",
+          content: { kind: SwapSetupErrorKind.SetupInterrupted },
+        },
+      }),
+    );
+  });
+  expect(testId("prompt-window-status")).toBeNull();
+  expect(testId("swap-setup-failure-dialog")?.textContent).toContain(
+    "The setup was interrupted",
+  );
+  expectFrameShowsOnlyTheStep(SwapSetupErrorKind.SetupInterrupted);
+
+  await act(async () => {
+    (testId("swap-setup-failure-action") as HTMLElement).click();
+  });
+  expect(testId("swap-setup-stopped-offered-swap")).toBeNull();
+});
+
 it("focuses a wallet tab that is already open", async () => {
   const browser = stubBrowser();
   browser.tabs.query.mockResolvedValue([{ id: 7, windowId: 3 }]);
@@ -348,4 +513,42 @@ it("focuses a wallet tab that is already open", async () => {
   expect(browser.tabs.create).not.toHaveBeenCalled();
   expect(browser.tabs.update).toHaveBeenCalledWith(7, { active: true });
   expect(browser.windows.update).toHaveBeenCalledWith(3, { focused: true });
+});
+
+it.each([
+  ["deposit" as const, "Deposit"],
+  ["details" as const, "Addresses"],
+])("keeps the %s step when the engine stops", async (step, name) => {
+  stubBrowser();
+  const store = makeStore();
+  await render(store);
+  await act(async () => {
+    holdWebsiteStart(step);
+  });
+  await act(async () => {
+    holdWebsiteStart(null);
+    store.dispatch(engineDeathReceived({ reason: stopReason }));
+  });
+  const stopped = testId("prompt-engine-stopped");
+  expect(stopped?.textContent).toContain(stopReason);
+  expect(currentStep(stopped)).toBe(name);
+});
+
+it.each([
+  ["before the swap's own first step", (_store: Store) => {}],
+  ["while the swap shows its first step", waitForOffer],
+])("keeps the offer step when the engine stops %s", async (_name, flow) => {
+  stubBrowser();
+  const store = makeStore();
+  await render(store);
+  await act(async () => {
+    holdWebsiteStart("starting");
+    flow(store);
+  });
+  expect(currentStep(testId("prompt-window"))).toBe("Offer");
+  await act(async () => {
+    holdWebsiteStart(null);
+    store.dispatch(engineDeathReceived({ reason: stopReason }));
+  });
+  expect(currentStep(testId("prompt-engine-stopped"))).toBe("Offer");
 });

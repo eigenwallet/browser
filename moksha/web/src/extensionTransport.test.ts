@@ -40,41 +40,12 @@ function fixture() {
     );
   return { post, transport, received, receive };
 }
-it("reports a failed open without changing the connection state", () => {
+it("recovers from a closed wallet without reloading or replaying commands", () => {
   const f = fixture();
-  f.receive({ type: "status", state: "connected" });
-  const before = extensionConnectionSnapshot();
-  const failed = vi.fn();
-  const unsubscribe = subscribeExtensionOpenFailure(failed);
-  f.receive({ type: "open-failed" });
-  expect(failed).toHaveBeenCalledTimes(1);
-  expect(extensionConnectionSnapshot()).toBe(before);
-  unsubscribe();
-  f.receive({ type: "open-failed" });
-  expect(failed).toHaveBeenCalledTimes(1);
-});
-it("keeps detecting an absent extension instead of reporting an engine crash", () => {
-  const f = fixture();
-  vi.advanceTimersByTime(10_000);
-  expect(extensionConnectionSnapshot().state).toBe("unavailable");
-  expect(f.received.some((event) => "engineDied" in event)).toBe(false);
-  expect(f.post.mock.calls.filter(([m]) => m.type === "probe").length).toBe(5);
-});
-it("distinguishes permission, a closed wallet, and recovery without reloading or replaying commands", () => {
-  const f = fixture();
-  for (const state of [
-    "permission_required",
-    "permission_pending",
-    "wallet_closed",
-    "connecting",
-  ]) {
-    f.receive({ type: "status", state });
-    expect(extensionConnectionSnapshot().state).toBe(state);
-  }
   f.receive({
     type: "event",
     data: JSON.stringify({
-      extensionSnapshot: { browserTaker: { died: null } },
+      extensionSnapshot: { browserTaker: { lifecycle: { phase: "ready" } } },
     }),
   });
   f.transport.postMessage({
@@ -91,7 +62,7 @@ it("distinguishes permission, a closed wallet, and recovery without reloading or
   f.receive({
     type: "event",
     data: JSON.stringify({
-      extensionSnapshot: { browserTaker: { died: null } },
+      extensionSnapshot: { browserTaker: { lifecycle: { phase: "ready" } } },
     }),
   });
   expect(extensionConnectionSnapshot().state).toBe("connected");
@@ -99,6 +70,19 @@ it("distinguishes permission, a closed wallet, and recovery without reloading or
     1,
   );
   expect(f.received.some((event) => "engineDied" in event)).toBe(false);
+});
+it("reports a failed open without changing the connection state", () => {
+  const f = fixture();
+  f.receive({ type: "status", state: "connected" });
+  const before = extensionConnectionSnapshot();
+  const failed = vi.fn();
+  const unsubscribe = subscribeExtensionOpenFailure(failed);
+  f.receive({ type: "open-failed" });
+  expect(failed).toHaveBeenCalledOnce();
+  expect(extensionConnectionSnapshot()).toBe(before);
+  unsubscribe();
+  f.receive({ type: "open-failed" });
+  expect(failed).toHaveBeenCalledOnce();
 });
 it("ignores stale document sessions", () => {
   const f = fixture();
@@ -124,7 +108,7 @@ it.each([undefined, "0".repeat(40)])(
     f.receive({
       type: "event",
       data: JSON.stringify({
-        extensionSnapshot: { browserTaker: { died: null } },
+        extensionSnapshot: { browserTaker: { lifecycle: { phase: "ready" } } },
       }),
     });
     expect(extensionConnectionSnapshot().state).toBe("connected");
@@ -151,7 +135,7 @@ it("refreshes the authorized channel after a missed heartbeat so challenges can 
   f.receive({
     type: "event",
     data: JSON.stringify({
-      extensionSnapshot: { browserTaker: { died: null } },
+      extensionSnapshot: { browserTaker: { lifecycle: { phase: "ready" } } },
     }),
   });
   f.receive({
@@ -186,7 +170,7 @@ it("refreshes the authorized channel after a missed heartbeat so challenges can 
   f.receive({
     type: "event",
     data: JSON.stringify({
-      extensionSnapshot: { browserTaker: { died: null } },
+      extensionSnapshot: { browserTaker: { lifecycle: { phase: "ready" } } },
     }),
   });
   f.receive({
@@ -211,7 +195,7 @@ it("probes after a paused page resumes before declaring a healthy channel lost",
   f.receive({
     type: "event",
     data: JSON.stringify({
-      extensionSnapshot: { browserTaker: { died: null } },
+      extensionSnapshot: { browserTaker: { lifecycle: { phase: "ready" } } },
     }),
   });
   const session = f.post.mock.calls.at(-1)![0].session;

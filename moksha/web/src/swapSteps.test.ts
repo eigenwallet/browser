@@ -15,23 +15,6 @@ function state(
   } as SwapState;
 }
 
-function view(type: EventType, content: object = {}) {
-  const progress = swapSteps(state(type, null, content));
-  if (progress == null) throw new Error(`No steps for ${type}`);
-  const labels = progress.steps.map((step) => step.label);
-  return {
-    done: labels.slice(0, progress.active),
-    current: labels[progress.active] ?? null,
-    remaining: labels.slice(progress.active + 1),
-  };
-}
-
-function lossLabels(type: EventType) {
-  return swapSteps(state(type))!
-    .steps.filter((step) => step.loss)
-    .map((step) => step.label);
-}
-
 const HAPPY = [
   "You lock Bitcoin",
   "Seller locks Monero",
@@ -48,181 +31,227 @@ const PARTIAL = [
   "Deposit timelock expires",
   "You reclaim the deposit",
 ];
+const WITHHOLD = [...REFUND, "Seller withholds the deposit"];
+const PUNISHED = {
+  done: ["Timelock expires", "You cancel the swap", "Seller takes the Bitcoin"],
+  current: "You ask for the Monero",
+  remaining: [],
+};
+
+function depositWait(blocksUntilExpiry: number) {
+  return state("WaitingForEarnestDepositTimelockExpiration", null, {
+    target_blocks: 144,
+    blocks_until_expiry: blocksUntilExpiry,
+  });
+}
 
 describe("swapSteps", () => {
-  it("has no steps before the first protocol event", () => {
-    expect(swapSteps(null)).toBeNull();
-    expect(swapSteps(state("Resuming"))).toBeNull();
-    expect(swapSteps(state("Released"))).toBeNull();
+  it.each<[string, SwapState | null]>([
+    ["no state", null],
+    ["Resuming", state("Resuming")],
+    ["Released", state("Released")],
+    ["Resuming after Released", state("Resuming", "Released")],
+  ])("has no steps before the first protocol event: %s", (_name, swap) => {
+    expect(swapSteps(swap)).toBeNull();
   });
 
-  it("uses the protocol event before a driver event", () => {
-    expect(swapSteps(state("Released", "BtcCancelPublished"))).toEqual(
-      swapSteps(state("BtcCancelPublished")),
-    );
-    expect(swapSteps(state("Resuming", "Released"))).toBeNull();
-  });
-
-  it("walks the happy path one leg at a time", () => {
-    expect(view("BtcLockTxInMempool")).toEqual({
-      done: [],
-      current: HAPPY[0],
-      remaining: HAPPY.slice(1),
-    });
-    expect(view("XmrLockTxInMempool").current).toBe(HAPPY[1]);
-    expect(view("EncryptedSignatureSent").current).toBe(HAPPY[2]);
-    expect(view("XmrRedeemPublished").current).toBe(HAPPY[3]);
-    expect(view("XmrRedeemed")).toEqual({
-      done: HAPPY,
-      current: null,
-      remaining: [],
-    });
-  });
-
-  it("waits for the cancel timelock before the cancel and the refund", () => {
-    expect(view("WaitingForCancelTimelockExpiration")).toEqual({
-      done: [],
-      current: "Timelock expires",
-      remaining: ["You cancel the swap", "You refund Bitcoin"],
-    });
-  });
-
-  it("cancels, then refunds, on the refund path", () => {
-    for (const type of [
-      "CancelTimelockExpired",
-      "BtcCancelPublished",
-    ] as const) {
-      expect(view(type)).toEqual({
-        done: ["Timelock expires"],
-        current: "You cancel the swap",
-        remaining: ["You refund Bitcoin"],
-      });
-    }
-    for (const type of ["BtcCancelled", "BtcRefundPublished"] as const) {
-      expect(view(type)).toEqual({
-        done: ["Timelock expires", "You cancel the swap"],
-        current: "You refund Bitcoin",
-        remaining: [],
-      });
-    }
-    expect(view("BtcRefunded")).toEqual({
-      done: REFUND,
-      current: null,
-      remaining: [],
-    });
-  });
-
-  it("adds the deposit legs once the refund is partial", () => {
-    expect(view("BtcPartialRefundPublished")).toEqual({
-      done: REFUND.slice(0, 2),
-      current: "You refund Bitcoin",
-      remaining: ["Deposit timelock expires", "You reclaim the deposit"],
-    });
-    for (const step of [
-      view("BtcPartiallyRefunded"),
-      view("WaitingForEarnestDepositTimelockExpiration", {
-        target_blocks: 144,
-        blocks_until_expiry: 144,
-      }),
-      view("WaitingForEarnestDepositTimelockExpiration", {
-        target_blocks: 144,
-        blocks_until_expiry: 1,
-      }),
-    ]) {
-      expect(step).toEqual({
-        done: REFUND,
-        current: "Deposit timelock expires",
-        remaining: ["You reclaim the deposit"],
-      });
-    }
-  });
-
-  it("reclaims the deposit once its timelock has no blocks left", () => {
-    expect(
-      view("WaitingForEarnestDepositTimelockExpiration", {
-        target_blocks: 144,
-        blocks_until_expiry: 0,
-      }),
-    ).toEqual({
-      done: PARTIAL.slice(0, 4),
-      current: "You reclaim the deposit",
-      remaining: [],
-    });
-  });
-
-  it("reclaims the deposit by amnesty", () => {
-    expect(view("BtcAmnestyPublished")).toEqual({
-      done: PARTIAL.slice(0, 4),
-      current: "You reclaim the deposit",
-      remaining: [],
-    });
-    expect(view("BtcAmnestyReceived")).toEqual({
-      done: PARTIAL,
-      current: null,
-      remaining: [],
-    });
-  });
-
-  it("marks a withheld deposit as a loss", () => {
-    expect(view("BtcWithholdPublished")).toEqual({
-      done: REFUND,
-      current: "Seller withholds the deposit",
-      remaining: [],
-    });
-    expect(view("BtcWithheld").current).toBeNull();
-    expect(lossLabels("BtcWithheld")).toEqual(["Seller withholds the deposit"]);
-  });
-
-  it("returns the deposit by mercy after a withhold", () => {
-    expect(view("BtcMercyPublished")).toEqual({
-      done: [...REFUND, "Seller withholds the deposit"],
-      current: "Seller returns the deposit",
-      remaining: [],
-    });
-    expect(view("BtcMercyConfirmed").current).toBeNull();
-  });
-
-  it("shows an early refund as the seller's one leg", () => {
-    expect(view("BtcEarlyRefundPublished")).toEqual({
-      done: [],
-      current: "Seller refunds Bitcoin",
-      remaining: [],
-    });
-    expect(view("BtcEarlyRefunded")).toEqual({
-      done: ["Seller refunds Bitcoin"],
-      current: null,
-      remaining: [],
-    });
-  });
-
-  it("asks for the Monero after a punish", () => {
-    for (const type of [
-      "BtcPunished",
-      "AttemptingCooperativeRedeem",
-      "CooperativeRedeemAccepted",
-      "CooperativeRedeemRejected",
-    ] as const) {
-      expect(view(type)).toEqual({
-        done: [
-          "Timelock expires",
-          "You cancel the swap",
-          "Seller takes the Bitcoin",
-        ],
-        current: "You ask for the Monero",
-        remaining: [],
-      });
-    }
-    expect(lossLabels("BtcPunished")).toEqual(["Seller takes the Bitcoin"]);
-  });
-
-  it("marks no leg as a loss on the happy and refund paths", () => {
-    for (const type of [
+  it.each<[string, SwapState, string[], string | null, string[]]>([
+    [
+      "BtcLockTxInMempool",
+      state("BtcLockTxInMempool"),
+      [],
+      HAPPY[0],
+      HAPPY.slice(1),
+    ],
+    [
+      "XmrLockTxInMempool",
+      state("XmrLockTxInMempool"),
+      HAPPY.slice(0, 1),
+      HAPPY[1],
+      HAPPY.slice(2),
+    ],
+    [
       "EncryptedSignatureSent",
+      state("EncryptedSignatureSent"),
+      HAPPY.slice(0, 2),
+      HAPPY[2],
+      HAPPY.slice(3),
+    ],
+    [
+      "XmrRedeemPublished",
+      state("XmrRedeemPublished"),
+      HAPPY.slice(0, 3),
+      HAPPY[3],
+      [],
+    ],
+    ["XmrRedeemed", state("XmrRedeemed"), HAPPY, null, []],
+    [
+      "WaitingForCancelTimelockExpiration",
+      state("WaitingForCancelTimelockExpiration"),
+      [],
+      REFUND[0],
+      REFUND.slice(1),
+    ],
+    [
+      "CancelTimelockExpired",
+      state("CancelTimelockExpired"),
+      REFUND.slice(0, 1),
+      REFUND[1],
+      REFUND.slice(2),
+    ],
+    [
+      "BtcCancelPublished",
+      state("BtcCancelPublished"),
+      REFUND.slice(0, 1),
+      REFUND[1],
+      REFUND.slice(2),
+    ],
+    [
+      "Released after BtcCancelPublished",
+      state("Released", "BtcCancelPublished"),
+      REFUND.slice(0, 1),
+      REFUND[1],
+      REFUND.slice(2),
+    ],
+    ["BtcCancelled", state("BtcCancelled"), REFUND.slice(0, 2), REFUND[2], []],
+    [
       "BtcRefundPublished",
-      "WaitingForEarnestDepositTimelockExpiration",
+      state("BtcRefundPublished"),
+      REFUND.slice(0, 2),
+      REFUND[2],
+      [],
+    ],
+    ["BtcRefunded", state("BtcRefunded"), REFUND, null, []],
+    [
+      "BtcPartialRefundPublished",
+      state("BtcPartialRefundPublished"),
+      REFUND.slice(0, 2),
+      REFUND[2],
+      PARTIAL.slice(3),
+    ],
+    [
+      "BtcPartiallyRefunded",
+      state("BtcPartiallyRefunded"),
+      REFUND,
+      PARTIAL[3],
+      PARTIAL.slice(4),
+    ],
+    [
+      "deposit wait, 144 blocks left",
+      depositWait(144),
+      REFUND,
+      PARTIAL[3],
+      PARTIAL.slice(4),
+    ],
+    [
+      "deposit wait, 1 block left",
+      depositWait(1),
+      REFUND,
+      PARTIAL[3],
+      PARTIAL.slice(4),
+    ],
+    [
+      "deposit wait, no blocks left",
+      depositWait(0),
+      PARTIAL.slice(0, 4),
+      PARTIAL[4],
+      [],
+    ],
+    [
+      "BtcAmnestyPublished",
+      state("BtcAmnestyPublished"),
+      PARTIAL.slice(0, 4),
+      PARTIAL[4],
+      [],
+    ],
+    ["BtcAmnestyReceived", state("BtcAmnestyReceived"), PARTIAL, null, []],
+    [
+      "BtcWithholdPublished",
+      state("BtcWithholdPublished"),
+      REFUND,
+      WITHHOLD[3],
+      [],
+    ],
+    ["BtcWithheld", state("BtcWithheld"), WITHHOLD, null, []],
+    [
+      "BtcMercyPublished",
+      state("BtcMercyPublished"),
+      WITHHOLD,
+      "Seller returns the deposit",
+      [],
+    ],
+    [
+      "BtcMercyConfirmed",
+      state("BtcMercyConfirmed"),
+      [...WITHHOLD, "Seller returns the deposit"],
+      null,
+      [],
+    ],
+    [
       "BtcEarlyRefundPublished",
-    ] as const) {
-      expect(lossLabels(type)).toEqual([]);
-    }
+      state("BtcEarlyRefundPublished"),
+      [],
+      "Seller refunds Bitcoin",
+      [],
+    ],
+    [
+      "BtcEarlyRefunded",
+      state("BtcEarlyRefunded"),
+      ["Seller refunds Bitcoin"],
+      null,
+      [],
+    ],
+    [
+      "BtcPunished",
+      state("BtcPunished"),
+      PUNISHED.done,
+      PUNISHED.current,
+      PUNISHED.remaining,
+    ],
+    [
+      "AttemptingCooperativeRedeem",
+      state("AttemptingCooperativeRedeem"),
+      PUNISHED.done,
+      PUNISHED.current,
+      PUNISHED.remaining,
+    ],
+    [
+      "CooperativeRedeemAccepted",
+      state("CooperativeRedeemAccepted"),
+      PUNISHED.done,
+      PUNISHED.current,
+      PUNISHED.remaining,
+    ],
+    [
+      "CooperativeRedeemRejected",
+      state("CooperativeRedeemRejected"),
+      PUNISHED.done,
+      PUNISHED.current,
+      PUNISHED.remaining,
+    ],
+  ])("draws the legs for %s", (_name, swap, done, current, remaining) => {
+    const progress = swapSteps(swap);
+    if (progress == null) throw new Error("No steps");
+    const labels = progress.steps.map((step) => step.label);
+    expect({
+      done: labels.slice(0, progress.active),
+      current: labels[progress.active] ?? null,
+      remaining: labels.slice(progress.active + 1),
+    }).toEqual({ done, current, remaining });
+  });
+
+  it.each<[EventType, string[]]>([
+    ["BtcWithheld", ["Seller withholds the deposit"]],
+    ["BtcPunished", ["Seller takes the Bitcoin"]],
+    ["EncryptedSignatureSent", []],
+    ["BtcRefundPublished", []],
+    ["WaitingForEarnestDepositTimelockExpiration", []],
+    ["BtcEarlyRefundPublished", []],
+  ])("marks the loss legs of %s", (type, losses) => {
+    expect(
+      swapSteps(state(type))!
+        .steps.filter((step) => step.loss)
+        .map((step) => step.label),
+    ).toEqual(losses);
   });
 });

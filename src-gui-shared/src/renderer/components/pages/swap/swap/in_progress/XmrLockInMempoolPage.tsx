@@ -16,7 +16,7 @@ export default function XmrLockTxInMempoolPage({
 
   return (
     <>
-      <DialogContentText>
+      <DialogContentText color="text.primary">
         They have locked the Monero. The swap will proceed once the transaction
         has been fully confirmed.
       </DialogContentText>

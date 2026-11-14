@@ -4,6 +4,7 @@ import {
   BitcoinLockEstimatePurpose,
   SwapDriverKind,
   SwapDriverPhase,
+  SwapSetupErrorKind,
 } from "gui-shared/models";
 import {
   p2pReducer,
@@ -19,12 +20,13 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { SwapPage, WebsiteStartSync } from "./BrowserTakerPage";
 import browserSwapsReducer, {
   swapDriversReceived,
-  swapStartErrorChanged,
   websiteStartHeld,
 } from "./browserSwapsSlice";
 import browserTakerReducer, {
   bitcoinQuickAmountSelected,
   bitcoinWalletStatusReceived,
+  captchaChallengeReceived,
+  captchaSetAside,
   engineLoadChanged,
   makerQuoteReceived,
   makerSubscribed,
@@ -32,6 +34,7 @@ import browserTakerReducer, {
   walletReady,
 } from "./browserTakerSlice";
 import { sendCommand } from "./engine";
+import { EngineCommandError } from "./swapSetupErrors";
 import { useEngine } from "./useEngine";
 
 vi.mock("./store", async () => ({
@@ -208,28 +211,22 @@ it("keeps a held start through a page change and shows how it ended", async () =
     expect(heldButton(view.element)).not.toBeNull();
 
     await view.show(null);
-    await act(async () => refuse(new Error("You closed the swap.")));
+    await act(async () =>
+      refuse(new EngineCommandError("You closed the swap.", null)),
+    );
     expect(store.getState().browserSwaps.websiteStart).toEqual({
       held: false,
-      error: "You closed the swap.",
+      error: null,
     });
 
     await view.show(<Page />);
-    expect(document.body.textContent).toContain("You closed the swap.");
+    expect(document.body.textContent).not.toContain("You closed the swap.");
+    expect(
+      document.body.querySelector('[data-testid="swap-setup-failure-dialog"]'),
+    ).toBeNull();
   } finally {
     await view.stop();
   }
-});
-
-it("clears the error when the person starts again", () => {
-  const store = shop();
-  store.dispatch(swapStartErrorChanged("The last start failed."));
-  store.dispatch(websiteStartHeld(true));
-  store.dispatch(swapStartErrorChanged(null));
-  expect(store.getState().browserSwaps.websiteStart).toEqual({
-    held: true,
-    error: null,
-  });
 });
 
 it("keeps the wallet syncing for a held start on every page", async () => {
@@ -255,6 +252,34 @@ it("keeps the wallet syncing for a held start on every page", async () => {
       await new Promise((resolve) => setTimeout(resolve, 5));
     });
     expect(syncs()).toHaveLength(1);
+  } finally {
+    await view.stop();
+  }
+});
+
+it("opens a set-aside CAPTCHA from the swap form", async () => {
+  const store = shop();
+  store.dispatch(
+    captchaChallengeReceived({
+      request_id: "swap",
+      site_key: "site-key",
+      timeout_secs: 120,
+      required: true,
+      received_at_ms: Date.now(),
+    }),
+  );
+  store.dispatch(captchaSetAside({ request_id: "swap", starts: [] }));
+  const view = await page(store, <Page />);
+  try {
+    const solve = view.element.querySelector<HTMLButtonElement>(
+      '[data-testid="captcha-solve"]',
+    )!;
+    expect(solve.textContent).toBe("Solve CAPTCHA");
+    expect(startButton(view.element)).toBeNull();
+
+    await act(async () => solve.click());
+
+    expect(store.getState().browserTaker.captchaAside).toBeNull();
   } finally {
     await view.stop();
   }

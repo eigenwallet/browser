@@ -68,107 +68,97 @@ mod tests {
         }
     }
 
-    #[wasm_bindgen_test::wasm_bindgen_test]
-    fn a_stall_is_never_an_answer() {
-        let timeout = EsploraError::Timeout {
+    fn timeout() -> EsploraError {
+        EsploraError::Timeout {
             operation: "a test",
             deadline: Duration::from_secs(1),
-        };
-
-        assert_eq!(timeout.verdict(), Verdict::TryAnother);
+        }
     }
 
-    #[wasm_bindgen_test::wasm_bindgen_test]
-    fn absence_is_an_answer() {
-        let missing = EsploraError::NotFound {
+    fn not_found(absence: Absence) -> EsploraError {
+        EsploraError::NotFound {
             operation: "a test",
-            absence: Absence::IsAnAnswer,
-            message: "transaction not found".into(),
-        };
-
-        assert_eq!(missing.verdict(), Verdict::Answer);
-    }
-
-    #[wasm_bindgen_test::wasm_bindgen_test]
-    fn a_missing_endpoint_is_a_broken_backend_not_an_answer() {
-        let missing = EsploraError::NotFound {
-            operation: "fee estimates",
-            absence: Absence::MeansBrokenBackend,
+            absence,
             message: "Not Found".into(),
-        };
-
-        assert_eq!(missing.verdict(), Verdict::TryAnother);
-    }
-
-    #[wasm_bindgen_test::wasm_bindgen_test]
-    fn the_backend_talking_about_itself_is_not_an_answer() {
-        for status in [408, 429, 500, 502, 503, 504] {
-            assert_eq!(
-                http(status).verdict(),
-                Verdict::TryAnother,
-                "HTTP {status} should move to the next backend",
-            );
         }
     }
 
     #[wasm_bindgen_test::wasm_bindgen_test]
-    fn a_status_esplora_chose_is_never_taken_for_an_answer_about_the_chain() {
-        for status in [400, 401, 403, 405, 422] {
-            assert_eq!(
-                http(status).verdict(),
+    fn only_an_answer_about_the_chain_stops_the_search() {
+        let cases: Vec<(&str, Box<dyn Classify>, Verdict)> = vec![
+            ("a stall", Box::new(timeout()), Verdict::TryAnother),
+            (
+                "an absent transaction",
+                Box::new(not_found(Absence::IsAnAnswer)),
+                Verdict::Answer,
+            ),
+            (
+                "a missing endpoint",
+                Box::new(not_found(Absence::MeansBrokenBackend)),
                 Verdict::TryAnother,
-                "HTTP {status} from esplora is esplora, not the chain",
-            );
+            ),
+            ("HTTP 408", Box::new(http(408)), Verdict::TryAnother),
+            ("HTTP 429", Box::new(http(429)), Verdict::TryAnother),
+            ("HTTP 500", Box::new(http(500)), Verdict::TryAnother),
+            ("HTTP 502", Box::new(http(502)), Verdict::TryAnother),
+            ("HTTP 503", Box::new(http(503)), Verdict::TryAnother),
+            ("HTTP 504", Box::new(http(504)), Verdict::TryAnother),
+            ("HTTP 400", Box::new(http(400)), Verdict::TryAnother),
+            ("HTTP 401", Box::new(http(401)), Verdict::TryAnother),
+            ("HTTP 403", Box::new(http(403)), Verdict::TryAnother),
+            ("HTTP 405", Box::new(http(405)), Verdict::TryAnother),
+            ("HTTP 422", Box::new(http(422)), Verdict::TryAnother),
+            (
+                "an unrecognised error",
+                Box::new(anyhow::anyhow!("something in the caller went wrong")),
+                Verdict::Answer,
+            ),
+            (
+                "a stall wrapped in context",
+                Box::new(
+                    anyhow::Error::new(timeout())
+                        .context("failed to determine the status of a script")
+                        .context("failed to run the swap"),
+                ),
+                Verdict::TryAnother,
+            ),
+        ];
+
+        for (case, error, verdict) in cases {
+            assert_eq!(error.verdict(), verdict, "{case}");
         }
     }
 
     #[wasm_bindgen_test::wasm_bindgen_test]
     fn only_a_429_is_reported_as_rate_limiting() {
-        assert!(http(429).rate_limited());
+        let cases: Vec<(&str, Box<dyn Classify>, bool)> = vec![
+            ("HTTP 429", Box::new(http(429)), true),
+            ("HTTP 400", Box::new(http(400)), false),
+            ("HTTP 403", Box::new(http(403)), false),
+            ("HTTP 408", Box::new(http(408)), false),
+            ("HTTP 500", Box::new(http(500)), false),
+            ("HTTP 502", Box::new(http(502)), false),
+            ("HTTP 503", Box::new(http(503)), false),
+            ("HTTP 504", Box::new(http(504)), false),
+            ("a stall", Box::new(timeout()), false),
+            (
+                "a 429 wrapped in context",
+                Box::new(
+                    anyhow::Error::new(http(429))
+                        .context("failed to fetch fee estimates")
+                        .context("failed to start the swap"),
+                ),
+                true,
+            ),
+            (
+                "an unrecognised error",
+                Box::new(anyhow::anyhow!("something else")),
+                false,
+            ),
+        ];
 
-        for status in [400, 403, 408, 500, 502, 503, 504] {
-            assert!(
-                !http(status).rate_limited(),
-                "HTTP {status} is a backend being unwell, not a rate limit",
-            );
+        for (case, error, rate_limited) in cases {
+            assert_eq!(error.rate_limited(), rate_limited, "{case}");
         }
-
-        assert!(
-            !EsploraError::Timeout {
-                operation: "a test",
-                deadline: Duration::from_secs(1),
-            }
-            .rate_limited(),
-            "a stall says nothing about a request budget",
-        );
-    }
-
-    #[wasm_bindgen_test::wasm_bindgen_test]
-    fn a_rate_limit_survives_being_wrapped_in_context() {
-        let error = anyhow::Error::new(http(429))
-            .context("failed to fetch fee estimates")
-            .context("failed to start the swap");
-
-        assert!(error.rate_limited());
-        assert!(!anyhow::anyhow!("something else").rate_limited());
-    }
-
-    #[wasm_bindgen_test::wasm_bindgen_test]
-    fn an_unrecognised_error_does_not_fan_out() {
-        let error = anyhow::anyhow!("something in the caller went wrong");
-
-        assert_eq!(error.verdict(), Verdict::Answer);
-    }
-
-    #[wasm_bindgen_test::wasm_bindgen_test]
-    fn an_anyhow_chain_speaks_for_the_esplora_error_inside_it() {
-        let error = anyhow::Error::new(EsploraError::Timeout {
-            operation: "a test",
-            deadline: Duration::from_secs(1),
-        })
-        .context("failed to determine the status of a script")
-        .context("failed to run the swap");
-
-        assert_eq!(error.verdict(), Verdict::TryAnother);
     }
 }

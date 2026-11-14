@@ -39,34 +39,6 @@ function fixture() {
   return { area, data, send, settled };
 }
 
-it("acknowledges writes only after local storage resolves, and propagates failures", async () => {
-  const { area, data, send } = fixture();
-  let finish!: () => void;
-  area.set.mockImplementationOnce(
-    (values) =>
-      new Promise<void>((resolve) => {
-        finish = () => {
-          Object.assign(data, values);
-          resolve();
-        };
-      }),
-  );
-  const write = send("set", { value: [1, 2] });
-  await vi.waitFor(() => expect(area.set).toHaveBeenCalled());
-  const read = send("get");
-  await new Promise((resolve) => setTimeout(resolve, 10));
-  expect(area.get).toHaveBeenCalledOnce();
-  finish();
-  expect(await write).toEqual({ ok: true, value: null });
-  expect(await read).toEqual({ ok: true, value: [1, 2] });
-  area.set.mockRejectedValueOnce(new Error("disk full"));
-  expect(await send("set", { value: [3] })).toEqual({
-    ok: false,
-    error: "Error: disk full",
-  });
-  expect(await send("set", { value: [4] })).toEqual({ ok: true, value: null });
-});
-
 it("keeps wallet entries under their own prefix and rejects other keys", async () => {
   const { data, send } = fixture();
   await send("set", { value: [42] });
@@ -84,25 +56,38 @@ it("keeps wallet entries under their own prefix and rejects other keys", async (
   expect(await send("get")).toEqual({ ok: true, value: null });
 });
 
-it("reports when every request it received has finished", async () => {
-  const { area, send, settled } = fixture();
+it("acknowledges requests only after local storage resolves, propagates failures, and reports when all have finished", async () => {
+  const { area, data, send, settled } = fixture();
   await settled();
   let finish!: () => void;
   area.set.mockImplementationOnce(
-    () => new Promise<void>((resolve) => (finish = resolve)),
+    (values) =>
+      new Promise<void>((resolve) => {
+        finish = () => {
+          Object.assign(data, values);
+          resolve();
+        };
+      }),
   );
-  const write = send("set", { value: [1] });
+  const write = send("set", { value: [1, 2] });
   await vi.waitFor(() => expect(area.set).toHaveBeenCalled());
+  const read = send("get");
   let done = false;
   const waiting = settled().then(() => (done = true));
   await new Promise((resolve) => setTimeout(resolve, 10));
+  expect(area.get).toHaveBeenCalledOnce();
   expect(done).toBe(false);
   finish();
   await waiting;
   expect(await write).toEqual({ ok: true, value: null });
+  expect(await read).toEqual({ ok: true, value: [1, 2] });
   area.set.mockRejectedValueOnce(new Error("disk full"));
-  await send("set", { value: [2] });
+  expect(await send("set", { value: [3] })).toEqual({
+    ok: false,
+    error: "Error: disk full",
+  });
   await settled();
+  expect(await send("set", { value: [4] })).toEqual({ ok: true, value: null });
 });
 
 it("opens the connection with a read before the first write of the page", async () => {

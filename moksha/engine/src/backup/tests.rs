@@ -95,40 +95,46 @@ fn zip_round_trip_preserves_plaintext_seed_and_raw_history() {
 }
 
 #[wasm_bindgen_test]
-fn patch_numbers_are_archive_local_and_dependencies_can_arrive_out_of_order() {
-    let mut original = backup();
+fn patches_restore_in_any_dependency_or_zip_entry_order() {
+    let mut out_of_order = backup();
     let mut other = AutoCommit::new().with_actor(ActorId::from([124; 16]));
     other.put(ROOT, address_key(9003), true).unwrap();
     let other_changes = other.get_changes(&[]);
-    assert_eq!(original.changes[0].seq(), other_changes[0].seq());
-    original.changes.extend(other_changes);
-    original.changes.reverse();
+    assert_eq!(out_of_order.changes[0].seq(), other_changes[0].seq());
+    out_of_order.changes.extend(other_changes);
+    out_of_order.changes.reverse();
     let mut document = AutoCommit::new();
-    document.apply_changes(original.changes.clone()).unwrap();
-    original.metadata.heads = document.get_heads();
-    let restored = decode_and_validate_zip(&encode_zip(&original).unwrap()).unwrap();
-    assert_eq!(restored.changes.len(), 3);
-    assert_eq!(restored.metadata.heads, original.metadata.heads);
-}
+    document
+        .apply_changes(out_of_order.changes.clone())
+        .unwrap();
+    out_of_order.metadata.heads = document.get_heads();
+    let out_of_order_archive = encode_zip(&out_of_order).unwrap();
 
-#[wasm_bindgen_test]
-fn numbered_patches_can_appear_in_any_zip_entry_order() {
-    let original = backup();
+    let reversed = backup();
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
     let options = zip::write::SimpleFileOptions::default();
-    for (index, change) in original.changes.iter().enumerate().rev() {
+    for (index, change) in reversed.changes.iter().enumerate().rev() {
         zip.start_file(format!("patches/{}.bin", index + 1), options)
             .unwrap();
         zip.write_all(change.raw_bytes()).unwrap();
     }
     zip.start_file("metadata.json", options).unwrap();
-    zip.write_all(&serde_json::to_vec(&original.metadata).unwrap())
+    zip.write_all(&serde_json::to_vec(&reversed.metadata).unwrap())
         .unwrap();
     zip.start_file("seed.txt", options).unwrap();
-    zip.write_all(original.mnemonic.to_string().as_bytes())
+    zip.write_all(reversed.mnemonic.to_string().as_bytes())
         .unwrap();
-    let restored = decode_and_validate_zip(&zip.finish().unwrap().into_inner()).unwrap();
-    assert_eq!(restored.changes, original.changes);
+    let reversed_archive = zip.finish().unwrap().into_inner();
+
+    let cases = [
+        ("dependents first", out_of_order_archive, out_of_order),
+        ("reversed zip entries", reversed_archive, reversed),
+    ];
+    for (case, archive, original) in cases {
+        let restored = decode_and_validate_zip(&archive).unwrap();
+        assert_eq!(restored.changes, original.changes, "{case}");
+        assert_eq!(restored.metadata.heads, original.metadata.heads, "{case}");
+    }
 }
 
 #[wasm_bindgen_test]
@@ -195,19 +201,16 @@ fn journal_staging_is_distinguished_from_committed_corruption() {
 }
 
 #[wasm_bindgen_test]
-fn archive_debug_output_is_redacted() {
-    let export = crate::channel::WalletBackupExport {
-        query_id: "q".into(),
-        filename: "backup.zip".into(),
-        archive: vec![42, 99],
-    };
-    let choice = crate::channel::WalletSetupChoice::Backup {
-        archive: vec![42, 99],
-    };
-    for debug in [format!("{export:?}"), format!("{choice:?}")] {
-        assert!(debug.contains("[REDACTED]"));
-        assert!(!debug.contains("42"));
-    }
+fn a_change_without_its_dependency_stays_out_of_the_applied_history() {
+    let source = backup();
+    let mut received = AutoCommit::new();
+    received.apply_changes([source.changes[1].clone()]).unwrap();
+    assert!(applied_history(&received).0.is_empty());
+
+    received.apply_changes([source.changes[0].clone()]).unwrap();
+    let (changes, heads) = applied_history(&received);
+    assert_eq!(changes.len(), 2);
+    assert_eq!(heads, source.metadata.heads);
 }
 
 mod browser_tests {

@@ -6,7 +6,6 @@ use anyhow::{bail, Context, Result};
 use futures::{
     channel::{mpsc, oneshot},
     future::LocalBoxFuture,
-    stream::FuturesUnordered,
     Future, FutureExt, StreamExt,
 };
 use std::rc::Rc;
@@ -35,17 +34,20 @@ enum Message {
 
 struct WalletOperationActor<E> {
     emitter: E,
-    active: Option<WalletOperationKind>,
+    active: Option<ActiveOperation>,
 }
 
-struct OperationCompletion {
+struct ActiveOperation {
     kind: WalletOperationKind,
-    outcome: Result<()>,
+    future: OperationFuture,
 }
 
 enum ActorEvent {
     Message(Option<Message>),
-    Completion(OperationCompletion),
+    Completion {
+        kind: WalletOperationKind,
+        outcome: Result<()>,
+    },
 }
 
 pub(crate) fn start<E>(emitter: E) -> WalletOperations
@@ -53,19 +55,11 @@ where
     E: Emitter + 'static,
 {
     let (operations, actor) = build(emitter);
-    wasm_bindgen_futures::spawn_local(async move {
-        if let Err(error) = actor.await {
-            tracing::error!(
-                target: "moksha_engine",
-                error = %crate::channel::error_chain(&error),
-                "The wallet-operation actor stopped unexpectedly"
-            );
-        }
-    });
+    wasm_bindgen_futures::spawn_local(actor);
     operations
 }
 
-fn build<E>(emitter: E) -> (WalletOperations, LocalBoxFuture<'static, Result<()>>)
+fn build<E>(emitter: E) -> (WalletOperations, LocalBoxFuture<'static, ()>)
 where
     E: Emitter + 'static,
 {
@@ -119,72 +113,54 @@ where
         mut self,
         mut messages: mpsc::UnboundedReceiver<Message>,
         shutdown: oneshot::Receiver<()>,
-    ) -> Result<()> {
-        let mut operations = FuturesUnordered::new();
+    ) {
         let shutdown = shutdown.fuse();
         futures::pin_mut!(shutdown);
 
         loop {
-            let event = if operations.is_empty() {
+            let event = if let Some(active) = &mut self.active {
                 futures::select_biased! {
-                    _ = shutdown => return Ok(()),
+                    _ = shutdown => return,
                     message = messages.next().fuse() => ActorEvent::Message(message),
+                    outcome = (&mut active.future).fuse() => ActorEvent::Completion {
+                        kind: active.kind,
+                        outcome,
+                    },
                 }
             } else {
                 futures::select_biased! {
-                    _ = shutdown => return Ok(()),
+                    _ = shutdown => return,
                     message = messages.next().fuse() => ActorEvent::Message(message),
-                    completion = operations.next().fuse() => ActorEvent::Completion(
-                        completion.context("The live wallet operation ended without a completion")?
-                    ),
                 }
             };
 
             match event {
-                ActorEvent::Message(Some(message)) => {
-                    self.handle_message(message, &mut operations);
-                }
-                ActorEvent::Message(None) => return Ok(()),
-                ActorEvent::Completion(completion) => self.handle_completion(completion)?,
+                ActorEvent::Message(Some(message)) => self.handle_message(message),
+                ActorEvent::Message(None) => return,
+                ActorEvent::Completion { kind, outcome } => self.handle_completion(kind, outcome),
             }
         }
     }
 
-    fn handle_message(
-        &mut self,
-        message: Message,
-        operations: &mut FuturesUnordered<LocalBoxFuture<'static, OperationCompletion>>,
-    ) {
+    fn handle_message(&mut self, message: Message) {
         let Message::Start {
             kind,
             operation,
             reply,
         } = message;
-        let outcome = self.register(kind, operation, operations);
+        let outcome = self.register(kind, operation);
         let _ = reply.send(outcome);
     }
 
-    fn register(
-        &mut self,
-        kind: WalletOperationKind,
-        operation: OperationFactory,
-        operations: &mut FuturesUnordered<LocalBoxFuture<'static, OperationCompletion>>,
-    ) -> Result<()> {
-        if let Some(active) = self.active {
-            bail!("A {active:?} wallet operation is already running");
+    fn register(&mut self, kind: WalletOperationKind, operation: OperationFactory) -> Result<()> {
+        if let Some(active) = &self.active {
+            bail!("A {:?} wallet operation is already running", active.kind);
         }
 
-        let future = operation();
-        self.active = Some(kind);
-        operations.push(
-            async move {
-                OperationCompletion {
-                    kind,
-                    outcome: future.await,
-                }
-            }
-            .boxed_local(),
-        );
+        self.active = Some(ActiveOperation {
+            kind,
+            future: operation(),
+        });
         self.emitter.emit(EngineEvent::WalletOperationStarted(
             WalletOperationStarted { operation: kind },
         ));
@@ -192,22 +168,14 @@ where
         Ok(())
     }
 
-    fn handle_completion(&mut self, completion: OperationCompletion) -> Result<()> {
-        let active = self
-            .active
-            .take()
-            .context("A wallet operation completed while none was registered")?;
-        anyhow::ensure!(
-            active == completion.kind,
-            "The {active:?} wallet operation completed as {:?}",
-            completion.kind
-        );
+    fn handle_completion(&mut self, kind: WalletOperationKind, outcome: Result<()>) {
+        self.active = None;
 
-        let outcome = if let Err(error) = completion.outcome {
+        let outcome = if let Err(error) = outcome {
             let error = crate::channel::error_chain(&error);
             tracing::error!(
                 target: "moksha_engine",
-                operation = ?completion.kind,
+                operation = ?kind,
                 %error,
                 "Wallet operation failed"
             );
@@ -217,12 +185,10 @@ where
         };
         self.emitter.emit(EngineEvent::WalletOperationFinished(
             WalletOperationCompletion {
-                operation: completion.kind,
+                operation: kind,
                 outcome,
             },
         ));
-
-        Ok(())
     }
 }
 

@@ -1,5 +1,5 @@
 import { extensionApi } from "./extensionApi";
-import { PROMPT_IDLE } from "./walletTab";
+import { PROMPT_IDLE, PROMPT_SHOWN } from "./walletTab";
 
 export const PROMPT_WINDOW =
   import.meta.env.VITE_FIREFOX_EXTENSION === true &&
@@ -7,4 +7,8 @@ export const PROMPT_WINDOW =
 
 export function closeIdlePrompt(): Promise<unknown> {
   return extensionApi().runtime.sendMessage({ type: PROMPT_IDLE });
+}
+
+export function reportShownSteps(ids: string[]): Promise<unknown> {
+  return extensionApi().runtime.sendMessage({ type: PROMPT_SHOWN, ids });
 }

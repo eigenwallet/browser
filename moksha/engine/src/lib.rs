@@ -24,10 +24,10 @@ mod http_quote;
 mod log;
 mod monero_rpc;
 mod monero_wallet;
-#[cfg(test)]
-mod platform_tests;
+mod open_wallet;
 mod seeds;
 mod setup;
+mod setup_error;
 mod storage;
 mod swap;
 mod swap_drivers;

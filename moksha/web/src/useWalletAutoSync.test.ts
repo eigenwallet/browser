@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  DEPOSIT_AUTO_SYNC_INTERVAL_MS,
-  FORM_AUTO_SYNC_INTERVAL_MS,
+  DEPOSIT_AUTO_SYNC_INTERVAL_MS as DEPOSIT,
+  FORM_AUTO_SYNC_INTERVAL_MS as FORM,
   nextAutoSyncDelay,
   type AutoSyncInput,
 } from "./useWalletAutoSync";
@@ -18,74 +18,55 @@ const idleForm: AutoSyncInput = {
 const idleDeposit: AutoSyncInput = { ...idleForm, depositOpen: true };
 
 describe("nextAutoSyncDelay", () => {
-  it("polls the form every three minutes and the deposit page every ninety seconds", () => {
-    expect(FORM_AUTO_SYNC_INTERVAL_MS).toBe(180_000);
-    expect(DEPOSIT_AUTO_SYNC_INTERVAL_MS).toBe(90_000);
-    expect(nextAutoSyncDelay({ ...idleForm, sinceLastSyncMs: 0 })).toBe(
-      FORM_AUTO_SYNC_INTERVAL_MS,
-    );
-    expect(nextAutoSyncDelay({ ...idleDeposit, sinceLastSyncMs: 0 })).toBe(
-      DEPOSIT_AUTO_SYNC_INTERVAL_MS,
-    );
-  });
-
-  it("syncs at once when the deposit page opens with no sync behind it", () => {
-    expect(nextAutoSyncDelay(idleDeposit)).toBe(0);
-  });
-
-  it("waits a full interval on the form when no sync has happened yet", () => {
-    expect(nextAutoSyncDelay(idleForm)).toBe(FORM_AUTO_SYNC_INTERVAL_MS);
-  });
-
-  it("counts time already elapsed since the last sync against the interval", () => {
-    expect(nextAutoSyncDelay({ ...idleForm, sinceLastSyncMs: 60_000 })).toBe(
-      FORM_AUTO_SYNC_INTERVAL_MS - 60_000,
-    );
-    expect(nextAutoSyncDelay({ ...idleDeposit, sinceLastSyncMs: 30_000 })).toBe(
-      DEPOSIT_AUTO_SYNC_INTERVAL_MS - 30_000,
-    );
-  });
-
-  it("does not double-sync right after a manual sync when the deposit page opens", () => {
-    expect(nextAutoSyncDelay({ ...idleDeposit, sinceLastSyncMs: 5_000 })).toBe(
-      DEPOSIT_AUTO_SYNC_INTERVAL_MS - 5_000,
-    );
-  });
-
-  it("syncs at once when the interval has already passed", () => {
-    expect(
-      nextAutoSyncDelay({
-        ...idleForm,
-        sinceLastSyncMs: FORM_AUTO_SYNC_INTERVAL_MS + 1,
-      }),
-    ).toBe(0);
-    expect(
-      nextAutoSyncDelay({
-        ...idleDeposit,
-        sinceLastSyncMs: DEPOSIT_AUTO_SYNC_INTERVAL_MS,
-      }),
-    ).toBe(0);
-  });
-
-  it("schedules nothing while a wallet operation is in flight", () => {
-    expect(
-      nextAutoSyncDelay({ ...idleDeposit, operationInFlight: true }),
-    ).toBeNull();
-    expect(
-      nextAutoSyncDelay({
-        ...idleForm,
-        operationInFlight: true,
-        sinceLastSyncMs: FORM_AUTO_SYNC_INTERVAL_MS * 2,
-      }),
-    ).toBeNull();
-  });
-
-  it("schedules nothing without a wallet, after the engine died, or during a swap", () => {
-    expect(
-      nextAutoSyncDelay({ ...idleDeposit, walletReady: false }),
-    ).toBeNull();
-    expect(nextAutoSyncDelay({ ...idleDeposit, engineDied: true })).toBeNull();
-    expect(nextAutoSyncDelay({ ...idleDeposit, swapRunning: true })).toBeNull();
-    expect(nextAutoSyncDelay({ ...idleForm, swapRunning: true })).toBeNull();
+  it.each<[string, AutoSyncInput, number | null]>([
+    ["form right after a sync", { ...idleForm, sinceLastSyncMs: 0 }, FORM],
+    [
+      "deposit right after a sync",
+      { ...idleDeposit, sinceLastSyncMs: 0 },
+      DEPOSIT,
+    ],
+    ["deposit opened with no sync behind it", idleDeposit, 0],
+    ["form with no sync yet", idleForm, FORM],
+    [
+      "form, elapsed time counts",
+      { ...idleForm, sinceLastSyncMs: 60_000 },
+      FORM - 60_000,
+    ],
+    [
+      "deposit, elapsed time counts",
+      { ...idleDeposit, sinceLastSyncMs: 30_000 },
+      DEPOSIT - 30_000,
+    ],
+    [
+      "deposit after a manual sync",
+      { ...idleDeposit, sinceLastSyncMs: 5_000 },
+      DEPOSIT - 5_000,
+    ],
+    ["form past its interval", { ...idleForm, sinceLastSyncMs: FORM + 1 }, 0],
+    [
+      "deposit at its interval",
+      { ...idleDeposit, sinceLastSyncMs: DEPOSIT },
+      0,
+    ],
+    [
+      "deposit during a wallet operation",
+      { ...idleDeposit, operationInFlight: true },
+      null,
+    ],
+    [
+      "overdue form during a wallet operation",
+      { ...idleForm, operationInFlight: true, sinceLastSyncMs: FORM * 2 },
+      null,
+    ],
+    ["deposit without a wallet", { ...idleDeposit, walletReady: false }, null],
+    [
+      "deposit after the engine died",
+      { ...idleDeposit, engineDied: true },
+      null,
+    ],
+    ["deposit during a swap", { ...idleDeposit, swapRunning: true }, null],
+    ["form during a swap", { ...idleForm, swapRunning: true }, null],
+  ])("%s", (_, input, delay) => {
+    expect(nextAutoSyncDelay(input)).toBe(delay);
   });
 });

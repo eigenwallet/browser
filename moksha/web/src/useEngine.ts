@@ -7,7 +7,7 @@ import type { WebsiteStartCommand } from "./extensionProtocol";
 
 export interface EngineState extends Pick<
   BrowserTakerState,
-  "wallet" | "bitcoin" | "activeWalletOperation" | "load" | "died"
+  "wallet" | "bitcoin" | "activeWalletOperation" | "lifecycle"
 > {
   run: (command: Command | WebsiteStartCommand) => Promise<void>;
 }
@@ -18,15 +18,13 @@ export function useEngine(): EngineState {
   const activeWalletOperation = useBrowserSelector(
     (state) => state.browserTaker.activeWalletOperation,
   );
-  const load = useBrowserSelector((state) => state.browserTaker.load);
-  const died = useBrowserSelector((state) => state.browserTaker.died);
+  const lifecycle = useBrowserSelector((state) => state.browserTaker.lifecycle);
 
   return {
     wallet,
     bitcoin,
     activeWalletOperation,
-    load,
-    died,
+    lifecycle,
     run: sendCommand,
   };
 }

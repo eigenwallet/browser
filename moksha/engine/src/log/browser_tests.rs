@@ -20,17 +20,15 @@ async fn records_survive_reopening() {
     log.append(Record::SkippedBlob { blob_id: [7; 32] })
         .await
         .expect("append skipped blob");
-    log.append(Record::Baseline).await.expect("append baseline");
     drop(log);
 
     let log = ChangeLog::open(&name).await.expect("reopen log");
-    assert_eq!(log.records().len(), 3);
+    assert_eq!(log.records().len(), 2);
     assert_eq!(log.records()[0].record, change(1));
     assert_eq!(
         log.records()[1].record,
         Record::SkippedBlob { blob_id: [7; 32] }
     );
-    assert_eq!(log.records()[2].record, Record::Baseline);
 }
 
 #[wasm_bindgen_test::wasm_bindgen_test]
@@ -55,40 +53,31 @@ async fn a_torn_final_record_is_truncated() {
 
 #[wasm_bindgen_test::wasm_bindgen_test]
 async fn corruption_before_a_valid_record_is_refused() {
-    let name = name();
-    let mut log = ChangeLog::open(&name).await.expect("open log");
-    log.append(change(1)).await.expect("append first record");
-    let second = log.append(change(2)).await.expect("append second record") as usize;
-    let corrupt = [log.bytes()[HEADER_LEN] ^ 1];
-    assert_eq!(
-        log.file
-            .append(HEADER_LEN, &corrupt)
-            .expect("corrupt first record"),
-        1
-    );
-    log.file.flush().await.expect("flush corrupted record");
-    assert!(second > HEADER_LEN);
-    drop(log);
+    type Corrupt = fn(&[u8]) -> Vec<u8>;
+    let cases: [(&str, usize, Corrupt); 2] = [
+        ("a corrupt body", HEADER_LEN, |bytes| {
+            vec![bytes[HEADER_LEN] ^ 1]
+        }),
+        ("a corrupt length", 0, |_| u32::MAX.to_le_bytes().to_vec()),
+    ];
+    for (case, offset, corrupt) in cases {
+        let name = name();
+        let mut log = ChangeLog::open(&name).await.expect("open log");
+        log.append(change(1)).await.expect("append first record");
+        log.append(change(2)).await.expect("append second record");
+        let corrupt = corrupt(&log.bytes());
+        assert_eq!(
+            log.file
+                .append(offset, &corrupt)
+                .expect("corrupt first record"),
+            corrupt.len(),
+            "{case}"
+        );
+        log.file.flush().await.expect("flush corrupted record");
+        drop(log);
 
-    assert!(ChangeLog::open(&name).await.is_err());
-}
-
-#[wasm_bindgen_test::wasm_bindgen_test]
-async fn corrupt_length_before_a_valid_record_is_refused() {
-    let name = name();
-    let mut log = ChangeLog::open(&name).await.expect("open log");
-    log.append(change(1)).await.expect("append first record");
-    log.append(change(2)).await.expect("append second record");
-    assert_eq!(
-        log.file
-            .append(0, &u32::MAX.to_le_bytes())
-            .expect("corrupt first record length"),
-        4
-    );
-    log.file.flush().await.expect("flush corrupted length");
-    drop(log);
-
-    assert!(ChangeLog::open(&name).await.is_err());
+        assert!(ChangeLog::open(&name).await.is_err(), "{case}");
+    }
 }
 
 #[wasm_bindgen_test::wasm_bindgen_test]

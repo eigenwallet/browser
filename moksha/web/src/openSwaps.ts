@@ -6,7 +6,7 @@ import {
   type ResumableSwap,
   type TauriSwapProgressEvent,
 } from "gui-shared/models";
-import type { BrowserSwapDriver } from "./browserSwapsSlice";
+import { isDriverEvent, type BrowserSwapDriver } from "./browserSwapsSlice";
 
 export interface OpenSwap {
   swapId: string;
@@ -104,13 +104,20 @@ export function selectOpenSwaps({
   resumableSwaps,
 }: {
   drivers: Record<string, BrowserSwapDriver>;
-  progress: Record<string, { curr: TauriSwapProgressEvent }>;
+  progress: Record<
+    string,
+    { curr: TauriSwapProgressEvent; prev?: TauriSwapProgressEvent | null }
+  >;
   resumableSwaps: ResumableSwap[];
 }): OpenSwap[] {
   const open: OpenSwap[] = [];
 
   for (const [swapId, driver] of Object.entries(drivers)) {
-    const event = progress[swapId]?.curr;
+    const swap = progress[swapId];
+    const event =
+      swap != null && isDriverEvent(swap.curr)
+        ? (swap.prev ?? swap.curr)
+        : swap?.curr;
     const stored = resumableSwaps.find(
       (entry) => entry.type === "Ready" && entry.content.swap_id === swapId,
     );

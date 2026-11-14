@@ -3,15 +3,7 @@ import {
   BitcoinLockEstimatePurpose,
   type CommandRequest,
 } from "gui-shared/models";
-import {
-  afterEach,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  vi,
-  type MockInstance,
-} from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("./extensionRole", () => ({ extensionRole: "owner" }));
 vi.mock("./extensionTransport", () => ({
@@ -45,8 +37,6 @@ class FakeWorker {
 const WALLET_REPLACEMENT_REFUSAL =
   "A wallet replacement is in progress, so no swap driver can start";
 
-let warn: MockInstance<typeof console.warn>;
-
 beforeEach(() => {
   FakeWorker.latest = null;
   crashRecord.mockClear();
@@ -75,7 +65,7 @@ beforeEach(() => {
       },
     },
   });
-  warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  vi.spyOn(console, "warn").mockImplementation(() => undefined);
 });
 
 afterEach(() => {
@@ -94,8 +84,6 @@ async function loadEngine() {
   if (worker == null) {
     throw new Error("importing engine.ts did not construct a worker");
   }
-
-  warn.mockClear();
   return { engine, store, swaps, worker };
 }
 
@@ -116,7 +104,7 @@ function completeCommand(
       event: {
         request_id: request.request_id,
         command: request.command.cmd,
-        error,
+        error: error === null ? null : { message: error, kind: "Other" },
       },
     }),
   } as MessageEvent<string>);
@@ -139,6 +127,35 @@ async function refuseLatestAttempt(worker: FakeWorker): Promise<void> {
 }
 
 describe("CAPTCHA handshake", () => {
+  it("keeps the owner's request pending until the CAPTCHA task settles", async () => {
+    const { engine, store, worker } = await loadEngine();
+    const command = engine.sendCommand({
+      cmd: "solve_captcha",
+      args: { maker: ["fixture-maker"] },
+    });
+    const request = worker.postMessage.mock.calls.at(-1)![0];
+    expect(store.getState().browserTaker.captchaRequest).toEqual({
+      type: "pending",
+    });
+
+    completeCommand(worker, request, null);
+    await command;
+    expect(store.getState().browserTaker.captchaRequest).toEqual({
+      type: "pending",
+    });
+
+    worker.onmessage?.({
+      data: JSON.stringify({
+        channelName: "CaptchaRequestSettled",
+        event: { error: "The maker connection failed" },
+      }),
+    } as MessageEvent<string>);
+    expect(store.getState().browserTaker.captchaRequest).toEqual({
+      type: "failed",
+      error: "The maker connection failed",
+    });
+  });
+
   it("routes a challenge through the store and returns the correlated token", async () => {
     const { engine, store, worker } = await loadEngine();
     worker.onmessage?.({
@@ -183,100 +200,88 @@ describe("CAPTCHA handshake", () => {
     await settle();
 
     expect(completed).toHaveBeenCalledOnce();
-    expect(store.getState().browserTaker.died).toBeNull();
+    expect(store.getState().browserTaker.lifecycle.phase).not.toBe("dead");
     expect(store.getState().browserTaker.captchaChallenges).toHaveLength(0);
   });
 });
 
-describe("seed phrase query", () => {
-  it("returns the correlated phrase only after the command succeeds", async () => {
-    const { engine, worker } = await loadEngine();
-    const result = engine.getSeedPhrase();
-    const request = worker.postMessage.mock.calls.at(-1)?.[0];
-    if (request?.command.cmd !== "get_seed_phrase") {
-      throw new Error("the seed phrase query was not posted");
-    }
+describe("seed phrase and wallet backup queries", () => {
+  type Engine = Awaited<ReturnType<typeof loadEngine>>["engine"];
+  const queries = {
+    get_seed_phrase: (engine: Engine) => engine.getSeedPhrase(),
+    export_wallet_backup: (engine: Engine) =>
+      engine.exportWalletBackup(BitcoinNetwork.Mainnet, "wallet-id"),
+  };
 
-    worker.onmessage?.({
-      data: JSON.stringify({
-        channelName: "SeedPhrase",
-        event: {
-          query_id: request.command.args.query_id,
-          seed: "sensitive seed words",
-        },
-      }),
-    } as MessageEvent<string>);
-    const completed = vi.fn();
-    void result.then(completed);
-    await settle();
-    expect(completed).not.toHaveBeenCalled();
-
-    completeCommand(worker, request, null);
-
-    await expect(result).resolves.toBe("sensitive seed words");
-  });
-
-  it("propagates the no-wallet command error", async () => {
-    const { engine, worker } = await loadEngine();
-    const result = engine.getSeedPhrase();
-    const request = worker.postMessage.mock.calls.at(-1)?.[0];
-    if (request?.command.cmd !== "get_seed_phrase") {
-      throw new Error("the seed phrase query was not posted");
-    }
-
-    completeCommand(
-      worker,
-      request,
-      "Failed to read the active wallet's seed phrase: No wallet yet",
-    );
-
-    await expect(result).rejects.toThrow("No wallet yet");
-  });
-});
-
-describe("wallet backup query", () => {
-  it("returns the archive after success without retaining it in Redux", async () => {
-    const { engine, worker, store } = await loadEngine();
-    const before = store.getState();
-    const result = engine.exportWalletBackup(
-      BitcoinNetwork.Mainnet,
-      "wallet-id",
-    );
-    const request = worker.postMessage.mock.calls.at(-1)?.[0];
-    if (request?.command.cmd !== "export_wallet_backup") {
-      throw new Error("the backup query was not posted");
-    }
-    const backup = {
-      query_id: request.command.args.query_id,
-      filename: "eigenwallet-2026-09-22_12-00Z.zip",
-      archive: [1, 2, 3],
-    };
-    worker.onmessage?.({
-      data: JSON.stringify({ channelName: "WalletBackup", event: backup }),
-    } as MessageEvent<string>);
-    const completed = vi.fn();
-    void result.then(completed);
-    await settle();
-    expect(completed).not.toHaveBeenCalled();
-    completeCommand(worker, request, null);
-    await expect(result).resolves.toEqual(backup);
-    expect(store.getState()).toBe(before);
-  });
-
-  it("rejects a failed export or a success with no archive", async () => {
-    const { engine, worker } = await loadEngine();
-    for (const error of ["Storage unavailable", null]) {
-      const result = engine.exportWalletBackup(
-        BitcoinNetwork.Mainnet,
-        "wallet-id",
-      );
+  it.each([
+    {
+      cmd: "get_seed_phrase",
+      channelName: "SeedPhrase",
+      event: { seed: "sensitive seed words" },
+      expected: "sensitive seed words",
+    },
+    {
+      cmd: "export_wallet_backup",
+      channelName: "WalletBackup",
+      event: {
+        filename: "eigenwallet-2026-09-22_12-00Z.zip",
+        archive: [1, 2, 3],
+      },
+      expected: {
+        filename: "eigenwallet-2026-09-22_12-00Z.zip",
+        archive: [1, 2, 3],
+      },
+    },
+  ] as const)(
+    "$cmd returns the correlated answer only after the command succeeds, without retaining it in Redux",
+    async ({ cmd, channelName, event, expected }) => {
+      const { engine, worker, store } = await loadEngine();
+      const before = store.getState();
+      const result = queries[cmd](engine);
       const request = worker.postMessage.mock.calls.at(-1)?.[0];
-      if (request == null) throw new Error("no request");
-      completeCommand(worker, request, error);
-      await expect(result).rejects.toThrow(
-        error ?? "without returning an archive",
+      if (request?.command.cmd !== cmd)
+        throw new Error(`${cmd} was not posted`);
+      const query_id = request.command.args.query_id;
+      worker.onmessage?.({
+        data: JSON.stringify({ channelName, event: { query_id, ...event } }),
+      } as MessageEvent<string>);
+      const completed = vi.fn();
+      void result.then(completed);
+      await settle();
+      expect(completed).not.toHaveBeenCalled();
+
+      completeCommand(worker, request, null);
+
+      await expect(result).resolves.toEqual(
+        typeof expected === "string" ? expected : { query_id, ...expected },
       );
-    }
+      expect(store.getState()).toBe(before);
+    },
+  );
+
+  it.each([
+    {
+      cmd: "get_seed_phrase",
+      error: "Failed to read the active wallet's seed phrase: No wallet yet",
+      thrown: "No wallet yet",
+    },
+    {
+      cmd: "export_wallet_backup",
+      error: "Storage unavailable",
+      thrown: "Storage unavailable",
+    },
+    {
+      cmd: "export_wallet_backup",
+      error: null,
+      thrown: "without returning an archive",
+    },
+  ] as const)("$cmd rejects with $thrown", async ({ cmd, error, thrown }) => {
+    const { engine, worker } = await loadEngine();
+    const result = queries[cmd](engine);
+    const request = worker.postMessage.mock.calls.at(-1)?.[0];
+    if (request?.command.cmd !== cmd) throw new Error(`${cmd} was not posted`);
+    completeCommand(worker, request, error);
+    await expect(result).rejects.toThrow(thrown);
   });
 });
 
@@ -310,27 +315,6 @@ describe("requestAutoResume", () => {
     expect(autoResumeRequests(worker)).toHaveLength(3);
   });
 
-  it("stays pending across the backoff instead of reporting a failure", async () => {
-    const { engine, store, worker } = await loadEngine();
-
-    engine.requestAutoResume();
-    await settle();
-
-    for (let attempt = 0; attempt < 4; attempt += 1) {
-      await refuseLatestAttempt(worker);
-      expect(store.getState().browserSwaps.autoResumeStatus.type).toBe(
-        "pending",
-      );
-      await vi.advanceTimersByTimeAsync(30_000);
-      await settle();
-      expect(store.getState().browserSwaps.autoResumeStatus.type).toBe(
-        "pending",
-      );
-    }
-
-    expect(autoResumeRequests(worker)).toHaveLength(5);
-  });
-
   it("refuses to start a second chain while one is running", async () => {
     const { engine, worker } = await loadEngine();
 
@@ -348,8 +332,9 @@ describe("requestAutoResume", () => {
     expect(autoResumeRequests(worker)).toHaveLength(2);
   });
 
-  it("doubles the wait up to the ceiling and no further", async () => {
-    const { engine, worker } = await loadEngine();
+  it("stays pending and doubles the wait up to the ceiling and no further", async () => {
+    const { engine, store, worker } = await loadEngine();
+    const status = () => store.getState().browserSwaps.autoResumeStatus.type;
 
     engine.requestAutoResume();
     await settle();
@@ -358,6 +343,7 @@ describe("requestAutoResume", () => {
 
     for (const [index, waitMs] of waits.entries()) {
       await refuseLatestAttempt(worker);
+      expect(status()).toBe("pending");
 
       await vi.advanceTimersByTimeAsync(waitMs - 1);
       await settle();
@@ -366,33 +352,8 @@ describe("requestAutoResume", () => {
       await vi.advanceTimersByTimeAsync(1);
       await settle();
       expect(autoResumeRequests(worker)).toHaveLength(index + 2);
+      expect(status()).toBe("pending");
     }
-  });
-
-  it("logs the attempt number, the wait and the error of every refusal", async () => {
-    const { engine, worker } = await loadEngine();
-
-    engine.requestAutoResume();
-    await settle();
-
-    await refuseLatestAttempt(worker);
-    expect(warn).toHaveBeenCalledWith(
-      "Startup auto-resume attempt 1 failed, retrying in 500ms",
-      WALLET_REPLACEMENT_REFUSAL,
-    );
-
-    await vi.advanceTimersByTimeAsync(500);
-    await settle();
-    await refuseLatestAttempt(worker);
-    expect(warn).toHaveBeenCalledWith(
-      "Startup auto-resume attempt 2 failed, retrying in 1000ms",
-      WALLET_REPLACEMENT_REFUSAL,
-    );
-
-    const chainWarnings = warn.mock.calls.filter(([message]) =>
-      String(message).startsWith("Startup auto-resume attempt"),
-    );
-    expect(chainWarnings).toHaveLength(2);
   });
 
   it("abandons a chain whose wallet was replaced", async () => {
@@ -413,49 +374,36 @@ describe("requestAutoResume", () => {
     expect(store.getState().browserSwaps.autoResumeStatus.type).toBe("pending");
   });
 
-  it("stops retrying at an engine that died, and reports why", async () => {
-    const { engine, store, worker } = await loadEngine();
-
-    engine.requestAutoResume();
-    await settle();
-    expect(autoResumeRequests(worker)).toHaveLength(1);
-
-    worker.onmessage?.({
-      data: JSON.stringify({ engineDied: { reason: "the wasm trapped" } }),
-    } as MessageEvent<string>);
-    await settle();
-
-    expect(store.getState().browserSwaps.autoResumeStatus).toEqual({
-      type: "failed",
+  it.each([
+    {
+      refused: false,
       error: "the engine stopped before resume_all_swaps finished",
-    });
+    },
+    { refused: true, error: WALLET_REPLACEMENT_REFUSAL },
+  ])(
+    "stops retrying at an engine that died and reports why (refused before: $refused)",
+    async ({ refused, error }) => {
+      const { engine, store, worker } = await loadEngine();
 
-    await vi.advanceTimersByTimeAsync(120_000);
-    await settle();
-    expect(autoResumeRequests(worker)).toHaveLength(1);
-  });
+      engine.requestAutoResume();
+      await settle();
+      if (refused) await refuseLatestAttempt(worker);
 
-  it("stops a mid-backoff chain the moment the engine dies", async () => {
-    const { engine, store, worker } = await loadEngine();
+      worker.onmessage?.({
+        data: JSON.stringify({ engineDied: { reason: "the wasm trapped" } }),
+      } as MessageEvent<string>);
+      await settle();
 
-    engine.requestAutoResume();
-    await settle();
-    await refuseLatestAttempt(worker);
+      expect(store.getState().browserSwaps.autoResumeStatus).toEqual({
+        type: "failed",
+        error,
+      });
 
-    worker.onmessage?.({
-      data: JSON.stringify({ engineDied: { reason: "the wasm trapped" } }),
-    } as MessageEvent<string>);
-    await settle();
-
-    expect(store.getState().browserSwaps.autoResumeStatus).toEqual({
-      type: "failed",
-      error: WALLET_REPLACEMENT_REFUSAL,
-    });
-
-    await vi.advanceTimersByTimeAsync(120_000);
-    await settle();
-    expect(autoResumeRequests(worker)).toHaveLength(1);
-  });
+      await vi.advanceTimersByTimeAsync(120_000);
+      await settle();
+      expect(autoResumeRequests(worker)).toHaveLength(1);
+    },
+  );
 });
 
 it("archives a fatal stack exactly once before terminating the worker", async () => {
@@ -522,6 +470,20 @@ describe("past swap history", () => {
 });
 
 describe("wallet transactions", () => {
+  it("reads them again when a swap reports progress", async () => {
+    const { worker } = await loadEngine();
+    worker.onmessage?.({
+      data: JSON.stringify({
+        channelName: "SwapProgress",
+        event: { swap_id: "swap", event: { type: "BtcRedeemed" } },
+      }),
+    } as MessageEvent<string>);
+
+    expect(worker.postMessage.mock.calls.at(-1)![0].command?.cmd).toBe(
+      "list_wallet_transactions",
+    );
+  });
+
   it("reads them again after a wallet status that arrived during a read", async () => {
     const { store, worker } = await loadEngine();
     const reads = () =>

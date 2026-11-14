@@ -353,58 +353,45 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_empty_peer_has_an_empty_blob_list() {
-        let (app, _, peer_id) = test_app().await;
-
-        assert_eq!(list(app, &peer_id).await, serde_json::json!([]));
-    }
-
-    #[tokio::test]
-    async fn the_blob_list_contains_metadata_but_no_payload() {
+    async fn posted_blobs_are_listed_fetched_by_id_and_paginated() {
         let (app, key, peer_id) = test_app().await;
-        let blob = b"listed ciphertext";
+        let blobs = [b"one".as_slice(), b"two", b"three"];
+        for blob in blobs {
+            let response = app
+                .clone()
+                .oneshot(post(&key, &peer_id, blob))
+                .await
+                .expect("post blob");
+            assert_eq!(response.status(), StatusCode::OK);
+        }
+
+        let listed = list(app.clone(), &peer_id).await;
+        let rows = listed.as_array().expect("list is an array");
+        assert_eq!(rows.len(), blobs.len());
+        for blob in blobs {
+            let row = rows
+                .iter()
+                .find(|row| row["blob_id"] == blob_id(blob))
+                .expect("every posted blob is listed");
+            assert_eq!(row["size"], blob.len());
+            assert!(row["created_at_ms"].as_i64().is_some());
+            assert!(row.get("blob").is_none());
+        }
+
         let response = app
             .clone()
-            .oneshot(post(&key, &peer_id, blob))
-            .await
-            .expect("post blob");
-        assert_eq!(response.status(), StatusCode::OK);
-
-        let listed = list(app, &peer_id).await;
-        let row = &listed.as_array().expect("list is an array")[0];
-        assert_eq!(row["blob_id"], blob_id(blob));
-        assert_eq!(row["size"], blob.len());
-        assert!(row["created_at_ms"].as_i64().is_some());
-        assert!(row.get("blob").is_none());
-    }
-
-    #[tokio::test]
-    async fn a_blob_can_be_fetched_by_its_id() {
-        let (app, key, peer_id) = test_app().await;
-        let blob = b"fetched ciphertext";
-        let response = app
-            .clone()
-            .oneshot(post(&key, &peer_id, blob))
-            .await
-            .expect("post blob");
-        assert_eq!(response.status(), StatusCode::OK);
-
-        let response = app
             .oneshot(
-                Request::get(format!("/v1/{peer_id}/blob/{}", blob_id(blob)))
+                Request::get(format!("/v1/{peer_id}/blob/{}", blob_id(b"two")))
                     .body(Body::empty())
                     .expect("get blob request"),
             )
             .await
             .expect("get blob");
         assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(body(response).await.as_ref(), blob);
-    }
+        assert_eq!(body(response).await.as_ref(), b"two");
 
-    #[tokio::test]
-    async fn an_unknown_blob_id_returns_not_found() {
-        let (app, _, peer_id) = test_app().await;
         let response = app
+            .clone()
             .oneshot(
                 Request::get(format!("/v1/{peer_id}/blob/{}", "00".repeat(32)))
                     .body(Body::empty())
@@ -412,8 +399,13 @@ mod tests {
             )
             .await
             .expect("get unknown blob");
-
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+        let after_first = get(app, &peer_id, 1).await;
+        assert_eq!(
+            after_first.iter().map(|blob| blob.seq).collect::<Vec<_>>(),
+            [2, 3]
+        );
     }
 
     #[tokio::test]
@@ -425,50 +417,6 @@ mod tests {
         let response = app.clone().oneshot(request).await.expect("post blob");
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
         assert!(get(app, &peer_id, 0).await.is_empty());
-    }
-
-    #[tokio::test]
-    async fn after_paginates_the_log() {
-        let (app, key, peer_id) = test_app().await;
-        for blob in [b"one".as_slice(), b"two", b"three"] {
-            let response = app
-                .clone()
-                .oneshot(post(&key, &peer_id, blob))
-                .await
-                .expect("post blob");
-            assert_eq!(response.status(), StatusCode::OK);
-        }
-
-        let blobs = get(app, &peer_id, 1).await;
-        assert_eq!(
-            blobs.iter().map(|blob| blob.seq).collect::<Vec<_>>(),
-            [2, 3]
-        );
-    }
-
-    #[tokio::test]
-    async fn posting_the_same_blob_twice_appends_two_rows() {
-        let (app, key, peer_id) = test_app().await;
-        let blob = b"same ciphertext";
-
-        for expected_seq in [1, 2] {
-            let response = app
-                .clone()
-                .oneshot(post(&key, &peer_id, blob))
-                .await
-                .expect("post blob");
-            assert_eq!(
-                json(response).await,
-                serde_json::json!({ "seq": expected_seq })
-            );
-        }
-
-        let blobs = get(app, &peer_id, 0).await;
-        assert_eq!(
-            blobs.iter().map(|blob| blob.seq).collect::<Vec<_>>(),
-            [1, 2]
-        );
-        assert_eq!(blobs[0].blob, blobs[1].blob);
     }
 
     #[tokio::test]
@@ -486,8 +434,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stored_peers_remain_admitted_after_restart_and_omission_but_keep_signature_and_quota_checks()
-     {
+    async fn stored_peers_off_the_list_keep_signature_and_quota_checks() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("sync.sqlite3");
         let path = path.to_str().unwrap();
@@ -514,19 +461,6 @@ mod tests {
         assert_eq!(
             router
                 .clone()
-                .oneshot(post(
-                    &other,
-                    &other.public().to_peer_id().to_string(),
-                    b"abc"
-                ))
-                .await
-                .unwrap()
-                .status(),
-            StatusCode::FORBIDDEN
-        );
-        assert_eq!(
-            router
-                .clone()
                 .oneshot(post(&other, &peer, b"abc"))
                 .await
                 .unwrap()
@@ -535,16 +469,7 @@ mod tests {
         );
         assert_eq!(
             router
-                .clone()
-                .oneshot(post(&key, &peer, b"abc"))
-                .await
-                .unwrap()
-                .status(),
-            StatusCode::OK
-        );
-        assert_eq!(
-            router
-                .oneshot(post(&key, &peer, b"x"))
+                .oneshot(post(&key, &peer, b"abcd"))
                 .await
                 .unwrap()
                 .status(),

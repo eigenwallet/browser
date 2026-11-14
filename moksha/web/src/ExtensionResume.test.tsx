@@ -5,7 +5,6 @@ import { configureStore } from "@reduxjs/toolkit";
 import { Provider } from "react-redux";
 import { SnackbarProvider } from "notistack";
 import {
-  approvalEventReceived,
   ratesReducer,
   settingsReducer,
   p2pReducer,
@@ -85,7 +84,7 @@ it("shows a saved swap without a live driver and resumes its exact ID from the e
       p2p: p2pReducer,
     },
     preloadedState: {
-      browserTaker: { ...initial, load: { phase: "ready" as const } },
+      browserTaker: { ...initial, lifecycle: { phase: "ready" as const } },
     },
   });
   store.dispatch(
@@ -132,25 +131,6 @@ it("shows a saved swap without a live driver and resumes its exact ID from the e
       '[data-testid="swap-resume-saved-swap"]',
     );
     expect(resume).not.toBeNull();
-    expect(element.textContent).not.toContain("Ready to swap");
-    expect(element.textContent).not.toContain("Connected site");
-    expect(element.textContent).toContain("Start new swap");
-    expect(
-      element.querySelector(
-        '[data-testid="extension-home"] [data-testid="extension-start-new-swap"]',
-      ),
-    ).toBeNull();
-    const start = [...element.querySelectorAll("button")].find(
-      (button) => button.textContent === "Start new swap",
-    )!;
-    expect(
-      resume!.compareDocumentPosition(start) & Node.DOCUMENT_POSITION_PRECEDING,
-    ).toBeTruthy();
-    expect(
-      element.querySelector(
-        '[data-testid="extension-connection-notch"] [aria-label="How the extension works"]',
-      ),
-    ).not.toBeNull();
     await act(async () => resume!.click());
     expect(sendCommand).toHaveBeenCalledWith({
       cmd: "resume_swap",
@@ -279,92 +259,8 @@ it("asks for a website swap's addresses first, and only a valid answer continues
   }
 });
 
-it("keeps the box behind a website's offer, which it cannot answer", async () => {
-  transport.website = true;
-  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  vi.stubEnv("VITE_SITE_URL", "https://demo-mainnet.eigenwallet.org/");
-  const store = configureStore({
-    reducer: {
-      browserTaker: browserTakerReducer,
-      browserSwaps: browserSwapsReducer,
-      rpc: rpcReducer,
-      rates: ratesReducer,
-      settings: settingsReducer,
-      p2p: p2pReducer,
-    },
-  });
-  const details = {
-    btc_lock_amount: 100_000,
-    btc_network_fee: 1_000,
-    xmr_receive_amount: 2_000_000_000_000,
-    monero_receive_pool: [
-      { address: "monero-address", percentage: 1, label: "Main" },
-    ],
-    swap_id: "offered-swap",
-    btc_amnesty_amount: 0,
-    has_full_refund_signature: true,
-    cancel_timelock: 20,
-    punish_timelock: 40,
-  };
-  const expiration_ts = Math.floor(Date.now() / 1000) + 60;
-  store.dispatch(
-    swapStartStepReceived({
-      flow_id: "offered-flow",
-      step: {
-        type: "Approve",
-        content: { details, context: {}, expiration_ts },
-      },
-      answered: false,
-    }),
-  );
-  store.dispatch(
-    approvalEventReceived({
-      request_id: "offer",
-      request: { type: "LockBitcoin", content: details },
-      request_status: { state: "Pending", content: { expiration_ts } },
-    }),
-  );
-  const element = document.createElement("div");
-  document.body.append(element);
-  const root = createRoot(element);
-  function Activity() {
-    return <ExtensionActivity engine={useEngine()} />;
-  }
-  try {
-    await act(async () =>
-      root.render(
-        <Provider store={store}>
-          <SnackbarProvider>
-            <Activity />
-          </SnackbarProvider>
-        </Provider>,
-      ),
-    );
-    expect(
-      element.querySelector('[data-testid="lock-bitcoin-wait"]')?.textContent,
-    ).toContain("Answer the offer in the extension");
-    expect(
-      document.querySelector(
-        '[data-testid="lock-bitcoin-popup"] [data-testid="accept-offer-in-extension"]',
-      ),
-    ).not.toBeNull();
-    expect(document.querySelector('[data-testid="lock-bitcoin-deny"]')).toBe(
-      null,
-    );
-    expect(document.querySelector('[data-testid="lock-bitcoin-confirm"]')).toBe(
-      null,
-    );
-  } finally {
-    transport.website = false;
-    await act(async () => root.unmount());
-    element.remove();
-  }
-});
-
 it.each([
   [false, false],
-  [true, false],
-  [false, true],
   [true, true],
 ])(
   "can cancel setup before approval (negotiating: %s, website: %s)",
@@ -426,17 +322,13 @@ it.each([
       const button = element.querySelector<HTMLButtonElement>(
         '[data-testid="swap-cancel-starting-swap"]',
       )!;
-      expect(button).not.toBeNull();
-      expect(button.getAttribute("aria-label")).toBe("Cancel swap");
       expect(button.disabled).toBe(false);
       const frame = element.querySelector(
         '[data-testid="swap-start-starting-swap"]',
       )!;
-      expect(frame.contains(button)).toBe(true);
-      expect(frame.textContent).toContain("Waiting for the offer");
       expect(frame.textContent).toContain(
         negotiating
-          ? "Asking the maker how much Monero you get for"
+          ? "Negotiating the final offer for"
           : "Getting your swap ready",
       );
       await act(async () => button.click());

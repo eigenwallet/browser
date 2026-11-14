@@ -1,16 +1,14 @@
 // @vitest-environment jsdom
 import { SwapTransactionKind, type WalletTransaction } from "gui-shared/models";
-import { act, type ReactNode } from "react";
+import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WalletActivity } from "./WalletActivity";
 
-vi.mock("gui-shared/components", () => ({
-  ClickToCopy: ({ children }: { children: ReactNode }) => <>{children}</>,
-  PiconeroAmount: ({ amount }: { amount: number }) => (
-    <span>{amount} piconero</span>
-  ),
-}));
+vi.mock(
+  "gui-shared/components",
+  async () => (await import("./testSupport")).displayComponents,
+);
 
 const now = new Date(2026, 9, 30, 15, 0);
 const seconds = (date: Date) => Math.floor(date.getTime() / 1_000);
@@ -23,6 +21,8 @@ const swap = {
   transactions: [
     { kind: SwapTransactionKind.BitcoinLock, txid: "aa".repeat(32) },
   ],
+  monero_receive_address: "4receive-address",
+  states: [],
 };
 
 const transactions: WalletTransaction[] = [
@@ -174,19 +174,36 @@ describe("WalletActivity", () => {
     expect(row("sent").textContent).toContain("−0.00050200 BTC");
   });
 
-  it("filters deposits and swaps", async () => {
-    await render();
+  it("keeps a confirmed transaction with an unusable time", async () => {
+    const [, confirmed] = transactions;
+    await render([
+      {
+        ...confirmed,
+        confirmation: {
+          type: "Confirmed",
+          content: { height: 12, time: 1_000_000_000_000_000 },
+        },
+      },
+    ]);
+    expect(document.querySelector("h3")?.textContent).toBe("Date unknown");
+    expect(row("aa".repeat(32)).textContent).toContain("−0.00111000 BTC");
+  });
+
+  it("filters deposits and swaps, and files a Monero redeem under swaps", async () => {
+    await render(withRedeem(now.getTime() * 1_000));
     await click("wallet-activity-filter-deposits");
     expect(row("pending")).not.toBeNull();
     expect(row("aa".repeat(32))).toBeNull();
     expect(row("refund")).toBeNull();
     expect(row("sent")).toBeNull();
+    expect(row(redeemTxid)).toBeNull();
 
     await click("wallet-activity-filter-swaps");
     expect(row("pending")).toBeNull();
     expect(row("aa".repeat(32))).not.toBeNull();
     expect(row("refund")).not.toBeNull();
     expect(row("sent")).toBeNull();
+    expect(row(redeemTxid)).not.toBeNull();
   });
 
   it("opens the details of the swap of a swap row", async () => {
@@ -197,7 +214,10 @@ describe("WalletActivity", () => {
     );
     expect(dialog?.textContent).toContain("0.00109000 BTC");
     expect(dialog?.textContent).toContain("Bitcoin lock");
-    expect(dialog?.textContent).toContain("aa".repeat(32));
+    expect(
+      dialog?.querySelector(`[title="${"aa".repeat(32)}"]`),
+    ).not.toBeNull();
+    expect(dialog?.textContent).toContain("4receive-address");
     expect(dialog?.textContent).not.toContain("Finished");
   });
 
@@ -230,11 +250,6 @@ describe("WalletActivity", () => {
     expect(link.href).toMatch(
       new RegExp(`^https://(stagenet\\.)?xmrchain\\.net/tx/${redeemTxid}$`),
     );
-
-    await click(`wallet-activity-${redeemTxid}`);
-    expect(
-      document.querySelector('[data-testid="past-swap-details-dialog-swap-1"]'),
-    ).not.toBeNull();
   });
 
   it("marks the Monero redeem of a running swap as pending", async () => {
@@ -242,16 +257,6 @@ describe("WalletActivity", () => {
 
     expect(document.querySelector("h3")?.textContent).toBe("Pending");
     expect(row(redeemTxid).textContent).toContain("Pending");
-  });
-
-  it("files a Monero redeem under swaps, not deposits", async () => {
-    await render(withRedeem(now.getTime() * 1_000));
-
-    await click("wallet-activity-filter-deposits");
-    expect(row(redeemTxid)).toBeNull();
-
-    await click("wallet-activity-filter-swaps");
-    expect(row(redeemTxid)).not.toBeNull();
   });
 
   it("links every transaction to the block explorer, beside its row", async () => {

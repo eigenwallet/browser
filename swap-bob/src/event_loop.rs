@@ -855,7 +855,10 @@ impl EventLoopHandle {
                 // The protocol does not dial Alice it self
                 // This is handled by redial behaviour
                 Err(timer::Elapsed) => {
-                    Err(backoff::Error::permanent(anyhow!("We failed to setup the swap in the allotted time by the event loop channel")))
+                    let timeout = swap_p2p::protocols::swap_setup::bob::Error::Timeout {
+                        seconds: EXECUTION_SETUP_MAX_ELAPSED_TIME.as_secs(),
+                    };
+                    Err(backoff::Error::permanent(anyhow::Error::from(timeout).context("We failed to setup the swap in the allotted time by the event loop channel")))
                 }
             }
         }, |err, wait_time: Duration| {

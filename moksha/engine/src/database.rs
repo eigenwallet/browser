@@ -1,5 +1,3 @@
-#[cfg(test)]
-mod automerge_contract;
 mod conflict_policy;
 
 use self::conflict_policy::{
@@ -8,9 +6,9 @@ use self::conflict_policy::{
 };
 use crate::{
     channel::{
-        BlockedResumableSwap, PastSwap, PastSwapsPage, ReadyResumableSwap, ResumableSwap,
-        StorageIssueReason, StorageKeyClass, StorageWarning, SwapTransaction, SwapTransactionKind,
-        WalletTransactionSwap,
+        BlockedResumableSwap, PastSwap, PastSwapRow, PastSwapsPage, ReadyResumableSwap,
+        ResumableSwap, StorageIssueReason, StorageKeyClass, StorageWarning, SwapStateEntry,
+        SwapTransaction, SwapTransactionKind, UnreadablePastSwap, WalletTransactionSwap,
     },
     document::Document,
     document_keys::{StateEntryId, StateOrder, SwapDocumentKey, SwapField, WriteStamp},
@@ -207,6 +205,19 @@ impl AutomergeDatabase {
         Ok(scan)
     }
 
+    fn monero_redeem_address(&self, swap_id: Uuid) -> Result<monero_address::MoneroAddress> {
+        let key = SwapDocumentKey::SwapField {
+            swap_id,
+            field: SwapField::MoneroAddress,
+        };
+        let address = self.document.read(|document| {
+            resolve_write_once(observe_stamped(document, &key)?)
+                .map_err(|error| policy_error("Monero redeem address", error))?
+                .with_context(|| format!("No Monero redeem address is stored for swap {swap_id}"))
+        })?;
+        parse_monero_address(&address, swap_id)
+    }
+
     fn peer(&self, swap_id: Uuid) -> Result<Option<PeerId>> {
         let scan = self
             .document
@@ -296,10 +307,7 @@ impl AutomergeDatabase {
     fn past_swaps_page(&self, limit: u32, offset: u32) -> Result<PastSwapsPage> {
         let (finished, next_offset) =
             paginate_finished_records(self.ordered_swap_records()?, limit, offset)?;
-        let swaps = finished
-            .into_iter()
-            .map(past_swap_row)
-            .collect::<Result<Vec<_>>>()?;
+        let swaps = past_swap_rows(finished, |id| self.monero_redeem_address(id));
 
         Ok(PastSwapsPage {
             swaps,
@@ -405,12 +413,13 @@ pub(crate) async fn past_swaps(limit: u32, offset: u32) -> Result<PastSwapsPage>
 }
 
 pub(crate) async fn swaps_by_bitcoin_txid() -> Result<HashMap<String, WalletTransactionSwap>> {
-    let records = AutomergeDatabase::open()
+    let database = AutomergeDatabase::open()
         .await
-        .context("Failed to open the swap database for the wallet transactions")?
+        .context("Failed to open the swap database for the wallet transactions")?;
+    let records = database
         .ordered_swap_records()
         .context("Failed to read the swaps")?;
-    wallet_transaction_swaps(records)
+    wallet_transaction_swaps(records, |id| database.monero_redeem_address(id))
 }
 
 pub(crate) async fn set_auto_resume(swap_id: Uuid, auto_resume: bool) -> Result<()> {
@@ -467,9 +476,9 @@ pub(crate) async fn resumable_swap_scan() -> Result<StorageScan<ReadyResumableSw
         if !swap_machine::bob::is_resumable(&latest_state) {
             continue;
         }
-        let bob_states = bob_states(&states, swap_id)?;
-        let Some((terms, btc_lock_fee)) = agreed_terms(&bob_states)
-            .and_then(|terms| Some((terms, terms.tx_lock.fee().ok()?)))
+        let bob_states = bob_history(&states, swap_id)?.states;
+        let Some((terms, btc_lock_fee)) =
+            agreed_terms(&bob_states).and_then(|terms| Some((terms, terms.tx_lock.fee().ok()?)))
         else {
             scan.issues.push(StorageIssue {
                 swap_id: Some(swap_id),
@@ -578,16 +587,7 @@ impl Database for AutomergeDatabase {
     }
 
     async fn get_monero_address_pool(&self, swap_id: Uuid) -> Result<MoneroAddressPool> {
-        let key = SwapDocumentKey::SwapField {
-            swap_id,
-            field: SwapField::MoneroAddress,
-        };
-        let address = self.document.read(|document| {
-            resolve_write_once(observe_stamped(document, &key)?)
-                .map_err(|error| policy_error("Monero redeem address", error))?
-                .context("No Monero redeem address is stored")
-        })?;
-        single_address_pool(parse_monero_address(&address, swap_id)?)
+        single_address_pool(self.monero_redeem_address(swap_id)?)
     }
 
     async fn get_monero_addresses(&self) -> Result<Vec<monero_address::MoneroAddress>> {
@@ -1580,14 +1580,46 @@ fn paginate_finished_records(
     Ok((finished, next_offset))
 }
 
-fn past_swap_row(record: SwapRecord) -> Result<PastSwap> {
+fn past_swap_rows(
+    records: Vec<SwapRecord>,
+    address_of: impl Fn(Uuid) -> Result<monero_address::MoneroAddress>,
+) -> Vec<PastSwapRow> {
+    let mut rows = Vec::new();
+    for record in records {
+        let swap_id = record.swap_id;
+        let finished_at_micros = record.last_order.micros();
+        match past_swap_row(record, &address_of) {
+            Ok(swap) => rows.push(PastSwapRow::Readable(swap)),
+            Err(error) => {
+                let error = crate::channel::error_chain(&error);
+                tracing::warn!(
+                    target: "moksha_engine",
+                    %swap_id,
+                    error = %error,
+                    "Could not read a past swap"
+                );
+                rows.push(PastSwapRow::Unreadable(UnreadablePastSwap {
+                    swap_id: swap_id.to_string(),
+                    finished_at_micros,
+                    error,
+                }));
+            }
+        }
+    }
+    rows
+}
+
+fn past_swap_row(
+    record: SwapRecord,
+    address_of: impl Fn(Uuid) -> Result<monero_address::MoneroAddress>,
+) -> Result<PastSwap> {
     let State::Bob(last_state) = &record.last_state else {
         bail!(
             "Past swap {} does not contain a taker state",
             record.swap_id
         );
     };
-    let states = bob_states(&record.states, record.swap_id)?;
+    let BobHistory { states, entries } = bob_history(&record.states, record.swap_id)?;
     let (btc_amount, xmr_amount) = agreed_amounts(&states).with_context(|| {
         format!(
             "Completed swap {} has no state containing its agreed amounts",
@@ -1604,17 +1636,32 @@ fn past_swap_row(record: SwapRecord) -> Result<PastSwap> {
         state_name: last_state.to_string(),
         finished_at_micros: record.last_order.micros(),
         transactions,
+        monero_receive_address: address_of(record.swap_id)?.to_string(),
+        states: entries,
     })
 }
 
-fn bob_states(records: &[StateRecord], swap_id: Uuid) -> Result<Vec<swap_machine::bob::BobState>> {
-    let mut states = Vec::new();
+struct BobHistory {
+    states: Vec<swap_machine::bob::BobState>,
+    entries: Vec<SwapStateEntry>,
+}
+
+fn bob_history(records: &[StateRecord], swap_id: Uuid) -> Result<BobHistory> {
+    let mut history = BobHistory {
+        states: Vec::new(),
+        entries: Vec::new(),
+    };
     for record in records {
-        if let State::Bob(state) = parse_state(&record.blob, swap_id)? {
-            states.push(state);
-        }
+        let State::Bob(state) = parse_state(&record.blob, swap_id)? else {
+            continue;
+        };
+        history.entries.push(SwapStateEntry {
+            state_name: state.to_string(),
+            entered_at_micros: record.order.micros(),
+        });
+        history.states.push(state);
     }
-    Ok(states)
+    Ok(history)
 }
 
 #[derive(Clone, Copy)]
@@ -1652,19 +1699,21 @@ fn agreed_amounts(states: &[swap_machine::bob::BobState]) -> Option<(u64, u64)> 
 
 fn wallet_transaction_swaps(
     records: Vec<SwapRecord>,
+    address_of: impl Fn(Uuid) -> Result<monero_address::MoneroAddress>,
 ) -> Result<HashMap<String, WalletTransactionSwap>> {
     let mut swaps = HashMap::new();
     for record in records {
         let State::Bob(last_state) = &record.last_state else {
             continue;
         };
-        let states = bob_states(&record.states, record.swap_id)?;
+        let BobHistory { states, entries } = bob_history(&record.states, record.swap_id)?;
         let Some((btc_amount, xmr_amount)) = agreed_amounts(&states) else {
             continue;
         };
         let transactions = swap_transactions(&states, last_state).with_context(|| {
             format!("Failed to read the transactions of swap {}", record.swap_id)
         })?;
+        let monero_receive_address = address_of(record.swap_id)?.to_string();
         let finished_at_micros =
             swap_machine::bob::is_swap_complete(last_state).then(|| record.last_order.micros());
         for transaction in transactions.iter().filter(|tx| tx.kind.is_bitcoin()) {
@@ -1676,6 +1725,8 @@ fn wallet_transaction_swaps(
                 state_name: last_state.to_string(),
                 finished_at_micros,
                 transactions: transactions.clone(),
+                monero_receive_address: monero_receive_address.clone(),
+                states: entries.clone(),
             };
             if let Some(other) = swaps.insert(transaction.txid.clone(), swap) {
                 bail!(

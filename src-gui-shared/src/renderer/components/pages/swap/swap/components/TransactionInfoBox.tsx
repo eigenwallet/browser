@@ -36,7 +36,11 @@ export default function TransactionInfoBox({
           </ClickToCopy>
         ) : null
       }
-      mainContent={<Typography variant="h5">{title}</Typography>}
+      mainContent={
+        <Typography variant="subtitle2" component="h5">
+          {title}
+        </Typography>
+      }
       loading={loading}
       progress={progress}
       additionalContent={

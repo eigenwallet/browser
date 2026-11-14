@@ -15,6 +15,7 @@ import {
   SwapDriverKind,
   SwapDriverPhase,
   type TauriSwapProgressEvent,
+  SwapSetupErrorKind,
 } from "gui-shared/models";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import browserTakerReducer, {
@@ -28,7 +29,6 @@ import browserSwapsReducer, {
 } from "./browserSwapsSlice";
 import { ExtensionActivity } from "./BrowserTakerPage";
 import { cancelSwap } from "./engine";
-import { openExtensionWallet } from "./extensionTransport";
 import { browserHost } from "./host";
 import type { EngineState } from "./useEngine";
 
@@ -45,11 +45,8 @@ vi.mock("./engine", () => ({
   refreshResumableSwaps: vi.fn(),
   logSource: () => () => {},
 }));
-const site = vi.hoisted(() => ({ usesExtension: false }));
 vi.mock("./extensionTransport", () => ({
-  get usesExtension() {
-    return site.usesExtension;
-  },
+  usesExtension: false,
   openExtensionWallet: vi.fn(),
   subscribeExtensionOpenFailure: () => () => {},
 }));
@@ -120,6 +117,7 @@ describe("a collapsed swap card", () => {
   async function renderCard(store: ReturnType<typeof createStore>) {
     const engine = {
       wallet: store.getState().browserTaker.wallet,
+      lifecycle: { phase: "ready" as const },
     } as EngineState;
     await act(async () =>
       root.render(
@@ -136,6 +134,14 @@ describe("a collapsed swap card", () => {
 
   beforeEach(() => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    vi.stubGlobal("matchMedia", () => ({ matches: false }));
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
     configureHost(browserHost);
     element = document.createElement("div");
     document.body.append(element);
@@ -145,7 +151,6 @@ describe("a collapsed swap card", () => {
   afterEach(async () => {
     await act(async () => root.unmount());
     element.remove();
-    site.usesExtension = false;
     vi.unstubAllGlobals();
     vi.clearAllMocks();
   });
@@ -157,6 +162,7 @@ describe("a collapsed swap card", () => {
 
     const logs = find(`swap-logs-${swapId}`)!;
     const suspend = find(`swap-suspend-${swapId}`)!;
+    await click(`swap-expand-${swapId}`);
     await click(`swap-collapse-${swapId}`);
 
     expect(find(`swap-logs-${swapId}`)).toBe(logs);
@@ -177,45 +183,26 @@ describe("a collapsed swap card", () => {
     expect(document.body.textContent).toContain(`Logs of swap ${swapId}`);
   });
 
-  it("keeps a website's log button, which opens the extension", async () => {
-    site.usesExtension = true;
-    const store = createStore();
-    store.dispatch(swapProgressReceived({ swap_id: swapId, event: lockTx }));
-    await renderCard(store);
-    await click(`swap-collapse-${swapId}`);
-
-    expect(find(`swap-logs-${swapId}`)!.getAttribute("aria-label")).toBe(
-      "View logs in the extension",
-    );
-    await click(`swap-logs-${swapId}`);
-
-    expect(openExtensionWallet).toHaveBeenCalledOnce();
-    expect(document.querySelector('[role="dialog"]')).toBeNull();
-  });
-
-  it("keeps the amounts and the stepper, and hides only the pane", async () => {
+  it("starts collapsed, keeps the amounts and the stepper, and hides only the pane", async () => {
     const store = createStore();
     store.dispatch(swapProgressReceived({ swap_id: swapId, event: lockTx }));
     await renderCard(store);
 
     const pane = find(`swap-pane-${swapId}`)!;
     const amounts = find(`swap-amounts-${swapId}`)!;
-    expect(shown(pane)).toBe(true);
-    expect(getComputedStyle(amounts.parentElement!).minHeight).toBe("12rem");
-
-    await click(`swap-collapse-${swapId}`);
-
     expect(shown(pane)).toBe(false);
     expect(shown(amounts)).toBe(true);
     expect(amounts.textContent).toContain("BTC");
     expect(shown(stepper())).toBe(true);
-    expect(getComputedStyle(amounts.parentElement!).minHeight).toBe("auto");
 
     await click(`swap-expand-${swapId}`);
 
     expect(find(`swap-pane-${swapId}`)).toBe(pane);
     expect(shown(pane)).toBe(true);
-    expect(getComputedStyle(amounts.parentElement!).minHeight).toBe("12rem");
+
+    await click(`swap-collapse-${swapId}`);
+
+    expect(shown(pane)).toBe(false);
   });
 
   it("keeps a retry notice and its countdown in view", async () => {
@@ -238,7 +225,6 @@ describe("a collapsed swap card", () => {
       }),
     );
     await renderCard(store);
-    await click(`swap-collapse-${swapId}`);
 
     expect(shown(find(`swap-pane-${swapId}`))).toBe(false);
     expect(shown(find("swap-retry-alert"))).toBe(true);
@@ -253,11 +239,16 @@ describe("a collapsed swap card", () => {
       swapDriverTransitionReceived({
         swap_id: swapId,
         kind,
-        transition: { type: "Failed", content: { error: "The node is gone" } },
+        transition: {
+          type: "Failed",
+          content: {
+            error: "The node is gone",
+            kind: SwapSetupErrorKind.Other,
+          },
+        },
       }),
     );
     await renderCard(store);
-    await click(`swap-collapse-${swapId}`);
 
     const notice = [...element.querySelectorAll('[role="alert"]')].find(
       (alert) => alert.textContent?.includes("The node is gone"),
@@ -288,7 +279,15 @@ describe("a collapsed swap card", () => {
       }),
     );
     await renderCard(store);
-    await click(`swap-collapse-${swapId}`);
+
+    expect(shown(find(`swap-amounts-${swapId}`))).toBe(true);
+    expect(shown(find(`swap-complete-${swapId}`))).toBe(false);
+    await click(`swap-expand-${swapId}`);
+    expect(find(`swap-amounts-${swapId}`)).toBeNull();
+    expect(shown(find(`swap-complete-${swapId}`))).toBe(true);
+    expect(find(`swap-complete-${swapId}`)!.textContent).toContain(
+      "Redeem transaction",
+    );
 
     expect(shown(find(`swap-logs-${swapId}`))).toBe(true);
     expect(find(`swap-suspend-${swapId}`)).toBeNull();
@@ -303,7 +302,6 @@ describe("a collapsed swap card", () => {
     const store = createStore();
     store.dispatch(swapDriversReceived([]));
     await renderCard(store);
-    await click(`swap-collapse-${swapId}`);
 
     expect(shown(find(`swap-pane-${swapId}`))).toBe(true);
     expect(find(`swap-pane-${swapId}`)!.textContent).toContain(

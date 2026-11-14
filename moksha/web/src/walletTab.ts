@@ -1,7 +1,9 @@
+import type { AppPage } from "./BrowserAppShell";
 import { extensionApi, type ExtensionPort } from "./extensionApi";
 
 export const PROMPT_PAGE = "index.html?prompt";
 export const PROMPT_IDLE = "moksha-prompt-idle";
+export const PROMPT_SHOWN = "moksha-prompt-shown";
 
 export function fromWalletTab(
   sender: ExtensionPort["sender"],
@@ -26,14 +28,18 @@ async function openWalletTab(focus: boolean) {
 }
 
 let opening: ReturnType<typeof openWalletTab> | null = null;
-export async function openMoksha(focus = true) {
+export async function openMoksha(focus = true, page?: AppPage) {
   if (opening === null)
     opening = openWalletTab(focus).finally(() => {
       opening = null;
     });
   const tab = await opening;
+  const { runtime, tabs, windows } = extensionApi();
+  if (page !== undefined)
+    await tabs.update(tab.id, {
+      url: `${runtime.getURL("index.html")}#${page}`,
+    });
   if (focus) {
-    const { tabs, windows } = extensionApi();
     await tabs.update(tab.id, { active: true });
     await windows.update(tab.windowId, { focused: true });
   }

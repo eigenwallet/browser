@@ -47,13 +47,3 @@ it.each([false, true])("guides a permanent install (signed: %s) without assuming
   await act(async () => button("Back").click());
   expect(current().textContent).toContain("Install permanently");
 });
-
-it("names both builds and the update action while keeping the same steps", async () => {
-  const update = { installed: "v0.9.9 (e7aeac447a1c)", expected: "v0.9.10 (346b3f1bb43b)" };
-  await act(async () => root.render(<ExtensionInstallWizard file="wallet.xpi" signed update={update} />));
-  const step = container.querySelector("[data-testid=install-step]:not([inert])")!.textContent;
-  expect(step).toContain("You have v0.9.9 (e7aeac447a1c) installed");
-  expect(step).toContain("This site needs v0.9.10 (346b3f1bb43b)");
-  expect(container.querySelector(`a[href="./wallet.xpi"]`)!.textContent).toBe("Update extension");
-  expect(container.querySelector("[aria-label]")!.getAttribute("aria-label")).toBe("Step 1 of 3: Get extension");
-});

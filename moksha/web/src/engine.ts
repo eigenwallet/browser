@@ -1,5 +1,6 @@
 import { extensionDetected, extensionReconnected } from "./browserTakerSlice";
-import type { SyncSummary } from "gui-shared/models";
+import { type SyncSummary, SwapSetupErrorKind } from "gui-shared/models";
+import { EngineCommandError, parseSwapSetupErrorKind } from "./swapSetupErrors";
 import {
   persistor,
   saveSettings,
@@ -19,6 +20,7 @@ import {
 import type { WalletUiExtras } from "./walletUiProtocol";
 import {
   answerWebsiteControl,
+  endWebsiteControl,
   subscribeWebsiteControl,
   websiteControlReceived,
   websiteControlSnapshot,
@@ -26,6 +28,7 @@ import {
 import {
   closeWebsiteStart,
   confirmWebsiteStart,
+  endWebsiteStart,
   subscribeWebsiteStart,
   websiteStartReceived,
   websiteStartSnapshot,
@@ -41,8 +44,9 @@ import {
   websiteRequestCount,
   websiteRequestCountReceived,
 } from "./extensionActivity";
+import type { EngineDeath, EngineLoad } from "./engineLifecycle";
 import { extensionCaptchas } from "./connectedCaptcha";
-import { cancelQuestions } from "./promptQuestions";
+import { cancelQuestions, waitingQuestionIds } from "./promptQuestions";
 import {
   RECOVERY_STARTUP_KEY,
   recoveryModeReceived,
@@ -95,6 +99,8 @@ import {
   swapDriversSucceeded,
   swapProgressReceived,
   swapStartStepReceived,
+  selectFirstSwapSetupError,
+  selectStartBeforeLock,
 } from "./browserSwapsSlice";
 import {
   bitcoinLockEstimateFailed,
@@ -103,6 +109,7 @@ import {
   bitcoinLockEstimateSucceeded,
   bitcoinWalletStatusReceived,
   captchaChallengeReceived,
+  captchaRequested,
   captchaRequestSettled,
   captchaFinished,
   engineDeathReceived,
@@ -238,25 +245,12 @@ function delegateQuery(name: string, args: unknown[] = []): void {
   });
 }
 
-export type EngineLoad =
-  | {
-      phase: "downloading";
-      loaded: number;
-      total: number | null;
-    }
-  | { phase: "starting" }
-  | { phase: "ready" };
-
 interface EngineLoadMessage {
   engineLoad: EngineLoad;
 }
 
 interface EngineWasmHashMessage {
   engineWasmHash: string;
-}
-
-export interface EngineDeath {
-  reason: string;
 }
 
 interface EngineDiedMessage {
@@ -268,6 +262,7 @@ interface CommandRejectedMessage {
     request_id: string;
     error: string;
     busy?: boolean;
+    kind?: unknown;
   };
 }
 
@@ -494,7 +489,7 @@ type AutoResumeChain = "live" | "superseded" | "engine-gone";
 
 function autoResumeChain(requestId: string): AutoResumeChain {
   const state = store.getState();
-  if (state.browserTaker.died != null) {
+  if (state.browserTaker.lifecycle.phase === "dead") {
     return "engine-gone";
   }
 
@@ -617,7 +612,7 @@ const backupQueries = new Map<string, PendingBackup>();
 let loadedWasmHash: string | null = null;
 
 function engineDied(death: EngineDeath): void {
-  if (store.getState().browserTaker.died != null) {
+  if (store.getState().browserTaker.lifecycle.phase === "dead") {
     return;
   }
 
@@ -649,6 +644,8 @@ function engineDied(death: EngineDeath): void {
       new Error("the engine stopped before get_seed_phrase finished"),
     );
   }
+  endWebsiteControl();
+  endWebsiteStart();
 
   const queryError = `The engine stopped: ${death.reason}`;
   store.dispatch(swapDriverQueryStopped(queryError));
@@ -698,8 +695,9 @@ function handleEngineMessage(data: string): void {
       outstanding.clear();
       for (const request of pending)
         request.reject(
-          new Error(
+          new EngineCommandError(
             "The extension connection closed before the request completed. Check its status in the extension before retrying.",
+            SwapSetupErrorKind.ExtensionDisconnected,
           ),
         );
       store.dispatch(engineQueriesStopped("The extension is disconnected"));
@@ -717,7 +715,10 @@ function handleEngineMessage(data: string): void {
     ) {
       throw new Error("The website and extension use different networks");
     }
-    if (extensionNeedsRefresh && snapshot.browserTaker.died === null) {
+    if (
+      extensionNeedsRefresh &&
+      snapshot.browserTaker.lifecycle.phase !== "dead"
+    ) {
       store.dispatch(extensionReconnected());
       extensionNeedsRefresh = false;
     }
@@ -733,7 +734,7 @@ function handleEngineMessage(data: string): void {
     store.dispatch(extensionSnapshotReceived(snapshot));
     return;
   }
-  if (store.getState().browserTaker.died != null) return;
+  if (store.getState().browserTaker.lifecycle.phase === "dead") return;
   const message = parsed as unknown as
     | EngineEvent
     | EngineLoadMessage
@@ -789,7 +790,10 @@ function handleEngineMessage(data: string): void {
     const error =
       rejection.busy === true
         ? engineBusyError(rejection.error)
-        : new Error(rejection.error);
+        : new EngineCommandError(
+            rejection.error,
+            parseSwapSetupErrorKind(rejection.kind),
+          );
     reportEngineBusy(error);
     pending.reject(error);
     return;
@@ -798,6 +802,7 @@ function handleEngineMessage(data: string): void {
   switch (message.channelName) {
     case "SwapProgress":
       store.dispatch(swapProgressReceived(message.event));
+      refreshWalletTransactions();
       break;
 
     case "CliLog":
@@ -1006,7 +1011,12 @@ function handleEngineMessage(data: string): void {
             ),
           );
         } else if (message.event.error != null) {
-          pending.reject(new Error(message.event.error));
+          pending.reject(
+            new EngineCommandError(
+              message.event.error.message,
+              message.event.error.kind,
+            ),
+          );
         } else {
           pending.resolve();
         }
@@ -1130,9 +1140,9 @@ export function solveCaptcha(maker: string[]): Promise<void> {
 }
 
 function ensureEngineIsAlive(): void {
-  const death = store.getState().browserTaker.died;
-  if (death != null) {
-    throw new Error(`the engine has stopped: ${death.reason}`);
+  const { lifecycle } = store.getState().browserTaker;
+  if (lifecycle.phase === "dead") {
+    throw new Error(`the engine has stopped: ${lifecycle.death.reason}`);
   }
 }
 
@@ -1162,7 +1172,20 @@ export async function sendCommand(
       publishExtensionReviews(extensionReviews - 1);
     }
   }
-  return postCommand(command);
+  if (command.cmd !== "solve_captcha" || usesExtension)
+    return postCommand(command);
+
+  store.dispatch(captchaRequested());
+  try {
+    await postCommand(command);
+  } catch (error) {
+    store.dispatch(
+      captchaRequestSettled(
+        error instanceof Error ? error.message : String(error),
+      ),
+    );
+    throw error;
+  }
 }
 
 let extensionReviews = 0;
@@ -1205,20 +1228,31 @@ function answeredQuestion(
 const answerSent = (id: string) =>
   [...outstanding.values()].some(({ answers }) => answers === id);
 
-export function cancelPromptQuestions(): Promise<void> {
+function promptQuestionState() {
   const { browserSwaps, browserTaker } = store.getState();
+  return {
+    review: websiteControlSnapshot(),
+    start: websiteStartSnapshot(),
+    swaps: browserSwaps,
+    engineRunning: browserTaker.lifecycle.phase !== "dead",
+  };
+}
+
+export function promptQuestionsWaiting(): string[] {
+  return waitingQuestionIds(promptQuestionState(), { sent: answerSent });
+}
+
+export function cancelPromptQuestions(
+  shown: ReadonlySet<string>,
+): Promise<void> {
   return cancelQuestions(
-    {
-      review: websiteControlSnapshot(),
-      start: websiteStartSnapshot(),
-      swaps: browserSwaps,
-      engineRunning: browserTaker.died === null,
-    },
+    promptQuestionState(),
     {
       sent: answerSent,
       declineOffer: (requestId) => resolveApproval(requestId, false),
       cancelSetup: (swapId) => cancelSwap(swapId, true),
     },
+    shown,
   );
 }
 
@@ -1529,7 +1563,7 @@ export async function restartInRecovery(): Promise<void> {
   }
   if (extensionRole !== "owner")
     throw new Error("Only the extension's background page restarts its engine");
-  if (store.getState().browserTaker.died === null)
+  if (store.getState().browserTaker.lifecycle.phase !== "dead")
     throw new Error(
       "Recovery mode is only for a stopped engine; use Restart wallet engine",
     );
@@ -1644,9 +1678,9 @@ async function startWalletSetup(): Promise<void> {
   const fingerprint = store.getState().browserTaker.activeWallet;
   const loaded = await new Promise<boolean>((resolve) => {
     const check = () => {
-      const { load, died } = store.getState().browserTaker;
-      if (died !== null) resolve(false);
-      else if (load.phase === "ready") resolve(true);
+      const { lifecycle } = store.getState().browserTaker;
+      if (lifecycle.phase === "dead") resolve(false);
+      else if (lifecycle.phase === "ready") resolve(true);
       else return false;
       return true;
     };
@@ -1662,7 +1696,7 @@ async function startWalletSetup(): Promise<void> {
       ? () => {}
       : store.subscribe(() => {
           const taker = store.getState().browserTaker;
-          if (taker.died !== null || taker.wallet !== null) {
+          if (taker.lifecycle.phase === "dead" || taker.wallet !== null) {
             unsubscribe();
             return;
           }
@@ -1730,9 +1764,8 @@ export function promptPending(): boolean {
   return (
     websiteControlSnapshot() !== null ||
     websiteStartSnapshot() !== null ||
-    Object.values(browserSwaps.startFlows).some(
-      (flow) => flow.request.step.type !== "Run",
-    )
+    selectStartBeforeLock(browserSwaps) ||
+    selectFirstSwapSetupError(browserSwaps) !== null
   );
 }
 

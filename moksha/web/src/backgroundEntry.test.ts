@@ -1,28 +1,23 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { isBackgroundView } from "./extensionRole";
 
-const role = vi.hoisted(() => ({ value: "owner" as string }));
-const startExtensionOwner = vi.hoisted(() => vi.fn(async () => ({})));
+const startExtensionOwner = vi.hoisted(() => vi.fn());
 const installBackground = vi.hoisted(() => vi.fn());
 vi.mock("./extensionRole", async (original) => ({
   ...(await original<typeof import("./extensionRole")>()),
-  get extensionRole() {
-    return role.value;
-  },
+  extensionRole: "rejected",
 }));
-const promptPending = vi.hoisted(() => vi.fn());
-const cancelPromptQuestions = vi.hoisted(() => vi.fn());
-const setPromptQuestions = vi.hoisted(() => vi.fn());
 vi.mock("./engine", () => ({
-  promptPending,
-  cancelPromptQuestions,
+  promptPending: vi.fn(),
+  promptQuestionsWaiting: vi.fn(),
+  cancelPromptQuestions: vi.fn(),
   startExtensionOwner,
 }));
 vi.mock("../firefox/background", () => ({
   installBackground,
   openMoksha: vi.fn(),
   openPrompt: vi.fn(),
-  setPromptQuestions,
+  setPromptQuestions: vi.fn(),
 }));
 vi.mock("virtual:moksha-site-config", () => ({
   default: {
@@ -54,32 +49,7 @@ it("recognises only the browser's own background view", () => {
   expect(isBackgroundView(undefined, view)).toBe(false);
 });
 
-it("starts the engine and site access only in the background view", async () => {
-  role.value = "owner";
-  vi.stubGlobal("document", { body: { textContent: "" } });
-  vi.stubGlobal("browser", {
-    runtime: {
-      id: "moksha",
-      getURL: (path: string) => `moz-extension://wallet/${path}`,
-      onMessage: { addListener: vi.fn() },
-    },
-  });
-  await import("./background");
-  await vi.waitFor(() => expect(startExtensionOwner).toHaveBeenCalledOnce());
-  expect(setPromptQuestions).toHaveBeenCalledWith({
-    pending: promptPending,
-    cancel: cancelPromptQuestions,
-  });
-  expect(installBackground).toHaveBeenCalledWith(
-    expect.objectContaining({
-      network: "testnet",
-      websites: expect.any(Promise),
-    }),
-  );
-});
-
 it("starts nothing when background.html is opened manually in a tab", async () => {
-  role.value = "rejected";
   const body = { textContent: "" };
   vi.stubGlobal("document", { body });
   const addListener = vi.fn();

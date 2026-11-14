@@ -1,30 +1,37 @@
 import CheckRoundedIcon from "@mui/icons-material/CheckRounded";
+import ErrorOutlineRoundedIcon from "@mui/icons-material/ErrorOutlineRounded";
 import SwapHorizIcon from "@mui/icons-material/SwapHoriz";
 import UndoRoundedIcon from "@mui/icons-material/UndoRounded";
 import {
   Box,
   Button,
   CircularProgress,
-  Dialog,
-  DialogActions,
-  DialogContent,
-  DialogTitle,
   IconButton,
   Skeleton,
   Tooltip,
   Typography,
 } from "@mui/material";
-import { ClickToCopy, PiconeroAmount, SatsAmount } from "gui-shared/components";
+import { PiconeroAmount, SatsAmount } from "gui-shared/components";
 import {
   BobStateName,
   bobStateNameToHumanReadable,
-  type PastSwap,
   SwapTransactionKind,
+  type UnreadablePastSwap,
 } from "gui-shared/models";
 import { useState } from "react";
+import { ActivityTile } from "./activityTiles";
+import ExpandableErrorDetails from "./ExpandableErrorDetails";
+import type { PagePastSwap, PagePastSwapRow } from "./browserTakerSlice";
 import type { EngineQueryStatus } from "./engineQuery";
 import SectionHeading from "./SectionHeading";
-import { Detail, InformationIcon } from "./SwapDetailsDialog";
+import {
+  DetailsRow,
+  InformationIcon,
+  MonospaceCopy,
+  ReceiveAddressTile,
+  SwapDetailsFrame,
+  SwapProgressTile,
+} from "./SwapDetailsDialog";
 import { EngineQueryFailureAlert } from "./storageSyncViews";
 
 const finishedDate = new Intl.DateTimeFormat(undefined, {
@@ -32,7 +39,7 @@ const finishedDate = new Intl.DateTimeFormat(undefined, {
   timeStyle: "short",
 });
 
-function formatFinishedAt(micros: number): string {
+export function formatFinishedAt(micros: number): string {
   const date = new Date(micros / 1_000);
   if (Number.isNaN(date.getTime())) {
     throw new Error(`Invalid finished swap timestamp: ${micros}`);
@@ -152,11 +159,11 @@ export const SWAP_TRANSACTION_LABEL: Record<SwapTransactionKind, string> = {
   [SwapTransactionKind.BitcoinMercy]: "Bitcoin mercy",
 };
 
-export type SwapRecordDetails = Omit<PastSwap, "finished_at_micros"> & {
+export type SwapRecordDetails = Omit<PagePastSwap, "finished_at_micros"> & {
   finished_at_micros?: number;
 };
 
-export function PastSwapDetailsDialog({ swap }: { swap: PastSwap }) {
+export function PastSwapDetailsDialog({ swap }: { swap: PagePastSwap }) {
   const [open, setOpen] = useState(false);
 
   return (
@@ -189,137 +196,153 @@ export function SwapRecordDetailsDialog({
   open: boolean;
   onClose: () => void;
 }) {
-  const titleId = `past-swap-details-title-${swap.swap_id}`;
+  const result = pastSwapResult(swap.state_name);
+  const running = swap.finished_at_micros === undefined;
+  const btc = `${exactAmount(swap.btc_amount, 8)} BTC`;
+  const xmr = `${exactAmount(swap.xmr_amount, 12)} XMR`;
+  const [lead, detail] =
+    result === "complete"
+      ? [xmr, `for ${btc}`]
+      : running
+        ? [btc, `→ ${xmr}`]
+        : [btc, "locked"];
 
   return (
-    <Dialog
+    <SwapDetailsFrame
+      titleId={`past-swap-details-title-${swap.swap_id}`}
+      testId={`past-swap-details-dialog-${swap.swap_id}`}
       open={open}
       onClose={onClose}
-      fullWidth
-      maxWidth="sm"
-      aria-labelledby={titleId}
-      data-testid={`past-swap-details-dialog-${swap.swap_id}`}
-      data-dialog-purpose="details"
     >
-      <DialogTitle id={titleId}>Swap details</DialogTitle>
-      <DialogContent dividers>
-        <Box
-          component="dl"
-          sx={{
-            display: "grid",
-            gridTemplateColumns: { xs: "1fr", sm: "9rem minmax(0, 1fr)" },
-            columnGap: 2,
-            rowGap: { xs: 0.5, sm: 1.5 },
-            m: 0,
-            "& dd": { m: 0 },
-            "& dt:not(:first-of-type)": { mt: { xs: 1, sm: 0 } },
-          }}
-        >
-          <Detail label="Swap ID">
-            <MonospaceCopy value={swap.swap_id} />
-          </Detail>
-          <Detail label="State">
-            {bobStateNameToHumanReadable(swap.state_name as BobStateName)}
-          </Detail>
-          {swap.finished_at_micros !== undefined && (
-            <Detail label="Finished">
-              {formatFinishedAt(swap.finished_at_micros)}
-            </Detail>
-          )}
-          <Detail label="Bitcoin amount">
-            {exactAmount(swap.btc_amount, 8)} BTC
-          </Detail>
-          <Detail label="Monero amount">
-            {exactAmount(swap.xmr_amount, 12)} XMR
-          </Detail>
-          {swap.transactions.length === 0 ? (
-            <Detail label="Transactions">—</Detail>
-          ) : (
-            swap.transactions.map((transaction) => (
-              <Detail
-                key={`${transaction.kind}-${transaction.txid}`}
-                label={SWAP_TRANSACTION_LABEL[transaction.kind]}
-              >
-                <MonospaceCopy value={transaction.txid} />
-              </Detail>
-            ))
-          )}
+      <ActivityTile label="Result" component="div">
+        <Box sx={{ display: "flex", alignItems: "center", gap: 1.5, p: 1.75 }}>
+          <ResultIcon result={result} />
+          <Box sx={{ flex: 1, minWidth: 0 }}>
+            <Typography fontWeight={500}>
+              {result === "other"
+                ? bobStateNameToHumanReadable(swap.state_name as BobStateName)
+                : RESULT_TITLE[result]}
+            </Typography>
+            {swap.finished_at_micros !== undefined && (
+              <Typography variant="body2" color="text.secondary">
+                {formatFinishedAt(swap.finished_at_micros)}
+              </Typography>
+            )}
+          </Box>
+          <Box sx={{ textAlign: "right" }}>
+            <Typography fontWeight={500}>{lead}</Typography>
+            <Typography variant="body2" color="text.secondary">
+              {detail}
+            </Typography>
+          </Box>
         </Box>
-      </DialogContent>
-      <DialogActions>
-        <Button variant="contained" onClick={onClose}>
-          Done
-        </Button>
-      </DialogActions>
-    </Dialog>
+      </ActivityTile>
+      <ReceiveAddressTile address={swap.monero_receive_address} />
+      <SwapProgressTile states={swap.states} running={running} />
+      {swap.transactions.length > 0 && (
+        <ActivityTile label="Transactions" component="div">
+          {swap.transactions.map((transaction) => (
+            <DetailsRow
+              key={`${transaction.kind}-${transaction.txid}`}
+              label={SWAP_TRANSACTION_LABEL[transaction.kind]}
+            >
+              <MonospaceCopy value={transaction.txid} short />
+            </DetailsRow>
+          ))}
+        </ActivityTile>
+      )}
+      <ActivityTile label="Swap" component="div">
+        <DetailsRow label="Swap ID">
+          <MonospaceCopy value={swap.swap_id} />
+        </DetailsRow>
+      </ActivityTile>
+    </SwapDetailsFrame>
   );
 }
 
-function MonospaceCopy({ value }: { value: string }) {
+const PAST_SWAP_ROW_SX = {
+  position: "relative",
+  display: "grid",
+  gridTemplateColumns: "40px minmax(0, 1fr) auto",
+  alignItems: "center",
+  columnGap: 2,
+  py: 1.5,
+  "@media (max-width: 359.95px)": {
+    gridTemplateColumns: "40px minmax(0, 1fr)",
+    "& > :nth-of-type(3)": {
+      gridColumn: 2,
+      textAlign: "left",
+      mt: 0.5,
+    },
+  },
+  "&:not(:last-of-type)::after": {
+    content: '""',
+    position: "absolute",
+    left: 56,
+    right: 0,
+    bottom: 0,
+    borderBottom: 1,
+    borderColor: "divider",
+  },
+} as const;
+
+const ROW_ICON_SX = {
+  width: 40,
+  height: 40,
+  display: "grid",
+  placeItems: "center",
+  borderRadius: "50%",
+  bgcolor: "action.hover",
+} as const;
+
+function UnreadablePastSwapRow({ swap }: { swap: UnreadablePastSwap }) {
   return (
-    <ClickToCopy content={value} showIcon>
-      <Typography
-        component="span"
-        variant="body2"
-        sx={{ fontFamily: "monospace", overflowWrap: "anywhere" }}
-      >
-        {value}
-      </Typography>
-    </ClickToCopy>
+    <Box
+      component="li"
+      data-testid={`past-swap-unreadable-${swap.swap_id}`}
+      sx={PAST_SWAP_ROW_SX}
+    >
+      <Box aria-hidden sx={ROW_ICON_SX}>
+        <ErrorOutlineRoundedIcon color="error" />
+      </Box>
+      <Box sx={{ minWidth: 0 }}>
+        <Typography fontWeight={500}>Could not read this swap</Typography>
+        <Typography variant="body2" color="text.secondary">
+          {formatFinishedAt(swap.finished_at_micros)}
+        </Typography>
+        <MonospaceCopy value={swap.swap_id} short />
+        <ExpandableErrorDetails error={swap.error} />
+      </Box>
+    </Box>
   );
 }
 
-function PastSwapRows({ swaps }: { swaps: PastSwap[] }) {
+function PastSwapRows({ swaps }: { swaps: PagePastSwapRow[] }) {
   return (
     <Box
       component="ul"
       aria-label="Past swaps"
       sx={{ listStyle: "none", m: 0, p: 0 }}
     >
-      {swaps.map((swap) => {
+      {swaps.map((row) => {
+        if (row.type === "Unreadable") {
+          return (
+            <UnreadablePastSwapRow
+              key={row.content.swap_id}
+              swap={row.content}
+            />
+          );
+        }
+        const swap = row.content;
         const result = pastSwapResult(swap.state_name);
         return (
           <Box
             component="li"
             key={swap.swap_id}
             data-testid={`past-swap-${swap.swap_id}`}
-            sx={{
-              position: "relative",
-              display: "grid",
-              gridTemplateColumns: "40px minmax(0, 1fr) auto",
-              alignItems: "center",
-              columnGap: 2,
-              py: 1.5,
-              "@media (max-width: 359.95px)": {
-                gridTemplateColumns: "40px minmax(0, 1fr)",
-                "& > :nth-of-type(3)": {
-                  gridColumn: 2,
-                  textAlign: "left",
-                  mt: 0.5,
-                },
-              },
-              "&:not(:last-of-type)::after": {
-                content: '""',
-                position: "absolute",
-                left: 56,
-                right: 0,
-                bottom: 0,
-                borderBottom: 1,
-                borderColor: "divider",
-              },
-            }}
+            sx={PAST_SWAP_ROW_SX}
           >
-            <Box
-              aria-hidden
-              sx={{
-                width: 40,
-                height: 40,
-                display: "grid",
-                placeItems: "center",
-                borderRadius: "50%",
-                bgcolor: "action.hover",
-              }}
-            >
+            <Box aria-hidden sx={ROW_ICON_SX}>
               <ResultIcon result={result} />
             </Box>
             <Box sx={{ minWidth: 0 }}>
@@ -388,7 +411,7 @@ export function PastSwapHistory({
   engineDied = false,
   syncing = false,
 }: {
-  swaps: PastSwap[];
+  swaps: PagePastSwapRow[];
   status: EngineQueryStatus;
   onRetry: () => void;
   engineDied?: boolean;

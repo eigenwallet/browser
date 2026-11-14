@@ -96,19 +96,21 @@ it("requires a current capability and a bounded non-empty token", () => {
     a.connection.receive(value);
   expect(answer).not.toHaveBeenCalled();
 });
-it("shows command failures on both surfaces and preserves other pending challenges", async () => {
-  const registry = createCaptchaRegistry(),
-    answer = vi.fn(async () => {
-      throw new Error("Answer rejected");
-    });
+it("shows command failures on both surfaces without private details and preserves other pending challenges", async () => {
+  const registry = createCaptchaRegistry();
+  const privateError =
+    "Engine failed at https://user:password@node.test/provider-token";
+  const answer = vi.fn(async () => {
+    throw new Error(privateError);
+  });
   registry.sync([challenge, { ...challenge, request_id: "second" }], answer);
-  const a = client(registry);
+  const site = client(registry);
   await registry.submit("challenge", "token");
   expect(registry.snapshot().get("challenge")).toMatchObject({
     submitted: false,
-    error: "Answer rejected",
+    error: privateError,
   });
-  expect(a.messages).toContainEqual(
+  expect(site.messages).toContainEqual(
     expect.objectContaining({
       request: expect.objectContaining({
         requestId: "challenge",
@@ -116,19 +118,10 @@ it("shows command failures on both surfaces and preserves other pending challeng
       }),
     }),
   );
-  registry.sync([{ ...challenge, request_id: "second" }], answer);
-  expect(registry.snapshot().has("second")).toBe(true);
-});
-
-it("keeps private engine failures out of CAPTCHA website messages", async () => {
-  const registry = createCaptchaRegistry();
-  const privateError = "Engine failed at https://user:password@node.test/provider-token";
-  registry.sync([challenge], async () => { throw new Error(privateError); });
-  const site = client(registry);
-  await registry.submit("challenge", "token");
-  expect(registry.snapshot().get("challenge")?.error).toBe(privateError);
   expect(JSON.stringify(site.messages)).not.toContain("provider-token");
   expect(site.request().submitted).toBe(false);
+  registry.sync([{ ...challenge, request_id: "second" }], answer);
+  expect(registry.snapshot().has("second")).toBe(true);
 });
 
 it("shows a wallet tab the owner's challenges and sends its cancellation there", async () => {

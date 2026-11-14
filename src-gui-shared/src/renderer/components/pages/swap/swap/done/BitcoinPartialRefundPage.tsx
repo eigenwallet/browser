@@ -81,7 +81,7 @@ export function WaitingForEarnestDepositTimelockExpirationPage({
 
   return (
     <>
-      <DialogContentText>
+      <DialogContentText color="text.primary">
         Waiting for the timelock on the anti-spam deposit ({atRiskPercent}% of
         your Bitcoin) to expire. The maker can choose to withhold it during this
         time. After the timelock expires, we will refund the remaining Bitcoin.
@@ -124,7 +124,7 @@ function PartialRefundPage({
 
   return (
     <>
-      <DialogContentText>
+      <DialogContentText color="text.primary">
         We are first taking the guaranteed <strong>{guaranteedPercent}%</strong>{" "}
         Bitcoin refund. After a short timelock we will be able to reclaim the
         anti-spam deposit (the remaining {atRiskPercent}%). The maker may in
@@ -411,7 +411,9 @@ function MercyPage({ txid, confirmed }: { txid: string; confirmed: boolean }) {
 
   return (
     <>
-      <DialogContentText sx={{ mb: 2 }}>{mainMessage}</DialogContentText>
+      <DialogContentText color="text.primary" sx={{ mb: 2 }}>
+        {mainMessage}
+      </DialogContentText>
       <Alert severity="success" sx={{ mb: 2 }}>
         <Typography variant="body2">
           <strong>Mercy granted:</strong> The market maker has decided to

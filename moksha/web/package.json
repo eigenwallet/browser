@@ -1,7 +1,7 @@
 {
   "name": "moksha-web",
   "private": true,
-  "version": "0.12.1",
+  "version": "0.12.3",
   "type": "module",
   "//": "The swap website builds into target/moksha-site. The Firefox target packages the wallet engine separately.",
   "scripts": {

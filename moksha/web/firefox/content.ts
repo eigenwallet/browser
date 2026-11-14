@@ -119,7 +119,10 @@
       if (message.type === "event") {
         const snapshot = JSON.parse(message.data!).extensionSnapshot;
         if (snapshot)
-          status = snapshot.browserTaker.died ? "engine_stopped" : "connected";
+          status =
+            snapshot.browserTaker.lifecycle.phase === "dead"
+              ? "engine_stopped"
+              : "connected";
       }
       reply(message);
     });

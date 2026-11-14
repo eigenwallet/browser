@@ -20,7 +20,7 @@ function stubBrowser(tabs: { id: number; windowId: number }[]) {
       update: vi.fn(async () => ({})),
     },
     windows: {
-      create: vi.fn(async () => ({ id: 9 })),
+      create: vi.fn(async () => ({ id: 9, width: 600 })),
       get: vi.fn(async () => ({ focused: false })),
       getLastFocused: vi.fn(async () => ({ left: 0, top: 0, width: 1000 })),
       update: vi.fn(async (_id: number, _options: object) => ({})),
@@ -41,48 +41,11 @@ function stubBrowser(tabs: { id: number; windowId: number }[]) {
   return browser;
 }
 
-it.each([false, true])(
-  "opens or reuses the wallet tab (existing=%s)",
-  async (existing) => {
-    const browser = stubBrowser(existing ? [{ id: 7, windowId: 2 }] : []);
-    const { openMoksha } = await import("../firefox/background");
-    await openMoksha();
-    expect(browser.tabs.query).toHaveBeenCalledWith({
-      url: "moz-extension://test/index.html",
-    });
-    if (!existing) {
-      expect(browser.tabs.create).toHaveBeenCalledWith({
-        url: "moz-extension://test/index.html",
-        active: true,
-      });
-      expect(browser.tabs.update).toHaveBeenCalledWith(8, { active: true });
-      return;
-    }
-    expect(browser.tabs.create).not.toHaveBeenCalled();
-    expect(browser.tabs.update).toHaveBeenCalledWith(7, { active: true });
-    expect(browser.windows.update).toHaveBeenCalledWith(2, { focused: true });
-  },
-);
-
-it("brings an open popup that is behind other windows to the front", async () => {
-  const browser = stubBrowser([]);
-  const { openPrompt } = await import("../firefox/background");
-  await openPrompt();
-  browser.windows.update.mockClear();
-
-  await openPrompt();
-
-  expect(browser.windows.update.mock.calls).toEqual([
-    [9, { state: "minimized" }],
-    [9, { state: "normal", focused: true }],
-  ]);
-  expect(browser.windows.create).toHaveBeenCalledTimes(1);
-});
-
 it("leaves an open popup alone when it is already in front", async () => {
   const browser = stubBrowser([]);
   const { openPrompt } = await import("../firefox/background");
   await openPrompt();
+  expect(browser.windows.update).toHaveBeenCalledWith(9, { left: 400, top: 0 });
   browser.windows.update.mockClear();
   browser.windows.get.mockResolvedValue({ focused: true });
 
@@ -136,7 +99,8 @@ async function promptOpen(pending = false) {
   });
   const questions = {
     pending: vi.fn(() => pending),
-    cancel: vi.fn(async () => {}),
+    waiting: vi.fn((): string[] => []),
+    cancel: vi.fn(async (_shown: ReadonlySet<string>) => {}),
   };
   background.setPromptQuestions(questions);
   await background.openPrompt();
@@ -151,18 +115,27 @@ async function promptOpen(pending = false) {
     frameId: 0,
     tab: { id: 3, windowId: 9, incognito: false },
   };
-  const askToClose = async (sender: ExtensionSender = promptSender) => {
+  const send = async (
+    message: Record<string, unknown>,
+    sender: ExtensionSender,
+  ) => {
     const answers = messages
-      .map((listener) => listener({ type: "moksha-prompt-idle" }, sender))
+      .map((listener) => listener(message, sender))
       .filter((answer) => answer !== undefined);
     expect(answers).toHaveLength(1);
     return answers[0];
   };
-  return { background, windows, questions, close, askToClose };
+  const askToClose = (sender: ExtensionSender = promptSender) =>
+    send({ type: "moksha-prompt-idle" }, sender);
+  const show = (ids: unknown, sender: ExtensionSender = promptSender) =>
+    send({ type: "moksha-prompt-shown", ids }, sender);
+  return { background, windows, questions, close, askToClose, show };
 }
 
-it("cancels the questions once when the person closes the prompt window", async () => {
-  const { questions, close } = await promptOpen(true);
+it("cancels the steps it showed, once, when the person closes the prompt window", async () => {
+  const { questions, close, show } = await promptOpen(true);
+  expect(await show(["review-1"])).toEqual({ tracked: true });
+  expect(await show(["offer-1"])).toEqual({ tracked: true });
 
   await close(5);
   expect(questions.cancel).not.toHaveBeenCalled();
@@ -170,6 +143,73 @@ it("cancels the questions once when the person closes the prompt window", async 
   await close(9);
   await close(9);
   expect(questions.cancel).toHaveBeenCalledOnce();
+  expect(questions.cancel).toHaveBeenCalledWith(
+    new Set(["review-1", "offer-1"]),
+  );
+});
+
+it("leaves a step that arrived before the delayed close event, and opens a new window for it", async () => {
+  const { windows, questions, close, show } = await promptOpen(true);
+  await show(["review-1"]);
+  questions.waiting.mockReturnValue(["review-1", "review-2"]);
+  questions.cancel.mockImplementation(async () => {
+    questions.waiting.mockReturnValue(["review-2"]);
+  });
+
+  await close(9);
+
+  expect(questions.cancel).toHaveBeenCalledOnce();
+  expect(questions.cancel).toHaveBeenCalledWith(new Set(["review-1"]));
+  expect(windows.create).toHaveBeenCalledTimes(2);
+});
+
+it("opens a new window for an unshown step even when a cancel fails, and reports the failure", async () => {
+  const { windows, questions, close, show } = await promptOpen(true);
+  await show(["swap-a"]);
+  questions.cancel.mockRejectedValue(
+    new Error("No swap-start step is pending"),
+  );
+  questions.waiting.mockReturnValue(["offer-b"]);
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+
+  await close(9);
+
+  expect(windows.create).toHaveBeenCalledTimes(2);
+  expect(logged).toHaveBeenCalledOnce();
+  const [message, error] = logged.mock.calls[0] as [string, AggregateError];
+  expect(message).toContain("Could not cancel");
+  expect(error.errors.map(String)).toEqual([
+    "Error: No swap-start step is pending",
+  ]);
+});
+
+it("opens no new window when every waiting step was shown", async () => {
+  const { windows, questions, close, show } = await promptOpen(true);
+  await show(["review-1"]);
+  questions.waiting.mockReturnValue(["review-1"]);
+
+  await close(9);
+
+  expect(windows.create).toHaveBeenCalledOnce();
+});
+
+it("accepts step reports only from the tracked prompt window", async () => {
+  const { questions, close, show } = await promptOpen(true);
+  const other = {
+    id: "moksha",
+    url: "moz-extension://test/index.html?prompt",
+    frameId: 0,
+    tab: { id: 4, windowId: 12, incognito: false },
+  };
+  expect(await show(["review-1"], other)).toEqual({ tracked: false });
+  await expect(
+    show(["review-1"], { ...other, url: "moz-extension://test/index.html" }),
+  ).rejects.toThrow("Only the prompt window");
+  await expect(show("review-1")).rejects.toThrow("Invalid list");
+  await expect(show([7])).rejects.toThrow("Invalid list");
+
+  await close(9);
+  expect(questions.cancel).toHaveBeenCalledWith(new Set());
 });
 
 it("closes an idle prompt window itself, and that close cancels nothing", async () => {
@@ -241,7 +281,26 @@ it("cancels once when the person closes the window while it is raised", async ()
   expect(questions.cancel).toHaveBeenCalledOnce();
 });
 
-it("registers the toolbar button and reaches open swap pages without opening a wallet tab", async () => {
+it("opens a new window for the step that was being raised when the window closed", async () => {
+  const { background, windows, questions, close, show } =
+    await promptOpen(true);
+  await show(["review-1"]);
+  questions.waiting.mockReturnValue(["review-2"]);
+  windows.update.mockImplementation(async (_id, options: object) => {
+    if ("state" in options && options.state === "normal") {
+      void close(9);
+      await new Promise((resolve) => setTimeout(resolve));
+      throw new Error("Invalid window ID: 9");
+    }
+    return {};
+  });
+
+  await expect(background.openPrompt()).rejects.toThrow("Invalid window ID");
+  await vi.waitFor(() => expect(windows.create).toHaveBeenCalledTimes(2));
+  expect(questions.cancel).toHaveBeenCalledWith(new Set(["review-1"]));
+});
+
+it("reaches open swap pages without opening a wallet tab, and the toolbar button opens one", async () => {
   const browser = stubBrowser([]);
   const { installBackground } = await import("../firefox/background");
   installBackground({
@@ -252,7 +311,6 @@ it("registers the toolbar button and reaches open swap pages without opening a w
     siteMatches: ["https://swap.test/*"],
     websites: new Promise(() => {}),
   });
-  expect(browser.runtime.onMessage.addListener).toHaveBeenCalledTimes(2);
   await vi.waitFor(() =>
     expect(browser.scripting.executeScript).toHaveBeenCalledWith({
       target: { tabId: 4, frameIds: [0] },

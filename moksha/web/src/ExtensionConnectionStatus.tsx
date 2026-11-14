@@ -22,6 +22,7 @@ import {
 } from "@mui/icons-material";
 import { WalletOperationKind } from "gui-shared/models";
 import { useBrowserSelector } from "./store";
+import { selectCaptchaDialogOpen } from "./captchaAside";
 import useExtensionSite from "./useExtensionSite";
 import RequestActivity from "./RequestActivity";
 import ExtensionSetupChecklist from "./ExtensionSetupChecklist";
@@ -33,7 +34,7 @@ export default function ExtensionConnectionStatus() {
       state.browserTaker.walletSetup === null &&
       !state.browserTaker.walletSetupInProgress &&
       state.browserTaker.activeWalletOperation !== WalletOperationKind.Setup &&
-      state.browserTaker.died === null,
+      state.browserTaker.lifecycle.phase !== "dead",
   );
   const review = useSyncExternalStore(
     subscribeWebsiteControl,
@@ -44,7 +45,7 @@ export default function ExtensionConnectionStatus() {
   );
   const prompting = useBrowserSelector(
     (state) =>
-      state.browserTaker.captchaChallenges.length > 0 ||
+      selectCaptchaDialogOpen(state) ||
       state.browserSwaps.backupReminderVisible ||
       Object.values(state.browserSwaps.startFlows).some(
         (flow) => flow.request.step.type !== "Run",

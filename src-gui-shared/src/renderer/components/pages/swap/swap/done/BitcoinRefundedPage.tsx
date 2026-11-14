@@ -62,7 +62,7 @@ function MultiBitcoinRefundedPage({
 
   return (
     <>
-      <DialogContentText>
+      <DialogContentText color="text.primary">
         Unfortunately, the swap was not successful.{" "}
         {btc_refund_finalized
           ? "However, rest assured that all your Bitcoin has been refunded to the specified address. The swap process is now complete, and you are free to exit the application."

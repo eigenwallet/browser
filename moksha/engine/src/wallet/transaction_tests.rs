@@ -94,6 +94,8 @@ fn transactions_have_a_direction_a_fee_and_their_swap() {
         state_name: "btc is locked".to_owned(),
         finished_at_micros: None,
         transactions: Vec::new(),
+        monero_receive_address: "4address".to_owned(),
+        states: Vec::new(),
     };
     let swaps = HashMap::from([(lock.compute_txid().to_string(), swap.clone())]);
 

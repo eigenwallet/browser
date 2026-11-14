@@ -7,25 +7,38 @@ use monero_interface::PublishTransaction;
 use monero_oxide_wallet::transaction::{NotPruned, Transaction};
 use send_wrapper::SendWrapper;
 use std::future::Future;
+use std::sync::Arc;
 use swap_bob::monero_wallet::{self as ops, ConfirmationListener, MoneroWallet};
 use swap_core::monero::primitives::{Amount, BlockHeight, PrivateViewKey, TxHash};
+use tokio::sync::OnceCell;
 
 pub struct BrowserMoneroWallet {
-    daemon: MoneroDaemon<Balanced<FetchTransport>>,
+    nodes: Vec<String>,
+    daemon: Arc<OnceCell<MoneroDaemon<Balanced<FetchTransport>>>>,
     main_address: monero_address::MoneroAddress,
 }
 
 impl BrowserMoneroWallet {
+    pub fn new(nodes: &[String], main_address: monero_address::MoneroAddress) -> Self {
+        Self {
+            nodes: nodes.to_vec(),
+            daemon: Arc::new(OnceCell::new()),
+            main_address,
+        }
+    }
+
     pub async fn connect(
         nodes: &[MoneroNodeUrl],
         main_address: monero_address::MoneroAddress,
     ) -> Result<Self> {
         let nodes: Vec<String> = nodes.iter().map(|node| node.as_str().to_owned()).collect();
+        let wallet = Self::new(&nodes, main_address);
+        wallet
+            .daemon
+            .get_or_try_init(|| connect_nodes(&wallet.nodes))
+            .await?;
 
-        Ok(Self {
-            daemon: crate::monero_rpc::connect(&nodes).await?,
-            main_address,
-        })
+        Ok(wallet)
     }
 
     fn with_daemon<F, T>(
@@ -35,7 +48,17 @@ impl BrowserMoneroWallet {
     where
         F: Future<Output = Result<T>>,
     {
-        SendWrapper::new(work(self.daemon.clone()))
+        let nodes = self.nodes.clone();
+        let daemon = self.daemon.clone();
+
+        SendWrapper::new(async move {
+            let daemon = daemon
+                .get_or_try_init(|| connect_nodes(&nodes))
+                .await?
+                .clone();
+
+            work(daemon).await
+        })
     }
 }
 
@@ -213,5 +236,53 @@ impl MoneroWallet for BrowserMoneroWallet {
             .await
         })
         .await
+    }
+}
+
+async fn connect_nodes(nodes: &[String]) -> Result<MoneroDaemon<Balanced<FetchTransport>>> {
+    let mut urls = Vec::with_capacity(nodes.len());
+    for node in nodes {
+        let url = MoneroNodeUrl::try_from(node.clone())
+            .with_context(|| format!("{node} is not a Monero daemon URL"))?;
+        urls.push(url.as_str().to_owned());
+    }
+
+    crate::monero_rpc::connect(&urls).await
+}
+
+#[cfg(test)]
+mod browser_tests {
+    use super::*;
+
+    #[wasm_bindgen_test::wasm_bindgen_test]
+    async fn an_unreachable_daemon_fails_only_the_operations_that_need_it() {
+        let address = test_address();
+        let wallet = BrowserMoneroWallet::new(&["http://127.0.0.1:9".to_owned()], address);
+
+        assert_eq!(wallet.main_address().await.expect("main address"), address);
+        wallet.block_height().await.expect_err("no daemon answers");
+    }
+
+    #[wasm_bindgen_test::wasm_bindgen_test]
+    async fn an_unusable_node_url_fails_only_the_operations_that_need_it() {
+        let address = test_address();
+        let wallet = BrowserMoneroWallet::new(&["node.example:18089".to_owned()], address);
+
+        assert_eq!(wallet.main_address().await.expect("main address"), address);
+        let error = format!(
+            "{:#}",
+            wallet
+                .block_height()
+                .await
+                .expect_err("the URL names no scheme the engine can fetch")
+        );
+        assert!(error.contains("node.example:18089"), "{error}");
+    }
+
+    fn test_address() -> monero_address::MoneroAddress {
+        monero_address::MoneroAddress::from_str_with_unchecked_network(
+            "44Ato7HveWidJYUAVw5QffEcEtSH1DwzSP3FPPkHxNAS4LX9CqgucphTisH978FLHE34YNEx7FcbBfQLQUU8m3NUC4VqsRa",
+        )
+        .expect("address")
     }
 }

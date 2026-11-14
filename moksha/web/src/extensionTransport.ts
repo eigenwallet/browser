@@ -174,7 +174,8 @@ export class ExtensionTransport {
       const payload = JSON.parse(message.data);
       if (payload.extensionSnapshot) {
         this.hasSnapshot = true;
-        const death = payload.extensionSnapshot.browserTaker.died;
+        const { lifecycle } = payload.extensionSnapshot.browserTaker;
+        const death = lifecycle.phase === "dead" ? lifecycle.death : null;
         this.status(
           death
             ? { state: "engine_stopped", detail: death.reason }
@@ -189,7 +190,11 @@ export class ExtensionTransport {
       });
     } else if (message.type === "rejected") {
       this.emit({
-        commandRejected: { request_id: message.id, error: message.error },
+        commandRejected: {
+          request_id: message.id,
+          error: message.error,
+          kind: message.kind,
+        },
       });
     }
   };

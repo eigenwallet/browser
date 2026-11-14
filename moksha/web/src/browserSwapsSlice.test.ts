@@ -1,11 +1,18 @@
 import { configureStore } from "@reduxjs/toolkit";
-import { SwapDriverKind, SwapDriverPhase } from "gui-shared/models";
+import {
+  SwapDriverKind,
+  SwapDriverPhase,
+  SwapSetupErrorKind,
+  type TauriSwapProgressEvent,
+} from "gui-shared/models";
 import { persistReducer, persistStore, type Storage } from "redux-persist";
 import { describe, expect, it } from "vitest";
 import browserSwapsReducer, {
   PERSISTED_BROWSER_SWAPS_FIELDS,
   browserWalletChanged,
+  selectFirstSwapSetupError,
   selectPreRunStartFlow,
+  selectStoppedSetups,
   selectSwapCardIds,
   selectSwapStopsBeforeLock,
   swapCardCollapsed,
@@ -15,9 +22,9 @@ import browserSwapsReducer, {
   swapDriverTransitionReceived,
   swapBackupReminderDismissed,
   swapDriversFailed,
+  swapDriversReceived,
   swapDriversRequested,
   swapDriversSucceeded,
-  swapSetupViewSaved,
   swapTerminalCardDismissed,
 } from "./browserSwapsSlice";
 import { resumableSwapsReceived } from "./browserTakerSlice";
@@ -27,88 +34,20 @@ import {
 } from "./extensionProtocol";
 
 describe("browserSwapsReducer", () => {
-  it("prompts once when a new swap publishes Bitcoin, not during setup or retries", () => {
-    let state = browserSwapsReducer(
-      undefined,
-      swapStartStepReceived({
-        flow_id: "flow",
-        step: { type: "Run", content: { swap_id: "swap" } },
-        answered: false,
-      }),
-    );
-    expect(state.backupReminderVisible).toBe(false);
-    const publishing = swapProgressReceived({
-      swap_id: "swap",
-      event: { type: "BtcLockPublishInflight" },
-    });
-    state = browserSwapsReducer(state, publishing);
-    expect(state.backupReminderVisible).toBe(true);
-    state = browserSwapsReducer(state, swapBackupReminderDismissed());
-    state = browserSwapsReducer(state, publishing);
-    expect(state.backupReminderVisible).toBe(false);
-    state = browserSwapsReducer(state, browserWalletChanged());
-    expect(state.backupReminderVisible).toBe(false);
-    expect(state.backupReminderShownFor).toEqual({});
-  });
-
-  it("keeps one reminder across swaps and dismisses it without a queue", () => {
-    let state = browserSwapsReducer(undefined, { type: "init" });
-    for (const swapId of ["first", "second"]) {
-      state = browserSwapsReducer(
-        state,
-        swapStartStepReceived({
-          flow_id: swapId,
-          step: { type: "Run", content: { swap_id: swapId } },
-          answered: false,
-        }),
-      );
-      state = browserSwapsReducer(
-        state,
-        swapProgressReceived({
-          swap_id: swapId,
-          event: { type: "BtcLockPublishInflight" },
-        }),
-      );
-      expect(state.backupReminderVisible).toBe(true);
-    }
-    state = browserSwapsReducer(state, swapBackupReminderDismissed());
-    expect(state.backupReminderVisible).toBe(false);
-    for (const swapId of ["first", "second"]) {
-      state = browserSwapsReducer(
-        state,
-        swapProgressReceived({
-          swap_id: swapId,
-          event: { type: "BtcLockPublishInflight" },
-        }),
-      );
-      expect(state.backupReminderVisible).toBe(false);
-    }
-    state = browserSwapsReducer(
-      state,
-      swapStartStepReceived({
-        flow_id: "third",
-        step: { type: "Run", content: { swap_id: "third" } },
-        answered: false,
-      }),
-    );
-    state = browserSwapsReducer(
-      state,
+  it("prompts once per new swap that publishes Bitcoin, not for setups, retries or resumed swaps", () => {
+    const publish = (swapId: string) =>
       swapProgressReceived({
-        swap_id: "third",
+        swap_id: swapId,
         event: { type: "BtcLockPublishInflight" },
-      }),
-    );
-    expect(state.backupReminderVisible).toBe(true);
-  });
+      });
+    const run = (swapId: string) =>
+      swapStartStepReceived({
+        flow_id: swapId,
+        step: { type: "Run", content: { swap_id: swapId } },
+        answered: false,
+      });
 
-  it("does not prompt for resumed swaps or unapproved start flows", () => {
-    let state = browserSwapsReducer(
-      undefined,
-      swapProgressReceived({
-        swap_id: "resumed",
-        event: { type: "BtcLockPublishInflight" },
-      }),
-    );
+    let state = browserSwapsReducer(undefined, publish("resumed"));
     state = browserSwapsReducer(
       state,
       swapStartStepReceived({
@@ -117,21 +56,30 @@ describe("browserSwapsReducer", () => {
         answered: false,
       }),
     );
-    state = browserSwapsReducer(
-      state,
-      swapProgressReceived({
-        swap_id: "starting",
-        event: { type: "BtcLockPublishInflight" },
-      }),
-    );
+    state = browserSwapsReducer(state, publish("starting"));
     expect(state.backupReminderVisible).toBe(false);
     expect(state.backupReminderShownFor).toEqual({});
-    expect(PERSISTED_BROWSER_SWAPS_FIELDS).not.toContain(
-      "backupReminderVisible",
-    );
-    expect(PERSISTED_BROWSER_SWAPS_FIELDS).not.toContain(
-      "backupReminderShownFor",
-    );
+
+    for (const swapId of ["first", "second"]) {
+      state = browserSwapsReducer(state, run(swapId));
+      expect(state.backupReminderVisible).toBe(swapId === "second");
+      state = browserSwapsReducer(state, publish(swapId));
+      expect(state.backupReminderVisible).toBe(true);
+    }
+    state = browserSwapsReducer(state, swapBackupReminderDismissed());
+    expect(state.backupReminderVisible).toBe(false);
+    for (const swapId of ["first", "second"]) {
+      state = browserSwapsReducer(state, publish(swapId));
+      expect(state.backupReminderVisible).toBe(false);
+    }
+
+    state = browserSwapsReducer(state, run("third"));
+    state = browserSwapsReducer(state, publish("third"));
+    expect(state.backupReminderVisible).toBe(true);
+
+    state = browserSwapsReducer(state, browserWalletChanged());
+    expect(state.backupReminderVisible).toBe(false);
+    expect(state.backupReminderShownFor).toEqual({});
   });
 
   it("releases a failed setup slot while retaining its dismissible error", () => {
@@ -163,16 +111,25 @@ describe("browserSwapsReducer", () => {
         swap_id: "failed-swap",
         kind: SwapDriverKind.Start,
         flow_id: "failed-flow",
-        transition: { type: "Failed", content: { error: setupError } },
+        transition: {
+          type: "Failed",
+          content: { error: setupError, kind: SwapSetupErrorKind.WalletBusy },
+        },
       }),
     );
 
     expect(selectPreRunStartFlow(state)).toBeNull();
     expect(state.startFlows).toEqual({});
-    expect(selectSwapCardIds(state)).toEqual(["failed-swap"]);
-    expect(state.drivers["failed-swap"].terminal).toEqual({
-      type: "Failed",
-      content: { error: setupError },
+    expect(selectSwapCardIds(state)).toEqual([]);
+    expect(selectStoppedSetups(state)).toEqual([
+      {
+        swapId: "failed-swap",
+        error: { kind: SwapSetupErrorKind.WalletBusy, details: setupError },
+      },
+    ]);
+    expect(selectFirstSwapSetupError(state)).toEqual({
+      swapId: "failed-swap",
+      error: { kind: SwapSetupErrorKind.WalletBusy, details: setupError },
     });
 
     state = browserSwapsReducer(
@@ -185,7 +142,10 @@ describe("browserSwapsReducer", () => {
     );
 
     expect(selectPreRunStartFlow(state)?.swap_id).toBe("next-swap");
-    expect(selectSwapCardIds(state)).toEqual(["failed-swap"]);
+    expect(selectSwapCardIds(state)).toEqual([]);
+    expect(selectStoppedSetups(state).map(({ swapId }) => swapId)).toEqual([
+      "failed-swap",
+    ]);
 
     state = browserSwapsReducer(
       state,
@@ -193,39 +153,51 @@ describe("browserSwapsReducer", () => {
     );
 
     expect(selectSwapCardIds(state)).toEqual([]);
+    expect(selectStoppedSetups(state)).toEqual([]);
+    expect(selectFirstSwapSetupError(state)).toBeNull();
     expect(state.dismissedCards["failed-swap"]).toEqual({
       type: "failed",
       error: setupError,
     });
   });
 
-  it.each([
-    ["before any progress", []],
+  it.each<[string, boolean, TauriSwapProgressEvent[], boolean]>([
+    ["before any progress", true, [{ type: "Released", content: {} }], false],
     [
       "during negotiation",
+      true,
       [
         {
-          type: "SwapSetupInflight" as const,
+          type: "SwapSetupInflight",
           content: { btc_lock_amount: 50_000 },
         },
+        { type: "Released", content: {} },
       ],
+      false,
     ],
-  ])("removes a setup cancelled %s", (_, setupEvents) => {
-    let state = browserSwapsReducer(
-      undefined,
-      swapStartStepReceived({
-        flow_id: "cancelled-flow",
-        step: { type: "Starting", content: { swap_id: "cancelled-swap" } },
-        answered: false,
-      }),
-    );
-    for (const event of [
-      ...setupEvents,
-      {
-        type: "Released" as const,
-        content: {},
-      },
-    ]) {
+    [
+      "during the Monero node check",
+      false,
+      [
+        { type: "CheckingMoneroNodeConnectivity" },
+        { type: "Released", content: {} },
+      ],
+      false,
+    ],
+    ["after setup", false, [{ type: "BtcLockPublishInflight" }], true],
+  ])("handles a swap cancelled %s", (_, startFlow, events, kept) => {
+    let state = browserSwapsReducer(undefined, { type: "init" });
+    if (startFlow) {
+      state = browserSwapsReducer(
+        state,
+        swapStartStepReceived({
+          flow_id: "cancelled-flow",
+          step: { type: "Starting", content: { swap_id: "cancelled-swap" } },
+          answered: false,
+        }),
+      );
+    }
+    for (const event of events) {
       state = browserSwapsReducer(
         state,
         swapProgressReceived({ swap_id: "cancelled-swap", event }),
@@ -241,67 +213,21 @@ describe("browserSwapsReducer", () => {
       }),
     );
 
+    if (kept) {
+      expect(selectSwapCardIds(state)).toEqual(["cancelled-swap"]);
+      expect(state.drivers["cancelled-swap"].terminal).toEqual({
+        type: "Cancelled",
+      });
+      return;
+    }
     expect(selectPreRunStartFlow(state)).toBeNull();
     expect(selectSwapCardIds(state)).toEqual([]);
     expect(state.progress["cancelled-swap"]).toBeUndefined();
     expect(state.drivers["cancelled-swap"]).toBeUndefined();
   });
 
-  it("keeps the card of a swap cancelled after setup", () => {
-    let state = browserSwapsReducer(
-      undefined,
-      swapProgressReceived({
-        swap_id: "locked-swap",
-        event: { type: "BtcLockPublishInflight" },
-      }),
-    );
-    state = browserSwapsReducer(
-      state,
-      swapDriverTransitionReceived({
-        swap_id: "locked-swap",
-        kind: SwapDriverKind.Start,
-        flow_id: "locked-flow",
-        transition: { type: "Cancelled" },
-      }),
-    );
-
-    expect(selectSwapCardIds(state)).toEqual(["locked-swap"]);
-    expect(state.drivers["locked-swap"].terminal).toEqual({
-      type: "Cancelled",
-    });
-  });
-
-  it("removes a setup cancelled during the Monero node check", () => {
-    let state = browserSwapsReducer(
-      undefined,
-      swapProgressReceived({
-        swap_id: "checking-swap",
-        event: { type: "CheckingMoneroNodeConnectivity" },
-      }),
-    );
-    state = browserSwapsReducer(
-      state,
-      swapProgressReceived({
-        swap_id: "checking-swap",
-        event: { type: "Released", content: {} },
-      }),
-    );
-    state = browserSwapsReducer(
-      state,
-      swapDriverTransitionReceived({
-        swap_id: "checking-swap",
-        kind: SwapDriverKind.Start,
-        flow_id: "checking-flow",
-        transition: { type: "Cancelled" },
-      }),
-    );
-
-    expect(selectSwapCardIds(state)).toEqual([]);
-    expect(state.progress["checking-swap"]).toBeUndefined();
-    expect(state.drivers["checking-swap"]).toBeUndefined();
-  });
-
-  it("removes a denied setup and ignores its later completion card", () => {
+  it("explains an offer that ran out of time until closed", () => {
+    const kind = SwapSetupErrorKind.OfferExpired;
     let state = browserSwapsReducer(
       undefined,
       swapProgressReceived({
@@ -349,8 +275,55 @@ describe("browserSwapsReducer", () => {
     );
 
     expect(selectPreRunStartFlow(state)).toBeNull();
-    expect(selectSwapCardIds(state)).toEqual([]);
-    expect(state.progress["denied-swap"]).toBeUndefined();
+    state = browserSwapsReducer(
+      state,
+      swapDriverTransitionReceived({
+        swap_id: "denied-swap",
+        kind: SwapDriverKind.Start,
+        flow_id: "denied-flow",
+        transition: { type: "StoppedBeforeLock", content: { kind } },
+      }),
+    );
+    const shown = { swapId: "denied-swap", error: { kind, details: null } };
+    expect(selectFirstSwapSetupError(state)).toEqual(shown);
+
+    state = browserSwapsReducer(
+      state,
+      swapTerminalCardDismissed("denied-swap"),
+    );
+    state = browserSwapsReducer(
+      state,
+      swapDriversReceived([
+        {
+          swap_id: "denied-swap",
+          kind: SwapDriverKind.Start,
+          phase: SwapDriverPhase.Running,
+        },
+      ]),
+    );
+    const reloaded = {
+      ...browserSwapsReducer(undefined, { type: "@@INIT" }),
+      dismissedCards: state.dismissedCards,
+    };
+    state = browserSwapsReducer(
+      reloaded,
+      extensionSnapshotReceived({
+        browserSwaps: {
+          drivers: {
+            "denied-swap": {
+              kind: SwapDriverKind.Start,
+              phase: SwapDriverPhase.Running,
+              terminal: {
+                type: "StoppedBeforeLock",
+                content: { kind },
+              },
+            },
+          },
+          progress: {},
+        },
+      } as unknown as ExtensionSnapshot),
+    );
+    expect(selectFirstSwapSetupError(state)).toBeNull();
 
     state = browserSwapsReducer(
       state,
@@ -362,8 +335,8 @@ describe("browserSwapsReducer", () => {
       }),
     );
 
+    expect(selectFirstSwapSetupError(state)).toBeNull();
     expect(selectSwapCardIds(state)).toEqual([]);
-    expect(state.drivers["denied-swap"]).toBeUndefined();
   });
 
   it("does not accept a registry command completion without its snapshot", () => {
@@ -425,29 +398,6 @@ describe("browserSwapsReducer", () => {
     expect(state.driversStatus).toEqual({ type: "idle" });
   });
 
-  it("removes a dismissed terminal card while retaining its failure", () => {
-    let state = browserSwapsReducer(
-      undefined,
-      swapDriverTransitionReceived({
-        swap_id: "finished-swap",
-        kind: SwapDriverKind.Resume,
-        transition: { type: "Failed", content: { error: "maker vanished" } },
-      }),
-    );
-    expect(selectSwapCardIds(state)).toEqual(["finished-swap"]);
-
-    state = browserSwapsReducer(
-      state,
-      swapTerminalCardDismissed("finished-swap"),
-    );
-
-    expect(selectSwapCardIds(state)).toEqual([]);
-    expect(state.dismissedCards["finished-swap"]).toEqual({
-      type: "failed",
-      error: "maker vanished",
-    });
-  });
-
   it("shows a card dismissed on a website when a snapshot has its live driver", () => {
     const snapshot = (phase: SwapDriverPhase | null) =>
       extensionSnapshotReceived({
@@ -459,6 +409,7 @@ describe("browserSwapsReducer", () => {
               terminal: null,
             },
           },
+          progress: {},
         },
       } as unknown as ExtensionSnapshot);
     let state = browserSwapsReducer(
@@ -488,7 +439,10 @@ describe("browserSwapsReducer", () => {
       swapDriverTransitionReceived({
         swap_id: "resumable-swap",
         kind: SwapDriverKind.Resume,
-        transition: { type: "Failed", content: { error: "offline" } },
+        transition: {
+          type: "Failed",
+          content: { error: "offline", kind: SwapSetupErrorKind.Other },
+        },
       }),
     );
     state = browserSwapsReducer(
@@ -616,10 +570,25 @@ describe("browserSwapsReducer", () => {
     );
   });
 
-  it("restores card presentation choices from persisted state", async () => {
+  it("restores card choices after a reload and keeps the backup reminder closed", async () => {
     const storage = memoryStorage();
     const first = createPersistedBrowserSwapsStore(storage);
     await waitForBootstrap(first.persistor);
+
+    first.store.dispatch(
+      swapStartStepReceived({
+        flow_id: "reminded-swap",
+        step: { type: "Run", content: { swap_id: "reminded-swap" } },
+        answered: false,
+      }),
+    );
+    first.store.dispatch(
+      swapProgressReceived({
+        swap_id: "reminded-swap",
+        event: { type: "BtcLockPublishInflight" },
+      }),
+    );
+    expect(first.store.getState().backupReminderVisible).toBe(true);
 
     first.store.dispatch(
       swapDriverTransitionReceived({
@@ -642,6 +611,8 @@ describe("browserSwapsReducer", () => {
       "running-swap": true,
     });
     expect(reloaded.store.getState().drivers).toEqual({});
+    expect(reloaded.store.getState().backupReminderVisible).toBe(false);
+    expect(reloaded.store.getState().backupReminderShownFor).toEqual({});
 
     reloaded.store.dispatch(swapCardExpanded("running-swap"));
     expect(reloaded.store.getState().collapsedCards).toEqual({});
@@ -669,7 +640,7 @@ describe("approved swap amounts", () => {
     punish_timelock: 40,
   };
 
-  it("keeps the approved amounts after the flow moves on to Run", () => {
+  it("keeps the approved amounts after the flow moves on to Run, and drops them on a wallet change", () => {
     let state = browserSwapsReducer(
       undefined,
       swapStartStepReceived({
@@ -707,25 +678,7 @@ describe("approved swap amounts", () => {
       xmr_amount: 2_000_000_000_000,
     });
     expect(state.approvedDetails["swap-1"]).toEqual(details);
-  });
 
-  it("drops them when the wallet changes", () => {
-    let state = browserSwapsReducer(
-      undefined,
-      swapStartStepReceived({
-        flow_id: "flow-1",
-        step: {
-          type: "Approve",
-          content: {
-            details,
-            context: {},
-            expiration_ts: 0,
-            answer: undefined,
-          },
-        },
-        answered: false,
-      }),
-    );
     state = browserSwapsReducer(state, browserWalletChanged());
 
     expect(state.approvedAmounts).toEqual({});
@@ -781,28 +734,6 @@ function memoryStorage(): Storage {
   };
 }
 
-describe("swap setup view", () => {
-  const view = {
-    seenSwapCardIds: ["running-swap"],
-    hiddenGeneration: 1,
-    revealed: true,
-    offeredGeneration: 1,
-  };
-
-  it("keeps the widget bookkeeping for the next mount of the swap page", () => {
-    const state = browserSwapsReducer(undefined, swapSetupViewSaved(view));
-    expect(state.swapSetupView).toEqual(view);
-  });
-
-  it("is not persisted, and a wallet change resets it", () => {
-    expect(PERSISTED_BROWSER_SWAPS_FIELDS).not.toContain("swapSetupView");
-    const saved = browserSwapsReducer(undefined, swapSetupViewSaved(view));
-    const changed = browserSwapsReducer(saved, browserWalletChanged());
-    expect(changed.swapSetupView.hiddenGeneration).toBe(0);
-    expect(changed.swapSetupView.seenSwapCardIds).toEqual([]);
-  });
-});
-
 describe("selectSwapStopsBeforeLock", () => {
   const start = browserSwapsReducer(
     undefined,
@@ -840,47 +771,66 @@ describe("selectSwapStopsBeforeLock", () => {
       }),
     );
 
-  it("holds from the first step until an answer accepts the offer", () => {
-    expect(selectSwapStopsBeforeLock(start, "swap-1")).toBe(true);
-    expect(selectSwapStopsBeforeLock(step(undefined), "swap-1")).toBe(true);
-    expect(selectSwapStopsBeforeLock(step(true), "swap-1")).toBe(false);
-  });
+  const accepted = step(true);
 
   it.each([
-    { type: "CheckingMoneroNodeConnectivity" },
-    { type: "SwapSetupInflight", content: { btc_lock_amount: 100_000 } },
-  ] as const)("holds through $type, before an answer", (event) => {
-    const checked = browserSwapsReducer(
-      start,
-      swapProgressReceived({ swap_id: "swap-1", event }),
-    );
-    expect(selectSwapStopsBeforeLock(checked, "swap-1")).toBe(true);
-  });
-
-  it("does not hold for an accepted swap, whatever the last event says", () => {
-    const accepted = browserSwapsReducer(
-      step(true),
-      swapProgressReceived({
-        swap_id: "swap-1",
-        event: { type: "CheckingMoneroNodeConnectivity" },
-      }),
-    );
-    expect(selectSwapStopsBeforeLock(accepted, "swap-1")).toBe(false);
-  });
-
-  it("does not hold after the driver owns the swap", () => {
-    const running = browserSwapsReducer(
-      step(true),
-      swapStartStepReceived({
-        flow_id: "flow-1",
-        step: { type: "Run", content: { swap_id: "swap-1" } },
-        answered: true,
-      }),
-    );
-    expect(selectSwapStopsBeforeLock(running, "swap-1")).toBe(false);
-  });
-
-  it("does not hold for a swap without a start flow", () => {
-    expect(selectSwapStopsBeforeLock(start, "resumed")).toBe(false);
+    ["the first step", start, "swap-1", true],
+    ["an unanswered offer", step(undefined), "swap-1", true],
+    ["an accepted offer", accepted, "swap-1", false],
+    [
+      "the Monero node check, before an answer",
+      browserSwapsReducer(
+        start,
+        swapProgressReceived({
+          swap_id: "swap-1",
+          event: { type: "CheckingMoneroNodeConnectivity" },
+        }),
+      ),
+      "swap-1",
+      true,
+    ],
+    [
+      "a setup, before an answer",
+      browserSwapsReducer(
+        start,
+        swapProgressReceived({
+          swap_id: "swap-1",
+          event: {
+            type: "SwapSetupInflight",
+            content: { btc_lock_amount: 100_000 },
+          },
+        }),
+      ),
+      "swap-1",
+      true,
+    ],
+    [
+      "an accepted swap back at the Monero node check",
+      browserSwapsReducer(
+        accepted,
+        swapProgressReceived({
+          swap_id: "swap-1",
+          event: { type: "CheckingMoneroNodeConnectivity" },
+        }),
+      ),
+      "swap-1",
+      false,
+    ],
+    [
+      "a swap the driver owns",
+      browserSwapsReducer(
+        accepted,
+        swapStartStepReceived({
+          flow_id: "flow-1",
+          step: { type: "Run", content: { swap_id: "swap-1" } },
+          answered: true,
+        }),
+      ),
+      "swap-1",
+      false,
+    ],
+    ["a swap without a start flow", start, "resumed", false],
+  ] as const)("holds at %s: %s", (_, state, swapId, holds) => {
+    expect(selectSwapStopsBeforeLock(state, swapId)).toBe(holds);
   });
 });

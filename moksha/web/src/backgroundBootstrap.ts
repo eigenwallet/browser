@@ -57,11 +57,33 @@ export async function backgroundStartupFailure(
   return status.state === "failed" ? status.error : null;
 }
 
+const STATUS_DEADLINE_MS = 2_000;
+
 export async function recoverBackground(
   reload: () => void,
   api: Api = extensionApi(),
 ): Promise<void> {
-  if ((await bootstrapStatus(api)).state === "failed")
-    await api.runtime.sendMessage({ type: RETRY });
+  try {
+    const status = await Promise.race([
+      bootstrapStatus(api),
+      noAnswer(STATUS_DEADLINE_MS),
+    ]);
+    if (status.state === "failed")
+      await api.runtime.sendMessage({ type: RETRY });
+  } catch (error) {
+    console.error(
+      "The background page did not answer its startup query",
+      error,
+    );
+  }
   reload();
+}
+
+function noAnswer(ms: number): Promise<never> {
+  return new Promise((_, reject) =>
+    setTimeout(
+      () => reject(new Error(`The background page did not answer in ${ms} ms`)),
+      ms,
+    ),
+  );
 }

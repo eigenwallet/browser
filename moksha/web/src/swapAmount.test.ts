@@ -28,17 +28,7 @@ describe("minimum amount after clearing the input", () => {
     expect(selectMinimum).toHaveBeenCalledOnce();
   });
 
-  it("leaves cleared input empty for ten seconds", () => {
-    vi.useFakeTimers();
-    const selectMinimum = vi.fn();
-    scheduleDefaultAmount(Date.now(), selectMinimum);
-    vi.advanceTimersByTime(9_999);
-    expect(selectMinimum).not.toHaveBeenCalled();
-    vi.advanceTimersByTime(1);
-    expect(selectMinimum).toHaveBeenCalledOnce();
-  });
-
-  it("cancels the reset when typing, choosing an amount, or unmounting cleans up the effect", () => {
+  it("leaves cleared input empty for ten seconds, cancels on cleanup, and gives each clear its own ten seconds", () => {
     vi.useFakeTimers();
     const selectMinimum = vi.fn();
     const cleanup = scheduleDefaultAmount(Date.now(), selectMinimum);
@@ -46,6 +36,12 @@ describe("minimum amount after clearing the input", () => {
     cleanup?.();
     vi.advanceTimersByTime(10_000);
     expect(selectMinimum).not.toHaveBeenCalled();
+
+    scheduleDefaultAmount(Date.now(), selectMinimum);
+    vi.advanceTimersByTime(9_999);
+    expect(selectMinimum).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(selectMinimum).toHaveBeenCalledOnce();
   });
 
   it("keeps the original deadline when a fee estimate refreshes", () => {
@@ -63,19 +59,6 @@ describe("minimum amount after clearing the input", () => {
     expect(currentMinimum).toHaveBeenCalledOnce();
     expect(staleMinimum).not.toHaveBeenCalled();
   });
-
-  it("gives each subsequent clear its own ten seconds", () => {
-    vi.useFakeTimers();
-    const selectMinimum = vi.fn();
-    const cleanup = scheduleDefaultAmount(Date.now(), selectMinimum);
-    vi.advanceTimersByTime(5_000);
-    cleanup?.();
-    scheduleDefaultAmount(Date.now(), selectMinimum);
-    vi.advanceTimersByTime(9_999);
-    expect(selectMinimum).not.toHaveBeenCalled();
-    vi.advanceTimersByTime(1);
-    expect(selectMinimum).toHaveBeenCalledOnce();
-  });
 });
 
 const quote: BidQuote = {
@@ -92,6 +75,14 @@ const wallet: BitcoinWalletStatus = {
   max_giveable_fee_sats: 1_000,
   chain_height: 42,
   address: "tb1qwallet",
+};
+
+const emptyWallet: BitcoinWalletStatus = {
+  ...wallet,
+  confirmed_sats: 0,
+  pending_sats: 0,
+  max_giveable_sats: 0,
+  max_giveable_fee_sats: 0,
 };
 
 function estimate(
@@ -114,55 +105,44 @@ describe("BTC input parsing", () => {
     ["0.07", 7_000_000],
     ["4.35", 435_000_000],
     ["0.00000001", 1],
-  ])("parses %s exactly as integer sats", (input, sats) => {
+    ["0.000000001", null],
+    ["1e-8", null],
+    ["+1", null],
+    ["-1", null],
+    [".1", null],
+    ["1.", null],
+    [" 1", null],
+  ] as const)("parses BTC input %s as %s", (input, sats) => {
     expect(parseBtcToSats(input)).toBe(sats);
   });
 
-  it.each(["0.000000001", "1e-8", "+1", "-1", ".1", "1.", " 1"])(
-    "refuses non-plain or over-precise input %s",
-    (input) => expect(parseBtcToSats(input)).toBeNull(),
-  );
-
-  it("formats editable BTC values with exact integer quotient and remainder", () => {
-    expect(formatSatsForBtcInput(1)).toBe("0.00000001");
-    expect(formatSatsForBtcInput(7_000_000)).toBe("0.07");
-    expect(formatSatsForBtcInput(435_000_000)).toBe("4.35");
+  it.each([
+    [1, "0.00000001"],
+    [7_000_000, "0.07"],
+    [70_000_000, "0.7"],
+    [435_000_000, "4.35"],
+    [123_456_789, "1.23456789"],
+  ])("formats %s sats as the plain BTC decimal %s", (sats, input) => {
+    expect(formatSatsForBtcInput(sats)).toBe(input);
   });
 });
 
 describe("fee-inclusive swap amounts", () => {
-  it("validates maker bounds against the lock rather than the entered total", () => {
-    expect(
-      amountEstimateIsValid(
-        estimate(BitcoinLockEstimatePurpose.Entered, 10_500, 9_500),
-        quote,
-        wallet,
-      ),
-    ).toBe(false);
-    expect(
-      amountEstimateIsValid(
-        estimate(BitcoinLockEstimatePurpose.Entered, 11_000, 10_000),
-        quote,
-        wallet,
-      ),
-    ).toBe(true);
-  });
-
-  it("no longer rejects an amount merely for exceeding the wallet balance", () => {
-    const emptyWallet = {
+  it("accepts an amount above the wallet balance, or funded only by the pending balance", () => {
+    const pendingWallet = {
       ...wallet,
       confirmed_sats: 0,
-      pending_sats: 0,
-      max_giveable_sats: 0,
-      max_giveable_fee_sats: 0,
+      pending_sats: 151_000,
     };
-    expect(
-      amountEstimateValidationError(
-        estimate(BitcoinLockEstimatePurpose.Entered, 11_000, 10_000),
-        quote,
-        emptyWallet,
-      ),
-    ).toBeNull();
+    for (const status of [emptyWallet, pendingWallet]) {
+      expect(
+        amountEstimateValidationError(
+          estimate(BitcoinLockEstimatePurpose.Entered, 11_000, 10_000),
+          quote,
+          status,
+        ),
+      ).toBeNull();
+    }
   });
 
   it("still reports an uncomputable wallet maximum", () => {
@@ -211,22 +191,6 @@ describe("fee-inclusive swap amounts", () => {
     ).toBeNull();
   });
 
-  it("accepts an estimate funded only by the pending balance", () => {
-    const pendingWallet = {
-      ...wallet,
-      confirmed_sats: 0,
-      pending_sats: 151_000,
-    };
-
-    expect(
-      amountEstimateValidationError(
-        estimate(BitcoinLockEstimatePurpose.Entered, 11_000, 10_000),
-        quote,
-        pendingWallet,
-      ),
-    ).toBeNull();
-  });
-
   it("uses the maker maximum when it is below the wallet maximum", () => {
     const makerMaximum = estimate(
       BitcoinLockEstimatePurpose.Max,
@@ -257,13 +221,6 @@ describe("fee-inclusive swap amounts", () => {
 });
 
 describe("over-balance deposit amounts", () => {
-  const emptyWallet: BitcoinWalletStatus = {
-    ...wallet,
-    confirmed_sats: 0,
-    pending_sats: 0,
-    max_giveable_sats: 0,
-    max_giveable_fee_sats: 0,
-  };
   const partialWallet: BitcoinWalletStatus = {
     ...wallet,
     confirmed_sats: 30_000,
@@ -273,33 +230,32 @@ describe("over-balance deposit amounts", () => {
   };
   const target = estimate(BitcoinLockEstimatePurpose.Entered, 50_000, 49_000);
 
-  it("asks an empty wallet to deposit the whole fee-inclusive amount", () => {
-    expect(lockWithinWalletBudget(target, emptyWallet)).toBe(false);
-    expect(bitcoinDepositSats(50_000, emptyWallet)).toBe(50_000);
-  });
-
-  it("does not treat an empty wallet's hypothetical fee as held balance", () => {
-    const emptyWalletWithEstimatedFee = {
-      ...emptyWallet,
-      max_giveable_fee_sats: 1_200,
-    };
-    const tiny = estimate(BitcoinLockEstimatePurpose.Entered, 1_200, 600);
-
-    expect(lockWithinWalletBudget(tiny, emptyWalletWithEstimatedFee)).toBe(
+  it.each([
+    ["an empty wallet needs 50000 sats", emptyWallet, target, false, 50_000],
+    [
+      "an empty wallet with a fee needs 1200 sats",
+      { ...emptyWallet, max_giveable_fee_sats: 1_200 },
+      estimate(BitcoinLockEstimatePurpose.Entered, 1_200, 600),
       false,
-    );
-    expect(bitcoinDepositSats(1_200, emptyWalletWithEstimatedFee)).toBe(1_200);
-  });
-
-  it("asks a partly funded wallet for only the shortfall", () => {
-    expect(lockWithinWalletBudget(target, partialWallet)).toBe(false);
-    expect(bitcoinDepositSats(50_000, partialWallet)).toBe(20_000);
-  });
-
-  it("needs no deposit once the lock fits what the wallet can give", () => {
-    expect(lockWithinWalletBudget(target, wallet)).toBe(true);
-    expect(bitcoinDepositSats(50_000, wallet)).toBe(0);
-  });
+      1_200,
+    ],
+    [
+      "a partly funded wallet needs 20000 sats",
+      partialWallet,
+      target,
+      false,
+      20_000,
+    ],
+    ["a funded wallet needs no deposit", wallet, target, true, 0],
+  ] as const)(
+    "%s",
+    (_name, status, lockEstimate, covered, depositSats) => {
+      expect(lockWithinWalletBudget(lockEstimate, status)).toBe(covered);
+      expect(bitcoinDepositSats(lockEstimate.entered_sats, status)).toBe(
+        depositSats,
+      );
+    },
+  );
 
   it("is not covered while the lock is a fee short of the giveable amount", () => {
     const shortWallet: BitcoinWalletStatus = {
@@ -318,15 +274,10 @@ describe("over-balance deposit amounts", () => {
 });
 
 describe("bitcoinDepositUri", () => {
-  it("writes the amount as a plain BTC decimal without trailing zeros", () => {
-    expect(formatSatsForBtcInput(70_000_000)).toBe("0.7");
-    expect(formatSatsForBtcInput(123_456_789)).toBe("1.23456789");
+  it("writes the amount as a plain BTC decimal, and leaves it out once nothing is left to deposit", () => {
     expect(bitcoinDepositUri("tb1qwallet", 70_000_000)).toBe(
       "bitcoin:tb1qwallet?amount=0.7",
     );
-  });
-
-  it("leaves the amount out once nothing is left to deposit", () => {
     expect(bitcoinDepositUri("tb1qwallet", 0)).toBe("bitcoin:tb1qwallet");
   });
 });

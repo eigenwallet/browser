@@ -176,7 +176,7 @@ struct Session {
     env_config: env::Config,
 }
 
-struct EngineSession {
+pub(crate) struct EngineSession {
     session: Session,
 
     disabled: DisabledProtocols,
@@ -185,7 +185,7 @@ struct EngineSession {
     shutdown: oneshot::Sender<()>,
 }
 
-struct MakerSubscription {
+pub(crate) struct MakerSubscription {
     peer_id: libp2p::PeerId,
     #[allow(dead_code)]
     stop: oneshot::Sender<()>,
@@ -194,24 +194,29 @@ struct MakerSubscription {
 }
 
 thread_local! {
-    static SESSION: RefCell<Option<EngineSession>> = const { RefCell::new(None) };
     static SESSION_LOCK: Rc<futures::lock::Mutex<()>> =
         Rc::new(futures::lock::Mutex::new(()));
-    static MAKER_SUBSCRIPTION: RefCell<Option<MakerSubscription>> = const { RefCell::new(None) };
     static LATEST_QUOTES: RefCell<HashMap<libp2p::PeerId, BidQuote>> = RefCell::new(HashMap::new());
 }
 
-pub(crate) fn forget_session() {
-    MAKER_SUBSCRIPTION.with(|slot| slot.borrow_mut().take());
+pub(crate) fn forget_quotes() {
     LATEST_QUOTES.with(|quotes| quotes.borrow_mut().clear());
     crate::channel::clear_peer_connections();
+}
 
-    if SESSION.with(|slot| slot.borrow_mut().take()).is_some() {
-        tracing::debug!(
-            target: "moksha_engine",
-            "Stopped the event loop; the wallet it was built from is being replaced",
-        );
+pub(crate) fn forget_session() -> Result<()> {
+    forget_quotes();
+
+    let stopped = crate::open_wallet::with_open(|open| {
+        drop(open.maker.borrow_mut().take());
+
+        open.session.borrow_mut().take()
+    })?;
+    if stopped.is_some() {
+        tracing::debug!(target: "moksha_engine", "Stopped the event loop");
     }
+
+    Ok(())
 }
 
 pub async fn subscribe_maker(
@@ -223,6 +228,8 @@ pub async fn subscribe_maker(
         .map(url::Url::parse)
         .transpose()
         .context("The maker's quote URL is invalid")?;
+
+    let wallet = crate::open_wallet::open()?;
     let (mut session, maker) = connect(maker_addrs, Default::default(), emitter).await?;
 
     for address in &maker.multiaddrs {
@@ -242,14 +249,14 @@ pub async fn subscribe_maker(
     let mut quotes = session.handle.cached_quotes();
     let (stop, mut stopped) = oneshot::channel();
 
-    MAKER_SUBSCRIPTION.with(|slot| {
-        slot.borrow_mut().replace(MakerSubscription {
+    wallet.if_still_open(|open| {
+        open.maker.borrow_mut().replace(MakerSubscription {
             peer_id: maker.peer_id,
             stop,
             stop_http_quotes: quote_url
                 .map(|url| poll_http_quotes(url, maker.peer_id, emitter.clone())),
         });
-    });
+    })?;
 
     emitter.emit(EngineEvent::MakerSubscribed {
         maker: maker_addrs[0].clone(),
@@ -387,18 +394,20 @@ fn emit_retained_quote<E: Emitter>(peer_id: libp2p::PeerId, emitter: &E) {
 fn subscribed_quote(maker_addrs: &[MakerMultiaddr]) -> Result<BidQuote> {
     let maker = maker_address(maker_addrs)?;
 
-    let subscribed = MAKER_SUBSCRIPTION.with(|slot| {
-        let slot = slot.borrow();
-        slot.as_ref()
+    let subscribed = crate::open_wallet::with_open(|open| {
+        open.maker
+            .borrow()
+            .as_ref()
             .is_some_and(|subscription| subscription.peer_id == maker.peer_id)
-    });
+    })?;
     if !subscribed {
-        bail!("The selected maker is not subscribed");
+        bail!(StartSwapError::MakerNotSubscribed);
     }
 
     LATEST_QUOTES
         .with(|quotes| quotes.borrow().get(&maker.peer_id).cloned())
-        .context("The selected maker has not quoted yet")
+        .ok_or(StartSwapError::MakerNotQuoted)
+        .map_err(anyhow::Error::from)
 }
 
 async fn session(
@@ -406,31 +415,36 @@ async fn session(
     emitter: &(impl Emitter + swap_bob::EventLoopEmitter + Clone + 'static),
 ) -> Result<Session> {
     let compatible_session = || {
-        SESSION.with(|slot| {
-            slot.borrow()
+        crate::open_wallet::with_open(|open| {
+            open.session
+                .borrow()
                 .as_ref()
                 .filter(|running| running.disabled == disabled)
                 .map(|running| running.session.clone())
         })
     };
 
-    if let Some(session) = compatible_session() {
+    if let Some(session) = compatible_session()? {
         return Ok(session);
     }
 
     let lock = SESSION_LOCK.with(Rc::clone);
     let _guard = lock.lock().await;
 
-    if let Some(session) = compatible_session() {
+    if let Some(session) = compatible_session()? {
         return Ok(session);
     }
 
-    forget_session();
+    let wallet = crate::open_wallet::open()?;
+
+    forget_session()?;
 
     let started = start_event_loop(disabled, emitter).await?;
     let session = started.session.clone();
 
-    SESSION.with(|slot| slot.borrow_mut().replace(started));
+    wallet.if_still_open(|open| {
+        open.session.borrow_mut().replace(started);
+    })?;
 
     Ok(session)
 }
@@ -666,7 +680,10 @@ pub(crate) fn env_config() -> Result<env::Config> {
 
 fn parse_address(env_config: &env::Config, address: &str) -> Result<monero_address::MoneroAddress> {
     monero_address::MoneroAddress::from_str(env_config.monero_network, address.trim())
-        .with_context(|| format!("{address} is not a usable Monero address here"))
+        .map_err(|_| StartSwapError::MoneroAddress {
+            address: address.trim().to_owned(),
+        })
+        .map_err(anyhow::Error::from)
 }
 
 pub(crate) fn parse_refund_address(
@@ -678,9 +695,14 @@ pub(crate) fn parse_refund_address(
     };
     let parsed = address
         .parse::<bitcoin::Address<bitcoin::address::NetworkUnchecked>>()
-        .with_context(|| format!("{address} is not a Bitcoin address"))?
+        .map_err(|_| StartSwapError::BitcoinAddress {
+            address: address.to_owned(),
+        })?
         .require_network(network)
-        .with_context(|| format!("{address} is not a Bitcoin address for {network}"))?;
+        .map_err(|_| StartSwapError::BitcoinAddressNetwork {
+            address: address.to_owned(),
+            network,
+        })?;
 
     Ok(Some(parsed))
 }
@@ -734,7 +756,10 @@ where
         bitcoin_refund_address: bitcoin_refund_address.map(str::to_owned),
         emitter: flow_emitter,
     });
-    let retry_nodes = monero_nodes.to_vec();
+    let retry_nodes: Vec<String> = monero_nodes
+        .iter()
+        .map(|node| node.as_str().to_owned())
+        .collect();
     let retry_emitter = emitter.clone();
 
     run_retrying(swap_id, cancellation, emitter, move |releases| {
@@ -845,7 +870,40 @@ async fn run_started_swap(
     let emitter = Arc::new(emitter.clone()) as Arc<dyn SwapProgressEmitter>;
     let swap = driver_swap(session, swap, swap_id, prepared, Some(emitter))?;
 
-    swap_bob::run(swap).await.map(|_| ())
+    let state = swap_bob::run(swap).await?;
+    finish_driver_run(swap_id, state);
+    Ok(())
+}
+
+fn finish_driver_run(swap_id: Uuid, state: BobState) {
+    use crate::setup_error::{record_stop_before_lock, take_stop_before_lock};
+
+    if !matches!(state, BobState::SafelyAborted) {
+        take_stop_before_lock(&swap_id);
+        return;
+    }
+    let kind = take_stop_before_lock(&swap_id)
+        .unwrap_or(Some(crate::setup_error::SwapSetupErrorKind::SetupInterrupted));
+    record_stop_before_lock(swap_id, kind);
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum StartSwapError {
+    #[error("The selected maker is not subscribed")]
+    MakerNotSubscribed,
+    #[error("The selected maker has not quoted yet")]
+    MakerNotQuoted,
+    #[error("The maker accepts between {min} and {max} sats, not {asked}")]
+    AmountOutsideLimits { min: u64, max: u64, asked: u64 },
+    #[error("{address} is not a usable Monero address here")]
+    MoneroAddress { address: String },
+    #[error("{address} is not a Bitcoin address")]
+    BitcoinAddress { address: String },
+    #[error("{address} is not a Bitcoin address for {network}")]
+    BitcoinAddressNetwork {
+        address: String,
+        network: bitcoin::Network,
+    },
 }
 
 struct PreparedSwap {
@@ -868,11 +926,11 @@ async fn prepare_new_swap(
     let btc = bitcoin::Amount::from_sat(btc_sats);
 
     if btc < quote.min_quantity || btc > quote.max_quantity {
-        bail!(
-            "The maker accepts between {} and {} sats, not {btc_sats}",
-            quote.min_quantity.to_sat(),
-            quote.max_quantity.to_sat()
-        );
+        bail!(StartSwapError::AmountOutsideLimits {
+            min: quote.min_quantity.to_sat(),
+            max: quote.max_quantity.to_sat(),
+            asked: btc_sats,
+        });
     }
 
     let monero_redeem_address = parse_address(&session.env_config, monero_receive_address)?;
@@ -942,7 +1000,7 @@ async fn prepare_new_swap(
 pub async fn resume<E>(
     swap_id: Uuid,
     cancellation: DriverCancellation,
-    monero_nodes: &[MoneroNodeUrl],
+    monero_nodes: &[String],
     disabled: swap_bob::DisabledProtocols,
     emitter: &E,
 ) -> Result<DriverExit>
@@ -966,7 +1024,7 @@ where
 
 async fn resume_attempt<E>(
     swap_id: Uuid,
-    monero_nodes: &[MoneroNodeUrl],
+    monero_nodes: &[String],
     disabled: swap_bob::DisabledProtocols,
     emitter: E,
     releases: SwapHandleRelease,
@@ -985,7 +1043,9 @@ where
         let emitter = Arc::new(emitter.clone()) as Arc<dyn SwapProgressEmitter>;
         let swap = driver_swap(session, swap, swap_id, prepared, Some(emitter))?;
 
-        swap_bob::run(swap).await.map(|_| ())
+        let state = swap_bob::run(swap).await?;
+        finish_driver_run(swap_id, state);
+        Ok(())
     }
     .await;
     releases.release(swap_id).await;
@@ -995,13 +1055,13 @@ where
 async fn prepare_resumed_swap(
     session: &mut Session,
     swap_id: Uuid,
-    monero_nodes: &[MoneroNodeUrl],
+    monero_nodes: &[String],
 ) -> Result<(swap_bob::SwapEventLoopHandle, PreparedSwap)> {
     let maker = session.db.get_peer_id(swap_id).await?;
     let maker_addresses = session.db.get_addresses(maker).await?;
 
     if maker_addresses.is_empty() {
-        bail!("No maker address in the database for swap {swap_id}");
+        tracing::debug!(%swap_id, peer_id = %maker, "No maker address is stored for this swap");
     }
 
     let maker = MakerAddress {
@@ -1021,7 +1081,10 @@ async fn prepare_resumed_swap(
         .iter()
         .find_map(|labeled| labeled.address())
         .with_context(|| format!("No concrete Monero receive address stored for swap {swap_id}"))?;
-    let monero_wallet = monero_wallet(monero_nodes, monero_redeem_address).await?;
+    let monero_wallet: Arc<dyn swap_bob::MoneroWallet> = Arc::new(BrowserMoneroWallet::new(
+        monero_nodes,
+        monero_redeem_address,
+    ));
 
     let State::Bob(state) = session.db.get_state(swap_id).await? else {
         bail!("Swap {swap_id} is a maker's swap, not a taker's");

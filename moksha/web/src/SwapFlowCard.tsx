@@ -6,6 +6,24 @@ export const SWAP_CARD_MAX_WIDTH = 666;
 export const SWAP_BOX_HEIGHT = 731;
 export const SWAP_CARD_HEIGHT = 446;
 
+export const swapFlowDialogPaperSx = {
+  maxWidth: SWAP_FLOW_MAX_WIDTH,
+  height: `min(${SWAP_BOX_HEIGHT}px, calc(100dvh - 64px))`,
+  borderRadius: 3,
+  overflow: "hidden",
+} as const;
+
+export const promptContentSx = {
+  width: "100%",
+  height: "100%",
+  maxWidth: SWAP_FLOW_MAX_WIDTH,
+  maxHeight: SWAP_BOX_HEIGHT,
+  mx: "auto",
+  overflow: "hidden",
+  [`@media (min-width: ${SWAP_FLOW_MAX_WIDTH + 1}px) and (min-height: ${SWAP_BOX_HEIGHT + 1}px)`]:
+    { border: 1, borderColor: "divider", borderRadius: 3 },
+} as const;
+
 export const swapFlowCardSx = {
   width: "100%",
   maxWidth: SWAP_FLOW_MAX_WIDTH,

@@ -27,10 +27,7 @@ use std::{
 use web_time::Instant;
 
 use {
-    std::{
-        cell::RefCell,
-        rc::{Rc, Weak},
-    },
+    std::rc::{Rc, Weak},
     wasm_bindgen::{JsCast, JsValue},
     wasm_bindgen_futures::JsFuture,
 };
@@ -46,10 +43,6 @@ const RETRY_RECHECK_INTERVAL: Duration = Duration::from_secs(1);
 const SYNC_INTERVAL: Duration = Duration::from_secs(30);
 
 type HmacSha256 = Hmac<Sha256>;
-
-thread_local! {
-    static ACTIVE_SYNC: RefCell<Option<WalletSync>> = const { RefCell::new(None) };
-}
 
 #[derive(Default)]
 struct LogState {
@@ -113,9 +106,7 @@ struct ListedBlobWire {
 }
 
 pub(crate) async fn summary() -> Result<SyncSummary> {
-    let active = ACTIVE_SYNC
-        .with(|slot| slot.borrow().clone())
-        .context("No wallet synchronization state is active")?;
+    let active = crate::open_wallet::with_open(|open| open.sync.clone())?;
     match active {
         WalletSync::NotConfigured => Ok(SyncSummary::NotConfigured),
         WalletSync::Running(active) => active.summary().await,
@@ -185,17 +176,14 @@ fn configured_summary(
             .iter()
             .map(|server| {
                 let state = match &server.health {
-                    ServerHealth::Healthy => {
-                        let confirmed_at_ms = server
-                            .last_confirmed_at_ms
-                            .context("A healthy sync server has no confirmation timestamp")?;
-                        if let Some(listed) = server
-                            .current_inventory()
-                            .and_then(|inventory| inventory.get(&blob_id))
-                        {
+                    ServerHealth::Healthy {
+                        inventory,
+                        confirmed_at_ms,
+                    } => {
+                        if let Some(listed) = inventory.get(&blob_id) {
                             SyncReplicaState::Present {
                                 server_created_at_ms: listed.created_at_ms,
-                                confirmed_at_ms,
+                                confirmed_at_ms: *confirmed_at_ms,
                             }
                         } else if uploading.contains(&(server.configured.id, blob_id)) {
                             SyncReplicaState::Uploading
@@ -203,16 +191,18 @@ fn configured_summary(
                             SyncReplicaState::Missing
                         }
                     }
-                    ServerHealth::Checking => SyncReplicaState::Unknown,
-                    ServerHealth::Unavailable(_) => SyncReplicaState::Unavailable,
-                    ServerHealth::Untrusted(_) => SyncReplicaState::Untrusted,
+                    ServerHealth::Unchecked | ServerHealth::Rechecking { .. } => {
+                        SyncReplicaState::Unknown
+                    }
+                    ServerHealth::Unavailable { .. } => SyncReplicaState::Unavailable,
+                    ServerHealth::Untrusted { .. } => SyncReplicaState::Untrusted,
                 };
-                Ok(SyncReplicaTarget {
+                SyncReplicaTarget {
                     server_id: format_server_id(server.configured.id),
                     state,
-                })
+                }
             })
-            .collect::<Result<Vec<_>>>()?;
+            .collect::<Vec<_>>();
         let replicas = SyncReplicaCoverage {
             confirmed_targets: count_targets(&targets, |state| {
                 matches!(state, SyncReplicaState::Present { .. })
@@ -319,37 +309,49 @@ fn server_summary(
         SyncStartupTargetState::Unconfirmed
     };
     let health = match &server.health {
-        ServerHealth::Checking => SyncServerHealth::Checking {
-            last_confirmation: last_confirmation(server.last_confirmed_at_ms),
+        ServerHealth::Unchecked => SyncServerHealth::Checking {
+            last_confirmation: SyncLastConfirmation::Never,
         },
-        ServerHealth::Healthy => SyncServerHealth::Healthy {
-            confirmed_at_ms: server
-                .last_confirmed_at_ms
-                .context("A healthy sync server has no confirmation timestamp")?,
+        ServerHealth::Rechecking {
+            last_confirmed_at_ms,
+        } => SyncServerHealth::Checking {
+            last_confirmation: SyncLastConfirmation::At {
+                confirmed_at_ms: *last_confirmed_at_ms,
+            },
         },
-        ServerHealth::Unavailable(failure) => {
-            let retry_at = server
-                .retry_at
-                .context("An unavailable sync server has no retry deadline")?;
+        ServerHealth::Healthy {
+            confirmed_at_ms, ..
+        } => SyncServerHealth::Healthy {
+            confirmed_at_ms: *confirmed_at_ms,
+        },
+        ServerHealth::Unavailable {
+            failure,
+            attempt,
+            retry_at,
+            last_confirmed_at_ms,
+        } => {
             let retry_in_ms = u64::try_from(retry_at.saturating_duration_since(now).as_millis())
                 .context("The sync retry delay is too large to summarize")?;
             SyncServerHealth::Unavailable {
                 failure: failure.clone(),
-                retry_attempt: server.retry_attempt,
+                retry_attempt: *attempt,
                 retry_in_ms,
-                last_confirmation: last_confirmation(server.last_confirmed_at_ms),
+                last_confirmation: last_confirmation(*last_confirmed_at_ms),
             }
         }
-        ServerHealth::Untrusted(failure) => SyncServerHealth::Untrusted {
+        ServerHealth::Untrusted {
+            failure,
+            last_confirmed_at_ms,
+        } => SyncServerHealth::Untrusted {
             failure: failure.clone(),
-            last_confirmation: last_confirmation(server.last_confirmed_at_ms),
+            last_confirmation: last_confirmation(*last_confirmed_at_ms),
         },
     };
     Ok(SyncServerSummary {
         server_id: format_server_id(server.configured.id),
         url: server.configured.url.clone(),
-        whitelist_pending: server.whitelist_pending,
-        quota_exceeded: server.quota_exceeded,
+        whitelist_pending: server.uploads.refusal() == Some(UploadRefusal::NotWhitelisted),
+        quota_exceeded: server.uploads.refusal() == Some(UploadRefusal::QuotaExceeded),
         health,
         startup,
     })
@@ -607,26 +609,75 @@ impl ConfiguredServer {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum ServerHealth {
-    Checking,
-    Healthy,
-    Unavailable(SyncServerFailure),
-    Untrusted(SyncServerFailure),
+    Unchecked,
+    Healthy {
+        inventory: RemoteInventory,
+        confirmed_at_ms: i64,
+    },
+    Rechecking { last_confirmed_at_ms: i64 },
+    Unavailable {
+        failure: SyncServerFailure,
+        attempt: u32,
+        retry_at: Instant,
+        last_confirmed_at_ms: Option<i64>,
+    },
+    Untrusted {
+        failure: SyncServerFailure,
+        last_confirmed_at_ms: Option<i64>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Listing {
+    Idle,
+    Due,
+    Scheduled(Instant),
+    InFlight,
+    Suspended,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum UploadRefusal {
+    NotWhitelisted,
+    QuotaExceeded,
+}
+
+impl UploadRefusal {
+    fn from_failure(reason: &SyncServerFailureReason) -> Option<Self> {
+        match reason {
+            SyncServerFailureReason::Http { status: 403 } => Some(Self::NotWhitelisted),
+            SyncServerFailureReason::Http { status: 413 } => Some(Self::QuotaExceeded),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum UploadState {
+    Allowed,
+    Paused {
+        refusal: UploadRefusal,
+        until: Instant,
+    },
+    Retrying {
+        refusal: UploadRefusal,
+    },
+}
+
+impl UploadState {
+    fn refusal(&self) -> Option<UploadRefusal> {
+        match self {
+            Self::Allowed => None,
+            Self::Paused { refusal, .. } | Self::Retrying { refusal } => Some(*refusal),
+        }
+    }
 }
 
 struct ServerState {
     configured: ConfiguredServer,
-    inventory: Option<RemoteInventory>,
     health: ServerHealth,
-    whitelist_pending: bool,
-    quota_exceeded: bool,
-    upload_retry_at: Option<Instant>,
-    checked: bool,
-    needs_list: bool,
-    listing: bool,
-    retry_attempt: u32,
-    retry_at: Option<Instant>,
-    next_list_at: Option<Instant>,
-    last_confirmed_at_ms: Option<i64>,
+    listing: Listing,
+    uploads: UploadState,
     missing_fetches: BTreeSet<BlobId>,
 }
 
@@ -634,43 +685,120 @@ impl ServerState {
     fn new(configured: ConfiguredServer) -> Self {
         Self {
             configured,
-            inventory: None,
-            health: ServerHealth::Checking,
-            whitelist_pending: false,
-            quota_exceeded: false,
-            upload_retry_at: None,
-            checked: false,
-            needs_list: false,
-            listing: false,
-            retry_attempt: 0,
-            retry_at: None,
-            next_list_at: None,
-            last_confirmed_at_ms: None,
+            health: ServerHealth::Unchecked,
+            listing: Listing::Idle,
+            uploads: UploadState::Allowed,
             missing_fetches: BTreeSet::new(),
         }
     }
 
     fn current_inventory(&self) -> Option<&RemoteInventory> {
-        matches!(self.health, ServerHealth::Healthy)
-            .then_some(self.inventory.as_ref())
-            .flatten()
+        let ServerHealth::Healthy { inventory, .. } = &self.health else {
+            return None;
+        };
+        Some(inventory)
+    }
+
+    fn has_answered(&self) -> bool {
+        !matches!(self.health, ServerHealth::Unchecked)
+    }
+
+    fn last_confirmed_at_ms(&self) -> Option<i64> {
+        match &self.health {
+            ServerHealth::Unchecked => None,
+            ServerHealth::Healthy {
+                confirmed_at_ms, ..
+            } => Some(*confirmed_at_ms),
+            ServerHealth::Rechecking {
+                last_confirmed_at_ms,
+            } => Some(*last_confirmed_at_ms),
+            ServerHealth::Unavailable {
+                last_confirmed_at_ms,
+                ..
+            }
+            | ServerHealth::Untrusted {
+                last_confirmed_at_ms,
+                ..
+            } => *last_confirmed_at_ms,
+        }
+    }
+
+    fn list_due(&self) -> bool {
+        matches!(self.listing, Listing::Due)
+    }
+
+    fn list_in_flight(&self) -> bool {
+        matches!(self.listing, Listing::InFlight)
+    }
+
+    fn deadlines(&self) -> [Option<Instant>; 2] {
+        let next_list_at = if let Listing::Scheduled(at) = self.listing {
+            Some(at)
+        } else {
+            None
+        };
+        let next_upload_at = if let UploadState::Paused { until, .. } = self.uploads {
+            Some(until)
+        } else {
+            None
+        };
+        [next_list_at, next_upload_at]
+    }
+
+    fn begin_cycle(&mut self, now: Instant) {
+        self.uploads = match self.uploads {
+            UploadState::Paused { refusal, until } if until <= now => {
+                UploadState::Retrying { refusal }
+            }
+            uploads => uploads,
+        };
+        self.listing = match self.listing {
+            Listing::Idle => Listing::Due,
+            Listing::Scheduled(at) if at <= now => Listing::Due,
+            listing => listing,
+        };
+    }
+
+    fn start_list(&mut self) {
+        self.listing = Listing::InFlight;
+    }
+
+    fn recheck_inventory(&mut self) -> Result<()> {
+        let ServerHealth::Healthy {
+            confirmed_at_ms, ..
+        } = &self.health
+        else {
+            bail!("A sync server that is not healthy rechecked its inventory");
+        };
+        self.health = ServerHealth::Rechecking {
+            last_confirmed_at_ms: *confirmed_at_ms,
+        };
+        self.listing = Listing::Due;
+        Ok(())
+    }
+
+    fn refuse_uploads(&mut self, refusal: UploadRefusal, until: Instant) {
+        self.uploads = UploadState::Paused { refusal, until };
+    }
+
+    fn allow_uploads(&mut self) {
+        self.uploads = UploadState::Allowed;
+    }
+
+    fn record_upload_accepted(&mut self) {
+        if self.uploads.refusal() == Some(UploadRefusal::NotWhitelisted) {
+            self.uploads = UploadState::Allowed;
+        }
     }
 
     fn record_success(&mut self, inventory: RemoteInventory, confirmed_at_ms: i64, now: Instant) {
-        self.inventory = Some(inventory);
-        self.health = ServerHealth::Healthy;
-        self.last_confirmed_at_ms = Some(confirmed_at_ms);
-        self.checked = true;
-        self.needs_list = false;
-        self.listing = false;
-        self.retry_attempt = 0;
-        self.retry_at = None;
-        self.next_list_at = Some(now + SYNC_INTERVAL);
-        self.missing_fetches.retain(|blob_id| {
-            self.inventory
-                .as_ref()
-                .is_some_and(|listed| listed.contains_key(blob_id))
-        });
+        self.missing_fetches
+            .retain(|blob_id| inventory.contains_key(blob_id));
+        self.health = ServerHealth::Healthy {
+            inventory,
+            confirmed_at_ms,
+        };
+        self.listing = Listing::Scheduled(now + SYNC_INTERVAL);
     }
 
     fn record_unavailable(
@@ -679,30 +807,38 @@ impl ServerState {
         now: Instant,
         delay: Duration,
     ) -> Result<()> {
-        self.retry_attempt = self
-            .retry_attempt
-            .checked_add(1)
-            .context("The sync retry counter overflowed")?;
+        let earlier_attempts = if let ServerHealth::Unavailable { attempt, .. } = &self.health {
+            *attempt
+        } else {
+            0
+        };
+        let last_confirmed_at_ms = self.last_confirmed_at_ms();
         let retry_at = now + delay;
-        self.retry_at = Some(retry_at);
-        self.next_list_at = Some(retry_at);
-        self.health = ServerHealth::Unavailable(failure);
-        self.checked = true;
-        self.needs_list = false;
-        self.listing = false;
+        self.health = ServerHealth::Unavailable {
+            failure,
+            attempt: earlier_attempts
+                .checked_add(1)
+                .context("The sync retry counter overflowed")?,
+            retry_at,
+            last_confirmed_at_ms,
+        };
+        self.listing = Listing::Scheduled(retry_at);
         Ok(())
     }
 
     fn record_untrusted(&mut self, failure: SyncServerFailure) {
-        self.whitelist_pending = false;
-        self.quota_exceeded = false;
-        self.upload_retry_at = None;
-        self.health = ServerHealth::Untrusted(failure);
-        self.checked = true;
-        self.needs_list = false;
-        self.listing = false;
-        self.retry_at = None;
-        self.next_list_at = None;
+        let last_confirmed_at_ms = self.last_confirmed_at_ms();
+        self.health = ServerHealth::Untrusted {
+            failure,
+            last_confirmed_at_ms,
+        };
+        self.listing = Listing::Suspended;
+        self.uploads = UploadState::Allowed;
+    }
+
+    #[cfg(test)]
+    fn schedule_list_at(&mut self, at: Instant) {
+        self.listing = Listing::Scheduled(at);
     }
 }
 
@@ -827,6 +963,12 @@ struct SyncSettings {
     identity: identity::Keypair,
 }
 
+enum Activity {
+    Idle,
+    Cycling,
+    Failed(String),
+}
+
 struct SyncActor<E, T> {
     document: Document,
     emitter: E,
@@ -837,8 +979,7 @@ struct SyncActor<E, T> {
     startup_cutoff: BTreeSet<BlobId>,
     downloading: BTreeMap<BlobId, ServerId>,
     uploading: BTreeSet<(ServerId, BlobId)>,
-    fatal_error: Option<String>,
-    cycle_active: bool,
+    activity: Activity,
     retry_max_elapsed: Option<Duration>,
     retry_max_interval: Duration,
     sender: Weak<mpsc::UnboundedSender<Message>>,
@@ -846,14 +987,23 @@ struct SyncActor<E, T> {
 }
 
 #[derive(Clone)]
-struct SyncHandle {
+pub(crate) struct SyncHandle {
     sender: Rc<mpsc::UnboundedSender<Message>>,
 }
 
 #[derive(Clone)]
-enum WalletSync {
+pub(crate) enum WalletSync {
     NotConfigured,
     Running(SyncHandle),
+}
+
+impl WalletSync {
+    pub(crate) async fn stop(&self) -> Result<()> {
+        match self {
+            WalletSync::NotConfigured => Ok(()),
+            WalletSync::Running(active) => active.shutdown().await,
+        }
+    }
 }
 
 enum Message {
@@ -863,22 +1013,18 @@ enum Message {
     Shutdown(oneshot::Sender<()>),
 }
 
-pub(crate) async fn start_wallet<E: Emitter + 'static>(
+pub(crate) fn build_wallet<E: Emitter + 'static>(
     seed: &[u8; 64],
     identity: identity::Keypair,
     sync_servers: SyncServerUrls,
     network: Network,
     document: Document,
     emitter: E,
-) -> Result<()> {
-    anyhow::ensure!(
-        ACTIVE_SYNC.with(|slot| slot.borrow().is_none()),
-        "A wallet sync actor is already active"
-    );
+    previous_stopped: oneshot::Receiver<()>,
+) -> Result<WalletSync> {
     let sync_servers = sync_servers.into_urls();
     if sync_servers.is_empty() {
-        ACTIVE_SYNC.with(|slot| slot.borrow_mut().replace(WalletSync::NotConfigured));
-        return Ok(());
+        return Ok(WalletSync::NotConfigured);
     }
 
     let key = derive_key(seed, network);
@@ -903,38 +1049,35 @@ pub(crate) async fn start_wallet<E: Emitter + 'static>(
         startup_cutoff,
         downloading: BTreeMap::new(),
         uploading: BTreeSet::new(),
-        fatal_error: None,
-        cycle_active: false,
+        activity: Activity::Idle,
         retry_max_elapsed: Some(RETRY_MAX_ELAPSED),
         retry_max_interval: RETRY_MAX_INTERVAL,
         sender: Rc::downgrade(&sender),
         timer_generation: 0,
     };
-    wasm_bindgen_futures::spawn_local(actor.run(receiver));
-    ACTIVE_SYNC.with(|slot| {
-        slot.borrow_mut()
-            .replace(WalletSync::Running(handle.clone()))
+    wasm_bindgen_futures::spawn_local(async move {
+        let _ = previous_stopped.await;
+        actor.run(receiver).await;
     });
     handle.tick();
-    Ok(())
+    handle.log_changed();
+
+    Ok(WalletSync::Running(handle))
 }
 
-pub(crate) async fn stop_wallet() -> Result<()> {
-    let Some(active) = ACTIVE_SYNC.with(|slot| slot.borrow_mut().take()) else {
+pub(crate) fn wake() -> Result<()> {
+    if !crate::open_wallet::is_open()? {
+        return Ok(());
+    }
+
+    let WalletSync::Running(active) = crate::open_wallet::with_open(|open| open.sync.clone())?
+    else {
         return Ok(());
     };
-    match active {
-        WalletSync::NotConfigured => Ok(()),
-        WalletSync::Running(active) => active.shutdown().await,
-    }
-}
 
-pub(crate) fn wake() {
-    ACTIVE_SYNC.with(|slot| {
-        if let Some(WalletSync::Running(active)) = slot.borrow().as_ref() {
-            active.log_changed();
-        }
-    });
+    active.log_changed();
+
+    Ok(())
 }
 
 impl SyncHandle {
@@ -971,28 +1114,28 @@ impl SyncHandle {
 
 impl<E: Emitter, T: SyncTransport> SyncActor<E, T> {
     fn begin_cycle(&mut self, now: Instant) {
-        if self.fatal_error.is_some() {
+        if !self.enter_cycle() {
             return;
         }
-        self.cycle_active = true;
         for server in &mut self.servers {
-            if matches!(server.health, ServerHealth::Untrusted(_)) {
-                continue;
-            }
-            if server
-                .upload_retry_at
-                .is_some_and(|deadline| deadline <= now)
-            {
-                server.upload_retry_at = None;
-            }
-            if server
-                .next_list_at
-                .is_some_and(|next_list_at| next_list_at > now)
-            {
-                continue;
-            }
-            server.needs_list = true;
+            server.begin_cycle(now);
         }
+    }
+
+    fn enter_cycle(&mut self) -> bool {
+        if let Activity::Failed(_) = self.activity {
+            return false;
+        }
+        self.activity = Activity::Cycling;
+        true
+    }
+
+    fn finish_cycle(&mut self) -> bool {
+        let Activity::Cycling = self.activity else {
+            return false;
+        };
+        self.activity = Activity::Idle;
+        true
     }
 
     fn refresh_inventory(&mut self) -> Result<()> {
@@ -1039,7 +1182,7 @@ impl<E: Emitter, T: SyncTransport> SyncActor<E, T> {
     }
 
     fn next_request(&mut self) -> Result<Option<NetworkRequest>> {
-        if self.fatal_error.is_some() {
+        if let Activity::Failed(_) = self.activity {
             return Ok(None);
         }
         if let Some(request) = self.prepare_list() {
@@ -1055,22 +1198,13 @@ impl<E: Emitter, T: SyncTransport> SyncActor<E, T> {
         let peer_id = self.settings.identity.public().to_peer_id();
         for index in 0..self.servers.len() {
             let server_id = self.servers[index].configured.id;
-            if !self.servers[index].needs_list
-                || self.servers[index].listing
+            if !self.servers[index].list_due()
                 || self.in_flight_for(server_id) >= MAX_CONCURRENT_REQUESTS_PER_SERVER
             {
                 continue;
             }
             let server = &mut self.servers[index];
-            server.needs_list = false;
-            server.listing = true;
-            server.next_list_at = None;
-            if !matches!(
-                server.health,
-                ServerHealth::Healthy | ServerHealth::Unavailable(_)
-            ) {
-                server.health = ServerHealth::Checking;
-            }
+            server.start_list();
             return Some(NetworkRequest::List {
                 server_id,
                 url: format!("{}/v1/{peer_id}/list", server.configured.url),
@@ -1146,7 +1280,7 @@ impl<E: Emitter, T: SyncTransport> SyncActor<E, T> {
         let listed = self.current_inventories();
         for server in &self.servers {
             let server_id = server.configured.id;
-            if server.upload_retry_at.is_some()
+            if matches!(server.uploads, UploadState::Paused { .. })
                 || server.current_inventory().is_none()
                 || self.in_flight_for(server_id) >= MAX_CONCURRENT_REQUESTS_PER_SERVER
             {
@@ -1194,7 +1328,6 @@ impl<E: Emitter, T: SyncTransport> SyncActor<E, T> {
     ) -> Result<()> {
         match completion.request {
             NetworkRequest::List { server_id, .. } => {
-                self.server_mut(server_id)?.listing = false;
                 match completion.result {
                     Ok(NetworkOutput::List(response)) => {
                         self.finish_list(server_id, &response, now)?
@@ -1214,7 +1347,7 @@ impl<E: Emitter, T: SyncTransport> SyncActor<E, T> {
                 );
                 if matches!(
                     self.server_mut(server_id)?.health,
-                    ServerHealth::Untrusted(_)
+                    ServerHealth::Untrusted { .. }
                 ) {
                     return Ok(());
                 }
@@ -1223,14 +1356,9 @@ impl<E: Emitter, T: SyncTransport> SyncActor<E, T> {
                     Ok(_) => bail!("An upload request completed with the wrong response type"),
                     Err(error) => {
                         let failure = transport_failure(error)?;
-                        if let SyncServerFailureReason::Http { status: 403 | 413 } = failure.reason
-                        {
-                            let server = self.server_mut(server_id)?;
-                            server.whitelist_pending =
-                                failure.reason == (SyncServerFailureReason::Http { status: 403 });
-                            server.quota_exceeded =
-                                failure.reason == (SyncServerFailureReason::Http { status: 413 });
-                            server.upload_retry_at = Some(now + SYNC_INTERVAL);
+                        if let Some(refusal) = UploadRefusal::from_failure(&failure.reason) {
+                            self.server_mut(server_id)?
+                                .refuse_uploads(refusal, now + SYNC_INTERVAL);
                         } else {
                             self.handle_transport_failure(server_id, failure, now)?;
                         }
@@ -1246,7 +1374,7 @@ impl<E: Emitter, T: SyncTransport> SyncActor<E, T> {
                 );
                 if matches!(
                     self.server_mut(server_id)?.health,
-                    ServerHealth::Untrusted(_)
+                    ServerHealth::Untrusted { .. }
                 ) {
                     return Ok(());
                 }
@@ -1310,9 +1438,7 @@ impl<E: Emitter, T: SyncTransport> SyncActor<E, T> {
         });
         let server = self.server_mut(server_id)?;
         if fully_backed_up {
-            server.whitelist_pending = false;
-            server.quota_exceeded = false;
-            server.upload_retry_at = None;
+            server.allow_uploads();
         }
         server.record_success(listed, now_millis()?, now);
         Ok(())
@@ -1334,13 +1460,16 @@ impl<E: Emitter, T: SyncTransport> SyncActor<E, T> {
             .map(|(id, blob)| (*id, blob.encrypted.len() as u64))
             .collect();
         let server = self.server_mut(server_id)?;
-        server.whitelist_pending = false;
-        server.last_confirmed_at_ms = Some(created_at_ms);
-        let listed = server
-            .inventory
-            .as_mut()
-            .context("An upload completed before the server inventory was loaded")?;
-        listed.insert(
+        server.record_upload_accepted();
+        let ServerHealth::Healthy {
+            inventory,
+            confirmed_at_ms,
+        } = &mut server.health
+        else {
+            bail!("An upload completed for a sync server that is not healthy");
+        };
+        *confirmed_at_ms = created_at_ms;
+        inventory.insert(
             blob_id,
             ListedBlob {
                 blob_id,
@@ -1348,13 +1477,13 @@ impl<E: Emitter, T: SyncTransport> SyncActor<E, T> {
                 size_bytes,
             },
         );
-        if local_sizes.iter().all(|(id, size)| {
-            listed
+        let fully_backed_up = local_sizes.iter().all(|(id, size)| {
+            inventory
                 .get(id)
                 .is_some_and(|remote| remote.size_bytes == *size)
-        }) {
-            server.quota_exceeded = false;
-            server.upload_retry_at = None;
+        });
+        if fully_backed_up {
+            server.allow_uploads();
         }
         Ok(())
     }
@@ -1427,9 +1556,7 @@ impl<E: Emitter, T: SyncTransport> SyncActor<E, T> {
             )?;
             return Ok(());
         }
-        server.health = ServerHealth::Checking;
-        server.needs_list = true;
-        Ok(())
+        server.recheck_inventory()
     }
 
     fn mark_unavailable(
@@ -1525,12 +1652,12 @@ impl<E: Emitter, T: SyncTransport> SyncActor<E, T> {
     }
 
     fn current_summary(&self) -> SyncSummary {
-        if let Some(error) = &self.fatal_error {
+        if let Activity::Failed(error) = &self.activity {
             return SyncSummary::Failed {
                 error: error.clone(),
             };
         }
-        if !self.servers.iter().any(|server| server.checked) {
+        if !self.servers.iter().any(|server| server.has_answered()) {
             return SyncSummary::Checking;
         }
         match self.configured_summary() {
@@ -1549,8 +1676,7 @@ impl<E: Emitter, T: SyncTransport> SyncActor<E, T> {
     fn fail_local(&mut self, message: &str, error: anyhow::Error) {
         let error = format!("{message}: {error:#}");
         tracing::error!(target: "moksha_engine", %error, "Wallet synchronization stopped");
-        self.fatal_error = Some(error);
-        self.cycle_active = false;
+        self.activity = Activity::Failed(error);
         self.emit_summary();
     }
 
@@ -1569,7 +1695,7 @@ impl<E: Emitter, T: SyncTransport> SyncActor<E, T> {
         usize::from(
             self.servers
                 .iter()
-                .any(|server| server.configured.id == server_id && server.listing),
+                .any(|server| server.configured.id == server_id && server.list_in_flight()),
         ) + self
             .downloading
             .values()
@@ -1600,7 +1726,7 @@ impl<E: Emitter, T: SyncTransport> SyncActor<E, T> {
             };
             self.handle_completion(completion, Instant::now()).await?;
         }
-        self.cycle_active = false;
+        self.finish_cycle();
         Ok(())
     }
 }
@@ -1666,7 +1792,7 @@ impl<E: Emitter, T: SyncTransport> SyncActor<E, T> {
                     self.begin_cycle(Instant::now());
                 }
                 ActorEvent::Message(Some(Message::LogChanged)) => {
-                    self.cycle_active = true;
+                    self.enter_cycle();
                     if let Err(error) = self.refresh_inventory() {
                         self.fail_local("Could not refresh the local wallet inventory", error);
                         pending.clear();
@@ -1694,14 +1820,13 @@ impl<E: Emitter, T: SyncTransport> SyncActor<E, T> {
                     );
                 }
             }
-            if self.fatal_error.is_none() {
+            if !matches!(self.activity, Activity::Failed(_)) {
                 if let Err(error) = self.fill_requests(&mut pending) {
                     self.fail_local("Could not prepare wallet synchronization", error);
                     pending.clear();
                 }
             }
-            if self.cycle_active && pending.is_empty() && self.fatal_error.is_none() {
-                self.cycle_active = false;
+            if pending.is_empty() && self.finish_cycle() {
                 self.emit_summary();
                 if let Err(error) = self.schedule_tick(self.next_tick_delay(Instant::now())) {
                     self.fail_local("Could not schedule wallet synchronization", error);
@@ -1713,12 +1838,8 @@ impl<E: Emitter, T: SyncTransport> SyncActor<E, T> {
     fn next_tick_delay(&self, now: Instant) -> Duration {
         self.servers
             .iter()
-            .flat_map(|server| {
-                [server.next_list_at, server.upload_retry_at]
-                    .into_iter()
-                    .flatten()
-            })
-            .map(|next_list_at| next_list_at.saturating_duration_since(now))
+            .flat_map(|server| server.deadlines().into_iter().flatten())
+            .map(|deadline| deadline.saturating_duration_since(now))
             .min()
             .unwrap_or(SYNC_INTERVAL)
             .min(SYNC_INTERVAL)
@@ -1858,6 +1979,3 @@ fn js_error(error: JsValue) -> anyhow::Error {
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-mod browser_tests_contract;

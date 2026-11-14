@@ -24,11 +24,16 @@ import {
   type WalletOperationOutcome,
   type WalletOperationStarted,
   type WalletReady,
+  type UnreadablePastSwap,
   type WalletSetupRequest,
   type WalletTransaction,
   WalletSetupRoute,
 } from "gui-shared/models";
-import type { EngineDeath, EngineLoad } from "./engine";
+import type {
+  EngineDeath,
+  EngineLifecycle,
+  EngineLoad,
+} from "./engineLifecycle";
 import {
   engineQueryFailed,
   engineQueryResponseReceived,
@@ -55,6 +60,14 @@ export const MONERO_LOCK_CONFIRMATION_CHOICES = [3, 5, 7, 10] as const;
 export type MoneroLockConfirmations =
   (typeof MONERO_LOCK_CONFIRMATION_CHOICES)[number];
 
+type WalletOnly = "monero_receive_address" | "states";
+export type PagePastSwap = Omit<PastSwap, WalletOnly> &
+  Partial<Pick<PastSwap, WalletOnly>>;
+
+export type PagePastSwapRow =
+  | { type: "Readable"; content: PagePastSwap }
+  | { type: "Unreadable"; content: UnreadablePastSwap };
+
 export interface BrowserTakerState {
 
   network: BitcoinNetwork;
@@ -79,9 +92,10 @@ export interface BrowserTakerState {
   captchaChallenges: BrowserCaptchaChallenge[];
   captchaError: string | null;
   captchaRequest: CaptchaRequest;
+  captchaAside: CaptchaAside | null;
   resumableSwaps: ResumableSwap[];
   resumableSwapsStatus: EngineQueryStatus;
-  pastSwaps: PastSwap[];
+  pastSwaps: PagePastSwapRow[];
   pastSwapsStatus: EngineQueryStatus;
   pastSwapsNextOffset: number | undefined;
   walletTransactions: WalletTransaction[];
@@ -108,8 +122,7 @@ export interface BrowserTakerState {
     Record<WalletOperationKind, WalletOperationOutcome>
   >;
   activeWalletOperation: WalletOperationKind | null;
-  load: EngineLoad;
-  died: EngineDeath | null;
+  lifecycle: EngineLifecycle;
   walletSetupError: string | null;
 }
 
@@ -117,6 +130,11 @@ export type CaptchaRequest =
   | { type: "idle" }
   | { type: "pending" }
   | { type: "failed"; error: string };
+
+export interface CaptchaAside {
+  request_id: string;
+  starts: string[];
+}
 
 export interface BrowserCaptchaChallenge extends CaptchaChallenge {
   received_at_ms: number;
@@ -197,6 +215,7 @@ const initialState: BrowserTakerState = {
   captchaChallenges: [],
   captchaError: null,
   captchaRequest: { type: "idle" },
+  captchaAside: null,
   resumableSwaps: [],
   resumableSwapsStatus: idleEngineQuery(),
   pastSwaps: [],
@@ -224,8 +243,7 @@ const initialState: BrowserTakerState = {
   syncSummaryStatus: idleEngineQuery(),
   walletOperations: {},
   activeWalletOperation: null,
-  load: { phase: "downloading", loaded: 0, total: null },
-  died: null,
+  lifecycle: { phase: "downloading", loaded: 0, total: null },
   walletSetupError: null,
 };
 
@@ -460,12 +478,21 @@ const browserTakerSlice = createSlice({
       slice.captchaChallenges.push(action.payload);
       slice.captchaError = null;
     },
+    captchaRequested(slice) {
+      slice.captchaRequest = { type: "pending" };
+    },
     captchaRequestSettled(slice, action: PayloadAction<string | null>) {
       if (action.payload != null) {
         slice.captchaRequest = { type: "failed", error: action.payload };
         return;
       }
       slice.captchaRequest = { type: "idle" };
+    },
+    captchaSetAside(slice, action: PayloadAction<CaptchaAside>) {
+      slice.captchaAside = action.payload;
+    },
+    captchaReopened(slice) {
+      slice.captchaAside = null;
     },
     captchaFinished(slice, action: PayloadAction<CaptchaFinished>) {
       const finished = slice.captchaChallenges.find(
@@ -479,6 +506,7 @@ const browserTakerSlice = createSlice({
       }
       if (action.payload.resolution.type === "Verified") {
         slice.captchaError = null;
+        slice.captchaAside = null;
         return;
       }
       slice.captchaError = action.payload.resolution.content;
@@ -857,6 +885,7 @@ const browserTakerSlice = createSlice({
       slice.selectedBitcoinLockAmount = null;
       slice.captchaChallenges = [];
       slice.captchaError = null;
+      slice.captchaAside = null;
     },
     engineQueriesStopped(slice, action: PayloadAction<string>) {
       slice.resumableSwapsStatus = failedEngineQuery(action.payload);
@@ -916,7 +945,8 @@ const browserTakerSlice = createSlice({
       slice.walletSetupError = null;
     },
     engineLoadChanged(slice, action: PayloadAction<EngineLoad>) {
-      slice.load = action.payload;
+      if (slice.lifecycle.phase === "dead") return;
+      slice.lifecycle = action.payload;
     },
     walletSetupFailed(slice, action: PayloadAction<string>) {
       slice.walletSetupInProgress = false;
@@ -935,9 +965,16 @@ const browserTakerSlice = createSlice({
     engineDeathReceived(slice, action: PayloadAction<EngineDeath>) {
       slice.walletSetupInProgress = false;
       slice.activeWalletOperation = null;
-      slice.died = slice.died ?? action.payload;
+      if (slice.lifecycle.phase !== "dead") {
+        slice.lifecycle = {
+          phase: "dead",
+          death: action.payload,
+          wasReady: slice.lifecycle.phase === "ready",
+        };
+      }
       slice.captchaChallenges = [];
       slice.captchaRequest = { type: "idle" };
+      slice.captchaAside = null;
     },
   },
 });
@@ -965,7 +1002,10 @@ export const {
   moneroNodeSuggestionsLoaded,
   walletSetupStepReceived,
   captchaChallengeReceived,
+  captchaRequested,
   captchaRequestSettled,
+  captchaSetAside,
+  captchaReopened,
   captchaFinished,
   resumableSwapsReceived,
   resumableSwapsRequested,

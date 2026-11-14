@@ -32,7 +32,9 @@ import {
 import { PiconeroAmount, SatsAmount } from "gui-shared/components";
 import { SwapIdentity } from "./SwapCardFrame";
 import { selectSwapAmounts } from "./SwapAmountsToolbar";
-import SwapDetailsDialog from "./SwapDetailsDialog";
+import SwapDetailsDialog, {
+  runningSwapPrivateDetails,
+} from "./SwapDetailsDialog";
 import { PastSwapDetailsDialog } from "./pastSwapViews";
 import {
   EngineQueryFailureAlert,
@@ -420,9 +422,19 @@ function BackupRow({ swap }: { swap: ApolloSwapStatus }) {
   const approvedDetails = useBrowserSelector(
     (state) => state.browserSwaps.approvedDetails[swap.swap_id],
   );
-  const pastSwap = useBrowserSelector((state) =>
-    state.browserTaker.pastSwaps.find((past) => past.swap_id === swap.swap_id),
+  const stored = useBrowserSelector(
+    (state) =>
+      state.browserTaker.walletTransactions.find(
+        (transaction) => transaction.swap?.swap_id === swap.swap_id,
+      )?.swap ?? null,
   );
+  const pastRow = useBrowserSelector((state) =>
+    state.browserTaker.pastSwaps.find(
+      (past) =>
+        past.type === "Readable" && past.content.swap_id === swap.swap_id,
+    ),
+  );
+  const pastSwap = pastRow?.type === "Readable" ? pastRow.content : undefined;
   const ready = resumable.find(
     (entry) => entry.type === "Ready" && entry.content.swap_id === swap.swap_id,
   );
@@ -494,6 +506,7 @@ function BackupRow({ swap }: { swap: ApolloSwapStatus }) {
               approvedDetails?.punish_timelock ??
               durable?.punish_timelock ??
               null,
+            ...runningSwapPrivateDetails(approvedDetails ?? null, stored),
           }}
         />
       ) : null}
@@ -757,7 +770,9 @@ function OverviewList({
   memory: number | undefined;
   onOpen: (section: DiagnosticsSection) => void;
 }) {
-  const died = useBrowserSelector((state) => state.browserTaker.died != null);
+  const died = useBrowserSelector(
+    (state) => state.browserTaker.lifecycle.phase === "dead",
+  );
   const scans = useBrowserSelector((state) => {
     const workload = state.browserTaker.moneroScannerWorkload;
     return workload == null ? null : Object.keys(workload.jobs).length;

@@ -151,28 +151,28 @@ it.each([
 });
 
 it("enables standard sites privately and keeps explicit disables per window kind", async () => {
-  const f = fixture(["https://demo-mainnet.eigenwallet.org"]);
-  await f.connect("https://demo-mainnet.eigenwallet.org");
-  await f.send(
-    {
-      type: "moksha-set-site",
-      origin: "https://demo-mainnet.eigenwallet.org",
-      privateWindow: false,
-      enabled: false,
-    },
-    walletSender,
-  );
+  const origin = "https://demo-mainnet.eigenwallet.org";
+  const f = fixture([origin]);
+  const setSite = (enabled: boolean) =>
+    f.send(
+      { type: "moksha-set-site", origin, privateWindow: false, enabled },
+      walletSender,
+    );
+  await f.connect(origin);
+  await setSite(false);
+  expect(f.websites.closeSites).toHaveBeenCalledWith({
+    origin,
+    privateWindow: false,
+  });
   const privateTab = { tab: { id: 2, incognito: true } };
-  expect(
-    await f.connect("https://demo-mainnet.eigenwallet.org", privateTab),
-  ).toEqual({ ready: true });
+  expect(await f.connect(origin, privateTab)).toEqual({ ready: true });
   expect(f.websites.attach).toHaveBeenLastCalledWith(
     expect.objectContaining({ tabId: 2, privateWindow: true }),
   );
-  await expect(
-    f.connect("https://demo-mainnet.eigenwallet.org"),
-  ).rejects.toThrow("disabled");
+  await expect(f.connect(origin)).rejects.toThrow("disabled");
   expect(f.api.windows.create).not.toHaveBeenCalled();
+  await setSite(true);
+  expect(await f.connect(origin)).toEqual({ ready: true });
 });
 
 it("disconnects standard sites in both window kinds even before their first visit", async () => {
@@ -402,38 +402,6 @@ it("closes the prompt when the Settings decide its request", async () => {
     walletSender,
   );
   expect(f.api.windows.remove).toHaveBeenCalledWith(7);
-});
-
-it("can disable even a standard site and closes only its connections", async () => {
-  const f = fixture(["https://demo-mainnet.eigenwallet.org"]);
-  await f.connect("https://demo-mainnet.eigenwallet.org");
-  await f.send(
-    {
-      type: "moksha-set-site",
-      origin: "https://demo-mainnet.eigenwallet.org",
-      privateWindow: false,
-      enabled: false,
-    },
-    walletSender,
-  );
-  expect(f.websites.closeSites).toHaveBeenCalledWith({
-    origin: "https://demo-mainnet.eigenwallet.org",
-    privateWindow: false,
-  });
-  await expect(
-    f.connect("https://demo-mainnet.eigenwallet.org"),
-  ).rejects.toThrow("disabled");
-  expect(f.api.windows.create).not.toHaveBeenCalled();
-  await f.send(
-    {
-      type: "moksha-set-site",
-      origin: "https://demo-mainnet.eigenwallet.org",
-      privateWindow: false,
-      enabled: true,
-    },
-    walletSender,
-  );
-  await f.connect("https://demo-mainnet.eigenwallet.org");
 });
 
 it("resumes a pending approval after the event page was suspended", async () => {
@@ -724,6 +692,7 @@ it("lets a disabled site open management without granting access to the wallet",
   };
   await f.send({ type: "moksha-open-wallet" }, sender);
   expect(f.openWallet).toHaveBeenCalledOnce();
+  expect(f.openWallet).toHaveBeenCalledWith({ granted: false });
   expect(f.session["moksha-site-seen:normal:http://localhost:8893"]).toEqual({
     origin: "http://localhost:8893",
     url: "http://localhost:8893/swap",
@@ -789,41 +758,6 @@ it("orders revocation after attach dispatch without waiting for the attach reply
   await connection;
 });
 
-it("focuses an existing website tab without opening a duplicate", async () => {
-  const f = fixture(["https://swap.test"]);
-  f.api.tabs.query.mockResolvedValue([
-    { id: 3, windowId: 7, url: "https://swap.test/offer" },
-  ]);
-  await f.send(
-    { type: "moksha-open-site", origin: "https://swap.test" },
-    walletSender,
-  );
-  expect(f.api.tabs.query).toHaveBeenCalledWith({});
-  expect(f.api.tabs.update).toHaveBeenCalledWith(3, { active: true });
-  expect(f.api.windows.update).toHaveBeenCalledWith(7, { focused: true });
-  expect(f.api.tabs.create).not.toHaveBeenCalled();
-});
-it("opens a missing known site in the wallet window and refuses arbitrary origins", async () => {
-  const f = fixture(["https://swap.test"]);
-  f.api.tabs.query.mockResolvedValue([]);
-  await f.send(
-    { type: "moksha-open-site", origin: "https://swap.test" },
-    walletSender,
-  );
-  expect(f.api.tabs.create).toHaveBeenCalledWith({
-    url: "https://swap.test",
-    windowId: 7,
-    active: true,
-  });
-  await expect(
-    f.send(
-      { type: "moksha-open-site", origin: "https://evil.test" },
-      walletSender,
-    ),
-  ).rejects.toThrow("does not allow");
-  expect(f.api.tabs.create).toHaveBeenCalledOnce();
-});
-
 const promptSender = {
   id: "moksha",
   url: "moz-extension://wallet/index.html?prompt",
@@ -831,37 +765,142 @@ const promptSender = {
   tab: { id: 5, windowId: 9, incognito: false },
 };
 
-it("opens a missing site from the popup window in a browser window", async () => {
-  const f = fixture(["https://swap.test"]);
-  f.api.tabs.query.mockResolvedValue([]);
-  expect(
-    await f.send(
-      { type: "moksha-open-site", origin: "https://swap.test" },
-      promptSender,
-    ),
-  ).toEqual({ ok: true });
-  expect(f.api.tabs.create).toHaveBeenCalledWith({
-    url: "https://swap.test",
-    active: true,
-  });
-  expect(f.api.windows.update).toHaveBeenCalledWith(30, { focused: true });
-});
+type OpenSiteCase = {
+  sender: typeof walletSender | typeof promptSender;
+  origin?: string;
+  standard?: string[];
+  session?: Record<string, unknown>;
+  tabs: {
+    id: number;
+    windowId: number;
+    url: string;
+    incognito?: boolean;
+  }[];
+  opens:
+    | { focus: [tab: number, window: number] }
+    | { create: object; focusWindow?: number }
+    | { error: string };
+};
 
-it("focuses an open site from the popup window", async () => {
-  const f = fixture(["https://swap.test"]);
-  f.api.tabs.query.mockResolvedValue([
-    { id: 3, windowId: 7, url: "https://swap.test/offer" },
-  ]);
-  expect(
-    await f.send(
-      { type: "moksha-open-site", origin: "https://swap.test" },
-      promptSender,
-    ),
-  ).toEqual({ ok: true });
-  expect(f.api.tabs.update).toHaveBeenCalledWith(3, { active: true });
-  expect(f.api.windows.update).toHaveBeenCalledWith(7, { focused: true });
-  expect(f.api.tabs.create).not.toHaveBeenCalled();
-});
+const openTab = { id: 3, windowId: 7, url: "https://swap.test/offer" };
+
+it.each<[string, OpenSiteCase]>([
+  [
+    "focuses an open tab from the wallet without opening a duplicate",
+    { sender: walletSender, tabs: [openTab], opens: { focus: [3, 7] } },
+  ],
+  [
+    "focuses an open tab from the popup window",
+    { sender: promptSender, tabs: [openTab], opens: { focus: [3, 7] } },
+  ],
+  [
+    "opens a missing known site in the wallet window",
+    {
+      sender: walletSender,
+      tabs: [],
+      opens: {
+        create: { url: "https://swap.test", windowId: 7, active: true },
+      },
+    },
+  ],
+  [
+    "opens a missing site from the popup window in a browser window",
+    {
+      sender: promptSender,
+      tabs: [],
+      opens: {
+        create: { url: "https://swap.test", active: true },
+        focusWindow: 30,
+      },
+    },
+  ],
+  [
+    "refuses an arbitrary origin",
+    {
+      sender: walletSender,
+      origin: "https://evil.test",
+      tabs: [],
+      opens: { error: "does not allow" },
+    },
+  ],
+  [
+    "opens only the enabled copy across normal and private windows",
+    {
+      sender: walletSender,
+      session: { "moksha-site-disabled:normal:https://swap.test": true },
+      tabs: [
+        { id: 1, windowId: 7, url: "https://swap.test/", incognito: false },
+        { id: 2, windowId: 8, url: "https://swap.test/", incognito: true },
+      ],
+      opens: { focus: [2, 8] },
+    },
+  ],
+  [
+    "does not open a disabled copy",
+    {
+      sender: walletSender,
+      session: { "moksha-site-disabled:normal:https://swap.test": true },
+      tabs: [],
+      opens: { error: "Enable this website" },
+    },
+  ],
+  [
+    "focuses a localhost tab of the same port",
+    {
+      sender: walletSender,
+      origin: "http://localhost:5173",
+      standard: [],
+      session: { "moksha-site:normal:http://localhost:5173": true },
+      tabs: [
+        { id: 1, windowId: 7, url: "http://localhost:5174/" },
+        { id: 2, windowId: 7, url: "http://localhost:5173/offer" },
+      ],
+      opens: { focus: [2, 7] },
+    },
+  ],
+])(
+  "%s",
+  async (
+    _name,
+    {
+      sender,
+      origin = "https://swap.test",
+      standard = ["https://swap.test"],
+      session = {},
+      tabs,
+      opens,
+    },
+  ) => {
+    const f = fixture(standard);
+    Object.assign(f.session, session);
+    f.api.tabs.query.mockResolvedValue(tabs);
+    const open = f.send({ type: "moksha-open-site", origin }, sender);
+
+    if ("error" in opens) {
+      await expect(open).rejects.toThrow(opens.error);
+      expect(f.api.tabs.create).not.toHaveBeenCalled();
+      return;
+    }
+    expect(await open).toEqual({ ok: true });
+    if ("focus" in opens) {
+      const [tab, window] = opens.focus;
+      expect(f.api.tabs.query).toHaveBeenCalledWith({});
+      expect(f.api.tabs.update).toHaveBeenCalledWith(tab, { active: true });
+      expect(f.api.windows.update).toHaveBeenCalledWith(window, {
+        focused: true,
+      });
+      expect(f.api.tabs.create).not.toHaveBeenCalled();
+      return;
+    }
+    expect(f.api.tabs.create).toHaveBeenCalledOnce();
+    expect(f.api.tabs.create).toHaveBeenCalledWith(opens.create);
+    if (opens.focusWindow !== undefined) {
+      expect(f.api.windows.update).toHaveBeenCalledWith(opens.focusWindow, {
+        focused: true,
+      });
+    }
+  },
+);
 
 it.each([
   ["a website", { ...walletSender, url: "https://swap.test/" }],
@@ -916,38 +955,4 @@ it.each([
   ).toBeUndefined();
   expect(f.session).toEqual({});
   expect(f.websites.closeSites).not.toHaveBeenCalled();
-});
-
-it("opens only an enabled copy of the site across normal and private windows", async () => {
-  const f = fixture(["https://swap.test"]);
-  f.session["moksha-site-disabled:normal:https://swap.test"] = true;
-  f.api.tabs.query.mockResolvedValue([
-    { id: 1, windowId: 7, url: "https://swap.test/", incognito: false },
-    { id: 2, windowId: 8, url: "https://swap.test/", incognito: true },
-  ]);
-  await f.send(
-    { type: "moksha-open-site", origin: "https://swap.test" },
-    walletSender,
-  );
-  expect(f.api.tabs.update).toHaveBeenCalledWith(2, { active: true });
-  expect(f.api.windows.update).toHaveBeenCalledWith(8, { focused: true });
-  f.api.tabs.query.mockResolvedValue([]);
-  await expect(
-    f.send(
-      { type: "moksha-open-site", origin: "https://swap.test" },
-      walletSender,
-    ),
-  ).rejects.toThrow("Enable this website");
-  expect(f.api.tabs.create).not.toHaveBeenCalled();
-});
-it("matches localhost origins including the port without a URL match pattern", async () => {
-  const f = fixture();
-  const origin = "http://localhost:5173";
-  f.session["moksha-site:normal:" + origin] = true;
-  f.api.tabs.query.mockResolvedValue([
-    { id: 1, windowId: 7, url: "http://localhost:5174/" },
-    { id: 2, windowId: 7, url: origin + "/offer" },
-  ]);
-  await f.send({ type: "moksha-open-site", origin }, walletSender);
-  expect(f.api.tabs.update).toHaveBeenCalledWith(2, { active: true });
 });

@@ -4,6 +4,7 @@ mod browser_tests {
     use futures::future::{select, Either};
     use moksha_esplora_balancer::{Balancer, CachedEsploraClient, Error, TimerSleeper};
     use serde::Deserialize;
+    use std::collections::HashMap;
     use std::future::Future;
     use std::time::Duration;
     use wasm_bindgen::{JsCast, JsValue};
@@ -111,51 +112,23 @@ mod browser_tests {
     }
 
     #[wasm_bindgen_test::wasm_bindgen_test]
-    async fn independently_created_clients_have_separate_fee_caches() {
-        let first = fee_estimates().await;
-        let second = canned(200, "application/json", r#"{"6":30.0}"#).await;
-        let lifetime = Duration::from_secs(30);
-        let first_client = cached_client(&first, lifetime);
-        let second_client = cached_client(&second, lifetime);
-
-        for _ in 0..2 {
-            assert_eq!(
-                first_client.get_fee_estimates().await.unwrap().get(&6),
-                Some(&10.0)
-            );
-            assert_eq!(
-                second_client.get_fee_estimates().await.unwrap().get(&6),
-                Some(&30.0)
-            );
-        }
-        assert_eq!(requests(&first).await, 1);
-        assert_eq!(requests(&second).await, 1);
-
-        cached_client(&first, lifetime)
-            .get_fee_estimates()
-            .await
-            .expect("a new client owns its own cache even for the same URL");
-        assert_eq!(requests(&first).await, 2);
-    }
-
-    #[wasm_bindgen_test::wasm_bindgen_test]
-    async fn failed_fee_fetches_are_not_cached() {
-        for (status, body) in [(503, "unavailable"), (200, "invalid JSON")] {
+    async fn only_a_successful_fee_answer_is_cached() {
+        for (status, body, answer, fetches) in [
+            (503, "unavailable", None, 2),
+            (200, "invalid JSON", None, 2),
+            (200, "{}", Some(HashMap::new()), 1),
+        ] {
             let backend = canned(status, "application/json", body).await;
-            let client = cached_client(&backend, Duration::from_secs(30));
-            assert!(client.get_fee_estimates().await.is_err());
-            assert!(client.get_fee_estimates().await.is_err());
-            assert_eq!(requests(&backend).await, 2);
+            let balancer = balancer([backend.url.clone()]);
+            for _ in 0..2 {
+                assert_eq!(
+                    balancer.fee_estimates().await.ok(),
+                    answer,
+                    "{status} {body}"
+                );
+            }
+            assert_eq!(requests(&backend).await, fetches, "{status} {body}");
         }
-    }
-
-    #[wasm_bindgen_test::wasm_bindgen_test]
-    async fn balancer_reuses_empty_fee_estimates() {
-        let backend = canned(200, "application/json", "{}").await;
-        let balancer = balancer([backend.url.clone()]);
-        assert!(balancer.fee_estimates().await.unwrap().is_empty());
-        assert!(balancer.fee_estimates().await.unwrap().is_empty());
-        assert_eq!(requests(&backend).await, 1);
     }
 
     async fn healthy_tip(height: &str) -> Backend {
@@ -335,7 +308,7 @@ mod browser_tests {
     }
 
     #[wasm_bindgen_test::wasm_bindgen_test]
-    async fn a_quorum_ignores_a_backend_that_is_behind() {
+    async fn a_quorum_agrees_on_the_height_of_the_backend_that_is_behind() {
         let behind = healthy_tip("799000").await;
         let first = healthy_tip("800000").await;
         let second = healthy_tip("800000").await;

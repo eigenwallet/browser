@@ -21,9 +21,15 @@ const focusPrompt = async () => {
 };
 
 const websites = import("./engine").then(
-  ({ promptPending, cancelPromptQuestions, startExtensionOwner }) => {
+  ({
+    promptPending,
+    promptQuestionsWaiting,
+    cancelPromptQuestions,
+    startExtensionOwner,
+  }) => {
     setPromptQuestions({
       pending: promptPending,
+      waiting: promptQuestionsWaiting,
       cancel: cancelPromptQuestions,
     });
     return startExtensionOwner({ focusWallet, focusPrompt });

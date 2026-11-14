@@ -1,4 +1,9 @@
-import { closeIdlePrompt, PROMPT_WINDOW } from "./promptWindow";
+import {
+  closeIdlePrompt,
+  PROMPT_WINDOW,
+  reportShownSteps,
+} from "./promptWindow";
+import { visibleQuestionIds } from "./promptQuestions";
 import SwapStepFrame, { SwapStepBox } from "./SwapStepFrame";
 import WebsiteControlDialog from "./WebsiteControlDialog";
 import WebsiteOrigin from "./WebsiteOrigin";
@@ -91,8 +96,8 @@ import {
   effectiveSwapProgressEvent,
   type PendingLockBitcoinApprovalRequest,
   type SwapStartContext,
-  SwapDriverKind,
   SwapDriverPhase,
+  type SwapSetupErrorKind,
   SwapState,
 } from "gui-shared/models";
 import { useAppDispatch } from "gui-shared/store";
@@ -112,10 +117,14 @@ import {
   makerQuoteUrl,
   setBitcoinAmountInput,
   setupWalletCommand,
+  captchaReopened,
 } from "./browserTakerSlice";
 import {
-  inSetup,
   selectAnySwapDriverLive,
+  selectFirstSwapSetupError,
+  selectStartBeforeLock,
+  selectStartConfirming,
+  selectStoppedSetups,
   selectSwapCardIds,
   selectSwapPlaybackAction,
   swapSetupViewSaved,
@@ -139,6 +148,7 @@ import {
   resumeSwap,
   sendCommand,
 } from "./engine";
+import { engineDeath } from "./engineLifecycle";
 import { PastSwapHistory } from "./pastSwapViews";
 import { WalletActivity } from "./WalletActivity";
 import MakerRedialCountdown from "./MakerRedialCountdown";
@@ -146,9 +156,10 @@ import RetryBackoffAlert, { activeRetryDeadline } from "./RetryBackoffAlert";
 import LockBitcoinApprovalReceipt from "./LockBitcoinApprovalReceipt";
 import SectionHeading from "./SectionHeading";
 import SwapAmountsToolbar, { selectSwapAmounts } from "./SwapAmountsToolbar";
+import SwapCompletePane from "./SwapCompletePane";
 import { estimateSwapEtaMinutes } from "./swapEta";
+import { errorKind } from "./swapSetupErrors";
 import { SWAP_RUN_STEPS, swapSteps } from "./swapSteps";
-import SwapStartFailureAlert from "./SwapStartFailureAlert";
 import {
   selectMakerOfferView,
   selectPendingLockBitcoinApproval,
@@ -195,9 +206,16 @@ import OpenSwapsNotice from "./OpenSwapsNotice";
 import SwapBackupNotice from "./SwapBackupNotice";
 import { downloadWalletBackup } from "./walletBackup";
 import { endpointUrls } from "./endpoints";
-import { swapTutorialAnchor, type SwapTutorialTarget } from "./swapTutorial";
-import SwapDetailsDialog from "./SwapDetailsDialog";
+import {
+  swapTutorialAnchor,
+  swapTutorialAnchorSelector,
+  type SwapTutorialTarget,
+} from "./swapTutorial";
+import SwapDetailsDialog, {
+  runningSwapPrivateDetails,
+} from "./SwapDetailsDialog";
 import SwapSetupFailureDialog from "./SwapSetupFailureDialog";
+import SwapSetupStopped from "./SwapSetupStopped";
 import SwapLogsDialog from "./SwapLogsDialog";
 import {
   openExtensionWallet,
@@ -211,8 +229,9 @@ import {
 } from "./ExtensionNotice";
 import SwapSetupLabel, { swapSetupPhase } from "./SwapSetupLabel";
 import SwapFlowCard, {
+  promptContentSx,
   swapFlowCardSx,
-  SWAP_BOX_HEIGHT,
+  swapFlowDialogPaperSx,
   SWAP_CARD_MAX_WIDTH,
   SWAP_FLOW_MAX_WIDTH,
   swapFlowActionSx,
@@ -222,11 +241,6 @@ const FAUCET_URL = "https://testnet-services.invalid/faucet";
 
 type WalletPageView = "overview" | "recovery";
 export default function BrowserTakerPage() {
-  const websiteControl = useSyncExternalStore(
-    subscribeWebsiteControl,
-    websiteControlSnapshot,
-    websiteControlSnapshot,
-  );
   const extensionConnection = useSyncExternalStore(
     subscribeExtensionConnection,
     extensionConnectionSnapshot,
@@ -273,8 +287,7 @@ export default function BrowserTakerPage() {
     const selectedMaker = maker.trim();
     if (
       selectedMaker === "" ||
-      engine.load.phase !== "ready" ||
-      engine.died != null ||
+      engine.lifecycle.phase !== "ready" ||
       engine.wallet == null ||
       makerSubscription?.maker === selectedMaker ||
       (makerRequest.current?.maker === selectedMaker &&
@@ -329,8 +342,7 @@ export default function BrowserTakerPage() {
     );
   }, [
     dispatch,
-    engine.died,
-    engine.load.phase,
+    engine.lifecycle.phase,
     engine.wallet,
     maker,
     network,
@@ -340,16 +352,23 @@ export default function BrowserTakerPage() {
 
   const connection = makerConnectionPresentation(offerView);
 
+  const { lifecycle } = engine;
   if (usesExtension && extensionConnection.state !== "connected")
-    return <ExtensionConnectPage died={engine.died} />;
-  if (PROMPT_WINDOW && (engine.died != null || engine.load.phase === "ready"))
+    return <ExtensionConnectPage died={engineDeath(lifecycle)} />;
+  if (
+    PROMPT_WINDOW &&
+    (lifecycle.phase === "dead" || lifecycle.phase === "ready")
+  )
     return <PromptWindow engine={engine} />;
-  if (engine.load.phase !== "ready") {
-    if (usesExtension) return <ExtensionConnectPage died={engine.died} />;
+  if (
+    lifecycle.phase !== "ready" &&
+    !(lifecycle.phase === "dead" && lifecycle.wasReady)
+  ) {
+    if (usesExtension)
+      return <ExtensionConnectPage died={engineDeath(lifecycle)} />;
     return (
       <EngineLoadPage
-        load={engine.load}
-        died={engine.died}
+        lifecycle={lifecycle}
         onReload={restart.reload}
         reloadError={restart.error}
       />
@@ -359,17 +378,14 @@ export default function BrowserTakerPage() {
   return (
     <>
       <CaptchaDialogs />
+      {import.meta.env.VITE_FIREFOX_EXTENSION === true && (
+        <WebsiteControlDialog />
+      )}
       {usesExtension && <ExtensionReviewPopup />}
       {usesExtension && <ExtensionOpenFailureNotice />}
       {usesExtension && <WebsiteStartSync engine={engine} />}
       {!usesExtension && <SwapBackupNotice />}
       <BrowserAppShell
-        approvalPanel={
-          import.meta.env.VITE_FIREFOX_EXTENSION === true &&
-          websiteControl !== null ? (
-            <WebsiteControlDialog />
-          ) : null
-        }
         walletControls={!usesExtension}
         walletReady={engine.wallet != null}
         reopeningWallet={reopeningWallet}
@@ -399,7 +415,6 @@ export default function BrowserTakerPage() {
               </ExtensionAction>
             )}
             {!usesExtension && <EngineDeathPane engine={engine} />}
-            <DeclinedOfferNotice />
             <WalletSetupFailurePane />
             <WalletOperationFailurePane />
           </Box>
@@ -603,10 +618,9 @@ function WalletPage({ engine }: { engine: EngineState }) {
       engine={engine}
       testId="wallet-sync"
       variant="text"
-      size="small"
       disabled={engine.wallet == null}
       loading={walletSyncing}
-      sx={{ minWidth: 0, px: 1, fontWeight: 700, color: "text.primary" }}
+      sx={{ minWidth: 0, px: 1, mr: -1, color: "text.primary" }}
       command={() => ({ cmd: "full_scan_wallet" })}
     >
       {walletSyncing ? "Scanning…" : "Full scan"}
@@ -617,11 +631,17 @@ function WalletPage({ engine }: { engine: EngineState }) {
       engine={engine}
       testId="wallet-fast-sync"
       variant="text"
-      size="small"
       disabled={engine.wallet == null}
       loading={walletSyncing}
-      startIcon={<SyncIcon fontSize="small" />}
-      sx={{ minWidth: 0, px: 1, color: "text.secondary", fontWeight: 400 }}
+      startIcon={<SyncIcon />}
+      sx={{
+        minWidth: 0,
+        px: 1,
+        ml: -1,
+        color: "text.secondary",
+        fontWeight: 400,
+        "& .MuiButton-startIcon": { ml: 0 },
+      }}
       command={() => ({ cmd: "sync_wallet" })}
     >
       {engine.bitcoin == null
@@ -845,23 +865,37 @@ function WalletSetupRetry({ engine }: { engine: EngineState }) {
 }
 
 function PreRunSwaps({ engine }: { engine: EngineState }) {
-  const flows = useBrowserSelector((state) => state.browserSwaps.startFlows);
-  const preRun = Object.values(flows).filter(
+  const swaps = useBrowserSelector((state) => state.browserSwaps);
+  const preRun = Object.values(swaps.startFlows).filter(
     (flow) => flow.request.step.type !== "Run",
   );
-  return preRun.map((flow) => (
-    <SwapStartPane
-      key={flow.swap_id}
-      engine={engine}
-      view={{
-        type: flow.request.step.type === "Approve" ? "approving" : "starting",
-        flow,
-      }}
-    />
-  ));
+  const stopped = useMemo(() => selectStoppedSetups(swaps), [swaps]);
+  return (
+    <>
+      {preRun.map((flow) => (
+        <SwapStartPane
+          key={flow.swap_id}
+          engine={engine}
+          view={{
+            type:
+              flow.request.step.type === "Approve" ? "approving" : "starting",
+            flow,
+          }}
+        />
+      ))}
+      {stopped.map(({ swapId }) => (
+        <SwapSetupStopped key={swapId} swapId={swapId} />
+      ))}
+    </>
+  );
 }
 
 const PROMPT_CLOSE_DELAY_MS = 1_500;
+
+function heldStartStep(start: WebsiteStart | null): 1 | 2 | 3 {
+  if (start === null || start.step === "starting") return 3;
+  return start.step === "deposit" ? 2 : 1;
+}
 
 function PromptWindow({ engine }: { engine: EngineState }) {
   const review = useSyncExternalStore(
@@ -875,14 +909,40 @@ function PromptWindow({ engine }: { engine: EngineState }) {
     websiteStartSnapshot,
   );
   const setup = useBrowserSelector((state) =>
-    Object.values(state.browserSwaps.startFlows).some(
-      (flow) => flow.request.step.type !== "Run",
-    ),
+    selectStartBeforeLock(state.browserSwaps),
   );
-  const pending = review !== null || deposit !== null || setup;
-  const stopped = engine.died != null;
+  const setupError = useBrowserSelector(
+    (state) => selectFirstSwapSetupError(state.browserSwaps) !== null,
+  );
+  const pending = review !== null || deposit !== null || setup || setupError;
+  const confirming = useBrowserSelector((state) =>
+    selectStartConfirming(state.browserSwaps),
+  );
+  const stopped = engine.lifecycle.phase === "dead";
   const [opened, setOpened] = useState(false);
   if (pending && !opened) setOpened(true);
+  const [shownStep, setShownStep] = useState(() => heldStartStep(deposit));
+  const liveStep = heldStartStep(deposit);
+  if (!stopped && (deposit !== null || setup) && shownStep !== liveStep)
+    setShownStep(liveStep);
+  const swaps = useBrowserSelector((state) => state.browserSwaps);
+  const visible = stopped
+    ? ""
+    : visibleQuestionIds({ review, start: deposit, swaps }).join(" ");
+  const reported = useRef(new Set<string>());
+  useEffect(() => {
+    const fresh = visible
+      .split(" ")
+      .filter((id) => id !== "" && !reported.current.has(id));
+    if (fresh.length === 0) return;
+    for (const id of fresh) reported.current.add(id);
+    reportShownSteps(fresh).catch((error: unknown) => {
+      console.error(
+        "Could not report the steps of the extension dialog",
+        error,
+      );
+    });
+  }, [visible]);
   useEffect(() => {
     if (pending || stopped) return;
     const timer = setTimeout(() => {
@@ -901,47 +961,48 @@ function PromptWindow({ engine }: { engine: EngineState }) {
         overflow: "hidden",
         bgcolor: "background.default",
         display: "flex",
-        flexDirection: "column",
+        alignItems: "center",
+        justifyContent: "center",
       }}
     >
-      {engine.died != null ? (
-        <PromptEngineStopped
-          reason={engine.died.reason}
-          step={deposit?.step === "deposit" ? 2 : deposit === null ? 3 : 1}
-        />
-      ) : (
-        <>
-          <CaptchaDialogs />
-          {review !== null && <WebsiteControlDialog />}
-          <Box
-            hidden={review !== null}
-            sx={{ display: review !== null ? "none" : "contents" }}
-          >
+      <Box sx={{ ...promptContentSx, display: "flex", flexDirection: "column" }}>
+        {engine.lifecycle.phase === "dead" ? (
+          <PromptEngineStopped
+            reason={engine.lifecycle.death.reason}
+            step={shownStep}
+          />
+        ) : (
+          <>
+            <CaptchaDialogs />
+            <SwapSetupErrors />
+            {review !== null && <WebsiteControlDialog />}
             <WebsiteStartPane engine={engine} />
             <PreRunSwaps engine={engine} />
-          </Box>
-          {!pending && (
-            <Box
-              data-testid="prompt-window-status"
-              sx={{
-                flex: 1,
-                display: "flex",
-                flexDirection: "column",
-                alignItems: "center",
-                justifyContent: "center",
-                gap: 2,
-              }}
-            >
-              <CircularProgress size={28} color="inherit" />
-              <Typography fontWeight={500}>
-                {opened
-                  ? "Closing extension dialog..."
-                  : "Opening extension dialog..."}
-              </Typography>
-            </Box>
-          )}
-        </>
-      )}
+            {(!pending || (confirming && !setupError)) && (
+              <Box
+                data-testid="prompt-window-status"
+                sx={{
+                  flex: 1,
+                  display: "flex",
+                  flexDirection: "column",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  gap: 2,
+                }}
+              >
+                <CircularProgress size={28} color="inherit" />
+                <Typography fontWeight={500}>
+                  {confirming
+                    ? "Waiting for the maker to confirm the swap..."
+                    : opened
+                      ? "Closing extension dialog..."
+                      : "Opening extension dialog..."}
+                </Typography>
+              </Box>
+            )}
+          </>
+        )}
+      </Box>
     </Box>
   );
 }
@@ -994,6 +1055,7 @@ export function ExtensionActivity({ engine }: { engine: EngineState }) {
     >
       <AutoResumeFailure />
       <SwapDriverRegistryFailure />
+      <SwapSetupErrors />
       <WebsiteStartPane engine={engine} />
       <PreRunSwaps engine={engine} />
       <SwapCards engine={engine} ref={null} />
@@ -1008,7 +1070,7 @@ export function SwapPage({ engine }: { engine: EngineState }) {
   const startError = useBrowserSelector(
     (state) => state.browserSwaps.websiteStart.error,
   );
-  const setStartError = (error: string | null) =>
+  const setStartError = (error: SwapSetupErrorKind | null) =>
     dispatch(swapStartErrorChanged(error));
   const requestedEstimatesRef = useRef<
     Partial<Record<BitcoinLockEstimatePurpose, string>>
@@ -1029,6 +1091,7 @@ export function SwapPage({ engine }: { engine: EngineState }) {
       : null;
   const swaps = useBrowserSelector((state) => state.browserSwaps);
   const swapCardIds = useMemo(() => selectSwapCardIds(swaps), [swaps]);
+  const stoppedSetups = useMemo(() => selectStoppedSetups(swaps), [swaps]);
   const swapCardsRef = useRef<HTMLDivElement>(null);
   const savedSetupView = useBrowserSelector(
     (state) => state.browserSwaps.swapSetupView,
@@ -1100,7 +1163,7 @@ export function SwapPage({ engine }: { engine: EngineState }) {
   }, [setup.hiddenGeneration]);
 
   const setupVisibility = swapSetupVisibility({
-    settingUp: startView != null,
+    settingUp: startView != null || stoppedSetups.length > 0,
     swapRunning: selectAnySwapDriverLive(swaps),
     revealed: setup.revealed,
     hiddenGeneration: setup.hiddenGeneration,
@@ -1108,9 +1171,18 @@ export function SwapPage({ engine }: { engine: EngineState }) {
   });
   const captchaPane =
     captchaChallenge != null ? (
-      <Typography color="text.secondary">
-        Complete the CAPTCHA in the dialog.
-      </Typography>
+      <Box sx={{ display: "grid", gap: 2, justifyItems: "center" }}>
+        <Typography color="text.secondary">
+          Complete the CAPTCHA to go on.
+        </Typography>
+        <Button
+          variant="contained"
+          data-testid="captcha-solve"
+          onClick={() => dispatch(captchaReopened())}
+        >
+          Solve CAPTCHA
+        </Button>
+      </Box>
     ) : null;
   const setupBox =
     setupVisibility !== "widget" ? null : (
@@ -1128,7 +1200,6 @@ export function SwapPage({ engine }: { engine: EngineState }) {
             mode="live"
             engine={engine}
             quote={offerView.quote}
-            startError={startError}
             setStartError={setStartError}
             requestedEstimatesRef={requestedEstimatesRef}
           />
@@ -1219,12 +1290,13 @@ export function SwapPage({ engine }: { engine: EngineState }) {
           {captchaPane}
         </SwapContentBox>
       ) : null}
-      {setupBox == null ? (
-        <SwapStartFailureAlert
-          error={startError}
-          onDone={() => setStartError(null)}
-        />
-      ) : null}
+      <SwapSetupErrors
+        startError={startError}
+        onStartErrorClosed={() => setStartError(null)}
+        onShowSetup={() =>
+          setSetup((current) => ({ ...current, revealed: true }))
+        }
+      />
       <AutoResumeFailure />
       <SwapDriverRegistryFailure />
       <SwapCards engine={engine} ref={swapCardsRef} />
@@ -1253,8 +1325,7 @@ type SwapSetupWidgetProps =
       mode: "live";
       engine: EngineState;
       quote: BidQuote;
-      startError: string | null;
-      setStartError: (error: string | null) => void;
+      setStartError: (error: SwapSetupErrorKind | null) => void;
       requestedEstimatesRef: React.RefObject<
         Partial<Record<BitcoinLockEstimatePurpose, string>>
       >;
@@ -1301,8 +1372,7 @@ type LiveSwapSetupView = {
   moneroNode: string;
   moneroAddress: string;
   bitcoinRefundAddress: string;
-  startError: string | null;
-  setStartError: (error: string | null) => void;
+  setStartError: (error: SwapSetupErrorKind | null) => void;
   selectQuickAmount: (estimate: BitcoinLockAmountEstimate) => void;
   setBitcoinAmount: (amount: string) => void;
   setReceiveAddress: (address: string) => void;
@@ -1318,7 +1388,6 @@ function SwapSetupWidget(props: SwapSetupWidgetProps) {
     <LiveSwapSetupWidget
       engine={props.engine}
       quote={props.quote}
-      startError={props.startError}
       setStartError={props.setStartError}
       requestedEstimatesRef={props.requestedEstimatesRef}
     />
@@ -1328,14 +1397,12 @@ function SwapSetupWidget(props: SwapSetupWidgetProps) {
 function LiveSwapSetupWidget({
   engine,
   quote,
-  startError,
   setStartError,
   requestedEstimatesRef,
 }: {
   engine: EngineState;
   quote: BidQuote;
-  startError: string | null;
-  setStartError: (error: string | null) => void;
+  setStartError: (error: SwapSetupErrorKind | null) => void;
   requestedEstimatesRef: React.RefObject<
     Partial<Record<BitcoinLockEstimatePurpose, string>>
   >;
@@ -1582,7 +1649,6 @@ function LiveSwapSetupWidget({
     moneroNode,
     moneroAddress,
     bitcoinRefundAddress,
-    startError,
     setStartError,
     selectQuickAmount: (estimate) => {
       dispatch(
@@ -1686,12 +1752,6 @@ function SwapSetupWidgetView({ live }: { live: LiveSwapSetupView | null }) {
           Bitcoin to Monero
         </Typography>
       </Box>
-      {live == null ? null : (
-        <SwapStartFailureAlert
-          error={live.startError}
-          onDone={() => live.setStartError(null)}
-        />
-      )}
       <Box sx={{ display: "flex", flexDirection: "column", gap: 1 }}>
         <AssetPanel tutorialTarget="amount">
           <Typography variant="body2" color="text.secondary" fontWeight={500}>
@@ -1929,7 +1989,7 @@ function SwapSetupWidgetView({ live }: { live: LiveSwapSetupView | null }) {
             disabled={
               live.maker.trim() === "" ||
               live.moneroNode.trim() === "" ||
-              live.engine.died != null
+              live.engine.lifecycle.phase === "dead"
             }
             onClick={(event) => {
               setHighlightMissing(true);
@@ -2122,7 +2182,7 @@ function WebsiteAddressesStep({
       <WebsiteOrigin origin={request.origin} testId="swap-addresses-origin" />
       <SwapStepBox action>
         <Typography variant="body2" fontWeight={700}>
-          Receive Monero at
+          Monero receive address
         </Typography>
         <TextField
           fullWidth
@@ -2150,7 +2210,7 @@ function WebsiteAddressesStep({
           variant="body2"
           fontWeight={700}
         >
-          If necessary, where should the Bitcoin refund go?
+          Bitcoin refund address
         </Typography>
         <RadioGroup
           aria-labelledby="swap-addresses-refund-label"
@@ -2163,14 +2223,14 @@ function WebsiteAddressesStep({
             disabled={checking}
             data-testid="swap-addresses-refund-to-wallet"
             control={<Radio size="small" />}
-            label="This extension's wallet, stored in the browser"
+            label="Extension wallet"
           />
           <FormControlLabel
             value="address"
             disabled={checking}
             data-testid="swap-addresses-refund-to-address"
             control={<Radio size="small" />}
-            label="Another wallet's address"
+            label="Enter another address"
           />
         </RadioGroup>
         {refundToAddress && (
@@ -2215,7 +2275,7 @@ function WebsiteStartWait() {
   return (
     <SwapStepFrame
       step={3}
-      title="Waiting for the offer"
+      title="Negotiating the final offer"
       logsSwapId={null}
       footer={
         <>
@@ -2912,16 +2972,12 @@ function SwapStartPane({
     <SwapPane state={state} flow={flow} driver={driver} approval={approval} />
   );
 
-  if (view.type === "approving" && step.type === "Approve") {
-    if (step.content.answer === false) {
-      content = (
-        <Alert severity="info" data-testid="swap-start-rejected">
-          The swap was declined. No Bitcoin was locked.
-        </Alert>
-      );
-    } else if (step.content.answer === true) {
-      content = <Waiting label={<SwapSetupLabel phase="accepted" />} />;
-    }
+  if (
+    view.type === "approving" &&
+    step.type === "Approve" &&
+    step.content.answer === true
+  ) {
+    content = <Waiting label={<SwapSetupLabel phase="accepted" />} />;
   }
 
   return (
@@ -3039,8 +3095,14 @@ function BrowserSwapCard({
     );
     return entry?.type === "Ready" ? entry.content : null;
   });
+  const stored = useBrowserSelector(
+    (root) =>
+      root.browserTaker.walletTransactions.find(
+        (transaction) => transaction.swap?.swap_id === swapId,
+      )?.swap ?? null,
+  );
   const { maker } = useBrowserSelector(selectEndpoints);
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState(true);
   const canResume = useBrowserSelector((root) =>
     root.browserTaker.resumableSwaps.some(
       (entry) => entry.type === "Ready" && entry.content.swap_id === swapId,
@@ -3058,24 +3120,17 @@ function BrowserSwapCard({
     state?.curr.type === "BtcWithholdPublished" ||
     state?.curr.type === "BtcWithheld";
   const result = completed ? swapResult(state) : null;
-  const setupFailure =
-    driver?.kind === SwapDriverKind.Start &&
-    driver.terminal?.type === "Failed" &&
-    inSetup(state)
-      ? driver.terminal.content.error
+  const success =
+    result === "complete" &&
+    state?.curr.type === "XmrRedeemed" &&
+    amounts != null
+      ? {
+          amounts,
+          redeemTxid: state.curr.content.xmr_redeem_txids.at(0) ?? null,
+        }
       : null;
   const orphaned =
     state == null && startFlow == null && cardAction.type === "none";
-
-  if (setupFailure != null) {
-    return (
-      <SwapSetupFailureDialog
-        key={setupFailure}
-        error={setupFailure}
-        onDone={() => dispatch(swapTerminalCardDismissed(swapId))}
-      />
-    );
-  }
 
   return (
     <>
@@ -3109,6 +3164,7 @@ function BrowserSwapCard({
                 approvedDetails?.punish_timelock ??
                 durableDetails?.punish_timelock ??
                 null,
+              ...runningSwapPrivateDetails(approvedDetails, stored),
             }}
           />
         }
@@ -3144,12 +3200,14 @@ function BrowserSwapCard({
             </>
           }
         >
-          <SwapAmountsToolbar
-            swapId={swapId}
-            amounts={amounts}
-            refunded={result === "refunded"}
-            etaMinutes={estimateSwapEtaMinutes(state?.curr ?? null)}
-          />
+          {(success == null || collapsed) && (
+            <SwapAmountsToolbar
+              swapId={swapId}
+              amounts={amounts}
+              refunded={result === "refunded"}
+              etaMinutes={estimateSwapEtaMinutes(state?.curr ?? null)}
+            />
+          )}
           <Box sx={{ flex: 1 }}>
             {retryDeadline != null && (
               <Box sx={{ mb: collapsed ? 2 : 0 }}>
@@ -3164,12 +3222,21 @@ function BrowserSwapCard({
               data-testid={`swap-pane-${swapId}`}
               hidden={collapsed && !orphaned}
             >
-              <SwapPane
-                state={state}
-                flow={startFlow}
-                driver={driver}
-                approval={null}
-              />
+              {success != null ? (
+                <SwapCompletePane
+                  swapId={swapId}
+                  amounts={success.amounts}
+                  stored={stored}
+                  redeemTxid={success.redeemTxid}
+                />
+              ) : (
+                <SwapPane
+                  state={state}
+                  flow={startFlow}
+                  driver={driver}
+                  approval={null}
+                />
+              )}
             </Box>
           </Box>
         </SwapContentBox>
@@ -3325,7 +3392,7 @@ function SwapPlaybackButton({
           <IconButton
             size="small"
             color="warning"
-            disabled={pending || engine.died != null}
+            disabled={pending || engine.lifecycle.phase === "dead"}
             aria-label="Cancel swap"
             data-testid={`swap-cancel-${swapId}`}
             onClick={() =>
@@ -3355,7 +3422,7 @@ function SwapPlaybackButton({
           <IconButton
             size="small"
             color={action.type === "suspend" ? "warning" : "primary"}
-            disabled={pending || engine.died != null}
+            disabled={pending || engine.lifecycle.phase === "dead"}
             aria-label={label}
             data-testid={`swap-${action.type}-${swapId}`}
             onClick={() =>
@@ -3490,7 +3557,7 @@ function ResumableSwaps({ engine }: { engine: EngineState }) {
         status={resumableStatus}
         title="Could not read resumable swaps"
         onRetry={refreshResumableSwaps}
-        engineDied={engine.died != null}
+        engineDied={engine.lifecycle.phase === "dead"}
       />
     );
   }
@@ -3560,7 +3627,7 @@ function PastSwaps({ engine }: { engine: EngineState }) {
       swaps={swaps}
       status={status}
       onRetry={loadOlderPastSwaps}
-      engineDied={engine.died != null}
+      engineDied={engine.lifecycle.phase === "dead"}
       syncing={syncing}
     />
   );
@@ -3583,7 +3650,7 @@ function WalletActivityPane({ engine }: { engine: EngineState }) {
       transactions={transactions}
       status={status}
       onRetry={refreshWalletTransactions}
-      engineDied={engine.died != null}
+      engineDied={engine.lifecycle.phase === "dead"}
     />
   );
 }
@@ -3593,7 +3660,7 @@ function SwapDriverRegistryFailure() {
     (state) => state.browserSwaps.driversStatus,
   );
   const engineDied = useBrowserSelector(
-    (state) => state.browserTaker.died != null,
+    (state) => state.browserTaker.lifecycle.phase === "dead",
   );
 
   return (
@@ -3611,7 +3678,7 @@ function AutoResumeFailure() {
     (state) => state.browserSwaps.autoResumeStatus,
   );
   const engineDied = useBrowserSelector(
-    (state) => state.browserTaker.died != null,
+    (state) => state.browserTaker.lifecycle.phase === "dead",
   );
 
   return (
@@ -3747,7 +3814,7 @@ function SwapOfferWait({
     <SwapStepFrame
       testId={`swap-start-${flow.swap_id}`}
       step={3}
-      title={accepted ? "Starting the swap" : "Waiting for the offer"}
+      title={accepted ? "Starting the swap" : "Negotiating the final offer"}
       onClose={accepted || stopping ? undefined : cancel}
       logsSwapId={flow.swap_id}
       footer={
@@ -3835,16 +3902,7 @@ function LockBitcoinApprovalPane({
           fullWidth
           aria-label="Swap offer"
           data-testid="lock-bitcoin-popup"
-          slotProps={{
-            paper: {
-              sx: {
-                maxWidth: SWAP_FLOW_MAX_WIDTH,
-                height: `min(${SWAP_BOX_HEIGHT}px, calc(100dvh - 64px))`,
-                borderRadius: 3,
-                overflow: "hidden",
-              },
-            },
-          }}
+          slotProps={{ paper: { sx: swapFlowDialogPaperSx } }}
         >
           <LockBitcoinApprovalReceipt
             request={approval}
@@ -3865,28 +3923,65 @@ function LockBitcoinApprovalPane({
   );
 }
 
-function DeclinedOfferNotice() {
-  const latest = useBrowserSelector(
-    (state) =>
-      Object.values(state.rpc.state.approvalRequests)
-        .filter(
-          (approval) =>
-            approval.request.type === "LockBitcoin" &&
-            approval.request_status.state === "Rejected",
-        )
-        .at(-1)?.request_id ?? null,
-  );
-  const [seen, setSeen] = useState(latest);
-  if (latest === null || latest === seen) return null;
+function SwapSetupErrors({
+  startError = null,
+  onStartErrorClosed,
+  onShowSetup,
+}: {
+  startError?: SwapSetupErrorKind | null;
+  onStartErrorClosed?: () => void;
+  onShowSetup?: () => void;
+}) {
+  const dispatch = useAppDispatch();
+  const swaps = useBrowserSelector((state) => state.browserSwaps);
+  const swapError = useMemo(() => selectFirstSwapSetupError(swaps), [swaps]);
+  const shown =
+    startError !== null
+      ? {
+          key: "start",
+          error: { kind: startError, details: null },
+          close: () => onStartErrorClosed?.(),
+        }
+      : swapError !== null
+        ? {
+            key: swapError.swapId,
+            error: usesExtension
+              ? { ...swapError.error, details: null }
+              : swapError.error,
+            close: () => dispatch(swapTerminalCardDismissed(swapError.swapId)),
+          }
+        : null;
+  if (shown === null) return null;
+
   return (
-    <Alert
-      severity="info"
-      data-testid="swap-offer-declined"
-      onClose={() => setSeen(latest)}
-    >
-      The offer was declined or ran out of time. No Bitcoin was locked.
-    </Alert>
+    <SwapSetupFailureDialog
+      key={shown.key}
+      error={shown.error}
+      onDone={shown.close}
+      onAction={
+        usesExtension
+          ? (action) => {
+              if (action === "open-extension") return openExtensionWallet();
+              onShowSetup?.();
+              focusSwapTutorialTarget(action);
+            }
+          : undefined
+      }
+    />
   );
+}
+
+function focusSwapTutorialTarget(target: SwapTutorialTarget) {
+  window.requestAnimationFrame(() => {
+    const anchor = document.querySelector<HTMLElement>(
+      swapTutorialAnchorSelector(target),
+    );
+    const control =
+      anchor?.matches("input, button") === true
+        ? anchor
+        : anchor?.querySelector<HTMLElement>("input, button");
+    control?.focus();
+  });
 }
 
 export function WebsiteStartSync({ engine }: { engine: EngineState }) {
@@ -3985,9 +4080,10 @@ function EngineDeathPane({ engine }: { engine: EngineState }) {
     );
   };
 
-  if (engine.died == null) {
+  if (engine.lifecycle.phase !== "dead") {
     return null;
   }
+  const { death } = engine.lifecycle;
 
   return (
     <>
@@ -4008,7 +4104,7 @@ function EngineDeathPane({ engine }: { engine: EngineState }) {
               fontSize: "0.8rem",
             }}
           >
-            {engine.died.reason}
+            {death.reason}
           </DialogContentText>
           {restart.error !== null && (
             <Alert severity="error" sx={{ mt: 2 }}>
@@ -4064,7 +4160,7 @@ function EngineDeathPane({ engine }: { engine: EngineState }) {
         }
       >
         <AlertTitle>{ENGINE_STOPPED_TITLE}</AlertTitle>
-        <EngineDeathReason reason={engine.died.reason} />
+        <EngineDeathReason reason={death.reason} />
       </Alert>
     </>
   );
@@ -4401,7 +4497,7 @@ function WalletBalanceCard({
   const gutter = { xs: 2.5, sm: 3 };
   return (
     <Box
-      sx={(theme) => ({
+      sx={{
         height: "100%",
         boxSizing: "border-box",
         display: "flex",
@@ -4410,17 +4506,10 @@ function WalletBalanceCard({
         borderRadius: 4,
         border: 1,
         borderColor: "divider",
-        background:
-          theme.palette.mode === "dark"
-            ? "linear-gradient(135deg, #242424 0%, #161616 100%)"
-            : "linear-gradient(135deg, #fbfbfb 0%, #ececec 100%)",
-        boxShadow:
-          theme.palette.mode === "dark"
-            ? "none"
-            : "0 2px 12px rgba(0, 0, 0, 0.06)",
-      })}
+        bgcolor: "background.paper",
+      }}
     >
-      <Box sx={{ p: gutter, pb: { xs: 2.5, sm: 3 } }}>
+      <Box sx={{ flex: 1, p: gutter }}>
         <Box
           sx={{
             display: "flex",
@@ -4429,13 +4518,13 @@ function WalletBalanceCard({
             gap: 2,
           }}
         >
-          <Typography fontWeight={500} color="text.secondary">
+          <Typography variant="body2" fontWeight={500} color="text.secondary">
             Bitcoin balance
           </Typography>
           <Typography
-            variant="caption"
+            variant="body2"
+            color="text.secondary"
             data-testid="wallet-name"
-            sx={{ color: "grey.500", fontSize: 12 }}
           >
             {name}
           </Typography>
@@ -4454,38 +4543,31 @@ function WalletBalanceCard({
         >
           <BitcoinBalance engine={engine} variant="inherit" spinnerAfter />
         </Typography>
+        {bitcoin != null && bitcoin.pending_sats > 0 && (
+          <Box sx={{ mt: 1 }}>
+            <BalanceStatus icon={<InfoOutlinedIcon fontSize="small" />}>
+              <span data-testid="wallet-balance-unconfirmed">
+                <SatsAmount amount={bitcoin.pending_sats} /> of it is unconfirmed
+              </span>
+            </BalanceStatus>
+          </Box>
+        )}
       </Box>
       <Box
         sx={{
-          flex: 1,
           px: gutter,
-          py: 1.75,
+          py: 1,
+          borderTop: 1,
+          borderColor: "divider",
           display: "flex",
-          flexDirection: "column",
-          justifyContent: "center",
-          gap: 1,
-          bgcolor: "action.hover",
+          alignItems: "center",
+          justifyContent: "space-between",
+          flexWrap: "wrap",
+          columnGap: 1,
         }}
       >
-        {bitcoin != null && bitcoin.pending_sats > 0 && (
-          <BalanceStatus icon={<InfoOutlinedIcon fontSize="small" />}>
-            <span data-testid="wallet-balance-unconfirmed">
-              <SatsAmount amount={bitcoin.pending_sats} /> of it is unconfirmed
-            </span>
-          </BalanceStatus>
-        )}
-        <Box
-          sx={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            flexWrap: "wrap",
-            columnGap: 1,
-          }}
-        >
-          {fastSync}
-          {fullScan}
-        </Box>
+        {fastSync}
+        {fullScan}
       </Box>
     </Box>
   );
@@ -4548,7 +4630,7 @@ function ExtensionStartButton({ live }: { live: LiveSwapSetupView }) {
       disabled={
         live.maker.trim() === "" ||
         live.moneroNode.trim() === "" ||
-        live.engine.died != null
+        live.engine.lifecycle.phase === "dead"
       }
       onClick={async () => {
         live.setStartPending(true);
@@ -4556,9 +4638,7 @@ function ExtensionStartButton({ live }: { live: LiveSwapSetupView }) {
         try {
           await live.engine.run(websiteStartCommand(live));
         } catch (error: unknown) {
-          live.setStartError(
-            error instanceof Error ? error.message : String(error),
-          );
+          live.setStartError(errorKind(error));
         } finally {
           live.setStartPending(false);
         }
@@ -4598,7 +4678,7 @@ function EngineButton({
   sx?: ButtonProps["sx"];
   startIcon?: ButtonProps["startIcon"];
   iconOnly?: boolean;
-  onError?: (error: string | null) => void;
+  onError?: (error: SwapSetupErrorKind | null) => void;
   onSuccess?: () => void;
   children: React.ReactNode;
 }) {
@@ -4609,7 +4689,7 @@ function EngineButton({
       contextRequirement={false}
       displayErrorSnackbar
       {...(iconOnly ? {} : { fullWidth })}
-      disabled={disabled || engine.died != null}
+      disabled={disabled || engine.lifecycle.phase === "dead"}
       isLoadingOverride={loading}
       tooltipTitle={tooltipTitle}
       sx={sx}
@@ -4622,7 +4702,7 @@ function EngineButton({
           await engine.run(request);
           onSuccess?.();
         } catch (error: unknown) {
-          onError?.(error instanceof Error ? error.message : String(error));
+          onError?.(errorKind(error));
           throw error;
         } finally {
           if (

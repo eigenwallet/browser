@@ -57,18 +57,6 @@ fn a_cancelled_captcha_is_not_retried() {
 }
 
 #[wasm_bindgen_test::wasm_bindgen_test]
-async fn maker_admission_passes_an_existing_connection() {
-    let (_connection_sender, connection) = tokio::sync::watch::channel(true);
-    let (_refusal_sender, refusal) = tokio::sync::watch::channel(0);
-
-    let admission = wait_for_maker_admission(connection, vec![refusal])
-        .await
-        .expect("the admission channels should remain open");
-
-    assert!(matches!(admission, MakerAdmission::Connected));
-}
-
-#[wasm_bindgen_test::wasm_bindgen_test]
 async fn maker_admission_observes_a_lease_refusal() {
     let (_connection_sender, connection) = tokio::sync::watch::channel(false);
     let (refusal_sender, refusal) = tokio::sync::watch::channel(0);

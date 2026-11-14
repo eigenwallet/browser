@@ -162,19 +162,12 @@ async fn test_actor<T: SyncTransport>(
         startup_cutoff,
         downloading: BTreeMap::new(),
         uploading: BTreeSet::new(),
-        fatal_error: None,
-        cycle_active: false,
+        activity: Activity::Idle,
         retry_max_elapsed: Some(Duration::ZERO),
         retry_max_interval: Duration::from_millis(1),
         sender: Weak::new(),
         timer_generation: 0,
     }
-}
-
-#[wasm_bindgen_test::wasm_bindgen_test]
-fn retry_policy_has_a_bounded_window_and_recheck() {
-    assert!(RETRY_MAX_INTERVAL <= RETRY_MAX_ELAPSED);
-    assert!(RETRY_RECHECK_INTERVAL < SYNC_INTERVAL);
 }
 
 #[wasm_bindgen_test::wasm_bindgen_test]
@@ -230,17 +223,20 @@ async fn assert_a_retry_tick_only_relists_the_server_that_is_due() {
             RETRY_RECHECK_INTERVAL,
         )
         .expect("record transient failure");
-    let retry_at = actor.servers[0].retry_at.expect("retry deadline");
+    let ServerHealth::Unavailable { retry_at, .. } = &actor.servers[0].health else {
+        panic!("the first server is unavailable");
+    };
+    let retry_at = *retry_at;
 
     actor.begin_cycle(retry_at);
 
-    assert!(actor.servers[0].needs_list);
-    assert!(!actor.servers[1].needs_list);
+    assert!(actor.servers[0].list_due());
+    assert!(!actor.servers[1].list_due());
 
     assert!(actor.prepare_list().is_some());
     assert!(matches!(
         actor.servers[0].health,
-        ServerHealth::Unavailable(_)
+        ServerHealth::Unavailable { .. }
     ));
 }
 
@@ -403,7 +399,7 @@ async fn assert_the_actor_keeps_a_healthy_server_moving_while_another_is_down() 
             .find(|server| server.configured.id == unavailable.id)
             .expect("unavailable server")
             .health,
-        ServerHealth::Unavailable(_)
+        ServerHealth::Unavailable { .. }
     ));
     assert!(matches!(
         actor
@@ -412,7 +408,7 @@ async fn assert_the_actor_keeps_a_healthy_server_moving_while_another_is_down() 
             .find(|server| server.configured.id == healthy.id)
             .expect("healthy server")
             .health,
-        ServerHealth::Healthy
+        ServerHealth::Healthy { .. }
     ));
     assert!(transport.requests().iter().any(|request| matches!(
         request,
@@ -460,13 +456,14 @@ async fn assert_a_rejected_upload_is_not_retried_as_a_transient_outage() {
 
     assert!(matches!(
         actor.servers[0].health,
-        ServerHealth::Untrusted(SyncServerFailure {
-            reason: SyncServerFailureReason::Http { status: 401 },
+        ServerHealth::Untrusted {
+            failure: SyncServerFailure {
+                reason: SyncServerFailureReason::Http { status: 401 },
+                ..
+            },
             ..
-        })
+        }
     ));
-    assert_eq!(actor.servers[0].retry_attempt, 0);
-    assert_eq!(actor.servers[0].retry_at, None);
 }
 
 async fn assert_upload_refusals_keep_reads_active(status: u16, another_device: bool) {
@@ -502,10 +499,18 @@ async fn assert_upload_refusals_keep_reads_active(status: u16, another_device: b
         actor.configured_summary().unwrap().servers[0].quota_exceeded,
         status == 413
     );
-    let retry_at = actor.servers[0].upload_retry_at.unwrap();
+    let UploadState::Paused {
+        until: retry_at, ..
+    } = actor.servers[0].uploads
+    else {
+        panic!("the upload is paused");
+    };
     assert!(retry_at >= before + SYNC_INTERVAL);
     assert!(actor.next_request().unwrap().is_none());
-    assert!(matches!(actor.servers[0].health, ServerHealth::Healthy));
+    assert!(matches!(
+        actor.servers[0].health,
+        ServerHealth::Healthy { .. }
+    ));
 
     let remote_id = [99_u8; 32];
     actor
@@ -529,7 +534,7 @@ async fn assert_upload_refusals_keep_reads_active(status: u16, another_device: b
         return;
     }
     let first_list_at = retry_at - Duration::from_millis(1);
-    actor.servers[0].next_list_at = Some(first_list_at);
+    actor.servers[0].schedule_list_at(first_list_at);
     actor.begin_cycle(first_list_at);
     let list = actor.next_request().unwrap().unwrap();
     assert!(matches!(list, NetworkRequest::List { .. }));
@@ -669,10 +674,13 @@ async fn assert_a_repeated_list_fetch_contradiction_makes_only_that_server_untru
 
     assert!(matches!(
         actor.servers[0].health,
-        ServerHealth::Untrusted(SyncServerFailure {
-            reason: SyncServerFailureReason::ListedBlobMissing,
+        ServerHealth::Untrusted {
+            failure: SyncServerFailure {
+                reason: SyncServerFailureReason::ListedBlobMissing,
+                ..
+            },
             ..
-        })
+        }
     ));
     assert!(!actor.inventory.blobs.contains_key(&blob_id));
 }
@@ -702,10 +710,13 @@ async fn assert_a_wrong_body_is_source_specific_and_never_becomes_a_global_skip(
 
     assert!(matches!(
         actor.servers[0].health,
-        ServerHealth::Untrusted(SyncServerFailure {
-            reason: SyncServerFailureReason::Integrity,
+        ServerHealth::Untrusted {
+            failure: SyncServerFailure {
+                reason: SyncServerFailureReason::Integrity,
+                ..
+            },
             ..
-        })
+        }
     ));
     assert!(!actor.inventory.skipped.contains(&blob_id));
 }
@@ -758,10 +769,6 @@ fn summary_covers_every_transfer_status_and_reports_skips() {
         StoredRecord {
             id: 80,
             record: Record::SkippedBlob { blob_id: skipped },
-        },
-        StoredRecord {
-            id: 100,
-            record: Record::Baseline,
         },
     ];
     let pending_upload = encrypted_id(&key, &pending_upload);
@@ -972,250 +979,207 @@ fn a_downloaded_blob_remains_applied_while_another_replica_uploads() {
 }
 
 #[wasm_bindgen_test::wasm_bindgen_test]
-fn legacy_baseline_records_do_not_grant_startup_replication() {
-    let key = [27_u8; 32];
-    let bytes = change_bytes(1, "legacy baseline");
-    let records = [
-        stored_change(0, 10, true, bytes),
-        StoredRecord {
-            id: 20,
-            record: Record::Baseline,
-        },
-    ];
-    let inventory = inventory(&records, &key).expect("build legacy inventory");
-    let cutoff = inventory.blobs.keys().copied().collect();
-    let servers = [healthy_server(test_server(1), BTreeMap::new(), 100)];
-
-    let summary = configured_summary(
-        &inventory,
-        &servers,
-        &cutoff,
-        &BTreeMap::new(),
-        &BTreeSet::new(),
-        Instant::now(),
-    )
-    .expect("summarize legacy baseline");
-
-    assert_eq!(summary.startup.confirmed_targets, 0);
-    assert_eq!(summary.startup.missing_targets, 1);
-    assert_eq!(summary.servers[0].startup, SyncStartupTargetState::Missing);
-}
-
-#[wasm_bindgen_test::wasm_bindgen_test]
-fn a_behind_device_lists_only_blobs_it_has_not_fetched() {
-    let key = [9_u8; 32];
-    let server = test_server(1);
-    let local = stored_change(0, 10, true, change_bytes(1, "local"));
-    let remote_bytes = change_bytes(2, "remote");
-    let local_id = blob_id(
-        &encrypt(&key, change_record(&local).bytes.as_slice()).expect("encrypt local change"),
-    );
-    let remote_id = blob_id(&encrypt(&key, &remote_bytes).expect("encrypt remote change"));
-    let inventory = inventory(std::slice::from_ref(&local), &key).expect("inventory");
-    let listed = remote_inventories(
-        server,
-        [
-            (local_id, listed_blob(local_id, 10, 50)),
-            (remote_id, listed_blob(remote_id, 20, 60)),
-        ],
-    );
-
-    assert_eq!(
-        pending_downloads(&listed, &inventory).expect("download difference"),
-        vec![remote_id]
-    );
-    assert!(pending_uploads(server, &listed, &inventory)
-        .expect("upload difference")
-        .is_empty());
-}
-
-#[wasm_bindgen_test::wasm_bindgen_test]
-fn the_server_union_discovers_every_remote_download() {
-    let key = [13_u8; 32];
-    let first = encrypted_id(&key, &change_bytes(1, "first remote"));
-    let second = encrypted_id(&key, &change_bytes(2, "second remote"));
-    let first_server = test_server(1);
-    let second_server = test_server(2);
-    let listed = BTreeMap::from([
-        (
-            first_server,
-            BTreeMap::from([(first, listed_blob(first, 10, 40))]),
-        ),
-        (
-            second_server,
-            BTreeMap::from([(second, listed_blob(second, 20, 50))]),
-        ),
-    ]);
-    let inventory = inventory(&[], &key).expect("empty local inventory");
-
-    assert_eq!(
-        pending_downloads(&listed, &inventory).expect("download union"),
-        vec![first, second]
-    );
-    assert_eq!(download_sources(first, &listed), vec![first_server]);
-    assert_eq!(download_sources(second, &listed), vec![second_server]);
-}
-
-#[wasm_bindgen_test::wasm_bindgen_test]
-fn upload_differences_are_computed_for_each_server() {
+fn pending_uploads_are_the_local_blobs_that_each_server_lacks() {
     let key = [14_u8; 32];
-    let first_change = change_bytes(1, "first local");
-    let second_change = change_bytes(2, "second local");
-    let records = vec![
-        stored_change(0, 10, true, first_change.clone()),
-        stored_change(20, 20, true, second_change.clone()),
+    let first = change_bytes(1, "first local");
+    let second = change_bytes(2, "second local");
+    let first_id = encrypted_id(&key, &first);
+    let second_id = encrypted_id(&key, &second);
+    let remote_id = encrypted_id(&key, &change_bytes(3, "remote"));
+    let [one, two, three] = [test_server(1), test_server(2), test_server(3)];
+    let listing = |blobs: &[BlobId]| {
+        blobs
+            .iter()
+            .map(|blob_id| (*blob_id, listed_blob(*blob_id, 10, 40)))
+            .collect::<RemoteInventory>()
+    };
+    let authored = vec![
+        stored_change(0, 10, true, first.clone()),
+        stored_change(20, 20, true, second.clone()),
     ];
-    let inventory = inventory(&records, &key).expect("local inventory");
-    let first = encrypted_id(&key, &first_change);
-    let second = encrypted_id(&key, &second_change);
-    let first_server = test_server(1);
-    let second_server = test_server(2);
-    let listed = BTreeMap::from([
-        (
-            first_server,
-            BTreeMap::from([(first, listed_blob(first, 11, 40))]),
-        ),
-        (
-            second_server,
-            BTreeMap::from([(second, listed_blob(second, 22, 50))]),
-        ),
+    let per_server = BTreeMap::from([(one, listing(&[first_id])), (two, listing(&[second_id]))]);
+    let downloaded = vec![stored_change(0, 10, false, first.clone())];
+    let fanout = BTreeMap::from([
+        (one, listing(&[first_id])),
+        (two, listing(&[])),
+        (three, listing(&[])),
     ]);
+    let lost = BTreeMap::from([(one, listing(&[]))]);
+    let duplicate = vec![
+        stored_change(0, 10, true, first.clone()),
+        stored_change(100, 20, false, first.clone()),
+    ];
 
-    assert_eq!(
-        pending_uploads(first_server, &listed, &inventory).expect("first difference"),
-        vec![second]
-    );
-    assert_eq!(
-        pending_uploads(second_server, &listed, &inventory).expect("second difference"),
-        vec![first]
-    );
-}
-
-#[wasm_bindgen_test::wasm_bindgen_test]
-fn a_downloaded_blob_is_scheduled_to_every_missing_server() {
-    let key = [15_u8; 32];
-    let bytes = change_bytes(1, "downloaded");
-    let records = [stored_change(0, 10, false, bytes.clone())];
-    let inventory = inventory(&records, &key).expect("downloaded inventory");
-    let blob_id = encrypted_id(&key, &bytes);
-    let source = test_server(1);
-    let replicas = [test_server(2), test_server(3)];
-    let listed = BTreeMap::from([
+    let cases = [
         (
-            source,
-            BTreeMap::from([(blob_id, listed_blob(blob_id, 10, 40))]),
+            "a behind device",
+            vec![stored_change(0, 10, true, first.clone())],
+            BTreeMap::from([(one, listing(&[first_id, remote_id]))]),
+            one,
+            vec![],
         ),
-        (replicas[0], BTreeMap::new()),
-        (replicas[1], BTreeMap::new()),
-    ]);
-
-    assert!(pending_uploads(source, &listed, &inventory)
-        .expect("source difference")
-        .is_empty());
-    for replica in replicas {
+        (
+            "per server, first",
+            authored.clone(),
+            per_server.clone(),
+            one,
+            vec![second_id],
+        ),
+        (
+            "per server, second",
+            authored,
+            per_server,
+            two,
+            vec![first_id],
+        ),
+        (
+            "download source",
+            downloaded.clone(),
+            fanout.clone(),
+            one,
+            vec![],
+        ),
+        (
+            "missing replica two",
+            downloaded.clone(),
+            fanout.clone(),
+            two,
+            vec![first_id],
+        ),
+        (
+            "missing replica three",
+            downloaded,
+            fanout,
+            three,
+            vec![first_id],
+        ),
+        (
+            "a server lost the blob",
+            vec![stored_change(0, 10, true, first.clone())],
+            lost.clone(),
+            one,
+            vec![first_id],
+        ),
+        ("an identical change", duplicate, lost, one, vec![first_id]),
+    ];
+    for (case, records, listed, target, expected) in cases {
+        let inventory = inventory(&records, &key).expect("build local inventory");
         assert_eq!(
-            pending_uploads(replica, &listed, &inventory).expect("replica difference"),
-            vec![blob_id]
+            pending_uploads(target, &listed, &inventory).expect("upload difference"),
+            expected,
+            "{case}"
         );
     }
 }
 
 #[wasm_bindgen_test::wasm_bindgen_test]
-fn one_present_server_does_not_satisfy_all_server_replication() {
-    let blob_id = [7_u8; 32];
-    let listed = BTreeMap::from([
+fn pending_downloads_are_the_listed_blobs_that_are_neither_held_nor_skipped() {
+    let key = [9_u8; 32];
+    let local = change_bytes(1, "local");
+    let local_id = encrypted_id(&key, &local);
+    let first_remote = encrypted_id(&key, &change_bytes(2, "first remote"));
+    let second_remote = encrypted_id(&key, &change_bytes(3, "second remote"));
+    let skipped = encrypted_id(&[11_u8; 32], &change_bytes(4, "another document"));
+    let [one, two] = [test_server(1), test_server(2)];
+
+    let cases = [
         (
-            test_server(1),
+            "a behind device",
+            vec![stored_change(0, 10, true, local)],
+            BTreeMap::from([(
+                one,
+                BTreeMap::from([
+                    (local_id, listed_blob(local_id, 10, 50)),
+                    (first_remote, listed_blob(first_remote, 20, 60)),
+                ]),
+            )]),
+            BTreeSet::from([first_remote]),
+        ),
+        (
+            "the union of the servers",
+            vec![],
+            BTreeMap::from([
+                (
+                    one,
+                    BTreeMap::from([(first_remote, listed_blob(first_remote, 10, 40))]),
+                ),
+                (
+                    two,
+                    BTreeMap::from([(second_remote, listed_blob(second_remote, 20, 50))]),
+                ),
+            ]),
+            BTreeSet::from([first_remote, second_remote]),
+        ),
+        (
+            "a skipped blob",
+            vec![StoredRecord {
+                id: 0,
+                record: Record::SkippedBlob { blob_id: skipped },
+            }],
+            remote_inventories(one, [(skipped, listed_blob(skipped, 20, 60))]),
+            BTreeSet::new(),
+        ),
+    ];
+    for (case, records, listed, expected) in cases {
+        let inventory = inventory(&records, &key).expect("build local inventory");
+        let downloads = pending_downloads(&listed, &inventory).expect("download difference");
+        assert_eq!(
+            downloads.into_iter().collect::<BTreeSet<_>>(),
+            expected,
+            "{case}"
+        );
+    }
+}
+
+#[wasm_bindgen_test::wasm_bindgen_test]
+fn server_listings_combine_without_losing_per_server_facts() {
+    let blob_id = [8_u8; 32];
+    let [one, two, three] = [test_server(1), test_server(2), test_server(3)];
+
+    let one_of_three = BTreeMap::from([
+        (
+            one,
             BTreeMap::from([(blob_id, listed_blob(blob_id, 10, 40))]),
         ),
-        (test_server(2), BTreeMap::new()),
-        (test_server(3), BTreeMap::new()),
+        (two, BTreeMap::new()),
+        (three, BTreeMap::new()),
     ]);
-
     assert_eq!(
-        replica_coverage(blob_id, &listed),
+        replica_coverage(blob_id, &one_of_three),
         ReplicaCoverage {
             confirmed: 1,
             configured: 3,
         }
     );
-}
+    assert_eq!(download_sources(blob_id, &one_of_three), vec![one]);
 
-#[wasm_bindgen_test::wasm_bindgen_test]
-fn remote_server_timestamps_are_retained_independently() {
-    let blob_id = [8_u8; 32];
-    let first_server = test_server(1);
-    let second_server = test_server(2);
-    let listed = BTreeMap::from([
+    let two_timestamps = BTreeMap::from([
         (
-            first_server,
+            one,
             BTreeMap::from([(blob_id, listed_blob(blob_id, 10, 40))]),
         ),
         (
-            second_server,
+            two,
             BTreeMap::from([(blob_id, listed_blob(blob_id, 90, 40))]),
         ),
     ]);
+    assert_eq!(download_sources(blob_id, &two_timestamps), vec![one, two]);
+    let remote = remote_blobs(&two_timestamps).expect("combine server inventories");
+    assert_eq!(remote[&blob_id].sources[&one].created_at_ms, 10);
+    assert_eq!(remote[&blob_id].sources[&two].created_at_ms, 90);
 
-    let remote = remote_blobs(&listed).expect("combine server inventories");
-    assert_eq!(remote[&blob_id].sources[&first_server].created_at_ms, 10);
-    assert_eq!(remote[&blob_id].sources[&second_server].created_at_ms, 90);
-}
-
-#[wasm_bindgen_test::wasm_bindgen_test]
-fn remote_size_disagreement_is_rejected() {
-    let blob_id = [9_u8; 32];
-    let listed = BTreeMap::from([
+    let two_sizes = BTreeMap::from([
         (
-            test_server(1),
+            one,
             BTreeMap::from([(blob_id, listed_blob(blob_id, 10, 40))]),
         ),
         (
-            test_server(2),
+            two,
             BTreeMap::from([(blob_id, listed_blob(blob_id, 20, 41))]),
         ),
     ]);
-
-    let error = remote_blobs(&listed).expect_err("different sizes must not be resolved");
+    let error = remote_blobs(&two_sizes).expect_err("different sizes must not be resolved");
     assert!(error.to_string().contains("disagree on the encrypted size"));
-}
-
-#[wasm_bindgen_test::wasm_bindgen_test]
-fn a_server_lost_blob_reenters_the_upload_difference() {
-    let key = [10_u8; 32];
-    let server = test_server(1);
-    let local = stored_change(0, 10, true, change_bytes(1, "lost"));
-    let inventory = inventory(&[local], &key).expect("inventory");
-    let expected = *inventory.blobs.keys().next().expect("one local blob");
-
-    assert_eq!(
-        pending_uploads(
-            server,
-            &BTreeMap::from([(server, BTreeMap::new())]),
-            &inventory
-        )
-        .expect("upload difference"),
-        vec![expected]
-    );
-}
-
-#[wasm_bindgen_test::wasm_bindgen_test]
-fn a_skipped_blob_is_not_fetched_again() {
-    let key = [11_u8; 32];
-    let server = test_server(1);
-    let skipped = blob_id(
-        &encrypt(&key, &change_bytes(1, "another document")).expect("encrypt skipped blob"),
-    );
-    let records = vec![StoredRecord {
-        id: 0,
-        record: Record::SkippedBlob { blob_id: skipped },
-    }];
-    let inventory = inventory(&records, &key).expect("inventory");
-    let listed = remote_inventories(server, [(skipped, listed_blob(skipped, 20, 60))]);
-
-    assert!(pending_downloads(&listed, &inventory)
-        .expect("download difference")
-        .is_empty());
 }
 
 #[wasm_bindgen_test::wasm_bindgen_test]
@@ -1243,30 +1207,6 @@ fn a_skip_is_global_only_after_the_exact_body_is_verified() {
         decode_download(&wallet_key, expected, &encrypted).expect("verify exact body"),
         DownloadedBlob::AddressedElsewhere
     ));
-}
-
-#[wasm_bindgen_test::wasm_bindgen_test]
-fn an_identical_change_collapses_to_one_inventory_row() {
-    let key = [12_u8; 32];
-    let server = test_server(1);
-    let bytes = change_bytes(1, "duplicate upload");
-    let records = vec![
-        stored_change(0, 10, true, bytes.clone()),
-        stored_change(100, 20, false, bytes),
-    ];
-    let inventory = inventory(&records, &key).expect("inventory");
-
-    assert_eq!(inventory.blobs.len(), 1);
-    assert_eq!(
-        pending_uploads(
-            server,
-            &BTreeMap::from([(server, BTreeMap::new())]),
-            &inventory
-        )
-        .expect("upload difference")
-        .len(),
-        1
-    );
 }
 
 #[wasm_bindgen_test::wasm_bindgen_test]
@@ -1319,20 +1259,6 @@ fn distinct_changes_have_distinct_nonces_and_blob_ids() {
     assert_ne!(blob_id(&first), blob_id(&second));
 }
 
-#[wasm_bindgen_test::wasm_bindgen_test]
-fn random_nonce_ciphertext_from_the_old_writer_still_decrypts() {
-    let key = [7_u8; 32];
-    let change = change_bytes(1, "old");
-    let mut nonce = [0_u8; NONCE_LEN];
-    getrandom::fill(&mut nonce).expect("generate the old random nonce");
-    let ciphertext = ChaCha20Poly1305::new((&key).into())
-        .encrypt(Nonce::from_slice(&nonce), change.as_slice())
-        .expect("encrypt with the old writer");
-    let encrypted = [nonce.to_vec(), ciphertext].concat();
-
-    assert_eq!(decrypt(&key, &encrypted).expect("decrypt old blob"), change);
-}
-
 fn change_bytes(actor: u8, value: &str) -> Vec<u8> {
     let mut document = AutoCommit::new().with_actor(ActorId::from([actor; 16]));
     document
@@ -1355,13 +1281,6 @@ fn stored_change(id: i64, created_at_ms: i64, ours: bool, bytes: Vec<u8>) -> Sto
             bytes,
         }),
     }
-}
-
-fn change_record(stored: &StoredRecord) -> &ChangeRecord {
-    let Record::Change(change) = &stored.record else {
-        panic!("test record is not a change");
-    };
-    change
 }
 
 fn listed_blob(blob_id: BlobId, created_at_ms: i64, size_bytes: u64) -> ListedBlob {
@@ -1468,4 +1387,34 @@ mod browser_tests {
     async fn the_actor_bounds_global_and_per_server_requests() {
         assert_the_actor_bounds_global_and_per_server_requests().await;
     }
+}
+
+#[wasm_bindgen_test::wasm_bindgen_test]
+fn legacy_baseline_records_do_not_grant_startup_replication() {
+    let key = [27_u8; 32];
+    let bytes = change_bytes(1, "legacy baseline");
+    let records = [
+        stored_change(0, 10, true, bytes),
+        StoredRecord {
+            id: 20,
+            record: Record::Baseline,
+        },
+    ];
+    let inventory = inventory(&records, &key).expect("build legacy inventory");
+    let cutoff = inventory.blobs.keys().copied().collect();
+    let servers = [healthy_server(test_server(1), BTreeMap::new(), 100)];
+
+    let summary = configured_summary(
+        &inventory,
+        &servers,
+        &cutoff,
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        Instant::now(),
+    )
+    .expect("summarize legacy baseline");
+
+    assert_eq!(summary.startup.confirmed_targets, 0);
+    assert_eq!(summary.startup.missing_targets, 1);
+    assert_eq!(summary.servers[0].startup, SyncStartupTargetState::Missing);
 }

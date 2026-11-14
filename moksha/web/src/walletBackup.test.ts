@@ -12,51 +12,20 @@ afterEach(() => {
 });
 
 describe("backup download", () => {
-  it("requests a fresh archive on every click instead of reusing an earlier backup", async () => {
+  it("downloads a fresh engine ZIP on every click and releases its URL", async () => {
     vi.useFakeTimers();
     vi.mocked(exportWalletBackup)
       .mockReset()
       .mockResolvedValueOnce({
         query_id: "first",
         filename: "first.zip",
-        archive: [1],
+        archive: [80, 75],
       })
       .mockResolvedValueOnce({
         query_id: "second",
         filename: "second.zip",
-        archive: [1, 2],
+        archive: [80, 75, 3, 4],
       });
-    const create = vi
-      .spyOn(URL, "createObjectURL")
-      .mockReturnValue("blob:backup");
-    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
-    const link = { href: "", download: "", click: vi.fn(), remove: vi.fn() };
-    vi.stubGlobal("document", {
-      createElement: () => link,
-      body: { appendChild: vi.fn() },
-    });
-    await downloadWalletBackup(BitcoinNetwork.Mainnet, "wallet-id");
-    expect(link.download).toBe("first.zip");
-    await downloadWalletBackup(BitcoinNetwork.Mainnet, "wallet-id");
-    expect(link.download).toBe("second.zip");
-    expect(exportWalletBackup).toHaveBeenCalledTimes(2);
-    expect(link.click).toHaveBeenCalledTimes(2);
-    const bytes = await Promise.all(
-      create.mock.calls.map(async ([blob]) =>
-        Array.from(new Uint8Array(await (blob as Blob).arrayBuffer())),
-      ),
-    );
-    expect(bytes).toEqual([[1], [1, 2]]);
-    vi.runAllTimers();
-  });
-
-  it("downloads the engine's ZIP and releases the temporary URL", async () => {
-    vi.useFakeTimers();
-    vi.mocked(exportWalletBackup).mockResolvedValue({
-      query_id: "query",
-      filename: "eigenwallet-2026-09-22_12-00Z-r37.zip",
-      archive: [80, 75, 3, 4],
-    });
     const create = vi
       .spyOn(URL, "createObjectURL")
       .mockReturnValue("blob:backup");
@@ -68,22 +37,36 @@ describe("backup download", () => {
       createElement: () => link,
       body: { appendChild: vi.fn() },
     });
+
     await downloadWalletBackup(BitcoinNetwork.Mainnet, "wallet-id");
+    expect(link.download).toBe("first.zip");
+    await downloadWalletBackup(BitcoinNetwork.Mainnet, "wallet-id");
+    expect(link.download).toBe("second.zip");
+
+    expect(exportWalletBackup).toHaveBeenCalledTimes(2);
     expect(exportWalletBackup).toHaveBeenCalledWith(
       BitcoinNetwork.Mainnet,
       "wallet-id",
     );
-    expect(link.download).toBe("eigenwallet-2026-09-22_12-00Z-r37.zip");
-    expect(link.click).toHaveBeenCalledOnce();
-    expect(link.remove).toHaveBeenCalledOnce();
-    const blob = create.mock.calls[0][0];
-    expect(blob).toBeInstanceOf(Blob);
-    expect((blob as Blob).type).toBe("application/zip");
-    expect(
-      Array.from(new Uint8Array(await (blob as Blob).arrayBuffer())),
-    ).toEqual([80, 75, 3, 4]);
+    expect(link.click).toHaveBeenCalledTimes(2);
+    expect(link.remove).toHaveBeenCalledTimes(2);
+    const blobs = create.mock.calls.map(([blob]) => blob as Blob);
+    expect(blobs.map((blob) => blob.type)).toEqual([
+      "application/zip",
+      "application/zip",
+    ]);
+    const bytes = await Promise.all(
+      blobs.map(async (blob) =>
+        Array.from(new Uint8Array(await blob.arrayBuffer())),
+      ),
+    );
+    expect(bytes).toEqual([
+      [80, 75],
+      [80, 75, 3, 4],
+    ]);
     expect(revoke).not.toHaveBeenCalled();
     vi.runAllTimers();
+    expect(revoke).toHaveBeenCalledTimes(2);
     expect(revoke).toHaveBeenCalledWith("blob:backup");
   });
 

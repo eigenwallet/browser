@@ -21,7 +21,7 @@ export interface SiteAccessConfig {
   standardOrigins: string[];
   defaultSites?: { origin: string; url: string }[];
   network: string;
-  openWallet: () => Promise<unknown>;
+  openWallet: (site: { granted: boolean }) => Promise<unknown>;
   development: boolean;
   websites: Promise<WebsiteHost>;
 }
@@ -405,7 +405,7 @@ export function installSiteAccess(
             privateWindow,
           },
         });
-        await openWallet();
+        await openWallet({ granted: await isGranted(origin, sender) });
       })();
     }
     if (message?.type === "moksha-disconnect-sites" && fromWallet(sender)) {

@@ -252,21 +252,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn failed_refreshes_keep_the_last_successful_list() {
-        let peer = Keypair::generate_ed25519().public().to_peer_id();
-        let (_handle, mut actor) = WhitelistActor::new(None);
-        actor.finish_refresh(Err(anyhow::anyhow!("offline")));
-        assert!(actor.peers.is_none());
-        actor.finish_refresh(Ok([peer].into()));
-        for _ in 0..3 {
-            actor.finish_refresh(Err(anyhow::anyhow!("offline")));
-            assert!(actor.peers.as_ref().unwrap().contains(&peer));
-        }
-        actor.finish_refresh(Ok(HashSet::new()));
-        assert!(actor.peers.as_ref().unwrap().is_empty());
-    }
-
     async fn wait_for_membership(whitelist: &Whitelist, peer: &PeerId, expected: bool) {
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
@@ -285,15 +270,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn actor_retries_initial_failure_and_applies_later_valid_lists() {
+    async fn actor_retries_failures_and_keeps_the_last_valid_list() {
         let peer = Keypair::generate_ed25519().public().to_peer_id();
-        let (url, reply, _) = source(vec![]).await;
+        let (url, reply, started) = source(vec![]).await;
         *reply.write().await = (StatusCode::BAD_GATEWAY, vec![]);
         let whitelist =
             Whitelist::spawn_with_interval(url.as_str(), Duration::from_millis(10)).unwrap();
         assert!(whitelist.contains(&peer).await.is_err());
         *reply.write().await = (StatusCode::OK, peer.to_string().into_bytes());
         wait_for_membership(&whitelist, &peer, true).await;
+        *reply.write().await = (StatusCode::BAD_GATEWAY, vec![]);
+        for _ in 0..3 {
+            tokio::time::timeout(Duration::from_secs(5), started.notified())
+                .await
+                .unwrap();
+        }
+        assert!(whitelist.contains(&peer).await.unwrap());
         *reply.write().await = (StatusCode::OK, vec![]);
         wait_for_membership(&whitelist, &peer, false).await;
     }

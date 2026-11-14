@@ -36,9 +36,7 @@ async fn restore_wallet() {
 
         steps::request_funded_swap(firefox, tabs, btc, &ctx.bob_monero_receive_address().await)
             .await?;
-        steps::wait_for_offer(firefox, tabs).await?;
-        steps::approve_lock(firefox, tabs).await?;
-        let swap = ctx.alice_next_swap().await;
+        let swap = run.approve_offer(&mut ctx).await?;
 
         let (alice, ()) = tokio::try_join!(
             async { alice::run(swap, FixedRate::default()).await },

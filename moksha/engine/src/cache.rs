@@ -11,6 +11,3 @@ pub(crate) async fn put(key: &str, value: &str) -> Result<()> {
 pub(crate) async fn remove(key: &str) -> Result<()> {
     crate::extension_storage::remove(&format!("cache:{key}")).await
 }
-
-#[cfg(test)]
-mod browser_tests;

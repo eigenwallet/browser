@@ -11,8 +11,10 @@ import { openExtensionSite, usePreferredSwapSite } from "./useExtensionSite";
 
 export default function ExtensionCaptchaPrompt({
   requestId,
+  onSetAside,
 }: {
   requestId: string;
+  onSetAside: () => void;
 }) {
   const requests = useSyncExternalStore(
     extensionCaptchas.subscribe,
@@ -75,12 +77,21 @@ export default function ExtensionCaptchaPrompt({
       {request.error !== null && (
         <Alert severity="error">{request.error}</Alert>
       )}
-      <Button
-        disabled={request.submitted}
-        onClick={() => void extensionCaptchas.submit(requestId)}
-      >
-        Cancel connection
-      </Button>
+      <Box sx={{ display: "flex", justifyContent: "space-between", gap: 1 }}>
+        <Button
+          color="inherit"
+          data-testid="captcha-not-now"
+          onClick={onSetAside}
+        >
+          Not now
+        </Button>
+        <Button
+          disabled={request.submitted}
+          onClick={() => void extensionCaptchas.submit(requestId)}
+        >
+          Cancel connection
+        </Button>
+      </Box>
     </Box>
   );
 }

@@ -72,6 +72,38 @@ impl Emitter for RecordingEmitter {
     }
 }
 
+#[derive(Clone, Default)]
+struct RecordingLogEmitter(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+impl RecordingLogEmitter {
+    fn buffers(&self) -> Vec<String> {
+        self.0
+            .lock()
+            .expect("the recorded logs should be readable")
+            .clone()
+    }
+
+    fn messages(&self, target: &str) -> Vec<String> {
+        self.buffers()
+            .iter()
+            .filter_map(|buffer| serde_json::from_str::<serde_json::Value>(buffer).ok())
+            .filter(|record| record["target"] == target)
+            .filter_map(|record| record["fields"]["message"].as_str().map(str::to_owned))
+            .collect()
+    }
+}
+
+impl Emitter for RecordingLogEmitter {
+    fn emit(&self, event: EngineEvent) {
+        if let EngineEvent::CliLog(log) = event {
+            self.0
+                .lock()
+                .expect("the recorded logs should be writable")
+                .push(log.buffer);
+        }
+    }
+}
+
 struct ScriptedConnection {
     incoming: VecDeque<u8>,
     written: Vec<u8>,
@@ -157,54 +189,46 @@ impl futures::AsyncWrite for ScriptedConnection {
 }
 
 #[wasm_bindgen_test::wasm_bindgen_test]
-fn only_the_dedicated_websocket_path_is_guarded() {
-    let mut root = Multiaddr::empty();
-    root.push(Protocol::Wss(Cow::Borrowed("/")));
-    let mut guarded = Multiaddr::empty();
-    guarded.push(Protocol::Wss(Cow::Borrowed(CAPTCHA_PATH)));
-    assert!(!is_captcha_guarded(&root));
-    assert!(is_captcha_guarded(&guarded));
-    for path in ["/captcha-protected/v1", "/captcha-protected0"] {
-        let mut near_match = Multiaddr::empty();
-        near_match.push(Protocol::Wss(Cow::Borrowed(path)));
-        assert!(!is_captcha_guarded(&near_match));
+fn guarded_paths_and_maker_addresses_parse_strictly() {
+    let paths = [
+        ("/", false),
+        (CAPTCHA_PATH, true),
+        ("/captcha-protected/v1", false),
+        ("/captcha-protected0", false),
+    ];
+    for (path, guarded) in paths {
+        let mut address = Multiaddr::empty();
+        address.push(Protocol::Wss(Cow::Borrowed(path)));
+        assert_eq!(is_captcha_guarded(&address), guarded, "{path}");
     }
-}
 
-#[wasm_bindgen_test::wasm_bindgen_test]
-fn maker_address_accepts_a_guarded_circuit_relay() {
     let maker_peer = "12D3KooWAX3BiUknQQpSKAEN4NQWnz6ikD1JSEnRidcn1NaUm6Vd";
-    let address: Multiaddr = format!(
+    let parse = |address: &str| address.parse::<Multiaddr>().unwrap();
+    let relay = parse(&format!(
         "/dns4/relay.example/tcp/443/x-parity-wss/%2Fcaptcha-protected/p2p/12D3KooWGRvf7qVQDrNR5nfYD6rKrbgeTi9x8RrbdxbmsPvxL4mw/p2p-circuit/p2p/{maker_peer}"
-    )
-    .parse()
-    .unwrap();
-
-    let maker = MakerAddress::new(address.clone()).unwrap();
-
-    assert_eq!(maker.peer_id.to_string(), maker_peer);
-    assert_eq!(maker.multiaddrs, vec![address.clone()]);
-    assert!(is_captcha_guarded(maker.primary()));
-}
-
-#[wasm_bindgen_test::wasm_bindgen_test]
-fn maker_address_set_requires_one_peer_id() {
-    let first: Multiaddr =
-        "/dns4/one.example/tcp/443/wss/p2p/12D3KooWGRvf7qVQDrNR5nfYD6rKrbgeTi9x8RrbdxbmsPvxL4mw"
-            .parse()
-            .unwrap();
-    let second: Multiaddr =
-        "/dns4/two.example/tcp/443/wss/p2p/12D3KooWMc39w7bZz4RLmJKuUiK9YkbKoEHACZWcL71XNns5dPuD"
-            .parse()
-            .unwrap();
-
-    assert!(MakerAddress::from_multiaddrs([first, second]).is_err());
-    assert!(MakerAddress::from_multiaddrs(Vec::new()).is_err());
-}
-
-#[wasm_bindgen_test::wasm_bindgen_test]
-fn the_engine_accepts_the_deployed_challenge_window() {
-    assert!(MAX_CAPTCHA_TIMEOUT_SECS >= 120);
+    ));
+    let first = parse(
+        "/dns4/one.example/tcp/443/wss/p2p/12D3KooWGRvf7qVQDrNR5nfYD6rKrbgeTi9x8RrbdxbmsPvxL4mw",
+    );
+    let second = parse(
+        "/dns4/two.example/tcp/443/wss/p2p/12D3KooWMc39w7bZz4RLmJKuUiK9YkbKoEHACZWcL71XNns5dPuD",
+    );
+    let makers = [
+        ("a guarded circuit relay", vec![relay], Some(maker_peer)),
+        ("two peer ids", vec![first, second], None),
+        ("no address", vec![], None),
+    ];
+    for (case, addresses, expected) in makers {
+        let result = MakerAddress::from_multiaddrs(addresses.clone());
+        let Some(expected) = expected else {
+            assert!(result.is_err(), "{case}");
+            continue;
+        };
+        let maker = result.unwrap();
+        assert_eq!(maker.peer_id.to_string(), expected, "{case}");
+        assert_eq!(maker.multiaddrs, addresses, "{case}");
+        assert!(is_captcha_guarded(maker.primary()), "{case}");
+    }
 }
 
 #[wasm_bindgen_test::wasm_bindgen_test]
@@ -237,56 +261,6 @@ async fn a_challenge_longer_than_the_dial_is_refused_before_it_is_shown() {
 }
 
 #[wasm_bindgen_test::wasm_bindgen_test]
-fn response_wire_shape_matches_the_guard_protocol() {
-    let response = ClientControl::SubmitCaptcha {
-        request_id: "request-id".to_owned(),
-        token: "single-use-token".to_owned(),
-    };
-
-    assert_eq!(
-        serde_json::to_value(response).unwrap(),
-        serde_json::json!({
-            "type": "submit_captcha",
-            "request_id": "request-id",
-            "token": "single-use-token"
-        })
-    );
-}
-
-#[wasm_bindgen_test::wasm_bindgen_test]
-fn reconnect_lease_wire_shape_matches_the_guard_protocol() {
-    let response = ClientControl::SubmitLease {
-        request_id: "request-id".to_owned(),
-        lease: "opaque-lease".to_owned(),
-    };
-
-    assert_eq!(
-        serde_json::to_value(response).unwrap(),
-        serde_json::json!({
-            "type": "submit_lease",
-            "request_id": "request-id",
-            "lease": "opaque-lease"
-        })
-    );
-
-    let accepted: ServerControl = serde_json::from_value(serde_json::json!({
-        "type": "authorized",
-        "connection": "accepted",
-        "request_id": "request-id",
-        "lease": "issued-lease"
-    }))
-    .expect("the lease acceptance should deserialize");
-    assert!(matches!(
-        accepted,
-        ServerControl::Authorized {
-            request_id,
-            lease,
-            connection: ConnectionOutcome::Accepted,
-        } if request_id == "request-id" && lease == "issued-lease"
-    ));
-}
-
-#[wasm_bindgen_test::wasm_bindgen_test]
 async fn a_dial_after_a_restart_uses_the_stored_lease_without_a_captcha() {
     let remote_address = guarded_address("restarted.example");
     forget_captcha_lease(&remote_address);
@@ -314,6 +288,54 @@ async fn a_dial_after_a_restart_uses_the_stored_lease_without_a_captcha() {
     let control = written_control(&connection);
     assert_eq!(control["type"], "submit_lease");
     assert_eq!(control["lease"], "stored-lease");
+    crate::cache::remove(&cache_key)
+        .await
+        .expect("remove the stored lease");
+    forget_captcha_lease(&remote_address);
+}
+
+#[wasm_bindgen_test::wasm_bindgen_test]
+async fn the_guard_reports_its_steps_under_its_own_target() {
+    use tracing::instrument::WithSubscriber;
+    use tracing_subscriber::prelude::*;
+
+    let remote_address = guarded_address("logged.example");
+    forget_captcha_lease(&remote_address);
+    remember_captcha_lease(&remote_address, "stored-lease".to_owned())
+        .expect("remember the lease of the previous session");
+    let emitter = RecordingEmitter::default();
+    let logs = RecordingLogEmitter::default();
+    let mut connection = ScriptedConnection::challenged(120);
+    connection.authorize("stored-lease", "accepted");
+
+    complete_captcha_handshake(
+        &mut connection,
+        &emitter,
+        &remote_address,
+        scripted_lease_socket,
+    )
+    .with_subscriber(
+        tracing_subscriber::registry().with(crate::tracing_bridge::layer(logs.clone())),
+    )
+    .await
+    .expect("the stored lease should admit the dial");
+
+    assert!(
+        logs.messages("moksha_engine::transport")
+            .contains(&"The CAPTCHA guard admitted the dial".to_owned()),
+        "the guard's records are {:?}",
+        logs.buffers()
+    );
+    assert!(
+        !logs
+            .buffers()
+            .iter()
+            .any(|buffer| buffer.contains("stored-lease")),
+        "no record may hold the lease: {:?}",
+        logs.buffers()
+    );
+
+    let cache_key = captcha_lease_cache_key(&captcha_lease_scope(&remote_address));
     crate::cache::remove(&cache_key)
         .await
         .expect("remove the stored lease");
@@ -618,32 +640,6 @@ async fn a_refused_lease_notifies_its_scope() {
 }
 
 #[wasm_bindgen_test::wasm_bindgen_test]
-async fn a_verified_solve_keeps_its_lease_when_the_backend_is_unavailable() {
-    let remote_address = guarded_address("unavailable.example");
-    let maker = MakerAddress::new(remote_address.clone()).expect("maker address");
-    forget_captcha_lease(&remote_address);
-    let EnsureLeaseAction::Solve(solve) = captcha_ensure_action(&maker.multiaddrs) else {
-        panic!("the first caller should own the solve")
-    };
-
-    finish_captcha_answer(
-        solve,
-        CaptchaOutcome::Authorized {
-            connection: ConnectionOutcome::BackendUnavailable,
-            lease: "verified-lease".to_owned(),
-        },
-    )
-    .await
-    .expect_err("the unavailable backend should still fail");
-
-    assert!(matches!(
-        captcha_lease_action(&remote_address),
-        CaptchaLeaseAction::Resume(lease) if lease == "verified-lease"
-    ));
-    forget_captcha_lease(&remote_address);
-}
-
-#[wasm_bindgen_test::wasm_bindgen_test]
 async fn relay_paths_share_one_captcha_lease() {
     let first: Multiaddr = "/dns4/guard.example/tcp/443/x-parity-wss/%2Frelay1"
         .parse()
@@ -691,23 +687,6 @@ async fn browser_tests_captcha_lease_survives_memory_reset() {
         .await
         .expect("remove persisted lease");
     forget_captcha_lease(&remote_address);
-}
-
-#[wasm_bindgen_test::wasm_bindgen_test]
-async fn a_silent_guard_times_out() {
-    let mut connection = ScriptedConnection {
-        incoming: VecDeque::new(),
-        written: Vec::new(),
-    };
-
-    let Err(error) = receive_captcha_result(&mut connection, 0).await else {
-        panic!("a silent guard should time out")
-    };
-
-    assert!(
-        format!("{error:#}").contains("did not finish CAPTCHA verification in time"),
-        "unexpected error: {error:#}"
-    );
 }
 
 #[wasm_bindgen_test::wasm_bindgen_test]

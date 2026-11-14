@@ -1,7 +1,9 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { PRIVATE_ENGINE_ERROR, publicEngineError } from "./extensionProtocol";
 import {
   answerWebsiteControl,
   approveWebsiteControl,
+  endWebsiteControl,
   websiteControlReceived,
   websiteControlSnapshot,
   WebsiteRequestRefused,
@@ -78,4 +80,34 @@ it("tells the website why a review did not allow its request", async () => {
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("ends a held review when the engine stops, with no reason for the website", async () => {
+  const review = approveWebsiteControl(
+    "https://site.test",
+    command,
+    new AbortController().signal,
+    async () => undefined,
+  );
+  await Promise.resolve();
+  expect(websiteControlSnapshot()).not.toBeNull();
+
+  endWebsiteControl();
+
+  const error = await review.catch((failure: unknown) => failure);
+  expect(error).toBeInstanceOf(Error);
+  expect(error).not.toBeInstanceOf(WebsiteRequestRefused);
+  expect(publicEngineError(String(error))).toBe(PRIVATE_ENGINE_ERROR);
+  expect(websiteControlSnapshot()).toBeNull();
+});
+
+it("leaves a wallet tab's copy alone when the engine stops", () => {
+  const answer = vi.fn(async () => {});
+  websiteControlReceived(
+    { id: "review", origin: "https://site.test", command },
+    answer,
+  );
+  endWebsiteControl();
+  expect(websiteControlSnapshot()?.id).toBe("review");
+  expect(answer).not.toHaveBeenCalled();
 });

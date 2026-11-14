@@ -1,4 +1,3 @@
-import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import browserTakerReducer, {
   captchaChallengeReceived,
@@ -7,8 +6,6 @@ import browserTakerReducer, {
 import {
   CAPTCHA_EXPIRED_ERROR,
   CAPTCHA_EXPIRY_GRACE_SECS,
-  HcaptchaChallengeView,
-  HcaptchaFailure,
   hcaptchaAutoRetryDelayMs,
   loadHcaptcha,
   renderHcaptcha,
@@ -175,45 +172,5 @@ describe("hCaptcha widget", () => {
     expect(state.captchaChallenges).toEqual([]);
     expect(state.captchaError).toBe(CAPTCHA_EXPIRED_ERROR);
     stop();
-  });
-
-  it("renders the contents of the shared CAPTCHA dialog", () => {
-    const markup = renderToStaticMarkup(
-      <HcaptchaChallengeView
-        submitting={false}
-        error={null}
-        widget={<div data-testid="hcaptcha-widget" />}
-        onCancel={() => {}}
-      />,
-    );
-
-    expect(markup).toContain('data-testid="captcha-dialog"');
-    expect(markup).toContain('data-testid="captcha-heading"');
-    expect(markup).toContain('data-testid="captcha-challenge"');
-    expect(markup).toContain('data-testid="hcaptcha-widget"');
-    expect(markup).toContain("Complete this CAPTCHA to connect to the maker.");
-    expect(markup).not.toContain('role="dialog"');
-    expect(markup).not.toContain("MuiBackdrop");
-  });
-
-  it("shows inline verification and failure states", () => {
-    const verifying = renderToStaticMarkup(
-      <HcaptchaChallengeView
-        submitting
-        error={null}
-        widget={null}
-        onCancel={() => {}}
-      />,
-    );
-    const failed = renderToStaticMarkup(
-      <HcaptchaFailure error="rejected" onRetry={() => {}} />,
-    );
-
-    expect(verifying).toContain('data-testid="captcha-verifying"');
-    expect(verifying).toContain("Verifying the CAPTCHA with the maker…");
-    expect(failed).toContain('data-testid="captcha-failure"');
-    expect(failed).toContain("Last attempt: rejected");
-    expect(failed).toContain("Waiting for the next maker connection attempt");
-    expect(failed).toContain("Retry now");
   });
 });

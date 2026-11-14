@@ -2,119 +2,58 @@ import { describe, expect, it } from "vitest";
 import { swapCardHidesSetup, swapSetupVisibility } from "./swapSetupVisibility";
 
 describe("swapSetupVisibility", () => {
-  it("shows the widget until a swap started here hides it", () => {
-    expect(
-      swapSetupVisibility({
-        settingUp: false,
-        swapRunning: true,
-        revealed: false,
-        hiddenGeneration: 0,
-        offeredGeneration: null,
-      }),
-    ).toBe("widget");
-  });
-
-  it("hides the widget after a start, then offers a new swap", () => {
-    expect(
-      swapSetupVisibility({
-        settingUp: false,
-        swapRunning: true,
-        revealed: false,
-        hiddenGeneration: 1,
-        offeredGeneration: null,
-      }),
-    ).toBe("hidden");
-    expect(
-      swapSetupVisibility({
-        settingUp: false,
-        swapRunning: true,
-        revealed: false,
-        hiddenGeneration: 1,
-        offeredGeneration: 1,
-      }),
-    ).toBe("new-swap-button");
-  });
-
-  it("shows the widget again once revealed, until the next start", () => {
-    expect(
-      swapSetupVisibility({
-        settingUp: false,
-        swapRunning: true,
-        revealed: true,
-        hiddenGeneration: 1,
-        offeredGeneration: 1,
-      }),
-    ).toBe("widget");
-    expect(
-      swapSetupVisibility({
-        settingUp: false,
-        swapRunning: true,
-        revealed: false,
-        hiddenGeneration: 2,
-        offeredGeneration: 1,
-      }),
-    ).toBe("hidden");
-  });
-
-  it.each([null, 1])(
-    "immediately restores the widget when no swap is running (offer: %s)",
-    (offeredGeneration) => {
+  it.each([
+    [false, true, false, 0, null, "widget"],
+    [false, true, false, 1, null, "hidden"],
+    [false, true, false, 1, 1, "new-swap-button"],
+    [false, true, true, 1, 1, "widget"],
+    [false, true, false, 2, 1, "hidden"],
+    [false, false, false, 1, null, "widget"],
+    [false, false, false, 1, 1, "widget"],
+    [true, true, false, 0, null, "hidden"],
+    [true, true, false, 1, 1, "hidden"],
+    [true, true, true, 1, 1, "hidden"],
+  ] as const)(
+    "settingUp %s, swapRunning %s, revealed %s, hidden %s, offered %s: %s",
+    (
+      settingUp,
+      swapRunning,
+      revealed,
+      hiddenGeneration,
+      offeredGeneration,
+      expected,
+    ) => {
       expect(
         swapSetupVisibility({
-          settingUp: false,
-          swapRunning: false,
-          revealed: false,
-          hiddenGeneration: 1,
+          settingUp,
+          swapRunning,
+          revealed,
+          hiddenGeneration,
           offeredGeneration,
         }),
-      ).toBe("widget");
+      ).toBe(expected);
     },
   );
-
-  it.each([
-    { revealed: false, hiddenGeneration: 0, offeredGeneration: null },
-    { revealed: false, hiddenGeneration: 1, offeredGeneration: 1 },
-    { revealed: true, hiddenGeneration: 1, offeredGeneration: 1 },
-  ])("offers no form while a swap is set up (%o)", (state) => {
-    expect(
-      swapSetupVisibility({ settingUp: true, swapRunning: true, ...state }),
-    ).toBe("hidden");
-  });
 });
 
 describe("swapCardHidesSetup", () => {
-  it("leaves the form for a start that the extension holds", () => {
-    const resumed = {
-      startedHere: false,
-      driverRunning: true,
-      choosingOffer: false,
-    };
-    expect(swapCardHidesSetup({ ...resumed, holdingStart: true })).toBe(false);
-    expect(swapCardHidesSetup({ ...resumed, holdingStart: false })).toBe(true);
-  });
-
-  const base = {
-    startedHere: false,
-    driverRunning: false,
-    choosingOffer: false,
-    holdingStart: false,
-  };
-
-  it("hides the widget for a swap started on this page", () => {
-    expect(swapCardHidesSetup({ ...base, startedHere: true })).toBe(true);
-  });
-
-  it("hides the widget for a swap resumed after a reload", () => {
-    expect(swapCardHidesSetup({ ...base, driverRunning: true })).toBe(true);
-  });
-
-  it("waits while the user is on a swap offer", () => {
-    expect(
-      swapCardHidesSetup({ ...base, driverRunning: true, choosingOffer: true }),
-    ).toBe(false);
-  });
-
-  it("keeps the widget for a stored swap that no driver runs", () => {
-    expect(swapCardHidesSetup(base)).toBe(false);
-  });
+  it.each([
+    [false, true, false, true, false],
+    [true, false, false, false, true],
+    [false, true, false, false, true],
+    [false, true, true, false, false],
+    [false, false, false, false, false],
+  ])(
+    "startedHere %s, driverRunning %s, choosingOffer %s, holdingStart %s: %s",
+    (startedHere, driverRunning, choosingOffer, holdingStart, expected) => {
+      expect(
+        swapCardHidesSetup({
+          startedHere,
+          driverRunning,
+          choosingOffer,
+          holdingStart,
+        }),
+      ).toBe(expected);
+    },
+  );
 });

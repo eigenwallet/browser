@@ -763,20 +763,6 @@ export function BackupSeedPage({
           Create wallet
         </Button>
       }
-      belowMain={
-        <FormControlLabel
-          sx={{ mr: 0 }}
-          control={
-            <Checkbox
-              inputRef={confirmationRef}
-              checked={confirmed}
-              disabled={!revealed || pending}
-              onChange={(event) => onConfirmedChange(event.target.checked)}
-            />
-          }
-          label="I have written down my seed phrase"
-        />
-      }
     >
       <StepHeading>Save your recovery phrase</StepHeading>
       <BackupSeedStep
@@ -788,6 +774,17 @@ export function BackupSeedPage({
         onReveal={() => setRevealed(true)}
         showDescription={false}
         warning={<SeedWarning firstWalletSetup={firstWalletSetup} />}
+      />
+      <FormControlLabel
+        control={
+          <Checkbox
+            inputRef={confirmationRef}
+            checked={confirmed}
+            disabled={!revealed || pending}
+            onChange={(event) => onConfirmedChange(event.target.checked)}
+          />
+        }
+        label="I have written down my seed phrase"
       />
     </WizardFrame>
   );
@@ -1046,7 +1043,6 @@ function WizardFrame({
   onBack,
   backTestId = "setup-route-back",
   main = null,
-  belowMain = null,
   children,
 }: {
   screenTestId: string;
@@ -1058,7 +1054,6 @@ function WizardFrame({
   onBack?: () => void;
   backTestId?: string;
   main?: ReactNode;
-  belowMain?: ReactNode;
   children: ReactNode;
 }) {
   const mainRef = useRef<HTMLElement>(null);
@@ -1166,17 +1161,6 @@ function WizardFrame({
             {main}
           </Box>
         </Tooltip>
-        {belowMain != null && (
-          <Box
-            sx={{
-              flexBasis: "100%",
-              display: "flex",
-              justifyContent: "flex-end",
-            }}
-          >
-            {belowMain}
-          </Box>
-        )}
       </Box>
     </Box>
   );

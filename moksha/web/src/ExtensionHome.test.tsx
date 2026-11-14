@@ -1,20 +1,37 @@
 import SwapDetailsDialog from "./SwapDetailsDialog";
 // @vitest-environment jsdom
-import { act } from "react";
+import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { Dialog, DialogTitle } from "@mui/material";
 import { Provider } from "react-redux";
 import { configureStore } from "@reduxjs/toolkit";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { WalletOperationKind } from "gui-shared/models";
+import {
+  SwapDriverKind,
+  SwapSetupErrorKind,
+  WalletOperationKind,
+} from "gui-shared/models";
+import { SnackbarProvider } from "notistack";
+import {
+  p2pReducer,
+  ratesReducer,
+  rpcReducer,
+  settingsReducer,
+} from "gui-shared/store";
 import browserTakerReducer, {
   walletReady,
   captchaChallengeReceived,
   walletOperationStarted,
   walletOperationFinished,
 } from "./browserTakerSlice";
-import browserSwapsReducer from "./browserSwapsSlice";
+import browserSwapsReducer, {
+  swapDriverTransitionReceived,
+  swapStartStepReceived,
+} from "./browserSwapsSlice";
+import { SWAP_SETUP_ERROR_COPY } from "./swapSetupErrors";
 import ExtensionHome from "./ExtensionHome";
+import { ExtensionActivity } from "./BrowserTakerPage";
+import { useEngine } from "./useEngine";
 import ExtensionConnectionStatus from "./ExtensionConnectionStatus";
 import { websiteConnected } from "./extensionConnections";
 import { setPreferredSwapSite } from "./browserTakerSlice";
@@ -22,6 +39,13 @@ vi.stubEnv("VITE_SITE_URL", "https://demo-mainnet.eigenwallet.org/");
 
 vi.mock("./store", async () => ({
   useBrowserSelector: (await import("react-redux")).useSelector,
+}));
+vi.mock("./engine", () => ({
+  sendCommand: vi.fn(async () => {}),
+  cancelSwap: vi.fn(async () => {}),
+  requestAutoResume: vi.fn(),
+  requestSwapDrivers: vi.fn(),
+  refreshResumableSwaps: vi.fn(),
 }));
 
 let container: HTMLDivElement;
@@ -51,24 +75,29 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
+function walletStore() {
+  const store = configureStore({
+    reducer: {
+      browserTaker: browserTakerReducer,
+      browserSwaps: browserSwapsReducer,
+      rpc: () => ({ state: { approvalRequests: {} } }),
+    },
+  });
+  store.dispatch(
+    walletReady({
+      fingerprint: "test-wallet",
+      address: "test-address",
+      network: "testnet",
+      peer_id: "test-peer",
+    }),
+  );
+  return store;
+}
+
 it.each(["wallet operation", "modal"])(
   "closes the help popover permanently when a %s interrupts it",
   async (prompt) => {
-    const store = configureStore({
-      reducer: {
-        browserTaker: browserTakerReducer,
-        browserSwaps: browserSwapsReducer,
-        rpc: () => ({ state: { approvalRequests: {} } }),
-      },
-    });
-    store.dispatch(
-      walletReady({
-        fingerprint: "test-wallet",
-        address: "test-address",
-        network: "testnet",
-        peer_id: "test-peer",
-      }),
-    );
+    const store = walletStore();
     const page = (modal = false) => (
       <Provider store={store}>
         <ExtensionConnectionStatus />
@@ -135,112 +164,8 @@ it.each(["wallet operation", "modal"])(
   },
 );
 
-it("keeps site controls visible during background wallet sync", async () => {
-  const store = configureStore({
-    reducer: {
-      browserTaker: browserTakerReducer,
-      browserSwaps: browserSwapsReducer,
-      rpc: () => ({ state: { approvalRequests: {} } }),
-    },
-  });
-  store.dispatch(
-    walletReady({
-      fingerprint: "test-wallet",
-      address: "test-address",
-      network: "testnet",
-      peer_id: "test-peer",
-    }),
-  );
-  await act(async () =>
-    root.render(
-      <Provider store={store}>
-        <ExtensionConnectionStatus />
-        <ExtensionHome balance={<span>0 BTC</span>} swaps={null} setup={null} />
-      </Provider>,
-    ),
-  );
-  await act(async () =>
-    store.dispatch(
-      walletOperationStarted({ operation: WalletOperationKind.Sync }),
-    ),
-  );
-  expect(
-    container.querySelector('[data-testid="extension-dashboard"]'),
-  ).not.toBeNull();
-  expect(container.textContent).toContain("Start new swap");
-});
-
-it("keeps the connection diagram behind the read-only swap details dialog", async () => {
-  const store = configureStore({
-    reducer: {
-      browserTaker: browserTakerReducer,
-      browserSwaps: browserSwapsReducer,
-      rpc: () => ({ state: { approvalRequests: {} } }),
-    },
-  });
-  store.dispatch(
-    walletReady({
-      fingerprint: "test-wallet",
-      address: "test-address",
-      network: "testnet",
-      peer_id: "test-peer",
-    }),
-  );
-  await act(async () =>
-    root.render(
-      <Provider store={store}>
-        <ExtensionConnectionStatus />
-        <ExtensionHome
-          balance={<span>0 BTC</span>}
-          setup={null}
-          swaps={
-            <SwapDetailsDialog
-              swapId="details"
-              details={{
-                makerAddress: null,
-                btcAmount: null,
-                xmrAmount: null,
-                btcLockFee: null,
-                cancelTimelock: null,
-                punishTimelock: null,
-              }}
-            />
-          }
-        />
-      </Provider>,
-    ),
-  );
-  await act(async () =>
-    container
-      .querySelector<HTMLButtonElement>(
-        '[data-testid="swap-details-open-details"]',
-      )!
-      .click(),
-  );
-  expect(
-    document.querySelector('[data-testid="swap-details-dialog-details"]'),
-  ).not.toBeNull();
-  expect(
-    container.querySelector('[data-testid="extension-dashboard"]'),
-  ).not.toBeNull();
-});
-
 it("opens the configured site, then returns to an actual connected site without a home-page picker", async () => {
-  const store = configureStore({
-    reducer: {
-      browserTaker: browserTakerReducer,
-      browserSwaps: browserSwapsReducer,
-      rpc: () => ({ state: { approvalRequests: {} } }),
-    },
-  });
-  store.dispatch(
-    walletReady({
-      fingerprint: "test",
-      address: "test",
-      network: "testnet",
-      peer_id: "test",
-    }),
-  );
+  const store = walletStore();
   store.dispatch(setPreferredSwapSite("https://atomic.orangefren.com"));
   const sendMessage = vi.fn(async () => ({ ok: true }));
   vi.stubGlobal("browser", {
@@ -298,12 +223,109 @@ it("opens the configured site, then returns to an actual connected site without 
   expect(button().textContent).toContain("Start new swap");
 });
 
-it("keeps the dashboard behind CAPTCHA and approval dialogs", async () => {
+const renderHome = (
+  store: ReturnType<typeof walletStore>,
+  swaps: ReactNode,
+  dialogPurpose?: string,
+) =>
+  act(async () =>
+    root.render(
+      <Provider store={store}>
+        <ExtensionConnectionStatus />
+        <ExtensionHome balance={<span>0 BTC</span>} swaps={swaps} setup={null} />
+        {dialogPurpose && (
+          <Dialog open data-dialog-purpose={dialogPurpose}>
+            <DialogTitle>{dialogPurpose}</DialogTitle>
+          </Dialog>
+        )}
+      </Provider>,
+    ),
+  );
+
+const receiveCaptcha = (store: ReturnType<typeof walletStore>) =>
+  store.dispatch(
+    captchaChallengeReceived({
+      request_id: "pending",
+      site_key: "key",
+      required: true,
+      timeout_secs: 120,
+      received_at_ms: Date.now(),
+    }),
+  );
+
+it.each<[string, (store: ReturnType<typeof walletStore>) => Promise<void>]>([
+  [
+    "background wallet sync",
+    async (store) => {
+      await renderHome(store, null);
+      await act(async () =>
+        store.dispatch(
+          walletOperationStarted({ operation: WalletOperationKind.Sync }),
+        ),
+      );
+      expect(container.textContent).toContain("Start new swap");
+    },
+  ],
+  [
+    "the read-only swap details dialog",
+    async (store) => {
+      await renderHome(
+        store,
+        <SwapDetailsDialog
+          swapId="details"
+          details={{
+            makerAddress: null,
+            btcAmount: null,
+            xmrAmount: null,
+            btcLockFee: null,
+            cancelTimelock: null,
+            punishTimelock: null,
+          }}
+        />,
+      );
+      await act(async () =>
+        container
+          .querySelector<HTMLButtonElement>(
+            '[data-testid="swap-details-open-details"]',
+          )!
+          .click(),
+      );
+      expect(
+        document.querySelector('[data-testid="swap-details-dialog-details"]'),
+      ).not.toBeNull();
+    },
+  ],
+  [
+    "a CAPTCHA dialog",
+    async (store) => {
+      receiveCaptcha(store);
+      await renderHome(store, null, "captcha");
+    },
+  ],
+  [
+    "an approval dialog",
+    async (store) => {
+      receiveCaptcha(store);
+      await renderHome(store, null, "approval");
+    },
+  ],
+])("keeps the dashboard behind %s", async (_, interrupt) => {
+  await interrupt(walletStore());
+  expect(
+    container.querySelector('[data-testid="extension-dashboard"]'),
+  ).not.toBeNull();
+  expect(container.textContent).toContain("0 BTC");
+});
+
+function stoppedSetupStore() {
   const store = configureStore({
     reducer: {
       browserTaker: browserTakerReducer,
       browserSwaps: browserSwapsReducer,
-      rpc: () => ({ state: { approvalRequests: {} } }),
+      rpc: rpcReducer,
+      rates: ratesReducer,
+      settings: settingsReducer,
+      p2p: p2pReducer,
     },
   });
   store.dispatch(
@@ -315,29 +337,56 @@ it("keeps the dashboard behind CAPTCHA and approval dialogs", async () => {
     }),
   );
   store.dispatch(
-    captchaChallengeReceived({
-      request_id: "pending",
-      site_key: "key",
-      required: true,
-      timeout_secs: 120,
-      received_at_ms: Date.now(),
+    swapStartStepReceived({
+      flow_id: "stopped-flow",
+      step: { type: "Starting", content: { swap_id: "stopped-swap" } },
+      answered: false,
     }),
   );
-  const page = (purpose: string) => (
-    <Provider store={store}>
-      <ExtensionHome balance={<span>0 BTC</span>} swaps={null} setup={null} />
-      <Dialog open data-dialog-purpose={purpose}>
-        <DialogTitle>{purpose}</DialogTitle>
-      </Dialog>
-    </Provider>
+  store.dispatch(
+    swapDriverTransitionReceived({
+      swap_id: "stopped-swap",
+      kind: SwapDriverKind.Start,
+      flow_id: "stopped-flow",
+      transition: {
+        type: "Failed",
+        content: { error: "no maker", kind: SwapSetupErrorKind.WalletBusy },
+      },
+    }),
   );
-  await act(async () => root.render(page("captcha")));
+  return store;
+}
+
+it("keeps the stopped setup's frame, and not the dashboard, behind its dialog", async () => {
+  const store = stoppedSetupStore();
+  function Activity() {
+    return <ExtensionActivity engine={useEngine()} />;
+  }
+  await act(async () =>
+    root.render(
+      <Provider store={store}>
+        <SnackbarProvider>
+          <ExtensionHome
+            balance={<span>0 BTC</span>}
+            swaps={<Activity />}
+            setup={null}
+          />
+        </SnackbarProvider>
+      </Provider>,
+    ),
+  );
+  expect(
+    document.querySelector('[data-testid="swap-setup-failure-dialog"]'),
+  ).not.toBeNull();
+  const frame = container.querySelector(
+    '[data-testid="swap-setup-stopped-stopped-swap"]',
+  );
+  expect(frame).not.toBeNull();
+  const copy = SWAP_SETUP_ERROR_COPY[SwapSetupErrorKind.WalletBusy];
+  expect(frame?.textContent).toContain("Swap offer");
+  expect(frame?.textContent).not.toContain(copy.title);
+  expect(frame?.textContent).not.toContain(copy.body);
   expect(
     container.querySelector('[data-testid="extension-dashboard"]'),
-  ).not.toBeNull();
-  expect(container.textContent).toContain("0 BTC");
-  await act(async () => root.render(page("approval")));
-  expect(
-    container.querySelector('[data-testid="extension-dashboard"]'),
-  ).not.toBeNull();
+  ).toBeNull();
 });

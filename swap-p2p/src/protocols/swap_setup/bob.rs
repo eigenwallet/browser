@@ -455,7 +455,8 @@ impl ConnectionHandler for Handler {
                         SetupError::Rejected(reason) => Error::SwapRejected(reason),
                         SetupError::Transient(e) => {
                             tracing::error!(?e, "Error occurred during swap setup protocol");
-                            Error::Protocol(format!("{:?}", e))
+                            e.downcast::<Error>()
+                                .unwrap_or_else(|e| Error::Protocol(format!("{:?}", e)))
                         }
                     })
                 });
@@ -652,7 +653,7 @@ impl ConnectionHandler for Handler {
 /// Distinguishes permanent rejections from transient errors during swap setup.
 enum SetupError {
     /// The peer (or our own sanity check) explicitly rejected the swap.
-    Rejected(String),
+    Rejected(super::SwapSetupError),
     /// A transient error (network, serialization, etc.) that may succeed on retry.
     Transient(anyhow::Error),
 }
@@ -668,7 +669,7 @@ impl From<super::SwapSetupError> for SetupError {
         if err.is_retryable() {
             return SetupError::Transient(err.into());
         }
-        SetupError::Rejected(err.to_string())
+        SetupError::Rejected(err)
     }
 }
 
@@ -758,7 +759,7 @@ async fn run_swap_setup(
             if let Err(write_error) = write_cbor_error(&mut substream, rejection.clone()).await {
                 tracing::error!(error = %write_error, "Couldn't send swap setup rejection to Alice");
             }
-            return Err(SetupError::Rejected(rejection.to_string()));
+            return Err(SetupError::Rejected(rejection));
         }
     };
 
@@ -784,7 +785,7 @@ async fn run_swap_setup(
     };
     let state2 = state1
         .receive(message3)
-        .context("Failed to receive state2")?;
+        .map_err(|error| Error::InvalidSetupData(format!("{error:#}")))?;
 
     tracing::trace!(
         %new_swap_request.swap_id,
@@ -942,7 +943,10 @@ pub enum Error {
     /// The peer explicitly rejected the swap setup (e.g. anti-spam deposit too small).
     /// This is a permanent error that should not be retried.
     #[error("Swap rejected: {0}")]
-    SwapRejected(String),
+    SwapRejected(super::SwapSetupError),
+
+    #[error("Alice sent swap setup data that did not pass verification: {0}")]
+    InvalidSetupData(String),
 
     /// To be used for errors that cannot be explained on the CLI side (e.g.
     /// rate update problems on the seller side)

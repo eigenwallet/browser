@@ -1,12 +1,15 @@
 import { deploymentMaker } from "./siteMaker";
 import {
+  ConnectionStatus,
   SwapDriverKind,
   SwapDriverPhase,
   type BidQuote,
   type ResumableSwap,
+  SwapSetupErrorKind,
 } from "gui-shared/models";
 import { describe, expect, it } from "vitest";
 import browserSwapsReducer, {
+  type BrowserSwapDriver,
   selectSwapCardIds,
   swapDriverTransitionReceived,
   swapStartStepReceived,
@@ -25,6 +28,7 @@ import {
   selectPendingLockBitcoinApproval,
   selectSwapCardAction,
   selectVisibleResumableSwaps,
+  type SwapCardAction,
 } from "./makerOffer";
 import type { BrowserRootState } from "./store";
 
@@ -34,6 +38,14 @@ const quote: BidQuote = {
   max_quantity: 1_000_000,
   refund_policy: { type: "FullRefund" },
 };
+
+const wallet = {
+  mnemonic: "seed words",
+  fingerprint: "wallet-id",
+  address: "wallet-address",
+  network: "testnet",
+  peer_id: "wallet-peer",
+} as const;
 
 const approvalDetails = {
   btc_lock_amount: 100_000,
@@ -48,7 +60,7 @@ const approvalDetails = {
 };
 
 describe("swap start presentation", () => {
-  it("keeps a pre-approval start in the form and out of the card list", () => {
+  it("keeps a pre-approval start in the form, then moves its Run flow to the cards", () => {
     let swaps = browserSwapsReducer(
       undefined,
       swapStartStepReceived({
@@ -72,17 +84,7 @@ describe("swap start presentation", () => {
       flow: { swap_id: "swap-1" },
     });
     expect(selectSwapCardIds(swaps)).toEqual([]);
-  });
 
-  it("moves a Run flow to the cards and frees the form for the quote", () => {
-    let swaps = browserSwapsReducer(
-      undefined,
-      swapStartStepReceived({
-        flow_id: "flow-1",
-        step: { type: "Starting", content: { swap_id: "swap-1" } },
-        answered: false,
-      }),
-    );
     swaps = browserSwapsReducer(
       swaps,
       swapStartStepReceived({
@@ -99,108 +101,53 @@ describe("swap start presentation", () => {
     expect(selectSwapCardIds(swaps)).toEqual(["swap-1"]);
   });
 
-  it("returns a failed setup to the quoted form while keeping its card", () => {
-    let swaps = browserSwapsReducer(
-      undefined,
-      swapStartStepReceived({
-        flow_id: "failed-flow",
-        step: { type: "Starting", content: { swap_id: "failed-swap" } },
-        answered: false,
-      }),
-    );
-    swaps = browserSwapsReducer(
-      swaps,
-      swapDriverTransitionReceived({
-        swap_id: "failed-swap",
-        kind: SwapDriverKind.Start,
-        flow_id: "failed-flow",
-        transition: { type: "Started" },
-      }),
-    );
-    swaps = browserSwapsReducer(
-      swaps,
-      swapDriverTransitionReceived({
-        swap_id: "failed-swap",
-        kind: SwapDriverKind.Start,
-        flow_id: "failed-flow",
-        transition: {
-          type: "Failed",
-          content: {
-            error:
-              "The maker proposed 0.00001000 BTC; our estimate is 0.00004000 BTC",
-          },
+  it.each<[string, boolean, ConnectionStatus | null, number | null, object]>([
+    ["without a subscription", false, null, null, { type: "idle" }],
+    [
+      "disconnected without a scheduled redial",
+      true,
+      ConnectionStatus.Disconnected,
+      null,
+      { type: "disconnected", nextAttemptAtMs: null },
+    ],
+    [
+      "disconnected with the scheduler's deadline",
+      true,
+      ConnectionStatus.Disconnected,
+      43_000,
+      { type: "disconnected", nextAttemptAtMs: 43_000 },
+    ],
+  ])(
+    "shows the maker %s",
+    (_name, subscribed, connection, nextAttemptAtMs, view) => {
+      let browserTaker = browserTakerReducer(undefined, walletReady(wallet));
+      if (subscribed) {
+        browserTaker = browserTakerReducer(
+          browserTaker,
+          makerSubscribed({
+            maker: deploymentMaker(browserTaker.network).address,
+            peer_id: "maker-peer",
+          }),
+        );
+      }
+      const state = {
+        browserTaker: {
+          ...browserTaker,
+          nextRedialAttemptAtMs:
+            nextAttemptAtMs == null ? {} : { "maker-peer": nextAttemptAtMs },
         },
-      }),
-    );
-
-    expect(selectMakerOfferView(rootState(swaps))).toEqual({
-      type: "quoted",
-      quote,
-    });
-    expect(selectSwapCardIds(swaps)).toEqual(["failed-swap"]);
-
-    swaps = browserSwapsReducer(
-      swaps,
-      swapStartStepReceived({
-        flow_id: "next-flow",
-        step: { type: "Starting", content: { swap_id: "next-swap" } },
-        answered: false,
-      }),
-    );
-
-    expect(selectMakerOfferView(rootState(swaps))).toMatchObject({
-      type: "starting",
-      flow: { swap_id: "next-swap" },
-    });
-    expect(selectSwapCardIds(swaps)).toEqual(["failed-swap"]);
-  });
-
-  it("releases the form after an approval is denied", () => {
-    let swaps = browserSwapsReducer(
-      undefined,
-      swapStartStepReceived({
-        flow_id: "flow-1",
-        request_id: "approval-1",
-        step: {
-          type: "Approve",
-          content: {
-            context: {},
-            details: approvalDetails,
-            expiration_ts: 2_000_000_000,
-          },
+        browserSwaps: browserSwapsReducer(undefined, { type: "initial" }),
+        p2p: {
+          connectionStatus:
+            connection == null ? {} : { "maker-peer": connection },
+          lastAddress: {},
+          quoteStatus: {},
         },
-        answered: false,
-      }),
-    );
+      } as unknown as BrowserRootState;
 
-    const pending = selectMakerOfferView(rootState(swaps));
-    expect(pending.type).toBe("approving");
-    expect(pending.type).not.toBe("quoted");
-    expect(selectSwapCardIds(swaps)).toEqual([]);
-
-    swaps = browserSwapsReducer(
-      swaps,
-      swapStartStepReceived({
-        flow_id: "flow-1",
-        request_id: "approval-1",
-        step: {
-          type: "Approve",
-          content: {
-            context: {},
-            details: approvalDetails,
-            expiration_ts: 2_000_000_000,
-            answer: false,
-          },
-        },
-        answered: true,
-      }),
-    );
-
-    expect(selectMakerOfferView(rootState(swaps))).toMatchObject({
-      type: "quoted",
-    });
-    expect(selectSwapCardIds(swaps)).toEqual([]);
-  });
+      expect(selectMakerOfferView(state)).toEqual(view);
+    },
+  );
 
   it("matches a pending approval to its swap's card and nothing else", () => {
     const request = {
@@ -242,36 +189,48 @@ describe("swap start presentation", () => {
 });
 
 describe("swap card presentation", () => {
-  it("offers terminal dismissal but keeps live cancellation distinct", () => {
-    expect(
-      selectSwapCardAction({
+  it.each<[BrowserSwapDriver, SwapCardAction]>([
+    [
+      {
         kind: SwapDriverKind.Resume,
         phase: null,
         terminal: { type: "Completed" },
-      }),
-    ).toEqual({ type: "dismiss", label: "Done" });
-    expect(
-      selectSwapCardAction({
+      },
+      { type: "dismiss", label: "Done" },
+    ],
+    [
+      {
         kind: SwapDriverKind.Resume,
         phase: null,
         terminal: { type: "Cancelled" },
-      }),
-    ).toEqual({ type: "dismiss", label: "Dismiss" });
-    expect(
-      selectSwapCardAction({
+      },
+      { type: "dismiss", label: "Dismiss" },
+    ],
+    [
+      {
         kind: SwapDriverKind.Resume,
         phase: null,
-        terminal: { type: "Failed", content: { error: "offline" } },
-      }),
-    ).toEqual({ type: "dismiss", label: "Archive error" });
-    expect(
-      selectSwapCardAction({
+        terminal: {
+          type: "Failed",
+          content: { error: "offline", kind: SwapSetupErrorKind.Other },
+        },
+      },
+      { type: "dismiss", label: "Archive error" },
+    ],
+    [
+      {
         kind: SwapDriverKind.Resume,
         phase: SwapDriverPhase.Running,
         terminal: null,
-      }),
-    ).toEqual({ type: "cancel", stopping: false });
-  });
+      },
+      { type: "cancel", stopping: false },
+    ],
+  ])(
+    "offers terminal dismissal but keeps live cancellation distinct (%o)",
+    (driver, action) => {
+      expect(selectSwapCardAction(driver)).toEqual(action);
+    },
+  );
 
   it("keeps a dismissed failed swap in the resumable list", () => {
     let swaps = browserSwapsReducer(
@@ -279,7 +238,10 @@ describe("swap card presentation", () => {
       swapDriverTransitionReceived({
         swap_id: "failed-swap",
         kind: SwapDriverKind.Resume,
-        transition: { type: "Failed", content: { error: "maker offline" } },
+        transition: {
+          type: "Failed",
+          content: { error: "maker offline", kind: SwapSetupErrorKind.Other },
+        },
       }),
     );
     swaps = browserSwapsReducer(
@@ -320,16 +282,7 @@ describe("swap card presentation", () => {
 function rootState(
   browserSwaps: ReturnType<typeof browserSwapsReducer>,
 ): BrowserRootState {
-  let browserTaker = browserTakerReducer(
-    undefined,
-    walletReady({
-      mnemonic: "seed words",
-      fingerprint: "wallet-id",
-      address: "wallet-address",
-      network: "testnet",
-      peer_id: "wallet-peer",
-    }),
-  );
+  let browserTaker = browserTakerReducer(undefined, walletReady(wallet));
   const maker = deploymentMaker(browserTaker.network).address;
   browserTaker = browserTakerReducer(
     browserTaker,

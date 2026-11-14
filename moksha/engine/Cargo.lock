@@ -2762,7 +2762,7 @@ dependencies = [
 
 [[package]]
 name = "moksha-engine"
-version = "0.12.1"
+version = "0.12.3"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2804,6 +2804,7 @@ dependencies = [
  "swap-env",
  "swap-machine",
  "swap-p2p",
+ "thiserror 1.0.69",
  "tokio",
  "tracing",
  "tracing-subscriber",

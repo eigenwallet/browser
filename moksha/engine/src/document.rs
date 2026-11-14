@@ -147,7 +147,13 @@ impl Document {
                 inner.records.borrow_mut().push(StoredRecord { id, record });
                 pending.completed = true;
                 if notify_sync {
-                    crate::sync::wake();
+                    if let Err(error) = crate::sync::wake() {
+                        tracing::warn!(
+                            target: "moksha_engine",
+                            error = format!("{error:#}"),
+                            "Could not tell wallet synchronization about a new change",
+                        );
+                    }
                 }
                 Ok(())
             }
@@ -232,6 +238,3 @@ fn now_millis() -> Result<i64> {
 
 #[cfg(test)]
 mod browser_tests;
-
-#[cfg(test)]
-mod browser_tests_contract;

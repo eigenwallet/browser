@@ -67,29 +67,31 @@ it("keeps unsaved crashes available to copy and reports storage failure", () => 
   expect(store.getSnapshot().unsavedReports).toEqual([report]);
 });
 
-it("reports corrupt storage without removing other saved crashes", () => {
-  const disk = memoryStorage();
-  disk.setItem("moksha-engine-crash:broken", "not json");
-  expect(createCrashStore(() => disk).getSnapshot().historyError).toContain(
-    "Could not read crash history",
-  );
-  expect(disk.getItem("moksha-engine-crash:broken")).toBe("not json");
-});
-
-it("does not let malformed stored reports prevent a new crash from being saved", () => {
-  const disk = memoryStorage();
-  disk.setItem("moksha-engine-crash:broken", "null");
-  const store = createCrashStore(() => disk);
-  store.record(report);
-  expect(store.getSnapshot().reports).toEqual([report]);
-  expect(store.getSnapshot().historyError).toContain("Invalid crash report");
-  expect(store.getSnapshot().saveError).toBeNull();
-  expect(store.getSnapshot().unsavedReports).toEqual([]);
-  expect(createCrashStore(() => disk).getSnapshot().reports).toEqual([report]);
-  expect(disk.getItem("moksha-engine-crash:" + report.id)).toBe(
-    JSON.stringify(report),
-  );
-});
+it.each([
+  ["not json", "Could not read crash history"],
+  ["null", "Invalid crash report"],
+])(
+  "reports corrupt stored record %j without removing it or blocking a new crash",
+  (stored, historyError) => {
+    const disk = memoryStorage();
+    disk.setItem("moksha-engine-crash:broken", stored);
+    const store = createCrashStore(() => disk);
+    store.record(report);
+    expect(store.getSnapshot()).toEqual({
+      reports: [report],
+      historyError: expect.stringContaining(historyError),
+      saveError: null,
+      unsavedReports: [],
+    });
+    expect(createCrashStore(() => disk).getSnapshot().reports).toEqual([
+      report,
+    ]);
+    expect(disk.getItem("moksha-engine-crash:" + report.id)).toBe(
+      JSON.stringify(report),
+    );
+    expect(disk.getItem("moksha-engine-crash:broken")).toBe(stored);
+  },
+);
 
 it("clears only crash history, including corrupt records, and releases its storage", () => {
   const disk = memoryStorage();
@@ -109,60 +111,70 @@ it("clears only crash history, including corrupt records, and releases its stora
   expect(createCrashStore(() => disk).getSnapshot().reports).toEqual([]);
 });
 
-it("clearing stored history retries the unsaved crash after freeing space", () => {
-  const disk = memoryStorage();
-  disk.setItem(
-    "moksha-engine-crash:old",
-    JSON.stringify({ ...report, id: "old" }),
-  );
-  const setItem = disk.setItem;
-  disk.setItem = (key, value) => {
-    if (disk.length > 0) throw new Error("quota exceeded");
-    setItem(key, value);
-  };
-  const store = createCrashStore(() => disk);
-  store.record(report);
-  expect(store.getSnapshot().unsavedReports).toEqual([report]);
-  store.clear();
-  expect(store.getSnapshot().reports).toEqual([report]);
-  expect(store.getSnapshot().unsavedReports).toEqual([]);
-  expect(store.getSnapshot().saveError).toBeNull();
-  expect(createCrashStore(() => disk).getSnapshot().reports).toEqual([report]);
-});
+const newer = { ...report, id: "newer" };
 
-it("clearing history retains the only copy when storage still refuses writes", () => {
+it.each([
+  {
+    name: "retries the unsaved crash after freeing space",
+    quotaFull: true,
+    records: [report],
+    expected: {
+      reports: [report],
+      unsavedReports: [],
+      saveError: null,
+      stored: [report],
+    },
+  },
+  {
+    name: "retains the only copy when storage still refuses writes",
+    quotaFull: false,
+    records: [report],
+    expected: {
+      reports: [report],
+      unsavedReports: [report],
+      saveError: expect.stringContaining("storage unavailable"),
+      stored: [],
+    },
+  },
+  {
+    name: "keeps each unsaved report when it frees space for only some retries",
+    quotaFull: true,
+    records: [report, newer],
+    expected: {
+      reports: [newer, report],
+      unsavedReports: [report],
+      saveError: expect.stringContaining("quota exceeded"),
+      stored: [newer],
+    },
+  },
+])("clearing history $name", ({ quotaFull, records, expected }) => {
   const disk = memoryStorage();
-  disk.setItem = () => {
-    throw new Error("storage unavailable");
-  };
-  const store = createCrashStore(() => disk);
-  store.record(report);
-  store.clear();
-  expect(store.getSnapshot().reports).toEqual([report]);
-  expect(store.getSnapshot().unsavedReports).toEqual([report]);
-  expect(store.getSnapshot().saveError).toContain("storage unavailable");
-});
-
-it("keeps each unsaved report when clearing only frees space for some retries", () => {
-  const disk = memoryStorage();
-  disk.setItem(
-    "moksha-engine-crash:old",
-    JSON.stringify({ ...report, id: "old" }),
-  );
   const setItem = disk.setItem;
-  disk.setItem = (key, value) => {
-    if (disk.length > 0) throw new Error("quota exceeded");
-    setItem(key, value);
-  };
+  if (quotaFull) {
+    setItem(
+      "moksha-engine-crash:old",
+      JSON.stringify({ ...report, id: "old" }),
+    );
+    disk.setItem = (key, value) => {
+      if (disk.length > 0) throw new Error("quota exceeded");
+      setItem(key, value);
+    };
+  } else {
+    disk.setItem = () => {
+      throw new Error("storage unavailable");
+    };
+  }
   const store = createCrashStore(() => disk);
-  const newer = { ...report, id: "newer" };
-  store.record(report);
-  store.record(newer);
+  for (const crash of records) store.record(crash);
+  expect(store.getSnapshot().unsavedReports).toHaveLength(records.length);
   store.clear();
-  expect(store.getSnapshot().reports).toEqual([newer, report]);
-  expect(store.getSnapshot().unsavedReports).toEqual([report]);
-  expect(store.getSnapshot().saveError).toContain("quota exceeded");
-  expect(createCrashStore(() => disk).getSnapshot().reports).toEqual([newer]);
+  const { reports, unsavedReports, saveError } = store.getSnapshot();
+  expect({
+    reports,
+    unsavedReports,
+    saveError,
+    stored: createCrashStore(() => disk).getSnapshot().reports,
+  }).toEqual(expected);
 });
 
 it("shows a wallet tab the background page's crashes and clears them there", () => {

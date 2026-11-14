@@ -31,7 +31,7 @@ use swap::network::swarm;
 use swap::protocol::alice::{AliceState, HermesFundingPolicy, Swap, TipConfig};
 use swap::protocol::bob::BobState;
 use swap::protocol::bob::apollo::{ApolloManagerConfig, ApolloManagerHandle, spawn_apollo_manager};
-use swap::protocol::{Database, State, alice, bob as desktop_bob};
+use swap::protocol::{Database, State, bob as desktop_bob};
 use swap::seed::Seed;
 use swap::{asb, cli, monero};
 use swap_core::bitcoin::{CancelTimelock, PunishTimelock};
@@ -47,6 +47,8 @@ use tokio::task::JoinHandle;
 use tokio::time::{interval, timeout};
 use url::Url;
 use uuid::Uuid;
+
+pub use swap::protocol::alice;
 
 pub async fn setup_test<T, F, C>(
     config: C,

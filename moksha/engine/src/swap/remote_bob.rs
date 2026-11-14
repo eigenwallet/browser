@@ -145,8 +145,8 @@ async fn remote_bob() {
 
         if let Call::Disconnect = request.call {
             tracing::info!(target: "moksha_engine", "The harness stops the event loop");
-            super::forget_session();
-            respond(&socket, request.id, Ok(serde_json::Value::Null));
+            let stopped = super::forget_session().map(|()| serde_json::Value::Null);
+            respond(&socket, request.id, stopped);
             continue;
         }
 
@@ -357,7 +357,7 @@ async fn resume(swap_id: Uuid) -> Result<BobState> {
     let (handle, prepared) = super::prepare_resumed_swap(
         &mut session,
         swap_id,
-        std::slice::from_ref(&environment.monero_node),
+        &[environment.monero_node.as_str().to_owned()],
     )
     .await?;
 

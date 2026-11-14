@@ -1,4 +1,4 @@
-import { SWAP_BOX_HEIGHT, SWAP_FLOW_MAX_WIDTH } from "./SwapFlowCard";
+import { promptContentSx, swapFlowDialogPaperSx } from "./SwapFlowCard";
 import useFocusedApproval, { approvalIsFocused } from "./useFocusedApproval";
 import { Alert, Box, Button, Dialog, Typography } from "@mui/material";
 import { useState, useSyncExternalStore, type ReactNode } from "react";
@@ -13,29 +13,6 @@ import {
 } from "./websiteControl";
 import WebsiteOrigin from "./WebsiteOrigin";
 
-const PROMPT_PAPER_SX = {
-  m: 0,
-  width: "100%",
-  maxWidth: "none",
-  height: "100%",
-  maxHeight: "none",
-  borderRadius: 0,
-  overflow: "hidden",
-} as const;
-
-const PAGE_PAPER_SX = {
-  m: 0,
-  mx: "auto",
-  width: "100%",
-  maxWidth: SWAP_FLOW_MAX_WIDTH,
-  height: SWAP_BOX_HEIGHT,
-  maxHeight: "none",
-  border: 1,
-  borderColor: "divider",
-  borderRadius: 3,
-  overflow: "hidden",
-} as const;
-
 function reviewTitle(
   command: WebsiteControl["command"],
   stopsBeforeLock: boolean,
@@ -45,7 +22,6 @@ function reviewTitle(
 }
 
 export default function WebsiteControlDialog() {
-  const [container, setContainer] = useState<HTMLDivElement | null>(null);
   const request = useSyncExternalStore(
     subscribeWebsiteControl,
     websiteControlSnapshot,
@@ -73,49 +49,27 @@ export default function WebsiteControlDialog() {
     );
   };
   return (
-    <Box ref={setContainer}>
-      {container !== null && (
-        <Dialog
-          open
-          container={container}
-          onClose={() => respond(false)}
-          disablePortal
-          disableScrollLock
-          maxWidth={false}
-          fullWidth
-          aria-label={reviewTitle(request.command, stopsBeforeLock)}
-          sx={
-            PROMPT_WINDOW
-              ? undefined
-              : {
-                  position: "relative",
-                  "& .MuiDialog-container": {
-                    height: "auto",
-                    alignItems: "flex-start",
-                  },
-                }
-          }
-          slotProps={{
-            backdrop: { invisible: true },
-            paper: {
-              elevation: 3,
-              sx: {
-                "&.MuiDialog-paper": PROMPT_WINDOW
-                  ? PROMPT_PAPER_SX
-                  : PAGE_PAPER_SX,
-              },
-            },
-          }}
-        >
-          <WebsiteControlReview
-            request={request}
-            respond={respond}
-            stopsBeforeLock={stopsBeforeLock}
-            error={failure?.id === request.id ? failure.error : null}
-          />
-        </Dialog>
-      )}
-    </Box>
+    <Dialog
+      open
+      onClose={() => respond(false)}
+      maxWidth={false}
+      fullWidth
+      fullScreen={PROMPT_WINDOW}
+      aria-label={reviewTitle(request.command, stopsBeforeLock)}
+      slotProps={{
+        paper: {
+          elevation: 3,
+          sx: PROMPT_WINDOW ? promptContentSx : swapFlowDialogPaperSx,
+        },
+      }}
+    >
+      <WebsiteControlReview
+        request={request}
+        respond={respond}
+        stopsBeforeLock={stopsBeforeLock}
+        error={failure?.id === request.id ? failure.error : null}
+      />
+    </Dialog>
   );
 }
 

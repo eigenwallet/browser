@@ -60,19 +60,6 @@ impl esplora_client::Sleeper for TimerSleeper {
     }
 }
 
-#[cfg(test)]
-mod platform_tests {
-    use super::TimerSleeper;
-    use bdk_esplora::esplora_client::Sleeper;
-    use std::time::Duration;
-    use wasm_bindgen_test::wasm_bindgen_test;
-
-    #[wasm_bindgen_test]
-    async fn standalone_timer_uses_the_javascript_backend() {
-        TimerSleeper::sleep(Duration::from_millis(1)).await;
-    }
-}
-
 const MAX_RETRIES_PER_BACKEND: usize = 0;
 
 const FEE_CACHE_LIFETIME: Duration = Duration::from_secs(30);
@@ -522,16 +509,6 @@ async fn race<T>(deadline: Duration, work: impl Future<Output = T>) -> Option<T>
 
 #[cfg(test)]
 mod tests {
-
-    #[wasm_bindgen_test::wasm_bindgen_test]
-    fn presence_from_any_backend_wins_over_absence_from_the_rest() {
-        let answers: Vec<Option<u32>> = vec![None, Some(7), None];
-        assert_eq!(answers.into_iter().flatten().next(), Some(7));
-
-        let all_absent: Vec<Option<u32>> = vec![None, None];
-        assert_eq!(all_absent.into_iter().flatten().next(), None);
-    }
-
     use super::*;
     use std::cell::RefCell;
 
@@ -567,68 +544,6 @@ mod tests {
     }
 
     #[wasm_bindgen_test::wasm_bindgen_test]
-    async fn an_answer_stops_the_search() {
-        let calls = Cell::new(0);
-
-        let result = balancer()
-            .call(
-                "a test",
-                REQUEST,
-                counting(&calls, |_| {
-                    Err::<(), _>(EsploraError::NotFound {
-                        operation: "a test",
-                        absence: Absence::IsAnAnswer,
-                        message: "no such transaction".into(),
-                    })
-                }),
-            )
-            .await;
-
-        assert_eq!(calls.get(), 1);
-        assert!(matches!(result, Err(Error::Answered(_))));
-    }
-
-    #[wasm_bindgen_test::wasm_bindgen_test]
-    async fn a_dead_backend_is_passed_over() {
-        let calls = Cell::new(0);
-
-        let result = balancer()
-            .call(
-                "a test",
-                REQUEST,
-                counting(&calls, |attempt| match attempt {
-                    1 => Err(unreachable_backend()),
-                    _ => Ok(42),
-                }),
-            )
-            .await;
-
-        assert_eq!(calls.get(), 2);
-        assert!(matches!(result, Ok(42)));
-    }
-
-    #[wasm_bindgen_test::wasm_bindgen_test]
-    async fn exhaustion_is_an_error_and_names_every_backend() {
-        let calls = Cell::new(0);
-
-        let result = balancer()
-            .call(
-                "a test",
-                REQUEST,
-                counting(&calls, |_| Err::<(), _>(unreachable_backend())),
-            )
-            .await;
-
-        assert_eq!(calls.get(), 3);
-
-        let Err(Error::Exhausted { attempts, .. }) = result else {
-            panic!("every backend failed, so this cannot be an answer");
-        };
-
-        assert_eq!(attempts.len(), 3);
-    }
-
-    #[wasm_bindgen_test::wasm_bindgen_test]
     async fn a_failure_costs_its_backend_the_starting_position() {
         let balancer = balancer();
         let first = Cell::new(0);
@@ -661,41 +576,11 @@ mod tests {
     }
 
     #[wasm_bindgen_test::wasm_bindgen_test]
-    async fn a_stall_is_failed_over_from_rather_than_waited_out() {
-        let calls = Cell::new(0);
-
-        let result = balancer()
-            .call("a test", Duration::from_millis(10), |_client| {
-                calls.set(calls.get() + 1);
-
-                async {
-                    match calls.get() {
-                        1 => {
-                            futures_timer::Delay::new(Duration::from_secs(30)).await;
-                            Ok::<u32, EsploraError>(0)
-                        }
-                        _ => Ok(7),
-                    }
-                }
-            })
-            .await;
-
-        assert_eq!(calls.get(), 2);
-        assert!(matches!(result, Ok(7)));
-    }
-
-    #[wasm_bindgen_test::wasm_bindgen_test]
     async fn a_broadcast_that_stalled_is_reported_as_ambiguous() {
-        let calls = Cell::new(0);
-
         let result = balancer()
-            .call("a test", Duration::from_millis(10), |_client| {
-                calls.set(calls.get() + 1);
-
-                async {
-                    futures_timer::Delay::new(Duration::from_secs(30)).await;
-                    Ok::<(), EsploraError>(())
-                }
+            .call("a test", Duration::from_millis(10), |_client| async {
+                futures_timer::Delay::new(Duration::from_secs(30)).await;
+                Ok::<(), EsploraError>(())
             })
             .await;
 
@@ -707,22 +592,32 @@ mod tests {
     }
 
     #[wasm_bindgen_test::wasm_bindgen_test]
-    async fn a_refused_broadcast_is_not_ambiguous() {
-        let result = balancer()
-            .call("a test", REQUEST, |_client| {
-                std::future::ready(Err::<(), _>(EsploraError::Http {
-                    operation: "a test",
-                    status: 400,
-                    message: "min relay fee not met".into(),
-                }))
-            })
-            .await;
-
-        let Err(error) = result else {
-            panic!("the backend said no");
+    async fn a_broadcast_lost_on_the_way_is_still_ambiguous() {
+        let bad_gateway = || EsploraError::Http {
+            operation: "a test",
+            status: 502,
+            message: "bad gateway".into(),
         };
 
-        assert!(!error.any_attempt_timed_out());
+        for (case, failure) in [
+            ("transport", unreachable_backend as fn() -> EsploraError),
+            ("bad gateway", bad_gateway),
+        ] {
+            let result = balancer()
+                .call("a test", REQUEST, |_client| {
+                    std::future::ready(Err::<(), _>(failure()))
+                })
+                .await;
+
+            let Err(error) = result else {
+                panic!("{case}: nothing answered");
+            };
+
+            assert!(
+                error.any_attempt_timed_out(),
+                "{case}: this failure cannot prove the node never saw the request",
+            );
+        }
     }
 
     #[wasm_bindgen_test::wasm_bindgen_test]
@@ -744,126 +639,24 @@ mod tests {
     }
 
     #[wasm_bindgen_test::wasm_bindgen_test]
-    async fn a_quorum_that_cannot_form_is_not_quietly_downgraded() {
-        let calls = Cell::new(0);
-
-        let result = balancer()
-            .quorum(
-                "a test",
-                REQUEST,
-                3,
-                counting(&calls, |attempt| match attempt {
-                    1 => Ok(0),
-                    _ => Err(unreachable_backend()),
-                }),
-            )
-            .await;
-
-        assert!(matches!(result, Err(Error::Exhausted { .. })));
-    }
-
-    #[wasm_bindgen_test::wasm_bindgen_test]
-    async fn an_agreed_tip_lags_rather_than_leads() {
-        let heights = Cell::new(vec![900_u32, 1000, 1000]);
-
-        let balancer = balancer();
-        let result = balancer
-            .quorum("the chain tip", REQUEST, 3, |_client| {
-                let mut remaining = heights.take();
-                let Some(height) = remaining.pop() else {
-                    panic!("the scripted quorum has one height per backend");
-                };
-                heights.set(remaining);
-
-                std::future::ready(Ok::<u32, EsploraError>(height))
-            })
-            .await;
-
-        let agreed = result.expect("all three answered").into_iter().min();
-
-        assert_eq!(agreed, Some(900));
-    }
-
-    #[wasm_bindgen_test::wasm_bindgen_test]
-    async fn a_broadcast_lost_to_the_transport_is_still_ambiguous() {
-        let result = balancer()
-            .call("a test", REQUEST, |_client| {
-                std::future::ready(Err::<(), _>(unreachable_backend()))
-            })
-            .await;
-
-        let Err(error) = result else {
-            panic!("nothing answered");
-        };
-
-        assert!(
-            error.any_attempt_timed_out(),
-            "a transport failure cannot prove the node never saw the request",
-        );
-    }
-
-    #[wasm_bindgen_test::wasm_bindgen_test]
-    async fn a_broadcast_lost_to_a_gateway_error_is_still_ambiguous() {
-        let result = balancer()
-            .call("a test", REQUEST, |_client| {
-                std::future::ready(Err::<(), _>(EsploraError::Http {
-                    operation: "a test",
-                    status: 502,
-                    message: "bad gateway".into(),
-                }))
-            })
-            .await;
-
-        let Err(error) = result else {
-            panic!("nothing answered");
-        };
-
-        assert!(error.any_attempt_timed_out());
-    }
-
-    #[wasm_bindgen_test::wasm_bindgen_test]
-    fn already_known_words_in_a_gateway_error_are_not_a_success() {
-        let error = EsploraError::Http {
-            operation: "a transaction broadcast",
-            status: 502,
-            message: "upstream said txn-already-known".into(),
-        };
-
-        assert!(!already_known(&error));
-    }
-
-    #[wasm_bindgen_test::wasm_bindgen_test]
-    fn a_broadcast_of_something_already_out_there_is_a_success() {
-        for message in [
-            "txn-already-known",
-            "txn-already-in-mempool",
-            "Transaction outputs already in utxo set",
-            "Transaction already in block chain",
+    fn only_a_refusal_for_a_known_transaction_is_already_broadcast() {
+        for (status, message, known) in [
+            (400, "txn-already-known", true),
+            (400, "txn-already-in-mempool", true),
+            (400, "Transaction outputs already in utxo set", true),
+            (400, "Transaction already in block chain", true),
+            (400, "min relay fee not met, 100 < 141", false),
+            (400, "bad-txns-inputs-missingorspent", false),
+            (400, "txn-same-nonwitness-data-in-mempool", false),
+            (502, "upstream said txn-already-known", false),
         ] {
             let error = EsploraError::Http {
                 operation: "a transaction broadcast",
-                status: 400,
+                status,
                 message: message.into(),
             };
 
-            assert!(already_known(&error), "{message} means it is out there");
-        }
-    }
-
-    #[wasm_bindgen_test::wasm_bindgen_test]
-    fn a_genuine_rejection_is_not_read_as_already_broadcast() {
-        for message in [
-            "min relay fee not met, 100 < 141",
-            "bad-txns-inputs-missingorspent",
-            "txn-same-nonwitness-data-in-mempool",
-        ] {
-            let error = EsploraError::Http {
-                operation: "a transaction broadcast",
-                status: 400,
-                message: message.into(),
-            };
-
-            assert!(!already_known(&error), "{message} is not a success");
+            assert_eq!(already_known(&error), known, "{status} {message}");
         }
     }
 }

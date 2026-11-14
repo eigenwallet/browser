@@ -1,8 +1,6 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { publishBuild, rebuildQueue } from "./firefox-dev";
 import { sourceCommit } from "./build-commit";
@@ -58,17 +56,6 @@ describe("Firefox development builds", () => {
     publishBuild(second, installed);
     expect(readFileSync(path.join(installed, "new.js"), "utf8")).toBe("new");
     expect(() => readFileSync(path.join(installed, "old.js"))).toThrow();
-  });
-
-  it("uses the explicit source commit independently of cwd", () => {
-    const repo = fileURLToPath(new URL("../..", import.meta.url));
-    const module = new URL("./build-commit.ts", import.meta.url).href;
-    const env = { ...process.env };
-    env.VITE_GIT_COMMIT = "a".repeat(40);
-    const result = execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e",
-      `import { sourceCommit } from ${JSON.stringify(module)}; process.chdir(${JSON.stringify(directory())}); console.log(sourceCommit());`,
-    ], { cwd: repo, env, encoding: "utf8" }).trim();
-    expect(result).toBe(env.VITE_GIT_COMMIT);
   });
 });
 

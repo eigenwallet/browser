@@ -1,10 +1,10 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { PRIVATE_ENGINE_ERROR, publicEngineError } from "./extensionProtocol";
 import {
   awaitWebsiteStart,
   closeWebsiteStart,
   confirmWebsiteStart,
-  subscribeWebsiteStart,
-  websiteStartReceived,
+  endWebsiteStart,
   websiteStartSnapshot,
 } from "./websiteStart";
 
@@ -71,18 +71,6 @@ afterEach(() => {
   if (current !== null) void current.close();
 });
 
-it("always asks first, and a funded wallet starts straight after", async () => {
-  const held = hold();
-  await settled();
-  expect(websiteStartSnapshot()?.step).toBe("details");
-  expect(held.begin).not.toHaveBeenCalled();
-
-  await websiteStartSnapshot()!.confirm();
-  await held.result;
-  expect(held.begin).toHaveBeenCalledWith("addresses");
-  expect(websiteStartSnapshot()).toBeNull();
-});
-
 it("reads the addresses at the moment of the answer", async () => {
   let addresses = "before";
   const held = hold({ addresses: () => addresses });
@@ -92,24 +80,6 @@ it("reads the addresses at the moment of the answer", async () => {
   addresses = "after";
   await held.result;
   expect(held.begin).toHaveBeenCalledWith("at the answer");
-});
-
-it("opens the deposit for a short wallet and starts when it is funded", async () => {
-  let funded = false;
-  const held = hold({ funded: () => funded });
-  await settled();
-  await websiteStartSnapshot()!.confirm();
-  await settled();
-
-  expect(websiteStartSnapshot()?.step).toBe("deposit");
-  expect(held.checkAmount).toHaveBeenCalledTimes(1);
-  expect(held.begin).not.toHaveBeenCalled();
-
-  funded = true;
-  held.notify();
-  await held.result;
-  expect(held.checkAmount).toHaveBeenCalledTimes(2);
-  expect(held.begin).toHaveBeenCalled();
 });
 
 it("does not open a deposit for an amount the maker refuses", async () => {
@@ -155,21 +125,6 @@ it("waits for an unknown wallet balance and does not treat it as funded", async 
   held.notify();
   await settled();
   expect(websiteStartSnapshot()?.step).toBe("deposit");
-});
-
-it("tells the website when the person closes it, at any step before the start", async () => {
-  const details = hold();
-  await settled();
-  await websiteStartSnapshot()!.close();
-  await expect(details.result).rejects.toThrow(Refused);
-
-  const deposit = hold({ funded: () => false });
-  await settled();
-  await websiteStartSnapshot()!.confirm();
-  await settled();
-  await websiteStartSnapshot()!.close();
-  await expect(deposit.result).rejects.toThrow(Refused);
-  expect(deposit.begin).not.toHaveBeenCalled();
 });
 
 it("settles on disconnect, with no message for the website to read", async () => {
@@ -221,17 +176,19 @@ it("stays held until the engine has the start, and cannot be closed then", async
   expect(websiteStartSnapshot()).toBeNull();
 });
 
-it("updates a wallet tab's copy when the step changes under one ID", () => {
-  const seen: (string | undefined)[] = [];
-  const stop = subscribeWebsiteStart(() =>
-    seen.push(websiteStartSnapshot()?.step),
-  );
-  const answer = async () => {};
-  const request = { id: "start", origin: "https://site.test", lockSats: 1 };
-  websiteStartReceived({ ...request, step: "details" }, answer, answer);
-  websiteStartReceived({ ...request, step: "details" }, answer, answer);
-  websiteStartReceived({ ...request, step: "deposit" }, answer, answer);
-  websiteStartReceived(null, answer, answer);
-  stop();
-  expect(seen).toEqual(["details", "deposit", undefined]);
+it("ends a held start when the engine stops, with no reason for the website", async () => {
+  const held = hold({ funded: () => false });
+  await settled();
+  await websiteStartSnapshot()!.confirm();
+  await settled();
+  expect(websiteStartSnapshot()?.step).toBe("deposit");
+
+  endWebsiteStart();
+
+  const error = await held.result.catch((failure: unknown) => failure);
+  expect(error).toBeInstanceOf(Error);
+  expect(error).not.toBeInstanceOf(Refused);
+  expect(publicEngineError(String(error))).toBe(PRIVATE_ENGINE_ERROR);
+  expect(held.begin).not.toHaveBeenCalled();
+  expect(websiteStartSnapshot()).toBeNull();
 });

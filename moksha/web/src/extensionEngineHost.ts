@@ -10,6 +10,7 @@ import {
 } from "./extensionProtocol";
 import { lockFitsWallet } from "./swapAmount";
 import { approveWebsiteControl, WebsiteRequestRefused } from "./websiteControl";
+import { errorKind } from "./swapSetupErrors";
 import { awaitWebsiteStart } from "./websiteStart";
 import { websiteRequestReceived } from "./extensionActivity";
 import { websiteConnected } from "./extensionConnections";
@@ -213,7 +214,8 @@ export function createExtensionEngineHost({
                 subscribe,
                 signal: lifetime.signal,
                 focus: focusPrompt,
-                refused: (reason) => new WebsiteRequestRefused(reason),
+                refused: (reason, kind) =>
+                  new WebsiteRequestRefused(reason, kind),
               });
             } else {
               await execute(command);
@@ -228,6 +230,7 @@ export function createExtensionEngineHost({
                 error instanceof WebsiteRequestRefused
                   ? error.message
                   : publicEngineError(String(error)),
+              kind: errorKind(error),
             });
           } finally {
             pending.delete(id);

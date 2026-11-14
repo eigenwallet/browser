@@ -10,7 +10,7 @@ export default function XmrRedeemedPage(
 
   return (
     <>
-      <DialogContentText>
+      <DialogContentText color="text.primary">
         The swap was successful and the Monero was redeemed. The swap is
         complete. You may exit the application now.
       </DialogContentText>

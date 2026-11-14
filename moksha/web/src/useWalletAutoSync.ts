@@ -47,7 +47,8 @@ export function useWalletAutoSync({
   const previousOperationRef = useRef(engine.activeWalletOperation);
   const requestPendingRef = useRef(false);
   const [failedAttempts, setFailedAttempts] = useState(0);
-  const { activeWalletOperation, died, wallet, run } = engine;
+  const { activeWalletOperation, wallet, run } = engine;
+  const engineDied = engine.lifecycle.phase === "dead";
 
   useEffect(() => {
     if (previousOperationRef.current != null && activeWalletOperation == null) {
@@ -58,7 +59,7 @@ export function useWalletAutoSync({
     const delay = nextAutoSyncDelay({
       depositOpen,
       walletReady: wallet != null,
-      engineDied: died != null,
+      engineDied,
       operationInFlight: activeWalletOperation != null,
       swapRunning,
       sinceLastSyncMs:
@@ -89,7 +90,7 @@ export function useWalletAutoSync({
   }, [
     activeWalletOperation,
     depositOpen,
-    died,
+    engineDied,
     failedAttempts,
     run,
     swapRunning,

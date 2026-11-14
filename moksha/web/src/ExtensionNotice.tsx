@@ -11,7 +11,7 @@ import {
   reconnectExtension,
   usesExtension,
 } from "./extensionTransport";
-import type { EngineDeath } from "./engine";
+import { engineDeath, type EngineDeath } from "./engineLifecycle";
 import { useBrowserSelector } from "./store";
 import packageJson from "../package.json";
 import ExtensionInstallWizard from "./ExtensionInstallWizard";
@@ -46,7 +46,9 @@ export function ExtensionAction({
 }
 
 export function ExtensionNotice() {
-  const died = useBrowserSelector((state) => state.browserTaker.died);
+  const died = useBrowserSelector((state) =>
+    engineDeath(state.browserTaker.lifecycle),
+  );
   const wallet = useBrowserSelector((state) => state.browserTaker.wallet);
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   if (!usesExtension) return null;
@@ -58,11 +60,14 @@ export function ExtensionNotice() {
         data-testid="extension-notice"
         onClick={(event) => setAnchor(event.currentTarget)}
         aria-expanded={anchor !== null}
+        aria-label={label}
         sx={{
           textTransform: "none",
           borderRadius: 999,
           bgcolor: "action.hover",
           px: 1.5,
+          minWidth: 0,
+          gap: 1,
           minHeight: 40,
         }}
       >
@@ -73,13 +78,10 @@ export function ExtensionNotice() {
             height: 7,
             borderRadius: "50%",
             bgcolor: died ? "error.main" : "success.main",
-            mr: 1,
+            flexShrink: 0,
           }}
         />
-        <Box
-          component="span"
-          sx={{ "@media (max-width: 419px)": { display: "none" } }}
-        >
+        <Box component="span" data-wallet-chip-label>
           {label}
         </Box>
       </Button>

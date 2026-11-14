@@ -1,22 +1,26 @@
 import { Alert, Box, Button, LinearProgress, Typography } from "@mui/material";
 import EngineCrashesPanel from "./EngineCrashesPanel";
 import EigenwalletLogo from "./EigenwalletLogo";
-import type { EngineDeath, EngineLoad } from "./engine";
+import {
+  engineDeath,
+  type EngineLifecycle,
+  type EngineLoad,
+} from "./engineLifecycle";
 
-type PendingEngineLoad = Exclude<EngineLoad, { phase: "ready" }>;
+type PendingEngineLifecycle = Exclude<EngineLifecycle, { phase: "ready" }>;
 
 export default function EngineLoadPage({
-  load,
-  died,
+  lifecycle,
   onReload,
   reloadError,
 }: {
-  load: PendingEngineLoad;
-  died: EngineDeath | null;
+  lifecycle: PendingEngineLifecycle;
   onReload: () => void;
   reloadError: string | null;
 }) {
-  const progress = engineLoadProgress(load);
+  const died = engineDeath(lifecycle);
+  const progress =
+    lifecycle.phase === "dead" ? null : engineLoadProgress(lifecycle);
 
   return (
     <Box
@@ -62,7 +66,7 @@ export default function EngineLoadPage({
         >
           {died == null ? "Loading the wallet engine" : "The engine stopped"}
         </Typography>
-        {died == null ? (
+        {progress !== null && (
           <>
             <Typography color="text.secondary" sx={{ mt: 1, mb: 4 }}>
               The engine runs self-custodial swaps directly in this browser.
@@ -85,7 +89,8 @@ export default function EngineLoadPage({
               />
             </Box>
           </>
-        ) : (
+        )}
+        {died != null && (
           <Alert
             severity="error"
             data-testid="engine-died"
@@ -118,7 +123,9 @@ export default function EngineLoadPage({
   );
 }
 
-export function engineLoadProgress(load: PendingEngineLoad): {
+export function engineLoadProgress(
+  load: Exclude<EngineLoad, { phase: "ready" }>,
+): {
   label: string;
   value: number | null;
 } {

@@ -17,11 +17,7 @@ vi.mock("gui-shared/components", async (importOriginal) => {
       timeLeft: 42,
     }),
     resolveLockBitcoinApproval: vi.fn(),
-    SatsAmount: ({ amount }: { amount: number }) => <span>{amount} sats</span>,
-    PiconeroAmount: ({ amount }: { amount: number }) => (
-      <span>{amount} piconero</span>
-    ),
-    MoneroIcon: () => null,
+    ...(await import("./testSupport")).displayComponents,
     PromiseInvokeButton: ({
       children,
       disabled,
@@ -79,91 +75,74 @@ function offer(
 }
 
 describe("LockBitcoinApprovalReceipt", () => {
-  it("states the total that leaves the wallet: the lock plus its network fee", () => {
-    const markup = renderToStaticMarkup(
-      <LockBitcoinApprovalReceipt request={offer({})} />,
-    );
+  it.each([
+    [{}, "2500000 sats", false],
+    [{ btc_apollo_fee: 1_500 }, "2501500 sats", true],
+  ] as const)(
+    "states the total that leaves the wallet: the lock, its network fee and any backup fee (%o)",
+    (overrides, total, backupFee) => {
+      const markup = renderToStaticMarkup(
+        <LockBitcoinApprovalReceipt request={offer(overrides)} />,
+      );
 
-    expect(markup).toContain("Total from your wallet");
-    expect(markup).toContain("2500000 sats");
-    expect(markup).toContain("Offer ends in 42 s");
-  });
+      expect(markup).toContain("You send");
+      expect(markup).toContain(total);
+      expect(markup.includes("On-chain backup fee")).toBe(backupFee);
+      if (backupFee) expect(markup).toContain("1500 sats");
+    },
+  );
 
-  it("adds the on-chain backup fee to the total when the swap has one", () => {
-    const markup = renderToStaticMarkup(
-      <LockBitcoinApprovalReceipt request={offer({ btc_apollo_fee: 1_500 })} />,
-    );
+  it.each([
+    [
+      {
+        website_origin: "https://shop.example",
+        bitcoin_refund_address: "tb1qrefund",
+      },
+      true,
+    ],
+    [{}, false],
+  ] as const)(
+    "names the requesting site and its refund address only when it chose one (%o)",
+    (context, shown) => {
+      const markup = renderToStaticMarkup(
+        <LockBitcoinApprovalReceipt request={offer({})} context={context} />,
+      );
 
-    expect(markup).toContain("On-chain backup fee");
-    expect(markup).toContain("1500 sats");
-    expect(markup).toContain("2501500 sats");
-    expect(
-      renderToStaticMarkup(<LockBitcoinApprovalReceipt request={offer({})} />),
-    ).not.toContain("On-chain backup fee");
-  });
+      expect(markup.includes("Initiated on")).toBe(shown);
+      expect(markup.includes("Bitcoin refund address")).toBe(shown);
+      if (!shown) return;
+      expect(markup).toContain("https://shop.example");
+      expect(markup.replace(/<[^>]*>/g, "")).toContain("tb1qrefund");
+    },
+  );
 
-  it("names the requesting site and the refund address it chose", () => {
-    const markup = renderToStaticMarkup(
-      <LockBitcoinApprovalReceipt
-        request={offer({})}
-        context={{
-          website_origin: "https://shop.example",
-          bitcoin_refund_address: "tb1qrefund",
-        }}
-      />,
-    );
+  it.each([
+    [2_490_000, 0, "Full refund if the swap fails", null],
+    [2_490_000, 249_000, "Refund of 90% if the swap fails", "10% anti-spam deposit"],
+    [
+      10_000_000,
+      250_000,
+      "Refund of 97.5% if the swap fails",
+      "2.5% anti-spam deposit",
+    ],
+  ] as const)(
+    "splits a %d sats lock with a %d sats anti-spam deposit",
+    (btc_lock_amount, btc_amnesty_amount, refund, deposit) => {
+      const markup = renderToStaticMarkup(
+        <LockBitcoinApprovalReceipt
+          request={offer({ btc_lock_amount, btc_amnesty_amount })}
+        />,
+      );
 
-    expect(markup).toContain("Initiated on");
-    expect(markup).toContain("https://shop.example");
-    expect(markup).toContain("Bitcoin refund address");
-    expect(markup).toContain("tb1qrefund");
-  });
-
-  it("shows neither when the wallet started the swap and refunds to itself", () => {
-    const markup = renderToStaticMarkup(
-      <LockBitcoinApprovalReceipt request={offer({})} context={{}} />,
-    );
-
-    expect(markup).not.toContain("Initiated on");
-    expect(markup).not.toContain("Bitcoin refund address");
-  });
-
-  it("states no market rate and no refund guarantee", () => {
-    const markup = renderToStaticMarkup(
-      <LockBitcoinApprovalReceipt request={offer({})} />,
-    );
-
-    expect(markup).not.toMatch(/market/i);
-    expect(markup).toContain("Full refund if the swap fails");
-    expect(markup).not.toContain("(guaranteed)");
-    expect(markup).not.toContain("anti-spam deposit");
-  });
-
-  it("splits the refund when part of the lock is an anti-spam deposit", () => {
-    const markup = renderToStaticMarkup(
-      <LockBitcoinApprovalReceipt
-        request={offer({ btc_amnesty_amount: 249_000 })}
-      />,
-    );
-
-    expect(markup).toContain("Refund of 90% if the swap fails");
-    expect(markup).toContain("10% anti-spam deposit");
-    expect(markup).not.toContain("Full refund");
-  });
-
-  it("does not round the refund share up", () => {
-    const markup = renderToStaticMarkup(
-      <LockBitcoinApprovalReceipt
-        request={offer({
-          btc_lock_amount: 10_000_000,
-          btc_amnesty_amount: 250_000,
-        })}
-      />,
-    );
-
-    expect(markup).toContain("Refund of 97.5% if the swap fails");
-    expect(markup).toContain("2.5% anti-spam deposit");
-  });
+      expect(markup).toContain(refund);
+      if (deposit === null) {
+        expect(markup).not.toContain("anti-spam deposit");
+        return;
+      }
+      expect(markup).toContain(deposit);
+      expect(markup).not.toContain("Full refund");
+    },
+  );
 
   it("leads with the largest Monero share and lists the others", () => {
     const markup = renderToStaticMarkup(
@@ -184,71 +163,31 @@ describe("LockBitcoinApprovalReceipt", () => {
   });
 });
 
-it("does not approve final spending until the offer has been focused for a second", async () => {
+async function mounted(ui: ReactNode) {
   vi.useFakeTimers();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
-  const originalScroll = HTMLElement.prototype.scrollIntoView;
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
   HTMLElement.prototype.scrollIntoView = vi.fn();
+  vi.mocked(resolveLockBitcoinApproval).mockClear();
   const container = document.createElement("div");
   const root = createRoot(container);
-  const confirm = () =>
-    container.querySelector<HTMLButtonElement>(
-      '[data-testid="lock-bitcoin-confirm"]',
-    )!;
-  vi.mocked(resolveLockBitcoinApproval).mockClear();
-  try {
-    await act(async () =>
-      root.render(<LockBitcoinApprovalReceipt request={offer({})} />),
-    );
-    await act(async () => confirm().click());
-    expect(resolveLockBitcoinApproval).not.toHaveBeenCalled();
-    await act(async () => vi.advanceTimersByTime(1000));
-    await act(async () => confirm().click());
-    expect(resolveLockBitcoinApproval).toHaveBeenCalledTimes(1);
-    expect(resolveLockBitcoinApproval).toHaveBeenCalledWith("offer", true);
-    focus.mockReturnValue(false);
-    await act(async () => window.dispatchEvent(new Event("blur")));
-    expect(confirm().disabled).toBe(true);
-    expect(
+  await act(async () => root.render(ui));
+  return {
+    container,
+    confirm: () =>
       container.querySelector<HTMLButtonElement>(
-        '[data-testid="lock-bitcoin-deny"]',
-      )!.disabled,
-    ).toBe(false);
-  } finally {
-    await act(async () => root.unmount());
-    HTMLElement.prototype.scrollIntoView = originalScroll;
-    focus.mockRestore();
-    vi.unstubAllGlobals();
-    vi.useRealTimers();
-  }
-});
+        '[data-testid="lock-bitcoin-confirm"]',
+      )!,
+    stop: async () => {
+      await act(async () => root.unmount());
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
+    },
+  };
+}
 
 describe("the approval guard", () => {
-  async function mounted(ui: ReactNode) {
-    vi.useFakeTimers();
-    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-    vi.spyOn(document, "hasFocus").mockReturnValue(true);
-    HTMLElement.prototype.scrollIntoView = vi.fn();
-    vi.mocked(resolveLockBitcoinApproval).mockClear();
-    const container = document.createElement("div");
-    const root = createRoot(container);
-    await act(async () => root.render(ui));
-    return {
-      container,
-      confirm: () =>
-        container.querySelector<HTMLButtonElement>(
-          '[data-testid="lock-bitcoin-confirm"]',
-        )!,
-      stop: async () => {
-        await act(async () => root.unmount());
-        vi.useRealTimers();
-        vi.restoreAllMocks();
-        vi.unstubAllGlobals();
-      },
-    };
-  }
-
   function ContinueThenOffer() {
     const [offered, setOffered] = useState(false);
     return offered ? (
@@ -316,7 +255,7 @@ describe("the approval guard", () => {
   });
 });
 
-it("shows a website the whole amount without any address", () => {
+it("shows a website only that the offer waits in the extension", () => {
   host.usesExtension = true;
   const markup = renderToStaticMarkup(
     <LockBitcoinApprovalReceipt
@@ -324,34 +263,35 @@ it("shows a website the whole amount without any address", () => {
     />,
   );
   host.usesExtension = false;
-  expect(markup).not.toContain("Monero receiving addresses");
-  expect(markup).toContain("7000 piconero");
+  expect(markup).toContain("Swap offer");
+  expect(markup).toContain("Accept offer in extension");
+  for (const detail of [
+    "Swap amount",
+    "You send",
+    "You receive",
+    "piconero",
+    "Monero receiving addresses",
+    "The swap takes",
+  ])
+    expect(markup).not.toContain(detail);
 });
 
 it("opens the extension from the white offer button without approving on the website", async () => {
   host.usesExtension = true;
-  const originalScroll = HTMLElement.prototype.scrollIntoView;
-  HTMLElement.prototype.scrollIntoView = vi.fn();
-  const container = document.createElement("div");
-  const root = createRoot(container);
-  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  vi.mocked(resolveLockBitcoinApproval).mockClear();
+  const page = await mounted(
+    <LockBitcoinApprovalReceipt request={offer({})} />,
+  );
   try {
-    await act(async () =>
-      root.render(<LockBitcoinApprovalReceipt request={offer({})} />),
-    );
-    const button = container.querySelector<HTMLButtonElement>(
+    const button = page.container.querySelector<HTMLButtonElement>(
       '[data-testid="accept-offer-in-extension"]',
     )!;
     expect(button.textContent).toBe("Accept offer in extension");
-    expect(container.textContent).not.toContain("Verify these terms");
+    expect(page.container.textContent).not.toContain("Verify these terms");
     await act(async () => button.click());
     expect(host.openExtensionWallet).toHaveBeenCalledOnce();
     expect(resolveLockBitcoinApproval).not.toHaveBeenCalled();
   } finally {
-    await act(async () => root.unmount());
     host.usesExtension = false;
-    HTMLElement.prototype.scrollIntoView = originalScroll;
-    vi.unstubAllGlobals();
+    await page.stop();
   }
 });

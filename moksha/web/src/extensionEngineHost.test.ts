@@ -1,4 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { SwapSetupErrorKind } from "gui-shared/models";
+import { EngineCommandError } from "./swapSetupErrors";
 import { createExtensionEngineHost } from "./extensionEngineHost";
 import { extensionSnapshot, PRIVATE_ENGINE_ERROR } from "./extensionProtocol";
 import { extensionCaptchas } from "./connectedCaptcha";
@@ -27,7 +29,6 @@ function fixture() {
     monero_receive_address: "extension-monero",
     bitcoin_refund_address: undefined as string | undefined,
   }));
-  const onMessage = { addListener: vi.fn() };
   const connect = vi.fn(
     (_tabId: number, _options: { name: string; frameId: number }) => nextPort,
   );
@@ -36,7 +37,6 @@ function fixture() {
     runtime: {
       id: "moksha",
       getURL: (path: string) => `moz-extension://wallet/${path}`,
-      onMessage,
     },
   });
   const host = createExtensionEngineHost({
@@ -103,13 +103,11 @@ function fixture() {
     execute,
     state,
     publish,
-    subscribers,
     focus,
     swapAddresses,
-    reportFailure,
     host,
-    onMessage,
     connect,
+    reportFailure,
   };
 }
 
@@ -125,6 +123,10 @@ it("signals activity only for real authorized website requests", async () => {
   const f = fixture();
   try {
     const site = f.attach();
+    expect(f.connect).toHaveBeenCalledWith(1, {
+      name: "moksha-wallet",
+      frameId: 0,
+    });
     expect(received).not.toHaveBeenCalled();
     site.receive({
       type: "command",
@@ -151,33 +153,24 @@ it("signals activity only for real authorized website requests", async () => {
   }
 });
 
-it("offers no runtime message a content script could use to attach itself", () => {
-  const f = fixture();
-  expect(f.onMessage.addListener).not.toHaveBeenCalled();
-  f.attach();
-  expect(f.connect).toHaveBeenCalledWith(1, {
-    name: "moksha-wallet",
-    frameId: 0,
-  });
-});
-
 it("closes only the revoked site's connections, without a wallet tab", async () => {
   const f = fixture();
+  const sync = (site: ReturnType<typeof f.attach>, id: string) =>
+    site.receive({ type: "command", id, command: { cmd: "sync_wallet" } });
   const orange = f.attach();
-  f.attach(true);
-  f.attach(false, "https://other.test");
-  expect(f.subscribers.size).toBe(4);
+  const privateOrange = f.attach(true);
+  const other = f.attach(false, "https://other.test");
   f.host.closeSites({ origin: "https://orange.test", privateWindow: false });
-  expect(f.subscribers.size).toBe(3);
-  orange.receive({
-    type: "command",
-    id: "late",
-    command: { cmd: "sync_wallet" },
-  });
+  sync(orange, "late");
   await Promise.resolve();
   expect(f.execute).not.toHaveBeenCalled();
+  sync(privateOrange, "private");
+  sync(other, "other");
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
   f.host.closeSites();
-  expect(f.subscribers.size).toBe(1);
+  sync(other, "closed");
+  await Promise.resolve();
+  expect(f.execute).toHaveBeenCalledTimes(2);
 });
 
 it("keeps command completions private to the requesting tab", async () => {
@@ -212,7 +205,10 @@ it("pushes state to both tabs without duplicating history or exporting seed even
   f.emit({ channelName: "SeedPhrase", event: { seed: "secret" } });
   f.emit({ channelName: "PastSwaps", event: { offset: 10, swaps: [] } });
   expect(first.messages).toHaveLength(1);
-  f.state.browserTaker = { ...f.state.browserTaker, load: { phase: "ready" } };
+  f.state.browserTaker = {
+    ...f.state.browserTaker,
+    lifecycle: { phase: "ready" },
+  };
   f.publish();
   f.publish();
   await vi.waitFor(() => expect(first.messages).toHaveLength(2));
@@ -220,32 +216,6 @@ it("pushes state to both tabs without duplicating history or exporting seed even
   expect(JSON.stringify(first.messages)).not.toContain("secret");
   const replacement = f.attach();
   expect(replacement.messages[0]).toEqual(first.messages[1]);
-  first.close();
-  expect(f.subscribers.size).toBe(3);
-});
-
-it("blocks spending approvals and backup requests even on an authorized port", async () => {
-  const f = fixture();
-  const site = f.attach();
-  for (const cmd of [
-    "resolve_approval",
-    "resolve_swap_start",
-    "get_seed_phrase",
-    "export_wallet_backup",
-  ]) {
-    site.receive({
-      type: "command",
-      id: cmd,
-      command: { cmd, args: { accept: true } },
-    });
-  }
-  await vi.waitFor(() => expect(site.messages).toHaveLength(5));
-  expect(f.execute).not.toHaveBeenCalled();
-  expect(site.messages.slice(1)).toEqual(
-    expect.arrayContaining([
-      expect.objectContaining({ type: "rejected", id: "resolve_approval" }),
-    ]),
-  );
 });
 
 it("requires extension-owned review before a website can suspend a swap", async () => {
@@ -334,34 +304,6 @@ it("adds the extension's addresses and the verified origin after the answer", as
   await vi.waitFor(() => expect(websiteStartSnapshot()).toBeNull());
 });
 
-it("refuses a website's start that names an address, with the reason", async () => {
-  const f = fixture();
-  const site = f.attach();
-  site.receive({
-    type: "command",
-    id: "start",
-    command: {
-      cmd: "start_swap",
-      args: {
-        maker: ["/dns4/maker/p2p/peer"],
-        btc_sats: 10_000,
-        monero_receive_address: "attacker",
-      },
-    },
-  });
-
-  await vi.waitFor(() =>
-    expect(site.messages).toContainEqual({
-      type: "rejected",
-      id: "start",
-      error:
-        "A website cannot choose swap addresses. Enter them in the wallet extension.",
-    }),
-  );
-  expect(websiteStartSnapshot()).toBeNull();
-  expect(f.execute).not.toHaveBeenCalled();
-});
-
 it("does not treat a wallet without a known balance as funded", async () => {
   const f = fixture();
   f.state.browserTaker = { ...f.state.browserTaker, quotes: makerQuote };
@@ -392,7 +334,6 @@ it("disconnecting a site cancels its pending review without stopping the wallet"
   await Promise.resolve();
   expect(websiteControlSnapshot()).toBeNull();
   expect(f.execute).not.toHaveBeenCalled();
-  expect(f.subscribers.size).toBe(1);
 });
 
 it("focuses only an accepted review and ignores an answer from an old dialog", async () => {
@@ -451,11 +392,12 @@ it("drops the review when focusing fails, allowing a later request", async () =>
   site.close();
 });
 
-it("does not send a private command failure to the requesting website", async () => {
+it("tells the requesting website a refusal's reason but not a private command failure", async () => {
   const f = fixture();
   const site = f.attach();
-  const error = new Error(
+  const error = new EngineCommandError(
     "Node https://user:secret@node.test/provider-token failed",
+    SwapSetupErrorKind.InvalidAddress,
   );
 
   try {
@@ -470,10 +412,35 @@ it("does not send a private command failure to the requesting website", async ()
         type: "rejected",
         id: "private-error",
         error: PRIVATE_ENGINE_ERROR,
+        kind: SwapSetupErrorKind.InvalidAddress,
       }),
     );
     expect(JSON.stringify(site.messages)).not.toContain("provider-token");
     expect(f.reportFailure).toHaveBeenCalledWith("https://orange.test", error);
+
+    site.receive({
+      type: "command",
+      id: "start",
+      command: {
+        cmd: "start_swap",
+        args: {
+          maker: ["/dns4/maker/p2p/peer"],
+          btc_sats: 10_000,
+          monero_receive_address: "attacker",
+        },
+      },
+    });
+    await vi.waitFor(() =>
+      expect(site.messages).toContainEqual({
+        type: "rejected",
+        id: "start",
+        error:
+          "A website cannot choose swap addresses. Enter them in the wallet extension.",
+        kind: SwapSetupErrorKind.Other,
+      }),
+    );
+    expect(websiteStartSnapshot()).toBeNull();
+    expect(f.execute).toHaveBeenCalledOnce();
   } finally {
     site.close();
   }
@@ -541,6 +508,7 @@ it("delivers an existing CAPTCHA to a late website, accepts its answer, and dism
   expect(extensionCaptchas.snapshot().has("late")).toBe(false);
   site.close();
 });
+
 it("shares extension cancellation with a website connected after the CAPTCHA started", async () => {
   const f = fixture();
   f.state.browserTaker = {

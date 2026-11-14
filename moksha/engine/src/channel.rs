@@ -1,4 +1,5 @@
 use crate::seeds::RememberedWallet;
+use crate::setup_error::SwapSetupErrorKind;
 use anyhow::{anyhow, bail, ensure, Context as _, Result};
 use core::time::Duration;
 use futures::channel::oneshot;
@@ -95,10 +96,10 @@ pub enum Command {
     ListWalletTransactions,
     ResumeSwap {
         swap_id: String,
-        monero_nodes: Vec<MoneroNodeUrl>,
+        monero_nodes: Vec<String>,
     },
     ResumeAllSwaps {
-        monero_nodes: Vec<MoneroNodeUrl>,
+        monero_nodes: Vec<String>,
     },
     ListSwapDrivers,
     ResolveApproval {
@@ -456,10 +457,27 @@ pub struct BlockedResumableSwap {
 #[typeshare]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct PastSwapsPage {
-    pub swaps: Vec<PastSwap>,
+    pub swaps: Vec<PastSwapRow>,
     pub offset: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_offset: Option<u32>,
+}
+
+#[typeshare]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "type", content = "content")]
+pub enum PastSwapRow {
+    Readable(PastSwap),
+    Unreadable(UnreadablePastSwap),
+}
+
+#[typeshare]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct UnreadablePastSwap {
+    pub swap_id: String,
+    #[typeshare(serialized_as = "number")]
+    pub finished_at_micros: i64,
+    pub error: String,
 }
 
 #[typeshare]
@@ -474,6 +492,16 @@ pub struct PastSwap {
     #[typeshare(serialized_as = "number")]
     pub finished_at_micros: i64,
     pub transactions: Vec<SwapTransaction>,
+    pub monero_receive_address: String,
+    pub states: Vec<SwapStateEntry>,
+}
+
+#[typeshare]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SwapStateEntry {
+    pub state_name: String,
+    #[typeshare(serialized_as = "number")]
+    pub entered_at_micros: i64,
 }
 
 #[typeshare]
@@ -552,6 +580,8 @@ pub struct WalletTransactionSwap {
     #[typeshare(serialized_as = "Option<number>")]
     pub finished_at_micros: Option<i64>,
     pub transactions: Vec<SwapTransaction>,
+    pub monero_receive_address: String,
+    pub states: Vec<SwapStateEntry>,
 }
 
 #[typeshare]
@@ -632,8 +662,12 @@ pub enum SwapDriverTransitionKind {
     Stopping,
     Completed,
     Cancelled,
+    StoppedBeforeLock {
+        kind: SwapSetupErrorKind,
+    },
     Failed {
         error: String,
+        kind: SwapSetupErrorKind,
     },
 }
 
@@ -889,8 +923,24 @@ pub enum EngineEvent {
     CommandDone {
         request_id: String,
         command: CommandName,
-        error: Option<String>,
+        error: Option<CommandFailure>,
     },
+}
+
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CommandFailure {
+    pub message: String,
+    pub kind: SwapSetupErrorKind,
+}
+
+impl CommandFailure {
+    pub(crate) fn new(error: &anyhow::Error) -> Self {
+        Self {
+            message: error_chain(error),
+            kind: crate::setup_error::stop_reason(error),
+        }
+    }
 }
 
 #[typeshare]
@@ -1335,7 +1385,7 @@ pub(crate) async fn await_captcha_response<E: Emitter>(
 
     let response = swap_p2p::timer::timeout(Duration::from_secs(timeout_secs), answer).await;
     response
-        .context("The CAPTCHA challenge timed out")?
+        .map_err(|_| StartStepError::CaptchaTimedOut)?
         .context("The CAPTCHA challenge was dropped")
 }
 
@@ -1384,6 +1434,12 @@ pub(crate) fn resolve_swap_start(request_id: &str, response: SwapStartResponse) 
     })
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum StartStepError {
+    #[error("The CAPTCHA challenge timed out")]
+    CaptchaTimedOut,
+}
+
 pub(crate) fn emit_swap_start_step<E: Emitter>(emitter: &E, flow_id: &str, step: SwapStartStep) {
     emitter.emit(EngineEvent::SwapStart(SwapStartRequest {
         flow_id: flow_id.to_owned(),
@@ -1400,6 +1456,7 @@ pub(crate) async fn await_swap_start_approval<E: Emitter>(
     context: SwapStartContext,
     timeout_secs: u64,
 ) -> Result<bool> {
+    let swap_id = details.swap_id;
     let request_id = Uuid::new_v4().to_string();
     let expiration_ts = crate::wallet::now_secs() + timeout_secs;
     let step = SwapStartStep::Approve {
@@ -1417,15 +1474,11 @@ pub(crate) async fn await_swap_start_approval<E: Emitter>(
         answered: false,
     }));
 
-    let response = match swap_p2p::timer::timeout(Duration::from_secs(timeout_secs), answer).await {
-        Ok(Ok(response)) => response,
-        Ok(Err(_dropped)) => SwapStartResponse::Approval(false),
-        Err(_elapsed) => SwapStartResponse::Approval(false),
-    };
+    let response = swap_p2p::timer::timeout(Duration::from_secs(timeout_secs), answer).await;
 
     PENDING_SWAP_START.with(|pending| pending.take(&request_id));
 
-    let SwapStartResponse::Approval(accept) = response;
+    let accept = matches!(response, Ok(Ok(SwapStartResponse::Approval(true))));
 
     emitter.emit(EngineEvent::SwapStart(SwapStartRequest {
         flow_id: flow_id.to_owned(),
@@ -1439,7 +1492,22 @@ pub(crate) async fn await_swap_start_approval<E: Emitter>(
         answered: true,
     }));
 
-    Ok(accept)
+    match response {
+        Ok(Ok(_)) => {
+            if !accept {
+                crate::setup_error::record_stop_before_lock(swap_id, None);
+            }
+            Ok(accept)
+        }
+        Ok(Err(_dropped)) => bail!("The swap-start approval was dropped without an answer"),
+        Err(_elapsed) => {
+            crate::setup_error::record_stop_before_lock(
+                swap_id,
+                Some(crate::setup_error::SwapSetupErrorKind::OfferExpired),
+            );
+            Ok(false)
+        }
+    }
 }
 
 pub(crate) async fn await_setup_response<E: Emitter>(
@@ -1479,6 +1547,7 @@ pub(crate) async fn await_bitcoin_approval<E: Emitter>(
     details: LockBitcoinDetails,
     timeout_secs: u64,
 ) -> Result<bool> {
+    let swap_id = details.swap_id;
     let request_id = Uuid::new_v4().to_string();
     let expiration_ts = crate::wallet::now_secs() + timeout_secs;
     let answer = PENDING_APPROVALS.with(|pending| pending.park(request_id.clone()));
@@ -1502,20 +1571,11 @@ pub(crate) async fn await_bitcoin_approval<E: Emitter>(
         answer: None,
     }));
 
-    let accept = match swap_p2p::timer::timeout(Duration::from_secs(timeout_secs), answer).await {
-        Ok(Ok(accept)) => accept,
-        Ok(Err(_dropped)) => {
-            tracing::warn!(target: "moksha_engine", %request_id, "The approval request was dropped without an answer; denying");
-            false
-        }
-        Err(_elapsed) => {
-            tracing::warn!(target: "moksha_engine", %request_id, timeout_secs, "Nobody approved the Bitcoin lock in time; denying");
-            false
-        }
-    };
+    let response = swap_p2p::timer::timeout(Duration::from_secs(timeout_secs), answer).await;
 
     PENDING_APPROVALS.with(|pending| pending.take(&request_id));
 
+    let accept = matches!(response, Ok(Ok(true)));
     tracing::info!(target: "moksha_engine", %request_id, accept, "Resolved the Bitcoin lock approval");
 
     emitter.emit(EngineEvent::LockBitcoinApproval(LockBitcoinApproval {
@@ -1525,7 +1585,22 @@ pub(crate) async fn await_bitcoin_approval<E: Emitter>(
         answer: Some(accept),
     }));
 
-    Ok(accept)
+    match response {
+        Ok(Ok(accept)) => {
+            if !accept {
+                crate::setup_error::record_stop_before_lock(swap_id, None);
+            }
+            Ok(accept)
+        }
+        Ok(Err(_dropped)) => bail!("The approval request was dropped without an answer"),
+        Err(_elapsed) => {
+            crate::setup_error::record_stop_before_lock(
+                swap_id,
+                Some(crate::setup_error::SwapSetupErrorKind::OfferExpired),
+            );
+            Ok(false)
+        }
+    }
 }
 
 pub(crate) fn emit_peer_connection_change<E: Emitter>(

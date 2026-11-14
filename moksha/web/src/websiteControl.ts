@@ -1,4 +1,5 @@
-import type { Command } from "gui-shared/models";
+import { type Command, SwapSetupErrorKind } from "gui-shared/models";
+import { EngineCommandError } from "./swapSetupErrors";
 
 export type WebsiteControlRequest = {
   id: string;
@@ -10,6 +11,7 @@ export type WebsiteControl = WebsiteControlRequest & {
 };
 let current: WebsiteControl | null = null;
 let settle: ((allow: boolean) => void) | null = null;
+let stop: (() => void) | null = null;
 const listeners = new Set<() => void>();
 export const websiteControlSnapshot = () => current;
 export function subscribeWebsiteControl(listener: () => void) {
@@ -29,6 +31,10 @@ export function answerWebsiteControl(id: string, allow: boolean) {
   settle(allow);
 }
 
+export function endWebsiteControl() {
+  stop?.();
+}
+
 export function websiteControlReceived(
   request: WebsiteControlRequest | null,
   answer: (id: string, allow: boolean) => Promise<void>,
@@ -46,7 +52,14 @@ const actions: Record<WebsiteControl["command"]["cmd"], string> = {
   resume_swap: "resume a swap",
 };
 
-export class WebsiteRequestRefused extends Error {}
+export class WebsiteRequestRefused extends EngineCommandError {
+  constructor(
+    message: string,
+    kind: SwapSetupErrorKind | null = SwapSetupErrorKind.Other,
+  ) {
+    super(message, kind);
+  }
+}
 
 export async function approveWebsiteControl(
   origin: string,
@@ -62,14 +75,16 @@ export async function approveWebsiteControl(
   if (signal.aborted) throw new Error("The website disconnected");
   const id = crypto.randomUUID();
   let cancel!: () => void;
-  const review = new Promise<"allowed" | "declined" | "expired">((resolve) => {
+  type Outcome = "allowed" | "declined" | "expired" | "stopped";
+  const review = new Promise<Outcome>((resolve) => {
     let settled = false;
-    const finish = (outcome: "allowed" | "declined" | "expired") => {
+    const finish = (outcome: Outcome) => {
       if (settled) return;
       settled = true;
       clearTimeout(timeout);
       signal.removeEventListener("abort", abort);
       settle = null;
+      stop = null;
       publish(null);
       resolve(outcome);
     };
@@ -78,6 +93,7 @@ export async function approveWebsiteControl(
     const timeout = setTimeout(() => finish("expired"), 120_000);
     signal.addEventListener("abort", abort, { once: true });
     settle = (allow) => finish(allow ? "allowed" : "declined");
+    stop = () => finish("stopped");
     publish({
       id,
       origin,
@@ -89,6 +105,8 @@ export async function approveWebsiteControl(
     await focus();
     const outcome = await review;
     if (signal.aborted) throw new Error("The website disconnected");
+    if (outcome === "stopped")
+      throw new Error("The wallet engine stopped during the review");
     if (outcome === "declined")
       throw new WebsiteRequestRefused(
         `You did not allow this website to ${action} in the wallet extension.`,

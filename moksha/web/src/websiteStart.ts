@@ -1,3 +1,5 @@
+import { SwapSetupErrorKind } from "gui-shared/models";
+
 export type WebsiteStartStep =
   | "details"
   | "checking"
@@ -18,6 +20,7 @@ export type WebsiteStart = WebsiteStartRequest & {
 let current: WebsiteStart | null = null;
 let answerConfirm: (() => void) | null = null;
 let answerClose: (() => void) | null = null;
+let answerStop: (() => void) | null = null;
 const listeners = new Set<() => void>();
 export const websiteStartSnapshot = () => current;
 export function subscribeWebsiteStart(listener: () => void) {
@@ -41,6 +44,10 @@ export function closeWebsiteStart(id: string) {
   if (current?.id !== id || answerClose === null)
     throw new Error("This swap can no longer be closed");
   answerClose();
+}
+
+export function endWebsiteStart() {
+  answerStop?.();
 }
 
 export function websiteStartReceived(
@@ -81,11 +88,12 @@ export async function awaitWebsiteStart<Addresses>({
   subscribe: (listener: () => void) => () => void;
   signal: AbortSignal;
   focus: () => Promise<unknown>;
-  refused: (message: string) => Error;
+  refused: (message: string, kind: SwapSetupErrorKind | null) => Error;
 }) {
   if (current !== null)
     throw refused(
       "The wallet extension is holding another swap. Finish or close it in the extension, then try again.",
+      SwapSetupErrorKind.WalletBusy,
     );
   if (signal.aborted) throw new Error("The website disconnected");
   const id = crypto.randomUUID();
@@ -123,8 +131,11 @@ export async function awaitWebsiteStart<Addresses>({
       reject(
         refused(
           "You closed the swap in the wallet extension, so this website did not start it.",
+          null,
         ),
       );
+    answerStop = () =>
+      reject(new Error("The wallet engine stopped before the swap started"));
   });
   ended.catch(() => {});
   const answered = new Promise<Addresses>((resolve) => {
@@ -155,6 +166,7 @@ export async function awaitWebsiteStart<Addresses>({
     for (const stop of stops) stop();
     answerConfirm = null;
     answerClose = null;
+    answerStop = null;
     publish(null);
   }
 }

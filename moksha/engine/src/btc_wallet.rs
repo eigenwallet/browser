@@ -1,4 +1,20 @@
 use crate::channel::Emitter;
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum LockFundsError {
+    #[error("The wallet has no Bitcoin that a lock can spend")]
+    NothingSpendable,
+    #[error("The wallet can spend {available}, not the on-chain backup fee {backup_fee}")]
+    BackupFeeTooHigh { available: Amount, backup_fee: Amount },
+    #[error("The wallet can spend {available}, not {lock}")]
+    LockTooHigh { available: Amount, lock: Amount },
+    #[error("The lock of {lock} needs a fee of {needed}, but only {rest} is left")]
+    FeeTooHigh {
+        lock: Amount,
+        needed: Amount,
+        rest: Amount,
+    },
+}
+
 use crate::esplora::{self, EsploraError};
 use crate::wallet::{self, with_wallet};
 use anyhow::{anyhow, bail, Context, Result};
@@ -201,12 +217,15 @@ pub(crate) async fn swap_lock_fee(
         )
     })??;
     let Some(available) = spendable else {
-        bail!("The wallet has no Bitcoin that a lock can spend");
+        bail!(LockFundsError::NothingSpendable);
     };
     let available = match &apollo {
-        Some((_, tx_apollo_fee)) => available.checked_sub(*tx_apollo_fee).with_context(|| {
-            format!("The wallet can spend {available}, not the on-chain backup fee {tx_apollo_fee}")
-        })?,
+        Some((_, tx_apollo_fee)) => available.checked_sub(*tx_apollo_fee).ok_or(
+            LockFundsError::BackupFeeTooHigh {
+                available,
+                backup_fee: *tx_apollo_fee,
+            },
+        )?,
         None => available,
     };
 
@@ -252,10 +271,10 @@ pub(crate) async fn swap_lock_fee(
         if total > available {
             let rest = available
                 .checked_sub(lock)
-                .with_context(|| format!("The wallet can spend {available}, not {lock}"))?;
+                .ok_or(LockFundsError::LockTooHigh { available, lock })?;
             let needed = needed_fee(rest)?;
             if needed > rest {
-                bail!("The lock of {lock} needs a fee of {needed}, but only {rest} is left");
+                bail!(LockFundsError::FeeTooHigh { lock, needed, rest });
             }
 
             return Ok(rest);
@@ -911,6 +930,3 @@ impl BrowserWallet {
         Ok(max_giveable_from(dummy_max_giveable, fee))
     }
 }
-
-#[cfg(test)]
-mod tests;

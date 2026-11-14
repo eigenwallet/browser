@@ -1,4 +1,4 @@
-use anyhow::{Context, ensure};
+use anyhow::ensure;
 use moksha_e2e::{Run, steps};
 use rust_decimal::Decimal;
 use std::time::Duration;
@@ -32,17 +32,7 @@ async fn deposit_too_small() {
             steps::create_wallet(firefox, tabs).await?;
 
             let funding = ctx.btc_amount();
-            let deposit = steps::request_swap(
-                firefox,
-                tabs,
-                SWAP_AMOUNT,
-                &ctx.bob_monero_receive_address().await,
-            )
-            .await?;
-            ctx.fund_bitcoin(&deposit, funding)
-                .await
-                .context("Could not fund the deposit address")?;
-            steps::sync_deposit(firefox, tabs).await?;
+            run.deposit(&ctx, SWAP_AMOUNT, funding).await?;
 
             let shown = steps::setup_failure(firefox, &tabs.wallet).await?;
             ensure!(

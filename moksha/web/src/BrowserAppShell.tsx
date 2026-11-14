@@ -47,7 +47,6 @@ interface BrowserAppShellProps {
   headerNotice?: ReactNode;
   walletConnection?: ReactNode;
   belowHeader?: ReactNode;
-  approvalPanel?: ReactNode;
   notices: ReactNode;
   walletPanel: ReactNode;
   onOpenWallet?: () => void;
@@ -58,6 +57,8 @@ interface BrowserAppShellProps {
 
 export const PAGE_MAX_WIDTH = 820;
 
+const WALLET_CHIP_FULL_WIDTH = 254.8;
+
 export default function BrowserAppShell({
   walletControls = true,
   walletReady,
@@ -66,7 +67,6 @@ export default function BrowserAppShell({
   headerNotice = null,
   walletConnection = null,
   belowHeader = null,
-  approvalPanel = null,
   notices,
   walletPanel,
   onOpenWallet,
@@ -310,6 +310,7 @@ export default function BrowserAppShell({
               justifyContent: "flex-end",
               gap: { xs: 0.75, sm: 1 },
               minWidth: 0,
+              containerType: "inline-size",
             }}
           >
             {walletControls ? (
@@ -326,6 +327,10 @@ export default function BrowserAppShell({
                     bgcolor: "transparent",
                     "&:hover": { bgcolor: "action.selected" },
                   },
+                  [`@container (max-width: ${WALLET_CHIP_FULL_WIDTH - 0.05}px)`]:
+                    {
+                      "& [data-wallet-chip-label]": { display: "none" },
+                    },
                 }}
               >
                 {walletConnection}
@@ -398,43 +403,37 @@ export default function BrowserAppShell({
           }}
         >
           <ContentFrame maxWidth={PAGE_MAX_WIDTH}>
-            {approvalPanel}
-            <Box
-              hidden={approvalPanel !== null}
-              sx={{ display: approvalPanel !== null ? "none" : "contents" }}
-            >
-              {activePage == null ? (
-                <>
-                  {notices}
-                  {children}
-                </>
-              ) : (
-                <>
-                  <Box sx={{ display: "flex", alignItems: "center", gap: 1.5 }}>
-                    <Tooltip title={backLabel}>
-                      <IconButton
-                        data-testid="app-page-back"
-                        aria-label={backLabel}
-                        href={backTo === "swap" ? "#" : `#${backTo}`}
-                        onClick={(event) => navigate(event, backTo)}
-                        sx={{
-                          width: 40,
-                          height: 40,
-                          bgcolor: "action.hover",
-                          "&:hover": { bgcolor: "action.selected" },
-                        }}
-                      >
-                        <BackIcon />
-                      </IconButton>
-                    </Tooltip>
-                    <Typography component="h1" variant="h4">
-                      {activePage.title}
-                    </Typography>
-                  </Box>
-                  {activePage.content}
-                </>
-              )}
-            </Box>
+            {activePage == null ? (
+              <>
+                {notices}
+                {children}
+              </>
+            ) : (
+              <>
+                <Box sx={{ display: "flex", alignItems: "center", gap: 1.5 }}>
+                  <Tooltip title={backLabel}>
+                    <IconButton
+                      data-testid="app-page-back"
+                      aria-label={backLabel}
+                      href={backTo === "swap" ? "#" : `#${backTo}`}
+                      onClick={(event) => navigate(event, backTo)}
+                      sx={{
+                        width: 40,
+                        height: 40,
+                        bgcolor: "action.hover",
+                        "&:hover": { bgcolor: "action.selected" },
+                      }}
+                    >
+                      <BackIcon />
+                    </IconButton>
+                  </Tooltip>
+                  <Typography component="h1" variant="h4">
+                    {activePage.title}
+                  </Typography>
+                </Box>
+                {activePage.content}
+              </>
+            )}
           </ContentFrame>
         </Box>
       </Box>

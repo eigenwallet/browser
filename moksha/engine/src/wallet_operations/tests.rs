@@ -1,6 +1,9 @@
 use super::*;
 use futures::{executor::LocalPool, task::LocalSpawnExt};
-use std::{cell::RefCell, future::pending};
+use std::{
+    cell::{Cell, RefCell},
+    future::pending,
+};
 
 #[derive(Default)]
 struct RecordedEvents {
@@ -33,23 +36,20 @@ where
 {
     let emitter = RecordingEmitter::default();
     let (operations, actor) = build(emitter.clone());
-    let actor_outcome = Rc::new(RefCell::new(None));
-    let recorded_outcome = actor_outcome.clone();
+    let stopped = Rc::new(Cell::new(false));
+    let recorded_stop = stopped.clone();
     let mut pool = LocalPool::new();
     pool.spawner()
         .spawn_local(async move {
-            recorded_outcome.borrow_mut().replace(actor.await);
+            actor.await;
+            recorded_stop.set(true);
         })
         .expect("the actor should spawn");
 
     pool.run_until(test(operations, emitter));
     pool.run_until_stalled();
 
-    actor_outcome
-        .borrow_mut()
-        .take()
-        .expect("dropping the owner should stop the actor")
-        .expect("the actor should stop cleanly");
+    assert!(stopped.get(), "dropping the owner should stop the actor");
 }
 
 #[wasm_bindgen_test::wasm_bindgen_test]

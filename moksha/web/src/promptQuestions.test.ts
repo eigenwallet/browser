@@ -1,8 +1,14 @@
 import { SwapDriverKind, SwapDriverPhase } from "gui-shared/models";
 import { afterEach, expect, it, vi } from "vitest";
 import type { BrowserStartFlow, BrowserSwapDriver } from "./browserSwapsSlice";
-import { cancelQuestions, type PromptQuestionState } from "./promptQuestions";
 import {
+  cancelQuestions,
+  visibleQuestionIds,
+  waitingQuestionIds,
+  type PromptQuestionState,
+} from "./promptQuestions";
+import {
+  answerWebsiteControl,
   approveWebsiteControl,
   websiteControlSnapshot,
   WebsiteRequestRefused,
@@ -86,6 +92,18 @@ function questions(
   };
 }
 
+function closeAll(
+  state: PromptQuestionState,
+  answers: ReturnType<typeof engineAnswers>,
+) {
+  const shown = [state.review?.id, state.start?.id, "offer", "setup-swap"];
+  return cancelQuestions(
+    state,
+    answers,
+    new Set(shown.filter((id) => id !== undefined)),
+  );
+}
+
 function review() {
   const result = approveWebsiteControl(
     "https://site.test",
@@ -115,59 +133,11 @@ function held() {
   return { result, start };
 }
 
-it("declines a website's review, and the website reads why", async () => {
-  const result = review();
-  await settled();
-  const answers = engineAnswers();
-
-  await cancelQuestions(questions([]), answers);
-
-  await expect(result).rejects.toThrow(
-    new WebsiteRequestRefused(
-      "You did not allow this website to resume a swap in the wallet extension.",
-    ),
-  );
-  expect(websiteControlSnapshot()).toBeNull();
-  expect(answers.declineOffer).not.toHaveBeenCalled();
-});
-
-it.each(["details", "deposit"] as const)(
-  "closes a website's held swap at its %s step, and the website reads why",
-  async (step) => {
-    const { result, start } = held();
-    await settled();
-    if (step === "deposit") {
-      confirmWebsiteStart(websiteStartSnapshot()!.id);
-      await settled();
-    }
-    expect(websiteStartSnapshot()?.step).toBe(step);
-
-    await cancelQuestions(questions([]), engineAnswers());
-
-    await expect(result).rejects.toThrow(
-      new WebsiteRequestRefused(
-        "You closed the swap in the wallet extension, so this website did not start it.",
-      ),
-    );
-    expect(websiteStartSnapshot()).toBeNull();
-    expect(start).not.toHaveBeenCalled();
-  },
-);
-
-it("declines a waiting offer once, so no Bitcoin locks", async () => {
-  const answers = engineAnswers();
-
-  await cancelQuestions(questions([offer()]), answers);
-
-  expect(answers.declineOffer.mock.calls).toEqual([["offer"]]);
-  expect(answers.cancelSetup).not.toHaveBeenCalled();
-});
-
 it.each([true, false])(
   "leaves an offer that already has the answer %s",
   async (answer) => {
     const answers = engineAnswers();
-    await cancelQuestions(questions([offer(answer)]), answers);
+    await closeAll(questions([offer(answer)]), answers);
     expect(answers.declineOffer).not.toHaveBeenCalled();
   },
 );
@@ -175,19 +145,15 @@ it.each([true, false])(
 it("keeps an answer that is on its way as the only answer", async () => {
   const answers = engineAnswers(["offer", "setup-swap"]);
 
-  await cancelQuestions(questions([offer(), setup()]), answers);
+  await closeAll(questions([offer(), setup()]), answers);
 
   expect(answers.declineOffer).not.toHaveBeenCalled();
   expect(answers.cancelSetup).not.toHaveBeenCalled();
 });
 
-it("cancels a swap in setup, unless it is already stopping", async () => {
-  const answers = engineAnswers();
-  await cancelQuestions(questions([setup()]), answers);
-  expect(answers.cancelSetup.mock.calls).toEqual([["setup-swap"]]);
-
+it("leaves a swap in setup that is already stopping", async () => {
   const stopping = engineAnswers();
-  await cancelQuestions(
+  await closeAll(
     questions([setup()], {
       "setup-swap": {
         kind: SwapDriverKind.Start,
@@ -209,10 +175,7 @@ it("leaves a website's swap that the engine already has to the engine", async ()
   const starting = { ...snapshot, step: "starting" as const };
   const close = vi.spyOn(starting, "close");
 
-  await cancelQuestions(
-    { ...questions([setup()]), start: starting },
-    engineAnswers(),
-  );
+  await closeAll({ ...questions([setup()]), start: starting }, engineAnswers());
 
   expect(close).not.toHaveBeenCalled();
   expect(start).not.toHaveBeenCalled();
@@ -220,16 +183,27 @@ it("leaves a website's swap that the engine already has to the engine", async ()
 
 it("ends every question that waits in one window, each once", async () => {
   const control = review();
-  const { result } = held();
+  const { result, start } = held();
   await settled();
   const answers = engineAnswers();
 
-  await cancelQuestions(questions([offer(), setup()]), answers);
+  await closeAll(questions([offer(), setup()]), answers);
 
-  await expect(control).rejects.toThrow("did not allow");
-  await expect(result).rejects.toThrow("You closed the swap");
-  expect(answers.declineOffer).toHaveBeenCalledOnce();
-  expect(answers.cancelSetup).toHaveBeenCalledOnce();
+  await expect(control).rejects.toThrow(
+    new WebsiteRequestRefused(
+      "You did not allow this website to resume a swap in the wallet extension.",
+    ),
+  );
+  await expect(result).rejects.toThrow(
+    new WebsiteRequestRefused(
+      "You closed the swap in the wallet extension, so this website did not start it.",
+    ),
+  );
+  expect(websiteControlSnapshot()).toBeNull();
+  expect(websiteStartSnapshot()).toBeNull();
+  expect(start).not.toHaveBeenCalled();
+  expect(answers.declineOffer.mock.calls).toEqual([["offer"]]);
+  expect(answers.cancelSetup.mock.calls).toEqual([["setup-swap"]]);
 });
 
 it("asks a stopped engine nothing, but still tells the website", async () => {
@@ -237,11 +211,64 @@ it("asks a stopped engine nothing, but still tells the website", async () => {
   await settled();
   const answers = engineAnswers();
 
-  await cancelQuestions(questions([offer(), setup()], {}, false), answers);
+  await closeAll(questions([offer(), setup()], {}, false), answers);
 
   await expect(result).rejects.toThrow("You closed the swap");
   expect(answers.declineOffer).not.toHaveBeenCalled();
   expect(answers.cancelSetup).not.toHaveBeenCalled();
+});
+
+it("leaves the steps that the window did not show", async () => {
+  const control = review();
+  await settled();
+  const answers = engineAnswers();
+
+  await cancelQuestions(
+    questions([offer(), setup()]),
+    answers,
+    new Set(["offer"]),
+  );
+
+  expect(answers.declineOffer.mock.calls).toEqual([["offer"]]);
+  expect(answers.cancelSetup).not.toHaveBeenCalled();
+  expect(websiteControlSnapshot()).not.toBeNull();
+  answerWebsiteControl(websiteControlSnapshot()!.id, true);
+  await expect(control).resolves.toBeUndefined();
+});
+
+it("shows only a website's review while it covers the other steps", async () => {
+  expect(visibleQuestionIds(questions([offer(), setup()]))).toEqual([
+    "offer",
+    "setup-swap",
+  ]);
+  expect(visibleQuestionIds(questions([offer(true)]))).toEqual([]);
+  review();
+  await settled();
+  const { id } = websiteControlSnapshot()!;
+  expect(visibleQuestionIds(questions([offer(), setup()]))).toEqual([id]);
+});
+
+it("names the steps that still wait, without answers on their way", async () => {
+  const { result } = held();
+  await settled();
+  const { id } = websiteStartSnapshot()!;
+  const state = questions([offer(), setup()]);
+
+  expect(waitingQuestionIds(state, { sent: () => false })).toEqual([
+    id,
+    "offer",
+    "setup-swap",
+  ]);
+  expect(
+    waitingQuestionIds(state, { sent: (step) => step === "offer" }),
+  ).toEqual([id, "setup-swap"]);
+  expect(
+    waitingQuestionIds(
+      { ...state, engineRunning: false },
+      { sent: () => false },
+    ),
+  ).toEqual([]);
+  result.catch(() => {});
 });
 
 it("ends the other questions when one cancel fails, and reports the failure", async () => {
@@ -251,7 +278,7 @@ it("ends the other questions when one cancel fails, and reports the failure", as
   answers.declineOffer.mockRejectedValue(new Error("engine refused"));
 
   await expect(
-    cancelQuestions(questions([offer(), setup()]), answers),
+    closeAll(questions([offer(), setup()]), answers),
   ).rejects.toThrow("engine refused");
 
   await expect(result).rejects.toThrow("You closed the swap");

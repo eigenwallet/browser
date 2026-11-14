@@ -9,8 +9,12 @@ import type {
   SyncSummary,
   TauriSwapProgressEvent,
 } from "gui-shared/models";
+import { SwapSetupErrorKind } from "gui-shared/models";
 import { createAction } from "@reduxjs/toolkit";
-import type { BrowserTakerState } from "./browserTakerSlice";
+import type {
+  BrowserTakerState,
+  PagePastSwapRow,
+} from "./browserTakerSlice";
 import type { BrowserStartFlow, BrowserSwapsState } from "./browserSwapsSlice";
 import { WebsiteRequestRefused } from "./websiteControl";
 
@@ -59,13 +63,16 @@ function publicDetails(details: LockBitcoinDetails): LockBitcoinDetails {
   return { ...details, monero_receive_pool: [] };
 }
 
-function publicStartFlow(flow: BrowserStartFlow): BrowserStartFlow {
-  const { step } = flow.request;
-  if (step.type !== "Approve") return flow;
+function publicStartFlow({
+  swap_id,
+  request,
+}: BrowserStartFlow): BrowserStartFlow {
+  const { step } = request;
+  if (step.type !== "Approve") return { swap_id, request };
   return {
-    ...flow,
+    swap_id,
     request: {
-      ...flow.request,
+      ...request,
       step: {
         ...step,
         content: {
@@ -129,8 +136,14 @@ export function extensionSnapshot(state: {
   return {
     browserTaker: {
       network: taker.network,
-      load: taker.load,
-      died: taker.died === null ? null : { reason: PRIVATE_ENGINE_ERROR },
+      lifecycle:
+        taker.lifecycle.phase === "dead"
+          ? {
+              phase: "dead" as const,
+              death: { reason: PRIVATE_ENGINE_ERROR },
+              wasReady: taker.lifecycle.wasReady,
+            }
+          : taker.lifecycle,
       wallet: taker.wallet === null ? null : publicWallet(taker.wallet),
       bitcoin: taker.bitcoin,
       activeWalletOperation: taker.activeWalletOperation,
@@ -144,7 +157,28 @@ export function extensionSnapshot(state: {
       nextRedialAttemptAtMs: taker.nextRedialAttemptAtMs,
       resumableSwaps: taker.resumableSwaps,
       resumableSwapsStatus: publicQuery(taker.resumableSwapsStatus),
-      pastSwaps: taker.pastSwaps.map((swap) => ({ ...swap, transactions: [] })),
+      pastSwaps: taker.pastSwaps.map((row): PagePastSwapRow =>
+        row.type === "Unreadable"
+          ? {
+              type: "Unreadable",
+              content: {
+                swap_id: row.content.swap_id,
+                finished_at_micros: row.content.finished_at_micros,
+                error: publicEngineError(row.content.error),
+              },
+            }
+          : {
+              type: "Readable",
+              content: {
+                swap_id: row.content.swap_id,
+                btc_amount: row.content.btc_amount,
+                xmr_amount: row.content.xmr_amount,
+                state_name: row.content.state_name,
+                finished_at_micros: row.content.finished_at_micros,
+                transactions: [],
+              },
+            },
+      ),
       pastSwapsStatus: publicQuery(taker.pastSwapsStatus),
       pastSwapsNextOffset:
         taker.pastSwapsNextOffset === undefined
@@ -182,7 +216,16 @@ export function extensionSnapshot(state: {
           {
             ...driver,
             terminal:
-              driver.terminal === null ? null : publicOutcome(driver.terminal),
+              driver.terminal?.type === "Failed"
+                ?
+                  {
+                    type: "Failed" as const,
+                    content: {
+                      error: PRIVATE_ENGINE_ERROR,
+                      kind: driver.terminal.content.kind,
+                    },
+                  }
+                : driver.terminal,
           },
         ]),
       ),
@@ -251,10 +294,12 @@ export function checkMakerAmount(
   if (quote === undefined)
     throw new WebsiteRequestRefused(
       "The maker has not sent a quote yet. Try again in a moment.",
+      SwapSetupErrorKind.MakerUnavailable,
     );
   if (lockSats < quote.min_quantity || lockSats > quote.max_quantity)
     throw new WebsiteRequestRefused(
       `The maker accepts between ${quote.min_quantity} and ${quote.max_quantity} sats, not ${lockSats}.`,
+      SwapSetupErrorKind.AmountNotAccepted,
     );
 }
 

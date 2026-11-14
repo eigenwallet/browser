@@ -5,7 +5,7 @@ use bip39::Mnemonic;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::BTreeMap,
     io::{Cursor, Read, Write},
 };
 
@@ -48,24 +48,10 @@ pub(crate) async fn export_zip(network: Network, fingerprint: &str) -> Result<(S
     let mnemonic = crate::seeds::open(network, fingerprint).await?;
     let actor = crate::seeds::actor_id().await?;
     let document = crate::storage::open_wallet_document(network, fingerprint, actor).await?;
-    let mut seen = HashSet::new();
-    let mut changes = Vec::new();
-    for record in document.log_records()? {
-        if let crate::log::Record::Change(change) = record.record {
-            let change = Change::from_bytes(change.bytes)?;
-            if seen.insert(change.hash()) {
-                changes.push(change);
-            }
-        }
-    }
-    let mut snapshot = AutoCommit::new();
-    snapshot.apply_changes(changes.iter().cloned())?;
+    let (changes, heads) = document.read(|document| Ok(applied_history(document)))?;
     let backup = WalletBackup {
         mnemonic,
-        metadata: Metadata {
-            network,
-            heads: snapshot.get_heads(),
-        },
+        metadata: Metadata { network, heads },
         changes,
     };
     validate(&backup)?;
@@ -75,6 +61,11 @@ pub(crate) async fn export_zip(network: Network, fingerprint: &str) -> Result<(S
         .context("Could not format backup date")?;
     let filename = export_filename(network, &timestamp, backup.changes.len())?;
     Ok((filename, encode_zip(&backup)?))
+}
+
+fn applied_history(document: &AutoCommit) -> (Vec<Change>, Vec<ChangeHash>) {
+    let mut document = document.clone();
+    (document.get_changes(&[]), document.get_heads())
 }
 
 fn encode_zip(backup: &WalletBackup) -> Result<Vec<u8>> {

@@ -6,6 +6,7 @@ use anyhow::{Context, Result};
 use firefox::Firefox;
 use std::path::PathBuf;
 use steps::Tabs;
+use swap_test_harness::{TestContext, alice};
 
 pub struct Run {
     pub firefox: Firefox,
@@ -29,6 +30,29 @@ impl Run {
             tabs,
             _site: site,
         })
+    }
+
+    pub async fn deposit(
+        &self,
+        ctx: &TestContext,
+        btc: bitcoin::Amount,
+        funding: bitcoin::Amount,
+    ) -> Result<String> {
+        let monero_address = ctx.bob_monero_receive_address().await;
+        let deposit = steps::request_swap(&self.firefox, &self.tabs, btc, &monero_address).await?;
+        ctx.fund_bitcoin(&deposit, funding)
+            .await
+            .context("Could not fund the deposit address")?;
+        steps::sync_deposit(&self.firefox, &self.tabs).await?;
+
+        Ok(deposit)
+    }
+
+    pub async fn approve_offer(&self, ctx: &mut TestContext) -> Result<alice::Swap> {
+        steps::wait_for_offer(&self.firefox, &self.tabs).await?;
+        steps::approve_lock(&self.firefox, &self.tabs).await?;
+
+        Ok(ctx.alice_next_swap().await)
     }
 }
 

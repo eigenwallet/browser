@@ -27,14 +27,12 @@ const STOP_GAP: usize = 20;
 const PARALLEL_REQUESTS: usize = 5;
 
 thread_local! {
-    static WALLET: RefCell<Option<WalletState>> = const { RefCell::new(None) };
-
     static PERSIST_LOCK: Rc<futures::lock::Mutex<()>> =
         Rc::new(futures::lock::Mutex::new(()));
 }
 
-struct WalletState {
-    wallet: Wallet,
+pub(crate) struct WalletState {
+    bitcoin: RefCell<Wallet>,
     master: Xpriv,
     client: esplora::Client,
     key: String,
@@ -86,50 +84,52 @@ fn domain_hash(domain: &[u8], seed: &[u8; 64]) -> [u8; 32] {
     sha256::Hash::from_engine(engine).to_byte_array()
 }
 
-const NO_WALLET: &str = "No wallet yet — create or restore one first";
+impl WalletState {
+    pub(crate) fn network(&self) -> Result<Network> {
+        Ok(self
+            .bitcoin
+            .try_borrow()
+            .context("The Bitcoin wallet is already borrowed")?
+            .network())
+    }
+
+    pub(crate) fn fingerprint(&self) -> &str {
+        &self.fingerprint
+    }
+
+    fn borrow_bitcoin(&self) -> Result<std::cell::RefMut<'_, Wallet>> {
+        self.bitcoin
+            .try_borrow_mut()
+            .context("The Bitcoin wallet is already borrowed")
+    }
+}
 
 pub(crate) fn ensure_not_initialized() -> Result<()> {
     anyhow::ensure!(
-        WALLET.with(|slot| slot.borrow().is_none()),
+        !crate::open_wallet::is_open()?,
         "Backups can only be restored before opening a wallet"
     );
     Ok(())
 }
 
 pub(crate) fn with_wallet<R>(f: impl FnOnce(&mut Wallet) -> R) -> Result<R> {
-    WALLET.with(|slot| {
-        let mut slot = slot.borrow_mut();
-        let Some(state) = slot.as_mut() else {
-            bail!(NO_WALLET);
-        };
+    let open = crate::open_wallet::open()?;
+    let mut bitcoin = open.wallet.borrow_bitcoin()?;
 
-        Ok(f(&mut state.wallet))
-    })
+    Ok(f(&mut bitcoin))
 }
 
 pub(crate) fn prove_utxo_ownership(
     psbt: &bdk_wallet::bitcoin::Psbt,
     challenge: utxo_ownership_proof::Challenge,
 ) -> Result<Vec<utxo_ownership_proof::OwnershipProof>> {
-    WALLET.with(|slot| {
-        let slot = slot.borrow();
-        let Some(state) = slot.as_ref() else {
-            bail!(NO_WALLET);
-        };
-
-        bitcoin_wallet::prove_utxo_ownership(&state.master, psbt, challenge)
-    })
+    crate::open_wallet::with_open(|open| {
+        bitcoin_wallet::prove_utxo_ownership(&open.wallet.master, psbt, challenge)
+    })?
 }
 
 pub(crate) fn client() -> Result<esplora::Client> {
-    WALLET.with(|slot| {
-        let slot = slot.borrow();
-        let Some(state) = slot.as_ref() else {
-            bail!(NO_WALLET);
-        };
-
-        Ok(state.client.clone())
-    })
+    crate::open_wallet::with_open(|open| open.wallet.client.clone())
 }
 
 pub(crate) fn now_secs() -> u64 {
@@ -156,76 +156,34 @@ fn network_identity(seed: &[u8; 64]) -> Result<identity::Keypair> {
 }
 
 pub(crate) fn network() -> Result<Network> {
-    WALLET.with(|slot| {
-        let slot = slot.borrow();
-
-        slot.as_ref()
-            .map(|state| state.wallet.network())
-            .context(NO_WALLET)
-    })
+    crate::open_wallet::with_open(|open| open.wallet.network())?
 }
 
 pub(crate) fn monero_double_spend_safe_confirmations() -> Result<u64> {
-    WALLET.with(|slot| {
-        let slot = slot.borrow();
-
-        slot.as_ref()
-            .map(|state| state.monero_double_spend_safe_confirmations)
-            .context(NO_WALLET)
-    })
+    crate::open_wallet::with_open(|open| open.wallet.monero_double_spend_safe_confirmations)
 }
 
 pub(crate) fn apollo_enabled() -> Result<bool> {
-    WALLET.with(|slot| {
-        let slot = slot.borrow();
-
-        slot.as_ref()
-            .map(|state| state.enable_apollo)
-            .context(NO_WALLET)
-    })
+    crate::open_wallet::with_open(|open| open.wallet.enable_apollo)
 }
 
 pub(crate) fn apollo_keys() -> Result<EngineApolloKeys> {
-    WALLET.with(|slot| {
-        let slot = slot.borrow();
-
-        slot.as_ref()
-            .map(|state| state.apollo_keys.clone())
-            .context(NO_WALLET)
-    })
+    crate::open_wallet::with_open(|open| open.wallet.apollo_keys.clone())
 }
 
 pub(crate) fn identity() -> Result<identity::Keypair> {
-    WALLET.with(|slot| {
-        let slot = slot.borrow();
-        let Some(state) = slot.as_ref() else {
-            bail!(NO_WALLET);
-        };
-
-        Ok(state.identity.clone())
-    })
+    crate::open_wallet::with_open(|open| open.wallet.identity.clone())
 }
 
 pub(crate) async fn seed_phrase() -> Result<String> {
-    let (network, fingerprint) = WALLET.with(|slot| {
-        let slot = slot.borrow();
-        let Some(state) = slot.as_ref() else {
-            bail!(NO_WALLET);
-        };
+    let open = crate::open_wallet::open()?;
+    let network = open.wallet.network()?;
+    let fingerprint = open.wallet.fingerprint().to_owned();
 
-        Ok((state.wallet.network(), state.fingerprint.clone()))
-    })?;
     let mnemonic = crate::seeds::open(network, &fingerprint).await?;
 
-    let still_active = WALLET.with(|slot| {
-        slot.borrow().as_ref().is_some_and(|state| {
-            state.wallet.network() == network && state.fingerprint == fingerprint
-        })
-    });
-    anyhow::ensure!(
-        still_active,
-        "The active wallet changed while its seed phrase was being read"
-    );
+    open.if_still_open(|_| ())
+        .context("The active wallet changed while its seed phrase was being read")?;
 
     Ok(mnemonic.to_string())
 }
@@ -324,20 +282,23 @@ where
     let address = wallet.peek_address(KeychainKind::External, 0);
     let peer_id = identity.public().to_peer_id().to_string();
 
-    crate::swap::forget_session();
-    crate::sync::stop_wallet()
-        .await
-        .context("Failed to stop synchronization for the previous wallet")?;
-
     let actor = crate::seeds::actor_id().await?;
-    let document = storage::open_wallet(network, &fingerprint, actor).await?;
+    let document = storage::open_wallet_document(network, &fingerprint, actor).await?;
 
-    crate::apollo::stop();
+    let (previous_stopped, start_sync) = futures::channel::oneshot::channel();
+    let sync = crate::sync::build_wallet(
+        &seed,
+        identity.clone(),
+        sync_servers,
+        network,
+        document.clone(),
+        emitter.clone(),
+        start_sync,
+    )?;
 
-    let sync_identity = identity.clone();
-    WALLET.with(|slot| {
-        slot.borrow_mut().replace(WalletState {
-            wallet,
+    let previous = crate::open_wallet::install(crate::open_wallet::OpenWallet::new(
+        WalletState {
+            bitcoin: RefCell::new(wallet),
             master,
             client: client.clone(),
             key,
@@ -346,17 +307,22 @@ where
             monero_double_spend_safe_confirmations,
             enable_apollo,
             apollo_keys,
-        })
-    });
-    crate::sync::start_wallet(
-        &seed,
-        sync_identity,
-        sync_servers,
-        network,
+        },
         document,
-        emitter.clone(),
-    )
-    .await?;
+        sync,
+    ))?;
+
+    crate::swap::forget_quotes();
+    crate::apollo::stop();
+
+    if let Some(previous) = previous {
+        previous
+            .shut_down()
+            .await
+            .context("Failed to stop the previous wallet")?;
+    }
+
+    let _ = previous_stopped.send(());
 
     let env_config = crate::swap::env_config()?;
     let apollo_wallet = crate::btc_wallet::handle(&env_config, emitter.clone())?;
@@ -669,14 +635,7 @@ fn deserialize_changeset(changeset: &str) -> Result<ChangeSet> {
 }
 
 fn wallet_store_key() -> Result<String> {
-    WALLET.with(|slot| {
-        let slot = slot.borrow();
-        let Some(state) = slot.as_ref() else {
-            bail!(NO_WALLET);
-        };
-
-        Ok(state.key.clone())
-    })
+    crate::open_wallet::with_open(|open| open.wallet.key.clone())
 }
 
 pub(crate) fn rand_entropy<const N: usize>() -> Result<[u8; N]> {

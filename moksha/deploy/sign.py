@@ -1,18 +1,28 @@
 #!/usr/bin/env python3
 """Import AMO credentials into Keychain, or sign a release with user approval."""
 import argparse
+import base64
 import hashlib
+import hmac
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import tempfile
+import time
+import urllib.parse
+import urllib.request
+import uuid
 import zipfile
 
 SERVICE = "org.eigenwallet.moksha.amo"
 ACCOUNT = "release-signing"
 ROOT = Path(__file__).resolve().parents[2]
+EXTENSION_ID = "moksha@eigenwallet.org"
+AMO_API = "https://addons.mozilla.org/api/v5/"
+LISTING = Path(__file__).with_name("amo-listing.json")
+PRIVACY_POLICY = Path(__file__).with_name("amo-privacy-policy.md")
 
 
 def credentials(text):
@@ -52,13 +62,53 @@ def keychain_credentials():
     return values
 
 
-def sign(package, output, commit, network):
+def contains_todo(value):
+    if isinstance(value, dict):
+        return any(contains_todo(item) for item in value.values())
+    if isinstance(value, list):
+        return any(contains_todo(item) for item in value)
+    return isinstance(value, str) and "TODO" in value
+
+
+def amo_metadata(version, channel, network):
+    notes = f"Eigenwallet is a Bitcoin–Monero atomic-swap wallet. All executable code and the Rust/WASM engine are bundled. The attached source contains build-for-review.sh and REVIEWER-BUILD.md. Test without funds by creating an empty wallet. The release notes are in the {version} section of moksha/CHANGELOG.md in the attached source."
+    if channel == "unlisted":
+        return {"version": {"approval_notes": notes}}
+    if network != "mainnet":
+        raise ValueError("Only the mainnet extension can be listed")
+    listing = json.loads(LISTING.read_text())
+    if contains_todo(listing) or "TODO" in PRIVACY_POLICY.read_text():
+        raise ValueError(f"Replace every TODO in {LISTING.name} and {PRIVACY_POLICY.name} first")
+    return listing | {"version": listing.get("version", {}) | {"approval_notes": notes}}
+
+
+def amo_token(keys):
+    def encode(value):
+        return base64.urlsafe_b64encode(json.dumps(value, separators=(",", ":")).encode()).rstrip(b"=")
+    issued = int(time.time())
+    message = encode({"alg": "HS256", "typ": "JWT"}) + b"." + encode(
+        {"iss": keys["jwt_issuer"], "jti": str(uuid.uuid4()), "iat": issued, "exp": issued + 60})
+    signature = hmac.new(keys["jwt_secret"].encode(), message, hashlib.sha256).digest()
+    return (message + b"." + base64.urlsafe_b64encode(signature).rstrip(b"=")).decode()
+
+
+def set_privacy_policy(keys):
+    url = AMO_API + f"addons/addon/{urllib.parse.quote(EXTENSION_ID)}/eula_policy/"
+    body = json.dumps({"privacy_policy": {"en-US": PRIVACY_POLICY.read_text()}}).encode()
+    request = urllib.request.Request(url, data=body, method="PATCH", headers={
+        "Authorization": "JWT " + amo_token(keys), "Content-Type": "application/json"})
+    with urllib.request.urlopen(request, timeout=60):
+        pass
+
+
+def sign(package, output, commit, network, channel):
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise ValueError("A full release commit is required")
+    version = json.loads((ROOT / "moksha/web/package.json").read_text())["version"]
+    metadata_json = amo_metadata(version, channel, network)
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     if head != commit or subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT):
         raise RuntimeError("Sign only from a clean checkout of the release commit")
-    version = json.loads((ROOT / "moksha/web/package.json").read_text())["version"]
     tag_commit = subprocess.check_output(["git", "rev-parse", f"moksha-{version}^{{commit}}"], cwd=ROOT, text=True).strip()
     if tag_commit != commit:
         raise RuntimeError("The release tag does not match the checkout")
@@ -71,7 +121,7 @@ def sign(package, output, commit, network):
         manifest = json.loads(archive.read("manifest.json"))
         if json.loads(archive.read("build-info.json")) != {"version": version, "commit": commit}:
             raise ValueError("Package build identity does not match the release")
-        if manifest["version"] != version or manifest["browser_specific_settings"]["gecko"]["id"] != "moksha@eigenwallet.org":
+        if manifest["version"] != version or manifest["browser_specific_settings"]["gecko"]["id"] != EXTENSION_ID:
             raise ValueError("Unexpected extension version or ID")
         archive.extractall(attempt / "extension")
     source = attempt / "source.zip"
@@ -94,14 +144,17 @@ echo '{sha}  out/packages/moksha-{network}-{version}-unsigned.xpi' | sha256sum -
         archive.writestr("build-for-review.sh", build)
         archive.writestr("REVIEWER-BUILD.md", f"# Rebuild Eigenwallet {version}\n\nSource commit: {commit}.\nRun `sh build-for-review.sh` with Docker BuildKit on Linux.\nNetwork access is required for pinned dependencies; credentials are not required.\nThe extension uses committed release-settings.json, independent of website deployment settings.\n")
     metadata = attempt / "metadata.json"
-    metadata.write_text(json.dumps({"version": {"approval_notes": f"Eigenwallet is a Bitcoin–Monero atomic-swap wallet. All executable code and the Rust/WASM engine are bundled. The attached source contains build-for-review.sh and REVIEWER-BUILD.md. Test without funds by creating an empty wallet. The release notes are in the {version} section of moksha/CHANGELOG.md in the attached source."}}))
+    metadata.write_text(json.dumps(metadata_json))
     keys = keychain_credentials()
+    if channel == "listed":
+        set_privacy_policy(keys)
     env = os.environ.copy()
     env.update(WEB_EXT_API_KEY=keys["jwt_issuer"], WEB_EXT_API_SECRET=keys["jwt_secret"])
-    command = [str(ROOT / "node_modules/.bin/web-ext"), "sign", "--channel", "unlisted",
+    approval_timeout = "900000" if channel == "unlisted" else "0"
+    command = [str(ROOT / "node_modules/.bin/web-ext"), "sign", "--channel", channel,
                "--source-dir", str(attempt / "extension"), "--artifacts-dir", str(attempt / "signed"),
                "--upload-source-code", str(source), "--amo-metadata", str(metadata),
-               "--no-input", "--no-config-discovery", "--timeout", "900000", "--approval-timeout", "900000"]
+               "--no-input", "--no-config-discovery", "--timeout", "900000", "--approval-timeout", approval_timeout]
     with (attempt / "sign.log").open("w") as log:
         process = subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         for line in process.stdout:
@@ -113,6 +166,9 @@ echo '{sha}  out/packages/moksha-{network}-{version}-unsigned.xpi' | sha256sum -
     print(f"Signing log: {attempt / 'sign.log'}")
     if code:
         raise RuntimeError("Signing did not complete; inspect the log before retrying the same version")
+    if channel == "listed":
+        print("Submitted for review. Download the signed package from the AMO version page after approval.")
+        return
     print(f"Signed package directory: {attempt / 'signed'}")
 
 
@@ -127,11 +183,12 @@ def main():
     signing.add_argument("output", type=Path)
     signing.add_argument("--commit", required=True)
     signing.add_argument("--network", choices=["mainnet", "testnet"], required=True)
+    signing.add_argument("--channel", choices=["listed", "unlisted"], required=True)
     args = parser.parse_args()
     if args.command == "import-keychain":
         import_keychain(args.credentials)
     else:
-        sign(args.package.resolve(), args.output.resolve(), args.commit, args.network)
+        sign(args.package.resolve(), args.output.resolve(), args.commit, args.network, args.channel)
 
 
 if __name__ == "__main__":

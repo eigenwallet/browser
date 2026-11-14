@@ -1,0 +1,28 @@
+{
+  "name": {
+    "en-US": "Eigenwallet"
+  },
+  "summary": {
+    "en-US": "Swap Bitcoin for Monero without a custodian. Eigenwallet runs atomic swaps in your browser: your keys stay in Firefox, and Monero arrives at the address you choose."
+  },
+  "description": {
+    "en-US": "Eigenwallet is a Bitcoin–Monero atomic swap wallet that runs in Firefox.\n\nYou pick an offer from a maker, lock Bitcoin, and receive Monero at your own address. The swap protocol makes sure that either both sides get their coins or the Bitcoin comes back to you. Nobody holds your funds in between.\n\n**How it works**\n\n- The wallet engine runs in the extension's background page. Swaps continue when you close the wallet tab and resume when Firefox restarts.\n- Your recovery phrase and keys stay in Firefox storage. They are never sent anywhere.\n- The extension connects to public Bitcoin (Esplora) servers and Monero nodes, to the maker of your swap, and to a sync server that stores an encrypted backup of your swap history. You can change all of these in the settings.\n- Swap websites (by default atomic.orangefren.com) can show your balance and start swaps. Every other site must ask first, and you approve each swap in the wallet.\n\nEigenwallet has no analytics and no tracking."
+  },
+  "categories": {
+    "firefox": [
+      "privacy-security"
+    ]
+  },
+  "homepage": {
+    "en-US": "https://eigenwallet.org"
+  },
+  "support_url": {
+    "en-US": "https://github.com/eigenwallet/core/issues"
+  },
+  "support_email": {
+    "en-US": "help@eigenwallet.org"
+  },
+  "version": {
+    "license": "GPL-3.0-only"
+  }
+}

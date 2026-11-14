@@ -58,100 +58,84 @@ async function build(site = origins[0], env: Record<string, string> = {}) {
   };
 }
 
-it("runs the content script only on the two HTTPS sites, even for a test-network release", async () => {
-  vi.stubEnv("MOKSHA_EXTENSION_DEV", undefined);
-  vi.stubEnv("VITE_NETWORK", "testnet");
-  const { manifest, files, config, hosts } = await build();
-  const matches = [
-    "https://demo-mainnet.eigenwallet.org/*",
-    "https://atomic.orangefren.com/*",
-  ];
-  expect(hosts).toEqual([...matches, ...nodeMatches]);
-  expect(manifest.permissions).toEqual([
-    "storage",
-    "unlimitedStorage",
-    "scripting",
-    ...hosts,
-  ]);
-  expect(manifest.content_scripts[0].matches).toEqual(matches);
-  expect(config).toMatchObject({ development: false, network: "testnet" });
-  expect(JSON.stringify(config)).not.toContain("localhost");
-  expect(files.has("site-config.js")).toBe(false);
-  expect(files.has("background.js")).toBe(false);
-  expect(manifest.content_security_policy).not.toContain("frame-src");
-});
-
-it("runs the wallet in one persistent background page shared by private windows", async () => {
-  vi.stubEnv("MOKSHA_EXTENSION_DEV", undefined);
-  const { manifest, config } = await build();
-  expect(manifest.manifest_version).toBe(2);
-  expect(manifest.background).toEqual({
-    page: "background.html",
-    persistent: true,
-  });
-  expect(manifest.incognito).toBe("spanning");
-  expect(manifest.browser_action.default_title).toBe("Open Eigenwallet");
-  expect(manifest.browser_specific_settings.gecko.id).toMatch(
-    /^moksha(-testnet)?@eigenwallet\.org$/,
-  );
-  expect(config.standardOrigins).toEqual(origins);
-  expect(config.defaultSites).toEqual([
-    {
-      origin: new URL(releaseSettings.siteUrl).origin,
-      url: releaseSettings.siteUrl,
-    },
-  ]);
-});
+const releaseMatches = origins.map((origin) => `${origin}/*`);
+const devMatches = [
+  ...releaseMatches,
+  "http://localhost/*",
+  "https://localhost/*",
+  "http://127.0.0.1/*",
+  "https://127.0.0.1/*",
+  "http://[::1]/*",
+  "https://[::1]/*",
+];
 
 it.each([
-  "http://localhost:5173",
-  "https://other.example",
-  "https://demo-mainnet.eigenwallet.org:8443",
+  { dev: undefined, network: "testnet", site: origins[0] },
+  {
+    dev: undefined,
+    network: "mainnet",
+    site: origins[0],
+    env: {
+      VITE_MAINNET_SYNC_SERVER_URLS:
+        "https://sync.example.net:8443/sync\nhttps://demo-mainnet.eigenwallet.org/sync",
+    },
+  },
+  { dev: undefined, network: "testnet", site: "http://localhost:5173" },
+  { dev: undefined, network: "testnet", site: "https://other.example" },
+  {
+    dev: undefined,
+    network: "testnet",
+    site: "https://demo-mainnet.eigenwallet.org:8443",
+  },
+  { dev: "1", network: "testnet", site: "https://other.example" },
+  {
+    dev: "1",
+    network: "testnet",
+    site: "http://localhost:5173",
+    extraOrigins: ["http://localhost:5173"],
+  },
 ])(
-  "does not expand release permissions from the deployment URL %s",
-  async (site) => {
-    vi.stubEnv("MOKSHA_EXTENSION_DEV", undefined);
-    expect((await build(site)).config).toEqual((await build()).config);
+  "builds the manifest and site access (development: $dev, $network, $site)",
+  async ({ dev, network, site, env = {}, extraOrigins = [] }) => {
+    vi.stubEnv("MOKSHA_EXTENSION_DEV", dev);
+    vi.stubEnv("VITE_NETWORK", network);
+    const { manifest, files, config, hosts } = await build(site, env);
+    const matches = dev === undefined ? releaseMatches : devMatches;
+    expect(hosts).toEqual([...matches, ...nodeMatches]);
+    expect(manifest.permissions).toEqual([
+      "storage",
+      "unlimitedStorage",
+      "scripting",
+      ...hosts,
+    ]);
+    expect(manifest.content_scripts[0].matches).toEqual(matches);
+    expect(config).toEqual({
+      network,
+      development: dev !== undefined,
+      siteMatches: matches,
+      standardOrigins: [...origins, ...extraOrigins],
+      defaultSites: [
+        {
+          origin: new URL(releaseSettings.siteUrl).origin,
+          url: releaseSettings.siteUrl,
+        },
+      ],
+    });
+    expect(manifest.manifest_version).toBe(2);
+    expect(manifest.background).toEqual({
+      page: "background.html",
+      persistent: true,
+    });
+    expect(manifest.incognito).toBe("spanning");
+    expect(files.has("site-config.js")).toBe(false);
+    expect(files.has("background.js")).toBe(false);
+    expect(manifest.browser_action.default_title).toBe("Open Eigenwallet");
+    expect(manifest.browser_specific_settings.gecko.id).toMatch(
+      /^moksha(-testnet)?@eigenwallet\.org$/,
+    );
+    expect(manifest.content_security_policy).not.toContain("frame-src");
   },
 );
-
-it("explicit development builds include loopback hosts without opening arbitrary sites", async () => {
-  vi.stubEnv("MOKSHA_EXTENSION_DEV", "1");
-  const { hosts } = await build("http://localhost:5173");
-  expect(hosts).toEqual([
-    ...origins.map((origin) => `${origin}/*`),
-    "http://localhost/*",
-    "https://localhost/*",
-    "http://127.0.0.1/*",
-    "https://127.0.0.1/*",
-    "http://[::1]/*",
-    "https://[::1]/*",
-    ...nodeMatches,
-  ]);
-  expect((await build("https://other.example")).config).toEqual(
-    (await build()).config,
-  );
-  expect((await build("http://localhost:5173")).config).toEqual({
-    ...(await build()).config,
-    standardOrigins: [...origins, "http://localhost:5173"],
-  });
-});
-
-it("ignores website sync-server settings in the shared extension", async () => {
-  vi.stubEnv("MOKSHA_EXTENSION_DEV", undefined);
-  vi.stubEnv("VITE_NETWORK", "mainnet");
-  const { manifest, hosts } = await build(origins[0], {
-    VITE_MAINNET_SYNC_SERVER_URLS:
-      "https://sync.example.net:8443/sync\nhttps://demo-mainnet.eigenwallet.org/sync",
-  });
-  expect(hosts).toEqual([
-    ...origins.map((origin) => `${origin}/*`),
-    ...nodeMatches,
-  ]);
-  expect(manifest.content_scripts[0].matches).toEqual(
-    origins.map((origin) => `${origin}/*`),
-  );
-});
 
 it("rejects an ambiguous development flag", async () => {
   vi.stubEnv("MOKSHA_EXTENSION_DEV", "true");
