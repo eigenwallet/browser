@@ -33,6 +33,7 @@ import RecoveryModeNotice from "./RecoveryModeNotice";
 import { recoveryModeSnapshot, subscribeRecoveryMode } from "./recoveryMode";
 import WalletSetupWizard from "./WalletSetupWizard";
 import { CrashStorageWarning } from "./EngineCrashesPanel";
+import CheckCircleRounded from "@mui/icons-material/CheckCircleRounded";
 import ContentCopyIcon from "@mui/icons-material/ContentCopy";
 import InfoOutlinedIcon from "@mui/icons-material/InfoOutlined";
 import SyncIcon from "@mui/icons-material/Sync";
@@ -71,6 +72,7 @@ import {
 } from "@mui/material";
 import defaultMoneroNodes from "../../default-monero-nodes.json";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { shallowEqual } from "react-redux";
 import { useSnackbar } from "notistack";
 import QRCode from "react-qr-code";
 import {
@@ -170,7 +172,7 @@ import {
 import { useBrowserSelector } from "./store";
 import { EngineQueryFailureAlert, ResumableSwapRows } from "./storageSyncViews";
 import { EngineState, useEngine, useReloadEngine } from "./useEngine";
-import { useWalletAutoSync } from "./useWalletAutoSync";
+import { useWalletAutoSync, useWalletSyncRecovery } from "./useWalletAutoSync";
 import {
   amountEstimateIsValid,
   amountEstimateValidationError,
@@ -190,10 +192,7 @@ import {
   swapCardHidesSetup,
   swapSetupVisibility,
 } from "./swapSetupVisibility";
-import {
-  walletIsSyncing,
-  WalletOperationFailures,
-} from "./walletOperationViews";
+import { walletIsSyncing, walletSyncFailures } from "./walletOperationViews";
 import BrowserAppShell from "./BrowserAppShell";
 import BrowserDiagnosticsPanel from "./BrowserDiagnosticsPanel";
 import BrowserSettingsPanel from "./BrowserSettingsPanel";
@@ -203,6 +202,7 @@ import EngineLoadPage from "./EngineLoadPage";
 import SwapCardFrame from "./SwapCardFrame";
 import SwapTutorial from "./SwapTutorial.tsx";
 import OpenSwapsNotice from "./OpenSwapsNotice";
+import WalletSyncStatus from "./WalletSyncStatus";
 import SwapBackupNotice from "./SwapBackupNotice";
 import { downloadWalletBackup } from "./walletBackup";
 import { endpointUrls } from "./endpoints";
@@ -247,6 +247,25 @@ export default function BrowserTakerPage() {
     extensionConnectionSnapshot,
   );
   const engine = useEngine();
+  const syncErrors = useBrowserSelector(
+    (state) =>
+      walletSyncFailures(
+        state.browserTaker.walletOperations,
+        state.browserTaker.wallet != null,
+      ).map((failure) => failure.error),
+    shallowEqual,
+  );
+  const [captchaBarSlot, setCaptchaBarSlot] = useState<HTMLElement | null>(
+    null,
+  );
+  const anySwapRunning = useBrowserSelector((state) =>
+    selectAnySwapDriverLive(state.browserSwaps),
+  );
+  useWalletSyncRecovery({
+    engine,
+    failed: syncErrors.length > 0,
+    swapRunning: anySwapRunning,
+  });
   const reopeningWallet = useBrowserSelector(
     (state) =>
       !usesExtension &&
@@ -377,7 +396,7 @@ export default function BrowserTakerPage() {
 
   return (
     <>
-      <CaptchaDialogs />
+      <CaptchaDialogs barSlot={captchaBarSlot} />
       {import.meta.env.VITE_FIREFOX_EXTENSION === true && (
         <WebsiteControlDialog />
       )}
@@ -390,7 +409,29 @@ export default function BrowserTakerPage() {
         walletReady={engine.wallet != null}
         reopeningWallet={reopeningWallet}
         balance={<BitcoinBalance engine={engine} variant="inherit" />}
-        headerNotice={<OpenSwapsNotice />}
+        headerNotice={
+          <>
+            <OpenSwapsNotice />
+            <WalletSyncStatus
+              errors={syncErrors}
+              syncing={walletIsSyncing(
+                engine.wallet != null,
+                engine.activeWalletOperation,
+              )}
+              retry={
+                <EngineButton
+                  engine={engine}
+                  testId="wallet-sync-retry"
+                  size="small"
+                  command={() => ({ cmd: "sync_wallet" })}
+                >
+                  Retry now
+                </EngineButton>
+              }
+            />
+            <Box ref={setCaptchaBarSlot} sx={{ display: "contents" }} />
+          </>
+        }
         walletConnection={<ExtensionNotice />}
         belowHeader={
           import.meta.env.VITE_FIREFOX_EXTENSION === true ? (
@@ -416,7 +457,6 @@ export default function BrowserTakerPage() {
             )}
             {!usesExtension && <EngineDeathPane engine={engine} />}
             <WalletSetupFailurePane />
-            <WalletOperationFailurePane />
           </Box>
         }
         walletPanel={<WalletPage engine={engine} />}
@@ -965,7 +1005,9 @@ function PromptWindow({ engine }: { engine: EngineState }) {
         justifyContent: "center",
       }}
     >
-      <Box sx={{ ...promptContentSx, display: "flex", flexDirection: "column" }}>
+      <Box
+        sx={{ ...promptContentSx, display: "flex", flexDirection: "column" }}
+      >
         {engine.lifecycle.phase === "dead" ? (
           <PromptEngineStopped
             reason={engine.lifecycle.death.reason}
@@ -973,7 +1015,7 @@ function PromptWindow({ engine }: { engine: EngineState }) {
           />
         ) : (
           <>
-            <CaptchaDialogs />
+            <CaptchaDialogs onlyRequired />
             <SwapSetupErrors />
             {review !== null && <WebsiteControlDialog />}
             <WebsiteStartPane engine={engine} />
@@ -2122,14 +2164,37 @@ function WebsiteAddressesStep({
   const [refundToAddress, setRefundToAddress] = useState(
     bitcoinRefundAddress.trim() !== "",
   );
+  const [refundChosen, setRefundChosen] = useState(false);
   const checking = request.step === "checking";
-  const valid =
-    monero.valid === true &&
-    !monero.pending &&
-    (!refundToAddress || (refund.valid === true && !refund.pending));
+  const missing =
+    monero.valid !== true
+      ? "monero"
+      : refundToAddress && refund.valid !== true
+        ? "refund"
+        : null;
+  const validating = monero.pending || (refundToAddress && refund.pending);
+  const [asked, setAsked] = useState<{
+    field: "monero" | "refund";
+    text: string;
+  } | null>(null);
+  const moneroInput = useRef<HTMLTextAreaElement>(null);
+  const refundInput = useRef<HTMLTextAreaElement>(null);
+  const continueButton = useRef<HTMLButtonElement>(null);
+  const [wasMissing, setWasMissing] = useState(missing !== null);
+  if (wasMissing !== (missing !== null)) setWasMissing(missing !== null);
+  useEffect(() => {
+    if (
+      !wasMissing &&
+      (moneroInput.current?.matches(":focus") ||
+        refundInput.current?.matches(":focus"))
+    ) {
+      continueButton.current?.focus();
+    }
+  }, [wasMissing]);
   const chooseRefund = (destination: string) => {
     const toAddress = destination === "address";
     setRefundToAddress(toAddress);
+    setRefundChosen(toAddress);
     if (!toAddress) dispatch(setBitcoinRefundAddress(""));
   };
   const close = () => {
@@ -2138,12 +2203,32 @@ function WebsiteAddressesStep({
     });
   };
   const confirm = () => {
-    request.confirm().catch((error: unknown) => {
-      enqueueSnackbar(
-        `Could not continue: ${error instanceof Error ? error.message : String(error)}`,
-        { variant: "error" },
-      );
+    if (checking || validating) return;
+    if (missing === null) {
+      request.confirm().catch((error: unknown) => {
+        enqueueSnackbar(
+          `Could not continue: ${error instanceof Error ? error.message : String(error)}`,
+          { variant: "error" },
+        );
+      });
+      return;
+    }
+    const entered =
+      (missing === "monero" ? moneroAddress : bitcoinRefundAddress).trim() !==
+      "";
+    const coin = missing === "monero" ? "Monero" : "Bitcoin";
+    setAsked({
+      field: missing,
+      text: entered ? `Check the ${coin} address` : `Enter a ${coin} address`,
     });
+    (missing === "monero" ? moneroInput : refundInput).current?.focus();
+  };
+  const notice = (field: "monero" | "refund") =>
+    asked?.field === field && missing === field ? asked : null;
+  const continueOnEnter = (event: React.KeyboardEvent) => {
+    if (event.key !== "Enter" || event.shiftKey) return;
+    event.preventDefault();
+    confirm();
   };
 
   return (
@@ -2165,8 +2250,9 @@ function WebsiteAddressesStep({
           </Button>
           <Button
             variant="contained"
+            ref={continueButton}
             data-testid="swap-addresses-continue"
-            disabled={!valid || checking}
+            disabled={checking || validating}
             startIcon={
               checking ? (
                 <CircularProgress size={18} color="inherit" />
@@ -2180,14 +2266,17 @@ function WebsiteAddressesStep({
       }
     >
       <WebsiteOrigin origin={request.origin} testId="swap-addresses-origin" />
-      <SwapStepBox action>
-        <Typography variant="body2" fontWeight={700}>
+      <SwapStepBox action notice={notice("monero")}>
+        <Typography variant="body2" fontWeight={700} sx={SWAP_ADDRESS_LABEL_SX}>
+          <MoneroIcon sx={{ fontSize: 20, color: "primary.main" }} />
           Monero receive address
         </Typography>
         <TextField
           fullWidth
           hiddenLabel
           multiline
+          minRows={2}
+          autoFocus
           size="small"
           placeholder="Monero address"
           sx={SWAP_ADDRESS_FIELD_SX}
@@ -2195,8 +2284,22 @@ function WebsiteAddressesStep({
           disabled={checking}
           error={monero.valid === false}
           helperText={monero.error}
-          onChange={(event) => dispatch(setMoneroAddress(event.target.value))}
+          inputRef={moneroInput}
+          onKeyDown={continueOnEnter}
+          onChange={(event) => {
+            setAsked(null);
+            dispatch(setMoneroAddress(event.target.value));
+          }}
           slotProps={{
+            input: {
+              endAdornment: monero.valid === true && (
+                <CheckCircleRounded
+                  data-testid="swap-addresses-monero-valid"
+                  aria-label="Valid address"
+                  sx={{ fontSize: 18, color: "success.main", ml: 0.5 }}
+                />
+              ),
+            },
             htmlInput: {
               "aria-label": "Monero address",
               "data-testid": "swap-addresses-monero",
@@ -2204,12 +2307,14 @@ function WebsiteAddressesStep({
           }}
         />
       </SwapStepBox>
-      <SwapStepBox>
+      <SwapStepBox notice={notice("refund")}>
         <Typography
           id="swap-addresses-refund-label"
           variant="body2"
           fontWeight={700}
+          sx={SWAP_ADDRESS_LABEL_SX}
         >
+          <BitcoinIcon sx={{ fontSize: 20, color: "#f7931a" }} />
           Bitcoin refund address
         </Typography>
         <RadioGroup
@@ -2245,9 +2350,13 @@ function WebsiteAddressesStep({
             disabled={checking}
             error={refund.valid === false}
             helperText={refund.error}
-            onChange={(event) =>
-              dispatch(setBitcoinRefundAddress(event.target.value))
-            }
+            autoFocus={refundChosen}
+            inputRef={refundInput}
+            onKeyDown={continueOnEnter}
+            onChange={(event) => {
+              setAsked(null);
+              dispatch(setBitcoinRefundAddress(event.target.value));
+            }}
             slotProps={{
               htmlInput: {
                 "aria-label": "Bitcoin refund address",
@@ -2260,6 +2369,12 @@ function WebsiteAddressesStep({
     </SwapStepFrame>
   );
 }
+
+const SWAP_ADDRESS_LABEL_SX = {
+  display: "flex",
+  alignItems: "center",
+  gap: 1,
+} as const;
 
 const SWAP_ADDRESS_FIELD_SX = {
   "& .MuiInputBase-root": { py: 1 },
@@ -2346,6 +2461,11 @@ function OpenWebsiteDeposit({
       console.error("Could not close the deposit", error);
     });
   };
+  const back = () => {
+    request.back().catch((error: unknown) => {
+      console.error("Could not go back to the addresses", error);
+    });
+  };
 
   if (status == null || estimate === null) {
     return (
@@ -2353,11 +2473,12 @@ function OpenWebsiteDeposit({
         step={2}
         title="Send the deposit now"
         status="Waiting for deposit"
+        onStep={back}
         onClose={close}
         logsSwapId={null}
         footer={
-          <Button variant="outlined" color="inherit" onClick={close}>
-            Cancel
+          <Button variant="outlined" color="inherit" onClick={back}>
+            Back
           </Button>
         }
       >
@@ -2376,6 +2497,7 @@ function OpenWebsiteDeposit({
     <SwapDepositPane
       engine={engine}
       origin={request.origin}
+      onBack={back}
       onClose={close}
       deposit={{
         depositSats: canContinue
@@ -2395,11 +2517,13 @@ function OpenWebsiteDeposit({
 function SwapDepositPane({
   engine,
   origin,
+  onBack,
   onClose,
   deposit,
 }: {
   engine: EngineState;
   origin: string;
+  onBack: () => void;
   onClose: () => void;
   deposit: DepositView;
 }) {
@@ -2438,6 +2562,7 @@ function SwapDepositPane({
       title="Send the deposit now"
       status={scanRequested ? "Scanning" : "Waiting for deposit"}
       statusTone={scanRequested ? "live" : "neutral"}
+      onStep={onBack}
       onClose={onClose}
       logsSwapId={null}
       footer={
@@ -2445,10 +2570,10 @@ function SwapDepositPane({
           <Button
             variant="outlined"
             color="inherit"
-            data-testid="swap-deposit-cancel"
-            onClick={onClose}
+            data-testid="swap-deposit-back"
+            onClick={onBack}
           >
-            Cancel
+            Back
           </Button>
           <Button
             variant="contained"
@@ -3708,21 +3833,6 @@ function WalletSetupFailurePane() {
   );
 }
 
-function WalletOperationFailurePane() {
-  const outcomes = useBrowserSelector(
-    (state) => state.browserTaker.walletOperations,
-  );
-  const walletReady = useBrowserSelector(
-    (state) => state.browserTaker.wallet != null,
-  );
-  return (
-    <WalletOperationFailures
-      outcomes={outcomes}
-      includeSetupFailure={walletReady}
-    />
-  );
-}
-
 function SwapPane({
   state,
   flow,
@@ -4423,7 +4533,6 @@ function WalletPane({
           fullScan={fullScan}
           fastSync={fastSync}
         />
-        <WalletOperationFailurePane />
       </Box>
       <Box sx={{ gridArea: "receive", minWidth: 0 }}>
         <WalletAddressCard address={engine.wallet.address} />
@@ -4547,7 +4656,8 @@ function WalletBalanceCard({
           <Box sx={{ mt: 1 }}>
             <BalanceStatus icon={<InfoOutlinedIcon fontSize="small" />}>
               <span data-testid="wallet-balance-unconfirmed">
-                <SatsAmount amount={bitcoin.pending_sats} /> of it is unconfirmed
+                <SatsAmount amount={bitcoin.pending_sats} /> of it is
+                unconfirmed
               </span>
             </BalanceStatus>
           </Box>

@@ -1,0 +1,52 @@
+[package]
+name = "moksha-swap-db"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "The swap database of the Moksha engine: the swap state machine's Database on the Automerge swap document"
+
+[dependencies]
+getrandom = { version = "0.3", features = ["wasm_js"] }
+
+libp2p = "0.54.1"
+
+moksha-protocol = { path = "../protocol" }
+moksha-store = { path = "../store" }
+moksha-time = { path = "../time" }
+
+anyhow = "1"
+async-trait = "0.1"
+automerge = { version = "0.10", features = ["wasm"] }
+monero-address = { git = "https://github.com/kayabaNerve/monero-oxide.git" }
+rust_decimal = "1"
+send_wrapper = { version = "0.6", features = ["futures"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+swap-core = { path = "../../swap-core" }
+swap-db = { path = "../../swap-db" }
+swap-machine = { path = "../../swap-machine" }
+tracing = "0.1"
+uuid = { version = "1", features = ["serde"] }
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+
+[dev-dependencies]
+wasm-bindgen-test = "0.3"
+moksha-test-storage = { path = "../test-storage" }
+bitcoin = { version = "0.32", features = ["serde"] }
+monero-oxide-ext = { path = "../../monero-oxide-ext" }
+monero-oxide-wallet = { git = "https://github.com/kayabaNerve/monero-oxide.git", package = "monero-wallet" }
+uuid = { version = "1", features = ["v4", "js"] }
+swap-machine = { path = "../../swap-machine", features = ["test-support"] }
+
+[lints.rust]
+unused_crate_dependencies = "warn"
+unconditional_recursion = "deny"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+debug = "line-tables-only"
+strip = "none"
+
+[workspace]

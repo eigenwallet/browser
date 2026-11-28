@@ -248,6 +248,7 @@ const receiveCaptcha = (store: ReturnType<typeof walletStore>) =>
       request_id: "pending",
       site_key: "key",
       required: true,
+      other_methods_running: false,
       timeout_secs: 120,
       received_at_ms: Date.now(),
     }),

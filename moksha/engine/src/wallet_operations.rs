@@ -1,12 +1,12 @@
-use crate::channel::{
-    Emitter, EngineEvent, WalletOperationCompletion, WalletOperationKind, WalletOperationOutcome,
-    WalletOperationStarted,
-};
 use anyhow::{bail, Context, Result};
 use futures::{
     channel::{mpsc, oneshot},
     future::LocalBoxFuture,
     Future, FutureExt, StreamExt,
+};
+use moksha_protocol::{
+    Emitter, EngineEvent, WalletOperationCompletion, WalletOperationKind, WalletOperationOutcome,
+    WalletOperationStarted,
 };
 use std::rc::Rc;
 

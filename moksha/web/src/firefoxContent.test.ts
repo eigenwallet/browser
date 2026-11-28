@@ -9,7 +9,6 @@ afterEach(() => {
 type BridgeMessage = Record<string, unknown>;
 async function bridgeFixture() {
   let receivePage!: (event: unknown) => void;
-  let receiveExtension!: (message: unknown, sender: unknown) => unknown;
   type Port = {
     name: string;
     sender: { id: string; url: string; tab?: { id: number } };
@@ -31,11 +30,6 @@ async function bridgeFixture() {
     sendMessage: vi
       .fn<(message: object) => Promise<unknown>>()
       .mockResolvedValue({ state: "connecting" }),
-    onMessage: {
-      addListener: (fn: typeof receiveExtension) => {
-        receiveExtension = fn;
-      },
-    },
     onConnect: {
       addListener: (fn: typeof connectPort) => {
         connectPort = fn;
@@ -99,23 +93,12 @@ async function bridgeFixture() {
     window,
     page,
     attach,
-    extension: (message: unknown, sender: unknown) =>
-      receiveExtension(message, sender),
-    grant: () =>
-      receiveExtension(
-        {
-          type: "moksha-site-access-result",
-          session: "current",
-          allowed: true,
-        },
-        { id: "moksha", url: "moz-extension://wallet/background.html" },
-      ),
   };
 }
 
-it("resumes only the current document's approval from the extension background", async () => {
+it("rejects an incompatible build and connects a granted site on its next probe", async () => {
   const f = await bridgeFixture();
-  f.runtime.sendMessage.mockResolvedValue({ pending: true });
+  f.runtime.sendMessage.mockResolvedValueOnce({ state: "permission_required" });
   f.page("connect", "current", { buildCommit: "wrong-build" });
   expect(f.runtime.sendMessage).not.toHaveBeenCalled();
   expect(f.window.postMessage).toHaveBeenLastCalledWith(
@@ -125,23 +108,6 @@ it("resumes only the current document's approval from the extension background",
   f.page("connect");
   expect(f.runtime.sendMessage).toHaveBeenCalledOnce();
   await Promise.resolve();
-  const decision = {
-    type: "moksha-site-access-result",
-    session: "current",
-    allowed: true,
-  };
-  const background = {
-    id: "moksha",
-    url: "moz-extension://wallet/background.html",
-  };
-  f.extension(decision, { ...background, tab: { id: 5 } });
-  f.extension(decision, { id: "moksha", url: "https://site.test" });
-  f.extension({ ...decision, session: "previous" }, background);
-  expect(f.runtime.sendMessage).toHaveBeenCalledOnce();
-  await f.extension(decision, background);
-  expect(f.runtime.sendMessage).toHaveBeenCalledTimes(2);
-  await f.extension({ ...decision, allowed: false }, background);
-  expect(f.runtime.sendMessage).toHaveBeenCalledTimes(2);
   expect(f.window.postMessage).toHaveBeenLastCalledWith(
     expect.objectContaining({
       type: "status",
@@ -150,9 +116,29 @@ it("resumes only the current document's approval from the extension background",
     }),
     "https://site.test",
   );
+  f.runtime.sendMessage.mockResolvedValueOnce({ state: "connecting" });
+  f.page("probe");
+  expect(f.runtime.sendMessage).toHaveBeenCalledTimes(2);
+  expect(f.runtime.sendMessage).toHaveBeenLastCalledWith(
+    expect.objectContaining({ probe: true, session: "current" }),
+  );
+  await Promise.resolve();
+  const channel = f.attach();
+  expect(channel.port.postMessage).toHaveBeenCalledWith({ type: "ready" });
+  channel.receive({
+    type: "event",
+    data: JSON.stringify({
+      extensionSnapshot: { browserTaker: { lifecycle: { phase: "ready" } } },
+    }),
+  });
+  f.page("probe");
+  expect(f.window.postMessage).toHaveBeenLastCalledWith(
+    expect.objectContaining({ state: "connected", session: "current" }),
+    "https://site.test",
+  );
 });
 
-it("queues an explicit connection when permission arrives during a passive probe", async () => {
+it("queues an explicit connection when connect arrives during a passive probe", async () => {
   const f = await bridgeFixture();
   let resolve!: (value: unknown) => void;
   f.runtime.sendMessage.mockImplementationOnce(
@@ -162,7 +148,7 @@ it("queues an explicit connection when permission arrives during a passive probe
       }),
   );
   f.page("probe");
-  await f.grant();
+  f.page("connect");
   expect(f.runtime.sendMessage).toHaveBeenCalledOnce();
   resolve({ state: "permission_required" });
   await vi.waitFor(() =>
@@ -348,7 +334,7 @@ it.each([
   ],
   [
     "another extension page",
-    { id: "moksha", url: "moz-extension://wallet/site-permission.html" },
+    { id: "moksha", url: "moz-extension://wallet/other.html" },
   ],
 ])(
   "accepts the wallet connection only from the background page, not %s",

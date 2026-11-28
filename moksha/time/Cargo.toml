@@ -1,0 +1,17 @@
+[package]
+name = "moksha-time"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "The browser clock and the deadline race of the Moksha engine"
+
+[dependencies]
+futures = "0.3"
+futures-timer = { version = "3", features = ["wasm-bindgen"] }
+js-sys = "0.3"
+
+[lints.rust]
+unused_crate_dependencies = "warn"
+unconditional_recursion = "deny"
+
+[workspace]

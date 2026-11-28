@@ -135,11 +135,7 @@ export function ExtensionConnectPage(_props: { died: EngineDeath | null }) {
     unavailable: ["Install Eigenwallet extension", null],
     permission_required: [
       "Open your extension",
-      "Enable this site using its toggle in the extension Settings.",
-    ],
-    permission_pending: [
-      "Approve this site in the extension",
-      "Your access request is waiting in the extension’s permission window. Approve it to connect; this page updates automatically.",
+      "Enable this site in the extension Settings.",
     ],
     wallet_closed: [
       "The wallet extension isn’t running",

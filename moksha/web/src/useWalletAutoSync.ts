@@ -97,3 +97,89 @@ export function useWalletAutoSync({
     wallet,
   ]);
 }
+
+export const SYNC_RECOVERY_FIRST_DELAY_MS = 15_000;
+export const SYNC_RECOVERY_MAX_DELAY_MS = 3 * 60_000;
+
+export interface SyncRecoveryInput {
+  failed: boolean;
+  walletReady: boolean;
+  engineDied: boolean;
+  operationInFlight: boolean;
+  swapRunning: boolean;
+  attempts: number;
+}
+
+export function syncRecoveryDelay({
+  failed,
+  walletReady,
+  engineDied,
+  operationInFlight,
+  swapRunning,
+  attempts,
+}: SyncRecoveryInput): number | null {
+  if (
+    !failed ||
+    !walletReady ||
+    engineDied ||
+    operationInFlight ||
+    swapRunning
+  ) {
+    return null;
+  }
+  return Math.min(
+    SYNC_RECOVERY_FIRST_DELAY_MS * 2 ** attempts,
+    SYNC_RECOVERY_MAX_DELAY_MS,
+  );
+}
+
+export function useWalletSyncRecovery({
+  engine,
+  failed,
+  swapRunning,
+}: {
+  engine: EngineState;
+  failed: boolean;
+  swapRunning: boolean;
+}): void {
+  const attemptsRef = useRef(0);
+  const [rejectedRequests, setRejectedRequests] = useState(0);
+  const { activeWalletOperation, wallet, run } = engine;
+  const engineDied = engine.lifecycle.phase === "dead";
+
+  useEffect(() => {
+    const operationInFlight = activeWalletOperation != null;
+    if (!failed && !operationInFlight) {
+      attemptsRef.current = 0;
+    }
+
+    const delay = syncRecoveryDelay({
+      failed,
+      walletReady: wallet != null,
+      engineDied,
+      operationInFlight,
+      swapRunning,
+      attempts: attemptsRef.current,
+    });
+    if (delay == null) {
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      attemptsRef.current += 1;
+      run({ cmd: "sync_wallet" }).catch((error: unknown) => {
+        console.warn("Wallet sync after a failed sync was not started", error);
+        setRejectedRequests((requests) => requests + 1);
+      });
+    }, delay);
+    return () => clearTimeout(timer);
+  }, [
+    activeWalletOperation,
+    engineDied,
+    failed,
+    rejectedRequests,
+    run,
+    swapRunning,
+    wallet,
+  ]);
+}

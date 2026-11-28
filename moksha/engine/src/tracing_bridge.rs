@@ -1,4 +1,4 @@
-use crate::channel::{Emitter, EngineEvent};
+use moksha_protocol::{Emitter, EngineEvent};
 use swap_bob::logging::LogWriter;
 use tracing::{Level, Subscriber};
 use tracing_subscriber::filter::Targets;
@@ -17,6 +17,11 @@ fn log_filter() -> Targets {
         .with_target("swap_core", Level::DEBUG)
         .with_target("swap_machine", Level::DEBUG)
         .with_target("moksha_engine", Level::DEBUG)
+        .with_target("moksha_bitcoin_wallet", Level::DEBUG)
+        .with_target("moksha_p2p", Level::DEBUG)
+        .with_target("moksha_store", Level::DEBUG)
+        .with_target("moksha_swap_db", Level::DEBUG)
+        .with_target("moksha_sync", Level::DEBUG)
         .with_target("moksha_esplora_balancer", Level::DEBUG)
         .with_target("moksha_monero_balancer", Level::DEBUG)
         .with_target("monero_wallet_ng", Level::TRACE)
@@ -25,7 +30,7 @@ fn log_filter() -> Targets {
         .with_default(Level::INFO)
 }
 
-pub(crate) fn layer<E, S>(emitter: E) -> impl Layer<S>
+fn layer<E, S>(emitter: E) -> impl Layer<S>
 where
     E: Emitter + Clone + Send + Sync + 'static,
     S: Subscriber + for<'a> LookupSpan<'a>,

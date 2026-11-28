@@ -106,12 +106,13 @@ it.each([
       "storage",
       "unlimitedStorage",
       "scripting",
+      "tabs",
       ...hosts,
     ]);
+    expect(manifest.optional_permissions).toEqual(["*://*/*"]);
     expect(manifest.content_scripts[0].matches).toEqual(matches);
     expect(config).toEqual({
       network,
-      development: dev !== undefined,
       siteMatches: matches,
       standardOrigins: [...origins, ...extraOrigins],
       defaultSites: [

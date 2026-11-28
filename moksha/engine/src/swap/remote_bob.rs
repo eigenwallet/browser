@@ -1,8 +1,8 @@
-use crate::channel::{Emitter, EngineEvent, MakerMultiaddr, MoneroNodeUrl, SyncServerUrls};
 use anyhow::{bail, Context, Result};
-use bdk_wallet::bitcoin::Network;
+use bitcoin::Network;
 use futures::channel::{mpsc, oneshot};
 use futures::StreamExt;
+use moksha_protocol::{Emitter, EngineEvent, MakerMultiaddr, MoneroNodeUrl, SyncServerUrls};
 use serde::{Deserialize, Serialize};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -132,6 +132,7 @@ impl From<anyhow::Error> for EngineError {
 #[wasm_bindgen_test]
 #[ignore = "requires the swap docker harness; run by SWAP_TEST_TAKER=moksha"]
 async fn remote_bob() {
+    moksha_test_storage::install();
     console_error_panic_hook::set_once();
     crate::tracing_bridge::install(RemoteEmitter).expect("the log bridge should install");
 
@@ -185,15 +186,17 @@ async fn answer(call: Call) -> Result<serde_json::Value> {
         }
         Call::Balance => Ok(wallet()?.balance().await?.to_sat().into()),
         Call::TransactionFee { txid } => {
-            let wallet = wallet()?;
-            wallet.sync().await?;
-            let transaction = wallet
-                .get_raw_transaction(txid)
-                .await?
+            wallet()?.sync().await?;
+            let txid = txid.to_string();
+            let transaction = crate::open_wallet::bitcoin()?
+                .transactions(HashMap::new())?
+                .into_iter()
+                .find(|transaction| transaction.txid == txid)
                 .with_context(|| format!("Transaction {txid} not found"))?;
-            let fee = crate::wallet::with_wallet(|wallet| wallet.calculate_fee(&transaction))?
+            let fee_sats = transaction
+                .fee_sats
                 .with_context(|| format!("Could not calculate the fee of {txid}"))?;
-            Ok(fee.to_sat().into())
+            Ok(fee_sats.into())
         }
         Call::SpendingTransactions => {
             let transactions = wallet()?.wallet_spending_transactions().await?;
@@ -233,20 +236,15 @@ async fn answer(call: Call) -> Result<serde_json::Value> {
             RECOVERED.with(|recovered| recovered.borrow().clone()),
         )?),
         Call::State { swap_id } => {
-            let State::Bob(state) = database().await?.get_state(swap_id).await? else {
+            let State::Bob(state) = database()?.get_state(swap_id).await? else {
                 bail!("Swap {swap_id} is a maker's swap, not a taker's");
             };
             to_json(state)
         }
-        Call::PeerId { swap_id } => Ok(database()
-            .await?
-            .get_peer_id(swap_id)
-            .await?
-            .to_base58()
-            .into()),
+        Call::PeerId { swap_id } => Ok(database()?.get_peer_id(swap_id).await?.to_base58().into()),
         Call::Addresses { peer_id } => {
             let peer_id = peer_id.parse().context("Not a peer id")?;
-            let addresses = database().await?.get_addresses(peer_id).await?;
+            let addresses = database()?.get_addresses(peer_id).await?;
             Ok(addresses
                 .iter()
                 .map(ToString::to_string)
@@ -254,10 +252,10 @@ async fn answer(call: Call) -> Result<serde_json::Value> {
                 .into())
         }
         Call::MoneroAddressPool { swap_id } => Ok(serde_json::to_value(
-            database().await?.get_monero_address_pool(swap_id).await?,
+            database()?.get_monero_address_pool(swap_id).await?,
         )?),
         Call::ApolloProgress { swap_id } => Ok(serde_json::to_value(
-            database().await?.get_apollo_progress(swap_id).await?,
+            database()?.get_apollo_progress(swap_id).await?,
         )?),
         Call::Disconnect => bail!("Disconnect is handled in the read loop"),
     }
@@ -279,7 +277,7 @@ async fn setup(
     let replacement = crate::engine::swap_driver_handle()?
         .begin_wallet_replacement()
         .await?;
-    crate::wallet::init(
+    crate::open_wallet::init(
         mnemonic,
         false,
         [esplora_url],
@@ -407,8 +405,8 @@ impl bitcoin_wallet::Watchable for Watched {
     }
 }
 
-async fn database() -> Result<crate::database::AutomergeDatabase> {
-    crate::database::AutomergeDatabase::open().await
+fn database() -> Result<moksha_swap_db::AutomergeDatabase> {
+    crate::storage::swap_database()
 }
 
 fn environment() -> Result<Environment> {
@@ -419,7 +417,12 @@ fn environment() -> Result<Environment> {
 
 fn wallet() -> Result<Arc<dyn bitcoin_wallet::BitcoinWallet>> {
     let env_config = super::env_config()?;
-    crate::btc_wallet::handle(&env_config, RemoteEmitter)
+    moksha_bitcoin_wallet::handle(
+        crate::open_wallet::bitcoin()?,
+        crate::open_wallet::apollo_enabled()?,
+        &env_config,
+        RemoteEmitter,
+    )
 }
 
 fn to_json(state: BobState) -> Result<serde_json::Value> {

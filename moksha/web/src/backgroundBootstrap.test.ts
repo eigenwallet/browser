@@ -79,7 +79,7 @@ it.each([
   ["another extension", { ...walletTab, id: "other" }],
   [
     "another extension page",
-    { ...walletTab, url: "moz-extension://wallet/site-permission.html" },
+    { ...walletTab, url: "moz-extension://wallet/other.html" },
   ],
 ])("refuses startup status and retry to %s", async (_name, sender) => {
   const f = fixture();

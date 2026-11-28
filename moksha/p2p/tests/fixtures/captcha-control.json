@@ -1,0 +1,38 @@
+{
+  "client": [
+    {"type":"submit_captcha","request_id":"request-id","token":"captcha-token"},
+    {"type":"cancel","request_id":"request-id"},
+    {"type":"submit_peer_signature","request_id":"request-id","public_key":"public-key","signature":"signature"}
+  ],
+  "server": [
+    {"type":"challenge_offer","request_id":"request-id","timeout_secs":120,"captcha":{"site_key":"site-key"}},
+    {"type":"challenge_offer","request_id":"request-id","timeout_secs":120,"captcha":{"site_key":"site-key"},"peer_signature":{"maker_peer_id":"12D3KooWGxRNSCR5bfpoBARLJJRqpqzYeFZdrP8mmrsEZwEQy4nV","nonce":"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f","expires_at":1767225600}},
+    {"type":"authorized","request_id":"request-id","lease":"issued-lease","connection":"accepted"},
+    {"type":"authorized","request_id":"request-id","lease":"issued-lease","connection":"backend_unavailable"},
+    {"type":"rejected","request_id":"request-id","reason":"invalid_response"},
+    {"type":"rejected","request_id":"request-id","reason":"invalid_lease"},
+    {"type":"rejected","request_id":"request-id","reason":"cancelled"},
+    {"type":"rejected","request_id":"request-id","reason":"verification_unavailable"},
+    {"type":"method_declined","request_id":"request-id","method":"captcha","reason":"invalid_proof"},
+    {"type":"method_declined","request_id":"request-id","method":"captcha","reason":"unavailable"},
+    {"type":"method_declined","request_id":"request-id","method":"peer_signature","reason":"invalid_proof"},
+    {"type":"method_declined","request_id":"request-id","method":"peer_signature","reason":"not_trusted"},
+    {"type":"method_declined","request_id":"request-id","method":"peer_signature","reason":"unavailable"}
+  ],
+  "invalid_server": [
+    {"type":"challenge_prompt","request_id":"request-id","site_key":"site-key","timeout_secs":120},
+    {"type":"challenge_offer","request_id":"request-id","timeout_secs":120},
+    {"type":"challenge_offer","request_id":"request-id","timeout_secs":120,"captcha":{"site_key":"site-key"},"site_key":"site-key"},
+    {"type":"challenge_offer","request_id":"request-id","timeout_secs":120,"captcha":{"site_key":"site-key","extra":1}},
+    {"type":"challenge_offer","request_id":"request-id","timeout_secs":120,"captcha":{"site_key":"site-key"},"peer_signature":{"maker_peer_id":"12D3KooWGxRNSCR5bfpoBARLJJRqpqzYeFZdrP8mmrsEZwEQy4nV","nonce":"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"}},
+    {"type":"peer_signature_challenge","request_id":"request-id","maker_peer_id":"12D3KooWGxRNSCR5bfpoBARLJJRqpqzYeFZdrP8mmrsEZwEQy4nV","nonce":"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8","expires_at":1799999999},
+    {"type":"authorized","request_id":"request-id","connection":"accepted"},
+    {"type":"authorized","request_id":"request-id","lease":null,"connection":"accepted"},
+    {"type":"authorized","request_id":"request-id","lease":"issued-lease"},
+    {"type":"authorized","request_id":"request-id","lease":"issued-lease","connection":"unknown"},
+    {"type":"rejected","request_id":"request-id","reason":"invalid_response","lease":"issued-lease"},
+    {"type":"rejected","request_id":"request-id","reason":"backend_unavailable"},
+    {"type":"method_declined","request_id":"request-id","method":"peer_signature","reason":"unknown"},
+    {"type":"method_declined","request_id":"request-id","method":"unknown","reason":"not_trusted"}
+  ]
+}

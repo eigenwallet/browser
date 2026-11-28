@@ -14,11 +14,13 @@ export type WebsiteStartRequest = {
 };
 export type WebsiteStart = WebsiteStartRequest & {
   confirm: () => Promise<void>;
+  back: () => Promise<void>;
   close: () => Promise<void>;
 };
 
 let current: WebsiteStart | null = null;
 let answerConfirm: (() => void) | null = null;
+let answerBack: (() => void) | null = null;
 let answerClose: (() => void) | null = null;
 let answerStop: (() => void) | null = null;
 const listeners = new Set<() => void>();
@@ -40,6 +42,12 @@ export function confirmWebsiteStart(id: string) {
   answerConfirm();
 }
 
+export function backWebsiteStart(id: string) {
+  if (current?.id !== id || answerBack === null)
+    throw new Error("This swap is not waiting for a deposit");
+  answerBack();
+}
+
 export function closeWebsiteStart(id: string) {
   if (current?.id !== id || answerClose === null)
     throw new Error("This swap can no longer be closed");
@@ -54,6 +62,7 @@ export function websiteStartReceived(
   request: WebsiteStartRequest | null,
   confirm: (id: string) => Promise<void>,
   close: (id: string) => Promise<void>,
+  back: (id: string) => Promise<void>,
 ) {
   if (request?.id === current?.id && request?.step === current?.step) return;
   publish(
@@ -62,6 +71,7 @@ export function websiteStartReceived(
       : {
           ...request,
           confirm: () => confirm(request.id),
+          back: () => back(request.id),
           close: () => close(request.id),
         },
   );
@@ -104,6 +114,7 @@ export async function awaitWebsiteStart<Addresses>({
       lockSats,
       step,
       confirm: async () => confirmWebsiteStart(id),
+      back: async () => backWebsiteStart(id),
       close: async () => closeWebsiteStart(id),
     });
 
@@ -138,33 +149,56 @@ export async function awaitWebsiteStart<Addresses>({
       reject(new Error("The wallet engine stopped before the swap started"));
   });
   ended.catch(() => {});
-  const answered = new Promise<Addresses>((resolve) => {
-    answerConfirm = () => {
-      answerConfirm = null;
-      resolve(addresses());
-    };
-  });
+  const answered = () =>
+    new Promise<Addresses>((resolve) => {
+      answerConfirm = () => {
+        answerConfirm = null;
+        resolve(addresses());
+      };
+    });
+  const wentBack = () =>
+    new Promise<true>((resolve) => {
+      answerBack = () => {
+        answerBack = null;
+        resolve(true);
+      };
+    });
 
+  let answer = answered();
   try {
     show("details");
     await Promise.race([focus(), ended]);
-    const chosen = await Promise.race([answered, ended]);
-    if (funded() === null) {
-      show("checking");
-      await Promise.race([until(() => funded() !== null), ended]);
-    }
-    if (funded() !== true) {
+    for (;;) {
+      const chosen = await Promise.race([answer, ended]);
+      if (funded() === null) {
+        show("checking");
+        await Promise.race([until(() => funded() !== null), ended]);
+      }
+      if (funded() !== true) {
+        checkAmount();
+        show("deposit");
+        const back = await Promise.race([
+          until(() => funded() === true).then(() => false),
+          wentBack(),
+          ended,
+        ]);
+        answerBack = null;
+        if (back) {
+          answer = answered();
+          show("details");
+          continue;
+        }
+      }
       checkAmount();
-      show("deposit");
-      await Promise.race([until(() => funded() === true), ended]);
+      answerClose = null;
+      show("starting");
+      await Promise.race([start(chosen), ended]);
+      return;
     }
-    checkAmount();
-    answerClose = null;
-    show("starting");
-    await Promise.race([start(chosen), ended]);
   } finally {
     for (const stop of stops) stop();
     answerConfirm = null;
+    answerBack = null;
     answerClose = null;
     answerStop = null;
     publish(null);

@@ -13,6 +13,7 @@ what the test printed, and exits non-zero if a test failed or a binary
 reported no result.
 """
 
+import os
 import re
 import sys
 from collections import OrderedDict
@@ -73,6 +74,7 @@ def main():
         sys.exit(__doc__)
     ok = True
     failures = []
+    summary_rows = []
     total = {"ok": 0, "FAILED": 0, "ignored": 0}
     for arg in sys.argv[1:]:
         crate, log = arg.split("=", 1)
@@ -93,6 +95,8 @@ def main():
             total[key] += counts[key]
 
         complete = binaries > 0 and len(summaries) == binaries
+        elapsed = sum(s[3] for s in summaries) if summaries else 0.0
+        summary_rows.append((crate, counts["ok"], counts["FAILED"], counts["ignored"], elapsed, complete))
         head = f"{crate:<18} {counts['ok']:>4} passed"
         if counts["FAILED"]:
             head += paint(RED, f"  {counts['FAILED']} failed")
@@ -137,6 +141,22 @@ def main():
     if total["ignored"]:
         line += f", {total['ignored']} ignored"
     print(paint(BOLD + ";" + (GREEN if ok else RED), line))
+
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary_path:
+        with open(summary_path, "a", encoding="utf-8") as fh:
+            fh.write("### Moksha Firefox unit tests\n\n")
+            fh.write("| Crate | Passed | Failed | Ignored | Time |\n")
+            fh.write("| --- | ---: | ---: | ---: | ---: |\n")
+            for crate, passed, failed, ignored, elapsed, complete in summary_rows:
+                status = "" if complete else " (incomplete)"
+                fh.write(f"| `{crate}`{status} | {passed} | {failed} | {ignored} | {elapsed:.1f}s |\n")
+            fh.write(f"\n**Total:** {line}\n")
+            if failures:
+                fh.write("\n#### Failures\n")
+                for crate, path, _ in failures:
+                    fh.write(f"- `{crate}`: `{path}`\n")
+
     sys.exit(0 if ok else 1)
 
 

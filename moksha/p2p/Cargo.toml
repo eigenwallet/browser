@@ -1,0 +1,61 @@
+[package]
+name = "moksha-p2p"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "How the Moksha engine reaches a maker: the browser's libp2p WebSocket transport and the CAPTCHA-guard admission"
+
+[dependencies]
+getrandom = { version = "0.3", features = ["wasm_js"] }
+
+libp2p = { version = "0.54.1", features = [
+  "websocket-websys",
+  "relay",
+  "wasm-bindgen",
+] }
+
+moksha-protocol = { path = "../protocol" }
+moksha-store = { path = "../store" }
+moksha-time = { path = "../time" }
+
+anyhow = "1"
+bitcoin = "0.32"
+data-encoding = "2"
+futures = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+swap-p2p = { path = "../../swap-p2p", default-features = false }
+thiserror = "1"
+tokio = { version = "1", default-features = false, features = ["sync"] }
+tracing = "0.1"
+url = "2"
+uuid = { version = "1", features = ["v4", "js"] }
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+
+[dependencies.web-sys]
+version = "0.3"
+features = [
+  "WorkerGlobalScope",
+  "Request",
+  "Response",
+]
+
+[dev-dependencies]
+wasm-bindgen-test = "0.3"
+moksha-test-storage = { path = "../test-storage" }
+swap-bob = { path = "../../swap-bob", default-features = false }
+tracing-subscriber = { version = "0.3", features = ["json"] }
+
+[lints.rust]
+unused_crate_dependencies = "warn"
+unconditional_recursion = "deny"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+debug = "line-tables-only"
+strip = "none"
+
+[workspace]

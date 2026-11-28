@@ -1,0 +1,15 @@
+[package]
+name = "moksha-test-storage"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "The extension storage bridge for the tests of the Moksha browser crates"
+
+[dependencies]
+wasm-bindgen = "0.2"
+
+[lints.rust]
+unused_crate_dependencies = "warn"
+unconditional_recursion = "deny"
+
+[workspace]

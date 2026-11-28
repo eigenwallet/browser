@@ -265,6 +265,7 @@ it("opens a set-aside CAPTCHA from the swap form", async () => {
       site_key: "site-key",
       timeout_secs: 120,
       required: true,
+      other_methods_running: false,
       received_at_ms: Date.now(),
     }),
   );

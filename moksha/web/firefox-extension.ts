@@ -1,4 +1,3 @@
-import { createRequire } from "node:module";
 import { extensionSettings } from "./extension-settings";
 import { sourceCommit } from "./build-commit";
 import { copyFileSync, readFileSync } from "node:fs";
@@ -9,7 +8,11 @@ import packageJson from "./package.json";
 import standardOrigins from "./firefox/default-origins.json";
 import defaultEsploraUrls from "../default-esplora-urls.json";
 import defaultMoneroNodes from "../default-monero-nodes.json";
-import { localhostNames, siteAllowed } from "./firefox/site-policy";
+import {
+  hostPattern,
+  localhostNames,
+  siteAllowed,
+} from "./firefox/site-policy";
 
 const SITE_CONFIG = "virtual:moksha-site-config";
 const webRoot = path.dirname(fileURLToPath(import.meta.url));
@@ -43,7 +46,6 @@ export function firefoxExtension(engineDirectory: string): Plugin {
   let nodeMatches: string[];
   const siteConfig = () => ({
     network: process.env.VITE_NETWORK === "mainnet" ? "mainnet" : "testnet",
-    development,
     siteMatches,
     standardOrigins: siteOrigins,
     defaultSites: [{ origin: siteUrl.origin, url: siteUrl.href }],
@@ -85,10 +87,7 @@ export function firefoxExtension(engineDirectory: string): Plugin {
             ...defaultMoneroNodes.mainnet,
             ...defaultMoneroNodes.stagenet,
             ...syncServers,
-          ].map((url) => {
-            const { protocol, hostname } = new URL(url);
-            return `${protocol}//${hostname}/*`;
-          }),
+          ].map((url) => hostPattern(new URL(url).origin)),
         ),
       ].filter((match) => !siteMatches.includes(match));
       outputDirectory = path.resolve(config.root, config.build.outDir);
@@ -148,9 +147,11 @@ export function firefoxExtension(engineDirectory: string): Plugin {
               "storage",
               "unlimitedStorage",
               "scripting",
+              "tabs",
               ...siteMatches,
               ...nodeMatches,
             ],
+            optional_permissions: ["*://*/*"],
             content_scripts: [
               {
                 matches: siteMatches,
@@ -165,42 +166,18 @@ export function firefoxExtension(engineDirectory: string): Plugin {
           2,
         ),
       });
-      const require = createRequire(import.meta.url);
-      for (const [fileName, weight] of [
-        ["permission-regular.woff2", 400],
-        ["permission-bold.woff2", 700],
-      ] as const) {
-        this.emitFile({
-          type: "asset",
-          fileName,
-          source: readFileSync(
-            require.resolve(
-              `@fontsource/roboto/files/roboto-latin-${weight}-normal.woff2`,
-            ),
-          ),
-        });
-      }
-      for (const [fileName, source] of [
-        ["site-permission.js", "firefox/site-permission.ts"],
-        ["extension-worker.js", "firefox/extension-worker.ts"],
-      ]) {
-        this.emitFile({
-          type: "asset",
-          fileName,
-          source: await extensionScript(source),
-        });
-      }
-      for (const [fileName, source] of [
-        ["site-permission.html", "firefox/site-permission.html"],
-        ["site-permission.css", "firefox/site-permission.css"],
-        ["icon.png", "src/assets/eigenwallet-icon.png"],
-      ]) {
-        this.emitFile({
-          type: "asset",
-          fileName,
-          source: readFileSync(path.resolve(webRoot, source)),
-        });
-      }
+      this.emitFile({
+        type: "asset",
+        fileName: "extension-worker.js",
+        source: await extensionScript("firefox/extension-worker.ts"),
+      });
+      this.emitFile({
+        type: "asset",
+        fileName: "icon.png",
+        source: readFileSync(
+          path.resolve(webRoot, "src/assets/eigenwallet-icon.png"),
+        ),
+      });
     },
     closeBundle() {
       for (const name of ["moksha_engine.js", "moksha_engine_bg.wasm"]) {

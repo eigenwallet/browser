@@ -9,6 +9,10 @@ inputs:
     description: "Additional Rust targets to install and prepare for (e.g. x86_64-pc-windows-gnu when crossbuilding)"
     required: false
     default: "x86_64-unknown-linux-gnu"
+  wasm:
+    description: "Install clang and pinned wasm-bindgen-cli for Moksha builds"
+    required: false
+    default: "false"
 
 runs:
   using: "composite"
@@ -19,21 +23,23 @@ runs:
       run: ${{ env.APT_SET_CONF_COMMAND }}
 
     - name: Set env variables
-      uses: ./.github/actions/set-monero-env
+      uses: $/.github/actions/set-monero-env
 
     - name: Setup Node.js
-      uses: actions/setup-node@v4
+      uses: actions/setup-node@v4.4.0
       with:
         node-version: lts/*
 
     - name: Setup yarn via corepack
+      working-directory: src-gui
       shell: bash
       run: |
         corepack enable
 
     - name: Install Rust stable
-      uses: dtolnay/rust-toolchain@1.97
+      uses: dtolnay/rust-toolchain@master
       with:
+        toolchain: "1.97"
         targets: ${{ inputs.target }}
 
     - name: Install Tauri and build dependencies (Ubuntu)
@@ -72,6 +78,7 @@ runs:
         echo "CARGO_HTTP_MULTIPLEXING=false" >> $GITHUB_ENV
 
     - name: Install frontend dependencies
+      working-directory: src-gui
       shell: bash
       run: YARN_HTTP_TIMEOUT=10m yarn install --immutable
 
@@ -81,12 +88,12 @@ runs:
         yarn add -D @tauri-apps/cli@2.8.0
 
     - name: Install just globally
-      uses: taiki-e/install-action@v2
+      uses: taiki-e/install-action@v2.90.3
       with:
         tool: just@1.42.4
 
     - name: Install typeshare-cli globally
-      uses: taiki-e/install-action@v2
+      uses: taiki-e/install-action@v2.90.3
       with:
         tool: typeshare-cli@1.13.3
 
@@ -96,13 +103,13 @@ runs:
       run: npm install --global dprint@0.50
 
     - name: Install sqlx-cli globally
-      uses: taiki-e/install-action@v2
+      uses: taiki-e/install-action@v2.90.3
       with:
         tool: sqlx-cli@0.8.6
 
     - name: Install cross (armv7)
       if: inputs.host == 'armv7-unknown-linux-gnueabihf'
-      uses: taiki-e/install-action@v2
+      uses: taiki-e/install-action@v2.90.3
       with:
         tool: cross
 
@@ -111,6 +118,19 @@ runs:
       shell: bash
       run: |
         rustup target add ${{ inputs.target }}
+
+    - name: Install clang for Moksha wasm32 builds (Ubuntu)
+      if: inputs.wasm == 'true' && contains(inputs.host, 'ubuntu')
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y -o DPkg::Lock::Timeout=300 clang
+
+    - name: Install wasm-bindgen-cli for Moksha
+      if: inputs.wasm == 'true'
+      uses: taiki-e/install-action@v2.90.3
+      with:
+        tool: wasm-bindgen-cli@0.2.126
 
     - name: Prepare Windows build by building gcc from source
       if: contains(inputs.target, 'windows')

@@ -1,7 +1,8 @@
-use crate::document::Document;
 use anyhow::{bail, Context, Result};
 use automerge::ActorId;
-use bdk_wallet::bitcoin::Network;
+use bitcoin::Network;
+use moksha_store::document::Document;
+use moksha_swap_db::AutomergeDatabase;
 
 pub(crate) async fn open_wallet_document(
     network: Network,
@@ -16,7 +17,7 @@ pub(crate) async fn open_wallet_document(
         );
         return Ok(document);
     }
-    Document::open(&file, actor)
+    crate::document::open(&file, actor)
         .await
         .with_context(|| format!("Could not open the swap document {file}"))
 }
@@ -27,7 +28,7 @@ fn open_document(file: &str) -> Result<Option<Document>> {
     }
 
     crate::open_wallet::with_open(|open| {
-        let open_file = wallet_file(open.wallet.network()?, open.wallet.fingerprint())?;
+        let open_file = wallet_file(open.bitcoin.network()?, &open.fingerprint)?;
         if open_file != file {
             return Ok(None);
         }
@@ -40,11 +41,19 @@ pub(crate) fn active_wallet() -> Result<Document> {
     crate::open_wallet::with_open(|open| open.document.clone())
 }
 
+pub(crate) fn swap_database() -> Result<AutomergeDatabase> {
+    AutomergeDatabase::new(active_wallet()?)
+}
+
 fn wallet_file(network: Network, fingerprint: &str) -> Result<String> {
     Ok(format!(
         "eigenwallet-browser-swaps-{}-{fingerprint}.automerge",
         network_name(network)?
     ))
+}
+
+pub(crate) fn bitcoin_cache_key(network: Network, fingerprint: &str) -> Result<String> {
+    Ok(format!("bdk-{}-{fingerprint}", network_name(network)?))
 }
 
 pub(crate) fn network_name(network: Network) -> Result<&'static str> {
@@ -56,3 +65,6 @@ pub(crate) fn network_name(network: Network) -> Result<&'static str> {
     };
     Ok(name)
 }
+
+#[cfg(test)]
+mod tests;

@@ -1,13 +1,16 @@
+import ShieldOutlined from "@mui/icons-material/ShieldOutlined";
 import {
   Alert,
   Box,
   Button,
+  ButtonBase,
   Dialog,
   DialogContent,
   Snackbar,
   Typography,
 } from "@mui/material";
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { shallowEqual } from "react-redux";
 import { useAppDispatch } from "gui-shared/store";
 import { useBrowserSelector } from "./store";
@@ -26,11 +29,31 @@ import HcaptchaChallenge, {
 import { solveCaptcha } from "./engine";
 import { usesExtension } from "./extensionTransport";
 
-export default function CaptchaDialogs() {
-  const challenge = useBrowserSelector(
-    (state) => state.browserTaker.captchaChallenges[0],
+const CAPTCHA_WAITING = "A maker is waiting for a CAPTCHA. Solve CAPTCHA";
+
+export default function CaptchaDialogs({
+  onlyRequired = false,
+  barSlot,
+}: {
+  barSlot?: HTMLElement | null;
+  onlyRequired?: boolean;
+}) {
+  const challenges = useBrowserSelector(
+    (state) =>
+      state.browserTaker.captchaChallenges.filter(
+        (check) =>
+          !state.browserTaker.captchaOtherMethodsRunning.includes(
+            check.request_id,
+          ),
+      ),
+    shallowEqual,
   );
   const starts = useBrowserSelector(selectStarts, shallowEqual);
+  const challenge = onlyRequired
+    ? starts.length > 0
+      ? challenges[0]
+      : challenges.find((check) => check.required)
+    : challenges[0];
   const aside = useBrowserSelector((state) => state.browserTaker.captchaAside);
   const error = useBrowserSelector((state) => state.browserTaker.captchaError);
   const captchaRequest = useBrowserSelector(
@@ -83,6 +106,7 @@ export default function CaptchaDialogs() {
     pending === undefined &&
     error !== null &&
     error !== dismissed &&
+    (!onlyRequired || starts.length > 0) &&
     !(shown !== undefined && keptAside(aside, starts, shown));
   const barOpen = challenge !== undefined && pending === undefined;
 
@@ -117,6 +141,41 @@ export default function CaptchaDialogs() {
       setRetryPhase("idle");
     }
   };
+
+  const chip = (
+    <ButtonBase
+      ref={reopenButton}
+      title={CAPTCHA_WAITING}
+      aria-label={CAPTCHA_WAITING}
+      data-testid="captcha-reopen"
+      onClick={() => dispatch(captchaReopened())}
+      sx={{
+        flex: "none",
+        height: 36,
+        px: { xs: 1.125, sm: 1.5 },
+        gap: 0.75,
+        borderRadius: 999,
+        bgcolor: "action.hover",
+        color: "text.primary",
+        fontFamily: "inherit",
+        fontSize: "0.875rem",
+        fontWeight: 500,
+        lineHeight: 1,
+        whiteSpace: "nowrap",
+        "&:hover": { bgcolor: "action.selected" },
+        "&.Mui-focusVisible": {
+          outline: "2px solid",
+          outlineColor: "text.primary",
+          outlineOffset: 2,
+        },
+      }}
+    >
+      <ShieldOutlined sx={{ fontSize: 18, color: "primary.main" }} />
+      <Box component="span" sx={{ display: { xs: "none", sm: "inline" } }}>
+        Solve CAPTCHA
+      </Box>
+    </ButtonBase>
+  );
 
   return (
     <>
@@ -177,28 +236,17 @@ export default function CaptchaDialogs() {
           )}
         </DialogContent>
       </Dialog>
-      <Snackbar
-        open={barOpen}
-        anchorOrigin={{ vertical: "bottom", horizontal: "right" }}
-        data-testid="captcha-set-aside"
-      >
-        <Alert
-          severity="info"
-          action={
-            <Button
-              ref={reopenButton}
-              color="inherit"
-              size="small"
-              data-testid="captcha-reopen"
-              onClick={() => dispatch(captchaReopened())}
-            >
-              Solve CAPTCHA
-            </Button>
-          }
+      {barSlot === undefined ? (
+        <Snackbar
+          open={barOpen}
+          anchorOrigin={{ vertical: "bottom", horizontal: "right" }}
+          data-testid="captcha-set-aside"
         >
-          A maker is waiting for a CAPTCHA.
-        </Alert>
-      </Snackbar>
+          {chip}
+        </Snackbar>
+      ) : (
+        barOpen && barSlot !== null && createPortal(chip, barSlot)
+      )}
     </>
   );
 }

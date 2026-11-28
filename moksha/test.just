@@ -50,10 +50,17 @@ _engine-build:
 
 _build: _engine-build
 	cargo build --locked --package moksha-browser-test-fixture
+	cd moksha/bitcoin-wallet && env -u CC -u CXX cargo test --locked --release --lib --no-run --target wasm32-unknown-unknown
 	cd moksha/esplora-balancer && env -u CC -u CXX cargo test --locked --release --tests --no-run --target wasm32-unknown-unknown
 	cd moksha/monero-balancer && env -u CC -u CXX cargo test --locked --release --tests --no-run --target wasm32-unknown-unknown
+	cd moksha/monero-wallet && env -u CC -u CXX cargo test --locked --release --lib --no-run --target wasm32-unknown-unknown
+	cd moksha/p2p && env -u CC -u CXX cargo test --locked --release --lib --no-run --target wasm32-unknown-unknown
+	cd moksha/protocol && env -u CC -u CXX cargo test --locked --release --lib --no-run --target wasm32-unknown-unknown
+	cd moksha/store && env -u CC -u CXX cargo test --locked --release --lib --no-run --target wasm32-unknown-unknown
+	cd moksha/swap-db && env -u CC -u CXX cargo test --locked --release --lib --no-run --target wasm32-unknown-unknown
+	cd moksha/sync && env -u CC -u CXX cargo test --locked --release --lib --no-run --target wasm32-unknown-unknown
 
-[doc("Run every test of the engine and both balancers in Firefox")]
+[doc("Run every test of the browser-only crates in Firefox")]
 firefox: _preflight _build
 	#!/usr/bin/env bash
 	set -euo pipefail
@@ -91,7 +98,8 @@ firefox: _preflight _build
 	mkdir -p "$logs"
 	reports=()
 	SECONDS=0
-	for test_target in "engine --lib" "esplora-balancer --tests" "monero-balancer --tests"; do
+	for test_target in "engine --lib" "bitcoin-wallet --lib" "esplora-balancer --tests" "monero-balancer --tests" \
+		"monero-wallet --lib" "p2p --lib" "protocol --lib" "store --lib" "swap-db --lib" "sync --lib"; do
 		read -r crate selector <<<"$test_target"
 		cd "{{ root }}/moksha/$crate"
 		env -u CC -u CXX -u GECKODRIVER -u CHROMEDRIVER -u CHROMEDRIVER_REMOTE \
@@ -111,13 +119,18 @@ firefox: _preflight _build
 	fi
 	exit "$status"
 
+[private]
+_headless-tests:
+	@grep -l '^use harness::bob\b' swap/tests/*.rs | xargs grep -L '\.desktop()' | sort
+
 [doc("Run a swap docker test with moksha-engine as Bob, without UI; without a test, list them")]
 e2e-headless test_name="":
 	#!/usr/bin/env bash
 	set -euo pipefail
 	cd "{{ root }}"
+	just=("{{ just_executable() }}" --justfile "{{ root }}/justfile" --working-directory "{{ root }}")
 	tests() {
-		grep -l '^use harness::bob\b' swap/tests/*.rs | sort
+		"${just[@]}" moksha test _headless-tests
 	}
 	list() {
 		echo "just moksha test e2e-headless <test>, where <test> is one of:"
@@ -142,8 +155,59 @@ e2e-headless test_name="":
 		list >&2
 		exit 2
 	fi
-	"{{ just_executable() }}" --justfile "{{ root }}/justfile" --working-directory "{{ root }}" moksha test _engine-build
+	"${just[@]}" moksha test _engine-build
 	SWAP_TEST_TAKER=moksha RUST_BACKTRACE=1 cargo test --package swap --test "{{ test_name }}" -- --nocapture
+
+[private]
+e2e-headless-shard shard total:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	cd "{{ root }}"
+	(( {{ shard }} >= 1 && {{ shard }} <= {{ total }} )) || { echo "invalid shard {{ shard }}/{{ total }}" >&2; exit 2; }
+	just=("{{ just_executable() }}" --justfile "{{ root }}/justfile" --working-directory "{{ root }}")
+	discovered="$("${just[@]}" moksha test _headless-tests)"
+	all_tests=()
+	while IFS= read -r line; do
+		[[ -n "$line" ]] && all_tests+=("$line")
+	done <<< "$discovered"
+	(( ${#all_tests[@]} > 0 )) || { echo "no headless swap tests discovered" >&2; exit 1; }
+	selected=()
+	for i in "${!all_tests[@]}"; do
+		if (( (i % {{ total }}) + 1 == {{ shard }} )); then
+			selected+=("$(basename "${all_tests[$i]}" .rs)")
+		fi
+	done
+	(( ${#selected[@]} > 0 )) || { echo "shard {{ shard }}/{{ total }} selected no tests" >&2; exit 1; }
+	"${just[@]}" moksha test _engine-build
+	logs="{{ root }}/target/moksha-headless"
+	mkdir -p "$logs"
+	if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+		{
+			echo "### Moksha headless swaps (shard {{ shard }}/{{ total }})"
+			echo ""
+			echo "| Test | Result | Time |"
+			echo "| --- | --- | ---: |"
+		} >> "$GITHUB_STEP_SUMMARY"
+	fi
+	failed=()
+	for name in "${selected[@]}"; do
+		echo "=== [shard {{ shard }}/{{ total }}] $name ==="
+		start=$SECONDS
+		if SWAP_TEST_TAKER=moksha RUST_BACKTRACE=1 cargo test --package swap --test "$name" -- --nocapture \
+			>"$logs/$name.log" 2>&1; then
+			result="PASS"
+		else
+			result="FAIL"
+			failed+=("$name")
+			tail -n 60 "$logs/$name.log" || true
+		fi
+		elapsed=$((SECONDS - start))
+		echo "$result $name (${elapsed}s)"
+		if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+			echo "| \`$name\` | $result | ${elapsed}s |" >> "$GITHUB_STEP_SUMMARY"
+		fi
+	done
+	(( ${#failed[@]} == 0 )) || { echo "Failed headless tests: ${failed[*]}" >&2; exit 1; }
 
 [doc("Remove the Docker containers, networks and volumes that killed test runs left")]
 prune:

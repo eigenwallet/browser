@@ -7,9 +7,11 @@ import {
   Switch,
   Typography,
 } from "@mui/material";
-import { ArrowOutward, CodeOutlined } from "@mui/icons-material";
+import { AddOutlined, ArrowOutward, CodeOutlined } from "@mui/icons-material";
 import { useEffect, useState } from "react";
+import AddWebsiteDialog from "./AddWebsiteDialog";
 import { extensionApi } from "./extensionApi";
+import { setWebsiteAccess } from "./websiteAccess";
 
 type Site = {
   origin: string;
@@ -29,6 +31,7 @@ export default function ConnectedSites({
   const [sites, setSites] = useState<Site[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
   const privateWindow = extensionApi().extension.inIncognitoContext;
   useEffect(() => {
     const api = extensionApi();
@@ -58,21 +61,12 @@ export default function ConnectedSites({
       api.storage.onChanged.removeListener(changed);
     };
   }, []);
-  const setEnabled = async (site: Site, enabled: boolean) => {
+  const setEnabled = (site: Site, enabled: boolean) => {
     setPending(`${site.privateWindow}:${site.origin}`);
     setError(null);
-    try {
-      await extensionApi().runtime.sendMessage({
-        type: "moksha-set-site",
-        origin: site.origin,
-        privateWindow: site.privateWindow,
-        enabled,
-      });
-    } catch (failure) {
-      setError(String(failure));
-    } finally {
-      setPending(null);
-    }
+    setWebsiteAccess(site, enabled)
+      .catch((failure: unknown) => setError(String(failure)))
+      .finally(() => setPending(null));
   };
   if (sites === null)
     return (
@@ -92,7 +86,7 @@ export default function ConnectedSites({
       )}
       {sites.length === 0 && (
         <Typography color="text.secondary">
-          No sites have requested access yet.
+          No websites yet. Add one from an open tab.
         </Typography>
       )}
       {sites.map((site) => (
@@ -142,7 +136,7 @@ export default function ConnectedSites({
             <Switch
               checked={site.enabled}
               disabled={pending !== null}
-              onChange={(_, enabled) => void setEnabled(site, enabled)}
+              onChange={(_, enabled) => setEnabled(site, enabled)}
               slotProps={{
                 input: {
                   "aria-label": `Enable ${site.origin}${site.privateWindow ? " in private windows" : ""}`,
@@ -197,6 +191,23 @@ export default function ConnectedSites({
           </Box>
         </Paper>
       ))}
+      <Button
+        variant="outlined"
+        color="inherit"
+        startIcon={<AddOutlined />}
+        data-testid="add-swap-site"
+        disabled={pending !== null}
+        onClick={() => setAdding(true)}
+        sx={{ justifySelf: "start" }}
+      >
+        Add a website from an open tab
+      </Button>
+      {adding && (
+        <AddWebsiteDialog
+          privateWindow={privateWindow}
+          onClose={() => setAdding(false)}
+        />
+      )}
     </Box>
   );
 }

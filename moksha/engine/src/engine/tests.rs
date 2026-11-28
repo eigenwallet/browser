@@ -1,8 +1,8 @@
 use super::*;
-use crate::channel::EngineEvent;
 use crate::swap_drivers::DriverExit;
 use futures::channel::oneshot;
 use futures::FutureExt;
+use moksha_protocol::EngineEvent;
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::time::Duration;

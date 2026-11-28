@@ -2761,46 +2761,68 @@ dependencies = [
 ]
 
 [[package]]
+name = "moksha-bitcoin-wallet"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "bdk_esplora",
+ "bdk_wallet",
+ "bitcoin-wallet",
+ "futures",
+ "getrandom 0.3.4",
+ "js-sys",
+ "moksha-esplora-balancer",
+ "moksha-protocol",
+ "moksha-store",
+ "moksha-time",
+ "send_wrapper",
+ "serde_json",
+ "swap-bob",
+ "swap-core",
+ "swap-env",
+ "swap-p2p",
+ "thiserror 1.0.69",
+ "tokio",
+ "tracing",
+ "utxo-ownership-proof",
+ "wasm-bindgen-futures",
+]
+
+[[package]]
 name = "moksha-engine"
-version = "0.12.3"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "async-trait",
  "automerge",
  "backoff",
- "bdk_esplora",
- "bdk_wallet",
  "bip39",
  "bitcoin",
  "bitcoin-wallet",
- "chacha20poly1305",
  "console_error_panic_hook",
- "crc32fast",
  "futures",
  "futures-timer",
- "getrandom 0.2.17",
  "getrandom 0.3.4",
- "hmac",
  "js-sys",
  "libp2p",
- "moksha-esplora-balancer",
- "moksha-monero-balancer",
+ "moksha-bitcoin-wallet",
+ "moksha-monero-wallet",
+ "moksha-p2p",
+ "moksha-protocol",
+ "moksha-store",
+ "moksha-swap-db",
+ "moksha-sync",
+ "moksha-test-storage",
+ "moksha-time",
  "monero-address",
- "monero-daemon-rpc",
- "monero-interface",
- "monero-oxide-ext",
- "monero-wallet",
  "monero-wallet-ng",
- "rust_decimal",
- "send_wrapper",
  "serde",
  "serde-wasm-bindgen",
- "serde_bytes",
  "serde_json",
  "sha2 0.10.9",
  "swap-bob",
  "swap-core",
- "swap-db",
  "swap-env",
  "swap-machine",
  "swap-p2p",
@@ -2808,15 +2830,12 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
- "typeshare",
  "url",
- "utxo-ownership-proof",
  "uuid",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "wasm-bindgen-test",
  "web-sys",
- "web-time",
  "zip",
 ]
 
@@ -2844,6 +2863,164 @@ dependencies = [
  "monero-daemon-rpc",
  "monero-interface",
  "tracing",
+]
+
+[[package]]
+name = "moksha-monero-wallet"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "backoff",
+ "getrandom 0.3.4",
+ "js-sys",
+ "moksha-monero-balancer",
+ "moksha-protocol",
+ "moksha-time",
+ "monero-address",
+ "monero-daemon-rpc",
+ "monero-interface",
+ "monero-oxide-ext",
+ "monero-wallet",
+ "send_wrapper",
+ "swap-bob",
+ "swap-core",
+ "tokio",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
+name = "moksha-p2p"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bitcoin",
+ "data-encoding",
+ "futures",
+ "getrandom 0.3.4",
+ "js-sys",
+ "libp2p",
+ "moksha-protocol",
+ "moksha-store",
+ "moksha-time",
+ "serde",
+ "serde_json",
+ "swap-p2p",
+ "thiserror 1.0.69",
+ "tokio",
+ "tracing",
+ "url",
+ "uuid",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
+name = "moksha-protocol"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "getrandom 0.3.4",
+ "libp2p",
+ "monero-wallet-ng",
+ "serde",
+ "swap-bob",
+ "swap-p2p",
+ "typeshare",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "moksha-store"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "automerge",
+ "crc32fast",
+ "futures",
+ "js-sys",
+ "moksha-time",
+ "serde",
+ "serde-wasm-bindgen",
+ "serde_bytes",
+ "tracing",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+]
+
+[[package]]
+name = "moksha-swap-db"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "automerge",
+ "getrandom 0.3.4",
+ "js-sys",
+ "libp2p",
+ "moksha-protocol",
+ "moksha-store",
+ "moksha-time",
+ "monero-address",
+ "rust_decimal",
+ "send_wrapper",
+ "serde",
+ "serde_json",
+ "swap-core",
+ "swap-db",
+ "swap-machine",
+ "tracing",
+ "uuid",
+ "wasm-bindgen",
+]
+
+[[package]]
+name = "moksha-sync"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "automerge",
+ "backoff",
+ "bitcoin",
+ "chacha20poly1305",
+ "futures",
+ "futures-timer",
+ "getrandom 0.3.4",
+ "hmac",
+ "js-sys",
+ "libp2p",
+ "moksha-protocol",
+ "moksha-store",
+ "moksha-time",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "swap-bob",
+ "tracing",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "web-time",
+]
+
+[[package]]
+name = "moksha-test-storage"
+version = "0.1.0"
+dependencies = [
+ "wasm-bindgen",
+]
+
+[[package]]
+name = "moksha-time"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "futures-timer",
+ "js-sys",
 ]
 
 [[package]]

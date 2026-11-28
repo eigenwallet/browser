@@ -159,11 +159,13 @@ mod browser_tests {
 
     #[wasm_bindgen_test::wasm_bindgen_test]
     async fn seed_operations_preserve_order_and_creation_time() {
+        moksha_test_storage::install();
         assert_seed_operations_preserve_order_and_creation_time().await;
     }
 
     #[wasm_bindgen_test::wasm_bindgen_test]
     async fn actor_ids_are_profile_local_and_survive_reload() {
+        moksha_test_storage::install();
         assert_actor_ids_are_profile_local_and_survive_reload().await;
     }
 }

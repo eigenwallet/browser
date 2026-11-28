@@ -1,304 +1,228 @@
 name: CI
 
 on:
-  pull_request: # Need to run on pull-requests, otherwise PRs from forks don't run
+  pull_request:
   push:
     branches:
-      - "master" # Always build head of master for the badge in the README
+      - "master"
+
+permissions:
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  static_analysis:
-    runs-on: ubuntu-22.04
+  rust_clippy:
+    name: Rust / clippy
+    runs-on: [self-hosted, ubuntu-22.04]
+    timeout-minutes: 30
     if: github.event_name == 'push' || !github.event.pull_request.draft
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Setup build environment (cli tools, dependencies)
-        uses: ./.github/actions/setup-build-environment
+      - uses: actions/checkout@v4.4.0
+      - uses: $/.github/actions/setup-build-environment
         with:
           host: ubuntu-22.04
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
 
-      - name: Run clippy with default features
-        run: cargo clippy --workspace --all-targets -- -D warnings
-
-      - name: Run clippy with all features enabled
-        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
-
-  gui_eslint:
-    runs-on: ubuntu-22.04
+  rust_check_stable:
+    name: Rust / check (stable)
+    runs-on: [self-hosted, ubuntu-22.04]
+    timeout-minutes: 30
     if: github.event_name == 'push' || !github.event.pull_request.draft
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Setup build environment (cli tools, dependencies)
-        uses: ./.github/actions/setup-build-environment
+      - uses: actions/checkout@v4.4.0
+      - uses: $/.github/actions/setup-build-environment
         with:
           host: ubuntu-22.04
+      - run: cargo check --all-targets
 
-      - name: Run GUI eslint checks
-        run: just check_gui_eslint
-
-  gui_tsc:
-    runs-on: ubuntu-22.04
+  moksha_check:
+    name: Moksha / check (wasm32)
+    runs-on: [self-hosted, ubuntu-22.04]
+    timeout-minutes: 20
     if: github.event_name == 'push' || !github.event.pull_request.draft
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Setup build environment (cli tools, dependencies)
-        uses: ./.github/actions/setup-build-environment
+      - uses: actions/checkout@v4.4.0
+      - uses: $/.github/actions/setup-build-environment
         with:
           host: ubuntu-22.04
+          wasm: "true"
+      - run: just moksha check
 
-      - name: Run GUI generate bindings
-        run: just bindings
-
-      - name: Run GUI tsc checks
-        run: just check_gui_tsc
-
-  sqlx_test:
-    runs-on: ubuntu-22.04
+  moksha_web:
+    name: Moksha / web & native crates
+    runs-on: [self-hosted, ubuntu-22.04]
+    timeout-minutes: 25
     if: github.event_name == 'push' || !github.event.pull_request.draft
     steps:
-      - uses: actions/checkout@v4
-      - name: Setup build environment (cli tools, dependencies)
-        uses: ./.github/actions/setup-build-environment
+      - uses: actions/checkout@v4.4.0
+      - uses: $/.github/actions/setup-build-environment
         with:
           host: ubuntu-22.04
+      - run: just check_gui_eslint
+      - run: just bindings && just check_gui_tsc
+      - run: yarn workspace moksha-web test
+      - run: python3 -m unittest discover -s moksha/deploy -p "test_*.py"
+      - run: cargo test --locked -p moksha-orchestrator -p moksha-sync-server
 
-      - name: Run sqlx cache setup script
+  moksha_build:
+    name: Moksha / build (wasm)
+    runs-on: [self-hosted, ubuntu-22.04]
+    timeout-minutes: 30
+    if: github.event_name == 'push' || !github.event.pull_request.draft
+    steps:
+      - uses: actions/checkout@v4.4.0
+      - uses: $/.github/actions/setup-build-environment
+        with:
+          host: ubuntu-22.04
+          wasm: "true"
+      - name: Build release website and extension
+        env:
+          VITE_SITE_URL: https://moksha.ci.invalid/
+          MOKSHA_TESTNET_SYNC_SERVER_URLS: https://sync.ci.invalid
+        run: just moksha engine
+      - name: Build regtest engine for UI E2E
+        run: just moksha test e2e-engine
+      - name: Upload UI E2E engine Wasm
+        uses: actions/upload-artifact@v4.6.2
+        with:
+          name: moksha-e2e-engine
+          path: moksha/engine/www-e2e
+          retention-days: 3
+          overwrite: true
+
+  moksha_firefox_unit:
+    name: Moksha / unit (Firefox)
+    runs-on: [self-hosted, ubuntu-22.04]
+    timeout-minutes: 30
+    if: github.event_name == 'push' || !github.event.pull_request.draft
+    steps:
+      - uses: actions/checkout@v4.4.0
+      - uses: $/.github/actions/setup-build-environment
+        with:
+          host: ubuntu-22.04
+          wasm: "true"
+      - run: just moksha test firefox
+      - name: Upload unit logs on failure
+        if: ${{ !success() }}
+        uses: actions/upload-artifact@v4.6.2
+        with:
+          name: moksha-firefox-unit-logs
+          path: target/moksha-test
+          retention-days: 14
+      - name: Prune leftover Docker containers
+        if: always()
+        run: just moksha test prune
+
+  moksha_ui_e2e:
+    name: Moksha / UI E2E (${{ matrix.test_name }})
+    needs: [moksha_build]
+    runs-on: [self-hosted, ubuntu-22.04]
+    timeout-minutes: 30
+    if: github.event_name == 'push' || !github.event.pull_request.draft
+    strategy:
+      fail-fast: false
+      matrix:
+        test_name:
+          - declined_request
+          - denied_offer
+          - deposit_too_small
+          - happy_path
+          - maker_restart
+          - refund
+          - refund_without_monero
+          - restore_wallet
+          - wallet_receive
+          - wallet_reload_mid_swap
+    steps:
+      - uses: actions/checkout@v4.4.0
+      - uses: $/.github/actions/setup-build-environment
+        with:
+          host: ubuntu-22.04
+      - uses: actions/download-artifact@v4.3.0
+        with:
+          name: moksha-e2e-engine
+          path: moksha/engine/www-e2e
+      - run: just bindings
+      - name: Run UI E2E ${{ matrix.test_name }}
+        run: RUST_BACKTRACE=1 cargo test --package moksha-e2e --test "${{ matrix.test_name }}" -- --nocapture
+      - name: Write failure details to summary
+        if: ${{ !success() }}
         run: |
-          just generate-sqlx-cache
+          dir="target/moksha-e2e/${{ matrix.test_name }}"
+          if [ -f "$dir/timeout.txt" ]; then
+            {
+              echo "### Failure: ${{ matrix.test_name }}"
+              echo '```'
+              head -n 120 "$dir/timeout.txt"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Upload failure artifacts
+        if: ${{ !success() }}
+        uses: actions/upload-artifact@v4.6.2
+        with:
+          name: ui-e2e-${{ matrix.test_name }}
+          path: target/moksha-e2e/${{ matrix.test_name }}
+          retention-days: 14
+      - name: Upload happy_path recording
+        if: success() && matrix.test_name == 'happy_path'
+        uses: actions/upload-artifact@v4.6.2
+        with:
+          name: ui-e2e-happy_path-video
+          path: target/moksha-e2e/happy_path/browser.mp4
+          retention-days: 3
+      - name: Prune leftover Docker containers
+        if: always()
+        run: just moksha test prune
 
-  build:
+  moksha_headless_swaps:
+    name: Moksha / headless swaps (${{ matrix.shard }}/4)
+    runs-on: [self-hosted, ubuntu-22.04]
+    timeout-minutes: 120
+    if: github.event_name == 'push' || !github.event.pull_request.draft
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - target: x86_64-unknown-linux-gnu
-            os: ubuntu-22.04
-          - target: x86_64-apple-darwin
-            os: macos-15-intel
-          - target: aarch64-apple-darwin
-            os: macos-15
-          - target: x86_64-pc-windows-gnu
-            os: ubuntu-22.04
-
-    runs-on: ${{ matrix.os }}
-    if: github.event_name == 'push' || !github.event.pull_request.draft
+        shard: [1, 2, 3, 4]
     steps:
-      - uses: actions/checkout@v4
-      - name: Setup build environment (cli tools, dependencies)
-        uses: ./.github/actions/setup-build-environment
-        with:
-          host: ${{ matrix.os }}
-          target: ${{ matrix.target }}
-
-      - name: Build binary
-        run: cargo build -p swap --target ${{ matrix.target }} -vv
-
-      - name: Upload swap binary
-        uses: actions/upload-artifact@v4
-        with:
-          name: swap-${{ matrix.target }}
-          path: target/${{ matrix.target }}/debug/swap
-
-      - name: Upload asb binary
-        uses: actions/upload-artifact@v4
-        with:
-          name: asb-${{ matrix.target }}
-          path: target/${{ matrix.target }}/debug/asb
-
-  test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-22.04, macos-15]
-    runs-on: ${{ matrix.os }}
-    if: github.event_name == 'push' || !github.event.pull_request.draft
-    steps:
-      - uses: actions/checkout@v4
-      - name: Setup build environment (cli tools, dependencies)
-        uses: ./.github/actions/setup-build-environment
-        with:
-          host: ${{ matrix.os }}
-
-      - name: Run monero-harness tests
-        if: matrix.os == 'ubuntu-22.04'
-        run: cargo test --package monero-harness --all-features
-
-      - name: Run library tests
-        run: cargo test  --lib
-
-      # The other tests of the swap binary are outdated
-      - name: Run swap binary fee test
-        run: cargo test --package swap --bin swap swap_fee_excludes_funds_outside_the_input_limit
-
-      - name: Run Monero conflict tests
-        run: cargo test --package monero-tests --test double_spend
-
-      - name: Run Monero construction throttle tests
-        run: cargo test --manifest-path monero-wallet/Cargo.toml --test construction_throttle
-
-      - name: Run maker fee config tests
-        run: cargo test --package swap-env --test maker_fee_config
-
-  docker_tests:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - package: bitcoin-wallet
-            test_name: integration
-          - package: swap
-            test_name: happy_path
-          - package: swap
-            test_name: happy_path_alice_developer_tip
-          - package: swap
-            test_name: happy_path_alice_developer_tip_subaddress
-          - package: swap
-            test_name: happy_path_bob_donates_to_developer
-          - package: swap
-            test_name: happy_path_bob_donates_to_developer_subaddress
-          - package: swap
-            test_name: happy_path_restart_bob_after_xmr_locked
-          - package: swap
-            test_name: happy_path_restart_bob_before_xmr_locked
-          - package: swap
-            test_name: happy_path_restart_alice_after_xmr_locked
-          - package: swap
-            test_name: happy_path_hermes_disabled
-          - package: swap
-            test_name: happy_path_no_p2p_after_btc_lock
-          - package: swap
-            test_name: alice_and_bob_refund_using_cancel_and_refund_command
-          - package: swap
-            test_name: alice_and_bob_refund_using_cancel_then_refund_command
-          - package: swap
-            test_name: refund_requires_confirmed_cancel
-          - package: swap
-            test_name: alice_and_bob_refund_using_cancel_and_refund_command_timelock_not_expired
-          - package: swap
-            test_name: alice_manually_punishes_after_bob_dead_and_bob_cancels
-          - package: swap
-            test_name: punish
-          - package: swap
-            test_name: alice_punishes_after_restart_bob_dead
-          - package: swap
-            test_name: alice_manually_punishes_after_bob_dead
-          - package: swap
-            test_name: alice_refunds_after_restart_bob_refunded
-          - package: swap
-            test_name: ensure_same_swap_id
-          - package: swap
-            test_name: happy_path_bob_recovers_swap_from_apollo
-          - package: swap
-            test_name: happy_path_bob_recovers_swap_from_apollo_after_alice_redeemed
-          - package: swap
-            test_name: concurrent_bobs_before_xmr_lock_proof_sent
-            timeout_minutes: 45
-          - package: swap
-            test_name: concurrent_bobs_after_xmr_lock_proof_sent
-            timeout_minutes: 45
-          - package: swap
-            test_name: alice_cancels_while_waiting_for_xmr_construction_turn
-          - package: swap
-            test_name: alice_waits_for_xmr_construction_cooldown
-          - package: swap
-            test_name: xmr_construction_discards_cancelled_native_result
-          - package: swap
-            test_name: alice_manually_redeems_after_enc_sig_learned
-          - package: swap
-            test_name: alice_refuses_cooperative_redeem_for_malicious_swap
-          - package: swap
-            test_name: happy_path_bob_offline_while_alice_redeems_btc
-          - package: swap
-            test_name: alice_empty_balance_after_started_btc_early_refund
-          - package: swap
-            test_name: alice_broken_wallet_rpc_after_started_btc_early_refund
-          - package: swap
-            test_name: alice_rebuilds_xmr_lock_after_confirmed_double_spend
-          - package: swap
-            test_name: alice_does_not_rebuild_xmr_lock_with_untrusted_daemon
-          - package: swap
-            test_name: alice_does_not_rebuild_xmr_lock_for_mempool_double_spend
-          - package: swap
-            test_name: alice_does_not_rebuild_xmr_lock_when_shared_wallet_not_empty
-          - package: swap
-            test_name: happy_path_alice_does_not_send_transfer_proof
-          - package: swap
-            test_name: partial_refund_bob_claims_amnesty
-          - package: swap
-            test_name: partial_refund_alice_burns
-          - package: swap
-            test_name: partial_refund_alice_burns_after_command
-          - package: swap
-            test_name: partial_refund_alice_grants_final_amnesty
-          - package: swap
-            test_name: swap_rejected_deposit_too_small
-          - package: swap
-            test_name: swap_rejected_invalid_bitcoin_lock_input
-          - package: swap
-            test_name: bob_abandons_swap_setup_before_committing
-          - package: swap
-            test_name: bob_declines_swap_setup
-          - package: swap
-            test_name: bob_does_not_lock_when_alice_fails_to_persist_swap
-          - package: swap
-            test_name: bob_does_not_lock_when_alice_database_is_locked
-          - package: swap
-            test_name: bob_does_not_publish_btc_lock_after_deadline
-          - package: swap
-            test_name: swap_rejected_low_bitcoin_lock_fee
-          - package: swap
-            test_name: partial_refund_bob_restart_detects_withhold
-          - package: swap
-            test_name: alice_and_bob_refund_using_cancel_and_refund_command_partial_refund
-          - package: swap
-            test_name: alice_and_bob_refund_using_cancel_and_refund_command_partial_refund_withheld
-          - package: swap
-            test_name: bob_refunds_when_xmr_amount_is_not_exact
-          - package: swap
-            test_name: set_external_bitcoin_redeem_address
-          - package: monero-sys
-            test_name: restore_wallet
-          - package: monero-tests
-            test_name: reserve_proof
-          - package: monero-tests
-            test_name: transaction_keys
-          - package: monero-tests
-            test_name: transfers
-          - package: monero-tests
-            test_name: transfers_wrong_key
-          - package: monero-tests
-            test_name: sweep
-
-    runs-on: ubuntu-22.04
-    timeout-minutes: ${{ matrix.timeout_minutes || 90 }}
-    if: github.event_name == 'push' || !github.event.pull_request.draft
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Setup build environment (cli tools, dependencies)
-        uses: ./.github/actions/setup-build-environment
+      - uses: actions/checkout@v4.4.0
+      - uses: $/.github/actions/setup-build-environment
         with:
           host: ubuntu-22.04
-
-      - name: Run test ${{ matrix.test_name }}
-        run: cargo test --package ${{ matrix.package }} --test ${{ matrix.test_name }} -- --nocapture
-
-  check_stable:
-    runs-on: ubuntu-22.04
-    if: github.event_name == 'push' || !github.event.pull_request.draft
-    steps:
-      - uses: actions/checkout@v4
-      - name: Setup build environment (cli tools, dependencies)
-        uses: ./.github/actions/setup-build-environment
+          wasm: "true"
+      - name: Run headless swap shard ${{ matrix.shard }}/4
+        run: just moksha test e2e-headless-shard ${{ matrix.shard }} 4
+      - name: Upload shard logs on failure
+        if: ${{ !success() }}
+        uses: actions/upload-artifact@v4.6.2
         with:
-          host: ubuntu-22.04
+          name: moksha-headless-shard-${{ matrix.shard }}
+          path: target/moksha-headless
+          retention-days: 14
+      - name: Prune leftover Docker containers
+        if: always()
+        run: just moksha test prune
 
-      - name: Run cargo check on stable rust
-        run: cargo check --all-targets
+  required:
+    name: CI / required
+    runs-on: [self-hosted, ubuntu-22.04]
+    if: always() && (github.event_name == 'push' || !github.event.pull_request.draft)
+    needs:
+      - rust_clippy
+      - rust_check_stable
+      - moksha_check
+      - moksha_web
+      - moksha_build
+      - moksha_firefox_unit
+      - moksha_ui_e2e
+      - moksha_headless_swaps
+    steps:
+      - name: Fail if any required job did not succeed
+        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped')
+        run: |
+          echo "One or more required CI jobs did not succeed." >&2
+          exit 1

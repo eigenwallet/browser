@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use automerge::{AutoCommit, Change, ChangeHash};
-use bdk_wallet::bitcoin::Network;
 use bip39::Mnemonic;
+use bitcoin::Network;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -40,7 +40,7 @@ fn export_filename(network: Network, timestamp: &str, patch_count: usize) -> Res
 }
 
 pub(crate) async fn export_zip(network: Network, fingerprint: &str) -> Result<(String, Vec<u8>)> {
-    let journal = crate::log::File::open(JOURNAL).await?;
+    let journal = moksha_store::log::File::open(JOURNAL).await?;
     anyhow::ensure!(
         journal.read_all()?.is_empty(),
         "Finish the pending restore before exporting"
@@ -163,7 +163,7 @@ fn validate(backup: &WalletBackup) -> Result<()> {
         actual == heads,
         "Backup is incomplete: document heads do not match"
     );
-    crate::database::validate_backup_document(&document)
+    moksha_swap_db::validate_backup_document(&document)
 }
 
 pub(crate) fn check_archive(archive: &[u8], network: Network) -> Result<()> {
@@ -183,42 +183,42 @@ pub(crate) async fn restore_before_wallet_open(
     archive: &[u8],
     network: Network,
 ) -> Result<Mnemonic> {
-    crate::wallet::ensure_not_initialized()?;
-    let journal = crate::log::File::open(JOURNAL).await?;
+    crate::open_wallet::ensure_not_initialized()?;
+    let journal = moksha_store::log::File::open(JOURNAL).await?;
     recover(&journal).await?;
     let backup = decode_for_network(archive, network)?;
-    let fingerprint = crate::wallet::fingerprint(&backup.mnemonic);
+    let fingerprint = crate::open_wallet::fingerprint(&backup.mnemonic);
     let actor = crate::seeds::actor_id().await?;
     let document = crate::storage::open_wallet_document(network, &fingerprint, actor).await?;
-    document.validate_merge(&backup.changes)?;
+    validate_merge(&document, &backup.changes)?;
     commit(&journal, archive).await?;
     apply(&journal, &document, &backup).await?;
     Ok(backup.mnemonic)
 }
 
 pub(crate) async fn recover_interrupted_restore() -> Result<()> {
-    let journal = crate::log::File::open(JOURNAL).await?;
+    let journal = moksha_store::log::File::open(JOURNAL).await?;
     recover(&journal)
         .await
         .context("Could not finish the interrupted wallet restore")
 }
 
-async fn recover(journal: &crate::log::File) -> Result<()> {
+async fn recover(journal: &moksha_store::log::File) -> Result<()> {
     let bytes = journal.read_all()?;
     if bytes.is_empty() {
         return Ok(());
     }
-    crate::wallet::ensure_not_initialized()?;
+    crate::open_wallet::ensure_not_initialized()?;
     let Some(archive) = committed_archive(&bytes)? else {
         journal.truncate(0)?;
         return journal.flush().await;
     };
     let backup = decode_and_validate_zip(archive)?;
-    let fingerprint = crate::wallet::fingerprint(&backup.mnemonic);
+    let fingerprint = crate::open_wallet::fingerprint(&backup.mnemonic);
     let actor = crate::seeds::actor_id().await?;
     let document =
         crate::storage::open_wallet_document(backup.metadata.network, &fingerprint, actor).await?;
-    document.validate_merge(&backup.changes)?;
+    validate_merge(&document, &backup.changes)?;
     apply(journal, &document, &backup).await
 }
 
@@ -254,7 +254,7 @@ fn committed_archive(bytes: &[u8]) -> Result<Option<&[u8]>> {
     Ok(Some(archive))
 }
 
-async fn commit(journal: &crate::log::File, archive: &[u8]) -> Result<()> {
+async fn commit(journal: &moksha_store::log::File, archive: &[u8]) -> Result<()> {
     let mut staged = Vec::new();
     staged.extend_from_slice(&(archive.len() as u64).to_le_bytes());
     staged.extend_from_slice(&Sha256::digest(archive));
@@ -272,14 +272,51 @@ async fn commit(journal: &crate::log::File, archive: &[u8]) -> Result<()> {
 }
 
 async fn apply(
-    journal: &crate::log::File,
-    document: &crate::document::Document,
+    journal: &moksha_store::log::File,
+    document: &moksha_store::document::Document,
     backup: &WalletBackup,
 ) -> Result<()> {
-    document.receive_missing_changes(&backup.changes).await?;
+    receive_missing_changes(document, &backup.changes).await?;
     crate::seeds::remember(backup.metadata.network, &backup.mnemonic).await?;
     journal.truncate(0)?;
     journal.flush().await
+}
+
+fn validate_merge(document: &moksha_store::document::Document, changes: &[Change]) -> Result<()> {
+    document.read(|document| {
+        let mut merged = document.clone();
+        merged
+            .apply_changes(changes.iter().cloned())
+            .context("Could not merge backup changes")?;
+        anyhow::ensure!(
+            merged.get_missing_deps(&[]).is_empty(),
+            "The merged backup has missing changes"
+        );
+        moksha_swap_db::validate_backup_document(&merged)
+    })
+}
+
+async fn receive_missing_changes(
+    document: &moksha_store::document::Document,
+    changes: &[Change],
+) -> Result<()> {
+    let mut stored = std::collections::HashSet::new();
+    for record in document.log_records()? {
+        if let moksha_store::log::Record::Change(change) = record.record {
+            stored.insert(Change::from_bytes(change.bytes)?.hash());
+        }
+    }
+    let mut merged = false;
+    for change in changes {
+        if stored.insert(change.hash()) {
+            document.receive(change.raw_bytes().to_vec()).await?;
+            merged = true;
+        }
+    }
+    if merged {
+        crate::apollo::wake();
+    }
+    Ok(())
 }
 
 #[cfg(test)]

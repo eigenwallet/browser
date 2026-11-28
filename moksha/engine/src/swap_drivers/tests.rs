@@ -319,3 +319,42 @@ fn resume_wakes_retry_backoff_without_building_a_second_driver() {
         assert_eq!(*builds.borrow(), 1);
     });
 }
+
+#[wasm_bindgen_test::wasm_bindgen_test]
+fn a_cancel_after_the_driver_dropped_its_receiver_leaves_the_entry_live() {
+    run_actor_test(|drivers, emitter| async move {
+        let handle = drivers.handle();
+        let (finish, finished) = oneshot::channel();
+        let identity = handle
+            .resume(Uuid::new_v4(), move |_, cancellation| async move {
+                drop(cancellation);
+                finished
+                    .await
+                    .context("The test completion signal vanished")?;
+                Ok(DriverExit::Completed)
+            })
+            .await
+            .expect("the driver should register");
+
+        let first = handle
+            .cancel(identity.swap_id)
+            .await
+            .expect_err("a driver without a receiver cannot accept a cancel");
+        let second = handle
+            .cancel(identity.swap_id)
+            .await
+            .expect_err("the entry should still hold its cancel sender");
+
+        assert_eq!(second.to_string(), first.to_string());
+        assert_eq!(
+            handle.snapshot().await.expect("the snapshot should arrive"),
+            vec![identity.snapshot(SwapDriverPhase::Running)]
+        );
+        assert_eq!(
+            *emitter.transitions.borrow(),
+            vec![identity.transition(SwapDriverTransitionKind::Started)]
+        );
+
+        finish.send(()).expect("the driver should be released");
+    });
+}

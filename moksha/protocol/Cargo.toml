@@ -1,0 +1,38 @@
+[package]
+name = "moksha-protocol"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "The types that cross the boundary between the page and the Moksha engine"
+
+[dependencies]
+getrandom = { version = "0.3", features = ["wasm_js"] }
+
+libp2p = "0.54.1"
+
+serde = { version = "1", features = ["derive"] }
+url = "2"
+anyhow = "1"
+uuid = { version = "1", features = ["serde"] }
+
+swap-p2p = { path = "../../swap-p2p", default-features = false }
+swap-bob = { path = "../../swap-bob", default-features = false }
+monero-wallet-ng = { path = "../../monero-wallet-ng" }
+
+typeshare = "1"
+
+[dev-dependencies]
+wasm-bindgen-test = "0.3"
+serde_json = "1"
+
+[lints.rust]
+unused_crate_dependencies = "warn"
+unconditional_recursion = "deny"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+debug = "line-tables-only"
+strip = "none"
+
+[workspace]

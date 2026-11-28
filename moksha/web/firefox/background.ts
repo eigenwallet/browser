@@ -158,7 +158,6 @@ export function installBackground({
   standardOrigins,
   defaultSites,
   network,
-  development,
   siteMatches,
   websites,
 }: Omit<SiteAccessConfig, "openWallet"> & { siteMatches: string[] }) {
@@ -166,7 +165,6 @@ export function installBackground({
     standardOrigins,
     defaultSites,
     network,
-    development,
     openWallet: openFromSite,
     websites,
   });

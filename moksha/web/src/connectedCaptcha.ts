@@ -58,7 +58,7 @@ export function createCaptchaRegistry() {
     subscribe,
     submit,
     sync(
-      challenges: readonly CaptchaChallenge[],
+      challenges: readonly Omit<CaptchaChallenge, "other_methods_running">[],
       answer: NonNullable<typeof resolve>,
     ) {
       resolve = answer;

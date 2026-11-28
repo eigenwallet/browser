@@ -17,6 +17,11 @@ fn each_target_reaches_the_page_at_its_level() {
         ("swap_p2p", Level::DEBUG, true),
         ("swap_machine", Level::DEBUG, true),
         ("moksha_engine", Level::DEBUG, true),
+        ("moksha_bitcoin_wallet::btc_wallet", Level::DEBUG, true),
+        ("moksha_p2p::transport", Level::DEBUG, true),
+        ("moksha_store::document", Level::DEBUG, true),
+        ("moksha_swap_db::database", Level::DEBUG, true),
+        ("moksha_sync::sync", Level::DEBUG, true),
         ("moksha_esplora_balancer", Level::DEBUG, true),
         ("moksha_monero_balancer", Level::DEBUG, true),
     ];

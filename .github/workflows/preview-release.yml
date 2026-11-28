@@ -14,11 +14,11 @@ concurrency:
 jobs:
   create_release:
     name: Create preview release
-    runs-on: ubuntu-22.04
+    runs-on: [self-hosted, ubuntu-22.04]
     steps:
       - uses: actions/checkout@v4.1.7
 
-      - uses: actionhippie/swap-space@v1
+      - uses: actionhippie/swap-space@v1.1.0
         with:
           size: 15G
 
@@ -33,12 +33,12 @@ jobs:
 
       - name: Extract changelog section for release
         id: changelog
-        uses: coditory/changelog-parser@v1
+        uses: coditory/changelog-parser@v1.0.2
         with:
           version: unreleased
 
       - name: Create 'preview' release
-        uses: actions/create-release@v1
+        uses: actions/create-release@v1.1.4
         env:
           GITHUB_TOKEN: ${{ secrets.BOTTY_GITHUB_TOKEN }}
         with:

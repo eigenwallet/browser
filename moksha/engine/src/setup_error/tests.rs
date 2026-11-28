@@ -1,5 +1,5 @@
 use super::*;
-use bdk_wallet::bitcoin::Amount;
+use bitcoin::Amount;
 use wasm_bindgen_test::wasm_bindgen_test;
 
 #[wasm_bindgen_test]
@@ -30,7 +30,7 @@ fn the_first_typed_cause_in_the_chain_decides_the_kind() {
             SwapSetupErrorKind::WalletBusy,
         ),
         (
-            anyhow::Error::from(StartStepError::CaptchaTimedOut),
+            anyhow::Error::from(CaptchaAnswerError::CaptchaTimedOut),
             SwapSetupErrorKind::CaptchaFailed,
         ),
         (

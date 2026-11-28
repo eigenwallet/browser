@@ -1,11 +1,12 @@
-use crate::{document::Document, document_keys::SeedDocumentKey, wallet::fingerprint};
+use crate::{document_keys::SeedDocumentKey, open_wallet::fingerprint};
 use anyhow::{bail, Context, Result};
 use automerge::{transaction::Transactable, ActorId, ReadDoc, ScalarValue, Value, ROOT};
-use bdk_wallet::bitcoin::Network;
 use bip39::Mnemonic;
+use bitcoin::Network;
+use moksha_protocol::RememberedWallet;
+use moksha_store::document::Document;
 use serde::{Deserialize, Serialize};
 use std::{cell::RefCell, collections::BTreeSet};
-use typeshare::typeshare;
 
 const SEEDS_FILE: &str = "eigenwallet-seeds.automerge";
 
@@ -37,7 +38,7 @@ struct SeedStore {
 impl SeedStore {
     async fn open(name: &str) -> Result<Self> {
         Ok(Self {
-            document: Document::open(name, ActorId::random()).await?,
+            document: crate::document::open(name, ActorId::random()).await?,
         })
     }
 
@@ -143,7 +144,7 @@ impl SeedStore {
                 if let Some(actor) = actor_at(document)? {
                     return Ok(actor);
                 }
-                let bytes = crate::wallet::rand_entropy::<16>()?;
+                let bytes = rand_entropy::<16>()?;
                 document.put(
                     ROOT,
                     SeedDocumentKey::DeviceActor.encode()?,
@@ -242,11 +243,10 @@ fn actor_at(document: &automerge::AutoCommit) -> Result<Option<ActorId>> {
     Ok(actors.into_iter().next().map(ActorId::from))
 }
 
-#[typeshare]
-#[derive(Clone, Debug, Serialize, PartialEq)]
-pub struct RememberedWallet {
-    pub id: String,
-    pub created_at_ms: f64,
+pub(crate) fn rand_entropy<const N: usize>() -> Result<[u8; N]> {
+    let mut bytes = [0u8; N];
+    getrandom::fill(&mut bytes).context("No entropy available")?;
+    Ok(bytes)
 }
 
 #[cfg(test)]

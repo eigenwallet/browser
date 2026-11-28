@@ -20,7 +20,6 @@ interface ImportMeta {
 declare module "virtual:moksha-site-config" {
   const config: {
     network: "mainnet" | "testnet";
-    development: boolean;
     siteMatches: string[];
     standardOrigins: string[];
     defaultSites: { origin: string; url: string }[];

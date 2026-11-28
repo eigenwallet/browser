@@ -21,7 +21,7 @@ engine:
 check:
 	#!/usr/bin/env bash
 	set -euo pipefail
-	for crate in engine esplora-balancer monero-balancer; do
+	for crate in bitcoin-wallet engine esplora-balancer monero-balancer monero-wallet p2p protocol store swap-db sync test-storage time; do
 		cd "{{ root }}/moksha/$crate"
 		env -u CC -u CXX cargo check --locked --all-features --target wasm32-unknown-unknown
 		env -u CC -u CXX cargo check --locked --tests --target wasm32-unknown-unknown

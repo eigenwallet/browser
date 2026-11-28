@@ -16,10 +16,10 @@
     "./utils": "./src/utils.ts"
   },
   "scripts": {
-    "check-bindings": "typeshare --lang=typescript --output-file __temp_bindings.ts ../swap/src ../swap-bob/src ../monero-rpc-pool/src ../electrum-pool/src ../monero-sys/src ../swap-core/src ../swap-p2p/src ../monero-oxide-ext/src ../monero-wallet-ng/src ../moksha/engine/src && dprint fmt __temp_bindings.ts && diff -wbB __temp_bindings.ts ./src/models/tauriModel.ts && rm __temp_bindings.ts",
+    "check-bindings": "typeshare --lang=typescript --output-file __temp_bindings.ts ../swap/src ../swap-bob/src ../monero-rpc-pool/src ../electrum-pool/src ../monero-sys/src ../swap-core/src ../swap-p2p/src ../monero-oxide-ext/src ../monero-wallet-ng/src ../moksha/protocol/src && dprint fmt __temp_bindings.ts && diff -wbB __temp_bindings.ts ./src/models/tauriModel.ts && rm __temp_bindings.ts",
     "eslint": "eslint src",
-    "gen-bindings": "typeshare --lang=typescript --output-file ./src/models/tauriModel.ts ../swap/src ../swap-bob/src ../monero-rpc-pool/src ../electrum-pool/src ../monero-sys/src ../swap-core/src ../swap-p2p/src ../monero-oxide-ext/src ../monero-wallet-ng/src ../moksha/engine/src && dprint fmt ./src/models/tauriModel.ts",
-    "gen-bindings-verbose": "RUST_LOG=debug RUST_BACKTRACE=1 typeshare --lang=typescript --output-file ./src/models/tauriModel.ts ../swap/src ../swap-bob/src ../monero-rpc-pool/src ../electrum-pool/src ../monero-sys/src ../swap-core/src ../swap-p2p/src ../monero-oxide-ext/src ../monero-wallet-ng/src ../moksha/engine/src && dprint fmt ./src/models/tauriModel.ts",
+    "gen-bindings": "typeshare --lang=typescript --output-file ./src/models/tauriModel.ts ../swap/src ../swap-bob/src ../monero-rpc-pool/src ../electrum-pool/src ../monero-sys/src ../swap-core/src ../swap-p2p/src ../monero-oxide-ext/src ../monero-wallet-ng/src ../moksha/protocol/src && dprint fmt ./src/models/tauriModel.ts",
+    "gen-bindings-verbose": "RUST_LOG=debug RUST_BACKTRACE=1 typeshare --lang=typescript --output-file ./src/models/tauriModel.ts ../swap/src ../swap-bob/src ../monero-rpc-pool/src ../electrum-pool/src ../monero-sys/src ../swap-core/src ../swap-p2p/src ../monero-oxide-ext/src ../monero-wallet-ng/src ../moksha/protocol/src && dprint fmt ./src/models/tauriModel.ts",
     "tsc": "tsc --noEmit"
   },
   "dependencies": {

@@ -14,3 +14,8 @@ export function siteAllowed(
     localhostNames.includes(url.hostname)
   );
 }
+
+export function hostPattern(origin: string): string {
+  const { protocol, hostname } = new URL(origin);
+  return `${protocol}//${hostname}/*`;
+}

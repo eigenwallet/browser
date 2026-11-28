@@ -16,7 +16,10 @@ import {
   PRIVATE_ENGINE_ERROR,
   publicEngineError,
 } from "./extensionProtocol";
-import browserTakerReducer, { apolloStatusReceived } from "./browserTakerSlice";
+import browserTakerReducer, {
+  apolloStatusReceived,
+  captchaChallengeReceived,
+} from "./browserTakerSlice";
 import browserSwapsReducer from "./browserSwapsSlice";
 import { WebsiteRequestRefused } from "./websiteControl";
 

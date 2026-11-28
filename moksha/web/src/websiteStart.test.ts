@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { PRIVATE_ENGINE_ERROR, publicEngineError } from "./extensionProtocol";
 import {
   awaitWebsiteStart,
+  backWebsiteStart,
   closeWebsiteStart,
   confirmWebsiteStart,
   endWebsiteStart,
@@ -191,4 +192,31 @@ it("ends a held start when the engine stops, with no reason for the website", as
   expect(publicEngineError(String(error))).toBe(PRIVATE_ENGINE_ERROR);
   expect(held.begin).not.toHaveBeenCalled();
   expect(websiteStartSnapshot()).toBeNull();
+});
+
+it("goes from the deposit back to the addresses, and starts with the new answer", async () => {
+  let funded = false;
+  let chosen = "first";
+  const held = hold({ funded: () => funded, addresses: () => chosen });
+  await vi.waitFor(() => expect(websiteStartSnapshot()?.step).toBe("details"));
+  const id = websiteStartSnapshot()!.id;
+  expect(() => backWebsiteStart(id)).toThrow();
+
+  confirmWebsiteStart(id);
+  await vi.waitFor(() => expect(websiteStartSnapshot()?.step).toBe("deposit"));
+  expect(() => backWebsiteStart("stale")).toThrow();
+  backWebsiteStart(id);
+  await vi.waitFor(() => expect(websiteStartSnapshot()?.step).toBe("details"));
+  expect(websiteStartSnapshot()?.id).toBe(id);
+  expect(() => backWebsiteStart(id)).toThrow();
+
+  funded = true;
+  held.notify();
+  expect(held.begin).not.toHaveBeenCalled();
+
+  chosen = "second";
+  confirmWebsiteStart(id);
+  await held.result;
+  expect(held.begin).toHaveBeenCalledTimes(1);
+  expect(held.begin).toHaveBeenCalledWith("second");
 });

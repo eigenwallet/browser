@@ -83,6 +83,7 @@ beforeEach(() => {
     runtime: {
       id: "moksha",
       getURL: (path: string) => `moz-extension://wallet/${path}`,
+      getManifest: () => ({ permissions: [] }),
       onConnect: { addListener: vi.fn() },
       onMessage: { addListener: vi.fn(), removeListener: vi.fn() },
     },
@@ -253,7 +254,18 @@ it("ends a held website start when the engine stops, and its closed window opens
     ...browser,
     windows,
     tabs: { query: vi.fn(async () => []) },
-    scripting: { executeScript: vi.fn() },
+    scripting: {
+      executeScript: vi.fn(),
+      getRegisteredContentScripts: vi.fn(async () => []),
+      registerContentScripts: vi.fn(async () => {}),
+      unregisterContentScripts: vi.fn(async () => {}),
+    },
+    permissions: {
+      contains: vi.fn(async () => true),
+      remove: vi.fn(async () => true),
+      getAll: vi.fn(async () => ({ origins: [] })),
+      onRemoved: { addListener: vi.fn() },
+    },
     browserAction: { onClicked: { addListener: vi.fn() } },
   });
   const background = await import("../firefox/background");
@@ -261,7 +273,6 @@ it("ends a held website start when the engine stops, and its closed window opens
     standardOrigins: [],
     defaultSites: [],
     network: "testnet",
-    development: false,
     siteMatches: [],
     websites: new Promise(() => {}),
   });
@@ -314,9 +325,10 @@ it("counts a website's held start as a step for the popup window", async () => {
     },
     answer,
     answer,
+    answer,
   );
   expect(promptPending()).toBe(true);
-  websiteStartReceived(null, answer, answer);
+  websiteStartReceived(null, answer, answer, answer);
   expect(promptPending()).toBe(false);
 });
 
@@ -462,6 +474,26 @@ it("brings up a wallet tab once for each new question after the tab was closed",
     event: { ...approval, request_id: "lock-2" },
   });
   await vi.waitFor(() => expect(focusWallet).toHaveBeenCalledTimes(3));
+});
+
+it("brings up a wallet tab for a CAPTCHA only when no other method still runs", async () => {
+  persisted({});
+  const { emit, focusWallet } = await startOwner();
+  const challenge = {
+    request_id: "captcha-parallel",
+    site_key: "key",
+    timeout_secs: 60,
+    required: true,
+    other_methods_running: true,
+  };
+  emit({ channelName: "CaptchaChallenge", event: challenge });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  expect(focusWallet).not.toHaveBeenCalled();
+  emit({
+    channelName: "CaptchaChallenge",
+    event: { ...challenge, other_methods_running: false },
+  });
+  await vi.waitFor(() => expect(focusWallet).toHaveBeenCalledOnce());
 });
 
 it("leaves a CAPTCHA to connected websites and surfaces it when the last one closes", async () => {

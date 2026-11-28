@@ -1,10 +1,11 @@
-use crate::channel::{
-    await_setup_response, Emitter, SeedChoiceError, SyncServerUrls, WalletSetupChoice,
-    WalletSetupResponse, WalletSetupRoute, WalletSetupStep,
-};
+use crate::channel::await_setup_response;
 use anyhow::{Context as _, Result};
-use bdk_wallet::bitcoin::Network;
 use bip39::{Language, Mnemonic};
+use bitcoin::Network;
+use moksha_protocol::{
+    Emitter, SeedChoiceError, SyncServerUrls, WalletSetupChoice, WalletSetupResponse,
+    WalletSetupRoute, WalletSetupStep,
+};
 
 enum SetupFlow {
     Introduction,
@@ -47,7 +48,7 @@ where
             SetupFlow::Finish(mnemonic, newly_generated) => {
                 crate::seeds::remember(network, &mnemonic).await?;
 
-                return crate::wallet::init(
+                return crate::open_wallet::init(
                     Some(mnemonic.to_string()),
                     newly_generated,
                     esplora_urls.iter().cloned(),
@@ -72,7 +73,7 @@ async fn initial_flow(network: Network, remembered_wallet: Option<&str>) -> Resu
 }
 
 fn initial_flow_transition(
-    wallets: &[crate::seeds::RememberedWallet],
+    wallets: &[moksha_protocol::RememberedWallet],
     remembered_wallet: Option<&str>,
 ) -> SetupFlow {
     if let Some(id) = remembered_wallet {
@@ -133,7 +134,7 @@ async fn seed_for(network: Network, choice: WalletSetupChoice) -> Result<SeedRes
                 .map(SeedResolution::Provided)
         }
         WalletSetupChoice::NewSeed => {
-            let entropy: [u8; 16] = crate::wallet::rand_entropy()?;
+            let entropy: [u8; 16] = crate::seeds::rand_entropy()?;
 
             Mnemonic::from_entropy(&entropy)
                 .context("Failed to generate a seed phrase")

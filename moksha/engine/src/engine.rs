@@ -1,10 +1,10 @@
-use crate::channel::{
-    BitcoinLockAmountEstimate, Command, CommandRequest, Emitter, EngineEvent, SeedPhrase,
-    WalletOperationKind,
-};
 use anyhow::{bail, Context, Result};
 use futures::channel::mpsc;
 use futures::StreamExt;
+use moksha_protocol::{
+    BitcoinLockAmountEstimate, BitcoinNetwork, Command, CommandFailure, CommandRequest, Emitter,
+    EngineEvent, SeedPhrase, WalletBackupExport, WalletOperationKind,
+};
 use std::cell::RefCell;
 
 const QUEUE_DEPTH: usize = 32;
@@ -134,7 +134,7 @@ async fn execute<
                         crate::setup::run(
                             &esplora_urls,
                             sync_servers,
-                            network.into(),
+                            bitcoin_network(network),
                             monero_double_spend_safe_confirmations,
                             enable_apollo,
                             remembered_wallet,
@@ -152,7 +152,9 @@ async fn execute<
             let operation_emitter = emitter.clone();
             wallet_operations
                 .start(WalletOperationKind::Sync, move || async move {
-                    crate::wallet::resync(&operation_emitter).await
+                    let bitcoin = crate::open_wallet::bitcoin()?;
+                    let enable_apollo = crate::open_wallet::apollo_enabled()?;
+                    bitcoin.resync(enable_apollo, &operation_emitter).await
                 })
                 .await
                 .context("Failed to start the wallet sync")
@@ -161,25 +163,28 @@ async fn execute<
             let operation_emitter = emitter.clone();
             wallet_operations
                 .start(WalletOperationKind::Sync, move || async move {
-                    crate::wallet::full_scan(&operation_emitter).await
+                    let bitcoin = crate::open_wallet::bitcoin()?;
+                    let enable_apollo = crate::open_wallet::apollo_enabled()?;
+                    bitcoin.full_scan(enable_apollo, &operation_emitter).await
                 })
                 .await
                 .context("Failed to start the full wallet scan")
         }
         Command::ValidateMoneroAddress { address, network } => {
             let network = match network {
-                crate::channel::BitcoinNetwork::Mainnet => monero_address::Network::Mainnet,
-                crate::channel::BitcoinNetwork::Testnet if cfg!(feature = "regtest") => {
+                BitcoinNetwork::Mainnet => monero_address::Network::Mainnet,
+                BitcoinNetwork::Testnet if cfg!(feature = "regtest") => {
                     monero_address::Network::Mainnet
                 }
-                crate::channel::BitcoinNetwork::Testnet => monero_address::Network::Stagenet,
+                BitcoinNetwork::Testnet => monero_address::Network::Stagenet,
             };
             monero_address::MoneroAddress::from_str(network, address.trim())
                 .map(|_| ())
                 .context("Invalid Monero address")
         }
         Command::ValidateBitcoinAddress { address, network } => {
-            crate::swap::parse_refund_address(network.into(), Some(&address))
+            let network = bitcoin_network(network);
+            crate::swap::parse_refund_address(network, Some(&address))
                 .map(|_| ())
                 .context("Invalid Bitcoin address")
         }
@@ -187,21 +192,25 @@ async fn execute<
             query_id,
             purpose,
             input,
-        } => crate::btc_wallet::estimate_lock_amount(input)
-            .await
-            .map(|estimate| {
-                emitter.emit(EngineEvent::BitcoinLockAmountEstimate(
-                    BitcoinLockAmountEstimate {
-                        query_id,
-                        purpose,
-                        entered_sats: estimate.entered.to_sat(),
-                        lock_sats: estimate.lock.to_sat(),
-                        fee_sats: estimate.fee.to_sat(),
-                        apollo_fee_sats: estimate.apollo_fee.map(|fee| fee.to_sat()),
-                    },
-                ));
-            })
-            .context("Failed to estimate the Bitcoin lock amount"),
+        } => async {
+            let bitcoin = crate::open_wallet::bitcoin()?;
+            let enable_apollo = crate::open_wallet::apollo_enabled()?;
+            moksha_bitcoin_wallet::estimate_lock_amount(&bitcoin, enable_apollo, input).await
+        }
+        .await
+        .map(|estimate| {
+            emitter.emit(EngineEvent::BitcoinLockAmountEstimate(
+                BitcoinLockAmountEstimate {
+                    query_id,
+                    purpose,
+                    entered_sats: estimate.entered.to_sat(),
+                    lock_sats: estimate.lock.to_sat(),
+                    fee_sats: estimate.fee.to_sat(),
+                    apollo_fee_sats: estimate.apollo_fee.map(|fee| fee.to_sat()),
+                },
+            ));
+        })
+        .context("Failed to estimate the Bitcoin lock amount"),
         Command::SubscribeMaker { maker, quote_url } => {
             crate::swap::subscribe_maker(&maker, quote_url.as_deref(), &emitter).await
         }
@@ -240,14 +249,16 @@ async fn execute<
                 .await
                 .map(|_| ())
         }
-        Command::ListResumableSwaps => crate::database::resumable_swaps().await.map(|swaps| {
-            emitter.emit(EngineEvent::ResumableSwaps(swaps));
-        }),
-        Command::ListPastSwaps { limit, offset } => crate::database::past_swaps(limit, offset)
-            .await
+        Command::ListResumableSwaps => crate::storage::swap_database()
+            .and_then(|database| database.resumable_swaps())
+            .map(|swaps| {
+                emitter.emit(EngineEvent::ResumableSwaps(swaps));
+            }),
+        Command::ListPastSwaps { limit, offset } => crate::storage::swap_database()
+            .context("Failed to open the swap database for history")
+            .and_then(|database| database.past_swaps(limit, offset))
             .map(|page| emitter.emit(EngineEvent::PastSwaps(page))),
-        Command::ListWalletTransactions => crate::wallet::transactions()
-            .await
+        Command::ListWalletTransactions => crate::open_wallet::transactions()
             .map(|transactions| emitter.emit(EngineEvent::WalletTransactions(transactions))),
         Command::ResumeSwap {
             swap_id,
@@ -256,7 +267,7 @@ async fn execute<
             async {
                 let parsed = uuid::Uuid::parse_str(&swap_id)
                     .with_context(|| format!("{swap_id} is not a swap id"))?;
-                crate::database::set_auto_resume(parsed, true)
+                set_auto_resume(parsed, true)
                     .await
                     .with_context(|| format!("Failed to enable auto-resume for swap {parsed}"))?;
                 resume_swap_driver(&swap_drivers, parsed, monero_nodes, emitter.clone()).await
@@ -272,9 +283,12 @@ async fn execute<
                     .into_iter()
                     .map(|driver| driver.swap_id)
                     .collect::<std::collections::HashSet<_>>();
-                let swap_ids = crate::database::auto_resumable_swap_ids()
-                    .await
-                    .context("Failed to read auto-resume preferences")?;
+                let swap_ids = async {
+                    let database = crate::storage::swap_database()?;
+                    database.auto_resumable_swap_ids().await
+                }
+                .await
+                .context("Failed to read auto-resume preferences")?;
                 resume_each(swap_ids, live, |swap_id| {
                     resume_swap_driver(
                         &swap_drivers,
@@ -298,7 +312,7 @@ async fn execute<
             response,
         } => crate::channel::resolve_setup(&request_id, response),
         Command::ResolveCaptcha { request_id, token } => {
-            crate::channel::resolve_captcha(&request_id, token)
+            moksha_p2p::captcha::resolve_captcha(&request_id, token)
         }
         Command::ResolveSwapStart {
             request_id,
@@ -312,7 +326,7 @@ async fn execute<
                 &swap_drivers,
                 &swap_id,
                 disable_auto_resume,
-                crate::database::set_auto_resume,
+                set_auto_resume,
             )
             .await
         }
@@ -320,10 +334,10 @@ async fn execute<
             emitter.emit(EngineEvent::MemoryUsage(crate::channel::memory_usage()));
             Ok(())
         }
-        Command::SyncSummary => crate::sync::summary().await.map(|summary| {
+        Command::SyncSummary => crate::open_wallet::sync_summary().await.map(|summary| {
             emitter.emit(EngineEvent::SyncSummary(summary));
         }),
-        Command::GetSeedPhrase { query_id } => crate::wallet::seed_phrase()
+        Command::GetSeedPhrase { query_id } => crate::open_wallet::seed_phrase()
             .await
             .map(|seed| emitter.emit(EngineEvent::SeedPhrase(SeedPhrase { query_id, seed })))
             .context("Failed to read the active wallet's seed phrase"),
@@ -333,15 +347,13 @@ async fn execute<
             fingerprint,
         } => {
             async {
-                let network = network.into();
+                let network = bitcoin_network(network);
                 let (filename, archive) = crate::backup::export_zip(network, &fingerprint).await?;
-                emitter.emit(EngineEvent::WalletBackup(
-                    crate::channel::WalletBackupExport {
-                        query_id,
-                        filename,
-                        archive,
-                    },
-                ));
+                emitter.emit(EngineEvent::WalletBackup(WalletBackupExport {
+                    query_id,
+                    filename,
+                    archive,
+                }));
                 Ok(())
             }
             .await
@@ -358,9 +370,7 @@ async fn execute<
         }
     };
 
-    let error = outcome
-        .err()
-        .map(|error| crate::channel::CommandFailure::new(&error));
+    let error = outcome.err().map(|error| command_failure(&error));
 
     if let Some(error) = &error {
         tracing::error!(target: "moksha_engine", error = %error.message, kind = ?error.kind, command = %name, "Command failed");
@@ -402,6 +412,12 @@ where
         failures.join("; ")
     );
     Ok(())
+}
+
+async fn set_auto_resume(swap_id: uuid::Uuid, auto_resume: bool) -> Result<()> {
+    crate::storage::swap_database()?
+        .set_auto_resume(swap_id, auto_resume)
+        .await
 }
 
 async fn cancel_swap<F, Fut>(
@@ -469,6 +485,21 @@ where
         })
         .await
         .map(|_| ())
+}
+
+fn bitcoin_network(network: BitcoinNetwork) -> bitcoin::Network {
+    match network {
+        BitcoinNetwork::Mainnet => bitcoin::Network::Bitcoin,
+        BitcoinNetwork::Testnet if cfg!(feature = "regtest") => bitcoin::Network::Regtest,
+        BitcoinNetwork::Testnet => bitcoin::Network::Testnet,
+    }
+}
+
+fn command_failure(error: &anyhow::Error) -> CommandFailure {
+    CommandFailure {
+        message: crate::channel::error_chain(error),
+        kind: crate::setup_error::stop_reason(error),
+    }
 }
 
 #[cfg(test)]

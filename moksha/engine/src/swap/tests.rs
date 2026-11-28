@@ -6,7 +6,7 @@ use swap_bob::progress::TauriSwapProgressEvent;
 struct ProgressRecorder(Arc<Mutex<Vec<TauriSwapProgressEvent>>>);
 
 impl Emitter for ProgressRecorder {
-    fn emit(&self, _event: crate::channel::EngineEvent) {}
+    fn emit(&self, _event: moksha_protocol::EngineEvent) {}
 }
 
 #[async_trait::async_trait]

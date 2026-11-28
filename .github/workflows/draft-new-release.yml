@@ -10,13 +10,13 @@ on:
 jobs:
   draft-new-release:
     name: "Draft a new release"
-    runs-on: ubuntu-22.04
+    runs-on: [self-hosted, ubuntu-22.04]
     steps:
       - uses: actions/checkout@v4.1.7
         with:
           token: ${{ secrets.BOTTY_GITHUB_TOKEN }}
 
-      - uses: actionhippie/swap-space@v1
+      - uses: actionhippie/swap-space@v1.1.0
         with:
           size: 10G
 
@@ -74,7 +74,7 @@ jobs:
         id: make-commit
         env:
           DPRINT_VERSION: "0.50.0"
-          RUST_TOOLCHAIN: "1.97.1"
+          RUST_TOOLCHAIN: "1.92.0"
         run: |
           rustup component add rustfmt --toolchain "$RUST_TOOLCHAIN-x86_64-unknown-linux-gnu"
           curl -fsSL https://dprint.dev/install.sh | sh -s $DPRINT_VERSION

@@ -1,9 +1,7 @@
-import { Alert, AlertTitle, Box } from "@mui/material";
 import {
   WalletOperationKind,
   type WalletOperationOutcome,
 } from "gui-shared/models";
-import ExpandableErrorDetails from "./ExpandableErrorDetails";
 
 export function walletIsSyncing(
   walletReady: boolean,
@@ -16,42 +14,19 @@ export function walletIsSyncing(
   );
 }
 
-export function WalletOperationFailures({
-  outcomes,
-  includeSetupFailure = false,
-}: {
-  outcomes: Partial<Record<WalletOperationKind, WalletOperationOutcome>>;
-  includeSetupFailure?: boolean;
-}) {
-  const failures = Object.entries(outcomes).flatMap(([kind, outcome]) =>
+type WalletOperationOutcomes = Partial<
+  Record<WalletOperationKind, WalletOperationOutcome>
+>;
+
+export function walletSyncFailures(
+  outcomes: WalletOperationOutcomes,
+  includeSetupFailure: boolean,
+): { kind: string; error: string }[] {
+  return Object.entries(outcomes).flatMap(([kind, outcome]) =>
     (kind === WalletOperationKind.Sync ||
       (includeSetupFailure && kind === WalletOperationKind.Setup)) &&
     outcome?.type === "Failed"
-      ? [
-          {
-            kind,
-            error: outcome.content.error,
-          },
-        ]
+      ? [{ kind, error: outcome.content.error }]
       : [],
-  );
-
-  if (failures.length === 0) {
-    return null;
-  }
-
-  return (
-    <Box sx={{ display: "flex", flexDirection: "column", gap: 1 }}>
-      {failures.map(({ kind, error }) => (
-        <Alert
-          severity="error"
-          data-testid={`wallet-operation-${kind}`}
-          key={kind}
-        >
-          <AlertTitle>Wallet synchronization failed</AlertTitle>
-          <ExpandableErrorDetails error={error} />
-        </Alert>
-      ))}
-    </Box>
   );
 }

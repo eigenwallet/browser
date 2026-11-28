@@ -1,0 +1,89 @@
+name: Upstream Suite
+
+on:
+  schedule:
+    - cron: "0 3 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  native_unit_tests:
+    name: Upstream / native unit tests
+    runs-on: [self-hosted, ubuntu-22.04]
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4.4.0
+      - uses: $/.github/actions/setup-build-environment
+        with:
+          host: ubuntu-22.04
+      - run: cargo test --package monero-harness --all-features
+      - run: cargo test --lib
+      - run: cargo test --package swap --bin swap swap_fee_excludes_funds_outside_the_input_limit
+      - run: cargo test --package monero-tests --test double_spend
+      - run: cargo test --manifest-path monero-wallet/Cargo.toml --test construction_throttle
+      - run: cargo test --package swap-env --test maker_fee_config
+
+  native_docker_tests:
+    name: Upstream / docker (${{ matrix.package }}, ${{ matrix.test_name }})
+    runs-on: [self-hosted, ubuntu-22.04]
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - package: bitcoin-wallet
+            test_name: integration
+          - package: swap
+            test_name: happy_path
+          - package: swap
+            test_name: alice_and_bob_refund_using_cancel_and_refund_command
+          - package: swap
+            test_name: alice_and_bob_refund_using_cancel_and_refund_command_partial_refund
+          - package: swap
+            test_name: alice_and_bob_refund_using_cancel_and_refund_command_partial_refund_withheld
+          - package: swap
+            test_name: alice_and_bob_refund_using_cancel_and_refund_command_timelock_not_expired
+          - package: swap
+            test_name: alice_and_bob_refund_using_cancel_then_refund_command
+          - package: swap
+            test_name: alice_manually_punishes_after_bob_dead_and_bob_cancels
+          - package: swap
+            test_name: happy_path_bob_recovers_swap_from_apollo_after_alice_redeemed
+          - package: swap
+            test_name: refund_requires_confirmed_cancel
+          - package: swap
+            test_name: set_external_bitcoin_redeem_address
+          - package: swap
+            test_name: swap_rejected_deposit_too_small
+          - package: swap
+            test_name: swap_rejected_invalid_bitcoin_lock_input
+          - package: swap
+            test_name: swap_rejected_low_bitcoin_lock_fee
+          - package: swap
+            test_name: xmr_construction_discards_cancelled_native_result
+          - package: monero-sys
+            test_name: restore_wallet
+          - package: monero-tests
+            test_name: reserve_proof
+          - package: monero-tests
+            test_name: transaction_keys
+          - package: monero-tests
+            test_name: transfers
+          - package: monero-tests
+            test_name: transfers_wrong_key
+          - package: monero-tests
+            test_name: sweep
+    steps:
+      - uses: actions/checkout@v4.4.0
+      - uses: $/.github/actions/setup-build-environment
+        with:
+          host: ubuntu-22.04
+      - run: cargo test --package ${{ matrix.package }} --test ${{ matrix.test_name }} -- --nocapture
+      - if: always()
+        run: just moksha test prune

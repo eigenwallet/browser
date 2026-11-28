@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-exclude = ["moksha/engine", "moksha/esplora-balancer", "moksha/monero-balancer"]
+exclude = ["moksha/bitcoin-wallet", "moksha/engine", "moksha/esplora-balancer", "moksha/monero-balancer", "moksha/monero-wallet", "moksha/p2p", "moksha/protocol", "moksha/store", "moksha/swap-db", "moksha/sync", "moksha/test-storage", "moksha/time"]
 members = [
   "bitcoin-wallet",
   "electrum-pool",

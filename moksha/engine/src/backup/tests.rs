@@ -29,15 +29,10 @@ fn filenames_include_patch_count_and_only_label_non_mainnet_backups() {
 }
 
 fn address_key(port: u16) -> String {
-    crate::document_keys::SwapDocumentKey::PeerAddress {
-        peer_id: libp2p::PeerId::from_bytes(
-            &[0x12, 0x20].into_iter().chain([3; 32]).collect::<Vec<_>>(),
-        )
-        .unwrap(),
-        address: format!("/ip4/127.0.0.1/tcp/{port}").parse().unwrap(),
-    }
-    .encode()
-    .unwrap()
+    let peer_id =
+        libp2p::PeerId::from_bytes(&[0x12, 0x20].into_iter().chain([3; 32]).collect::<Vec<_>>())
+            .unwrap();
+    format!(r#"{{"peer_address":{{"peer_id":"{peer_id}","address":"/ip4/127.0.0.1/tcp/{port}"}}}}"#)
 }
 
 fn backup() -> WalletBackup {
@@ -218,9 +213,10 @@ mod browser_tests {
 
     #[wasm_bindgen_test]
     async fn restore_merges_idempotently_and_recovers_every_commit_boundary() {
+        moksha_test_storage::install();
         let original = backup();
         let archive = encode_zip(&original).unwrap();
-        let fingerprint = crate::wallet::fingerprint(&original.mnemonic);
+        let fingerprint = crate::open_wallet::fingerprint(&original.mnemonic);
         let network = original.metadata.network;
         let actor = crate::seeds::actor_id().await.unwrap();
         assert_ne!(actor, original.changes[0].actor_id().clone());
@@ -290,15 +286,14 @@ mod browser_tests {
         for cut in 0..=3 {
             let original = backup();
             let archive = encode_zip(&original).unwrap();
-            let fingerprint = crate::wallet::fingerprint(&original.mnemonic);
-            let journal = crate::log::File::open(JOURNAL).await.unwrap();
+            let fingerprint = crate::open_wallet::fingerprint(&original.mnemonic);
+            let journal = moksha_store::log::File::open(JOURNAL).await.unwrap();
             commit(&journal, &archive).await.unwrap();
             let document =
                 crate::storage::open_wallet_document(network, &fingerprint, actor.clone())
                     .await
                     .unwrap();
-            document
-                .receive_missing_changes(&original.changes[..cut.min(2)])
+            receive_missing_changes(&document, &original.changes[..cut.min(2)])
                 .await
                 .unwrap();
             if cut == 3 {
@@ -319,9 +314,9 @@ mod browser_tests {
                     .await
                     .unwrap();
             assert_eq!(document.log_records().unwrap().len(), 2);
-            document.validate_merge(&[]).unwrap();
+            validate_merge(&document, &[]).unwrap();
             drop(document);
-            assert!(crate::log::File::open(JOURNAL)
+            assert!(moksha_store::log::File::open(JOURNAL)
                 .await
                 .unwrap()
                 .read_all()
@@ -329,12 +324,12 @@ mod browser_tests {
                 .is_empty());
         }
 
-        let journal = crate::log::File::open(JOURNAL).await.unwrap();
+        let journal = moksha_store::log::File::open(JOURNAL).await.unwrap();
         journal.append(0, &[1, 2, 3]).unwrap();
         journal.flush().await.unwrap();
         drop(journal);
         recover_interrupted_restore().await.unwrap();
-        assert!(crate::log::File::open(JOURNAL)
+        assert!(moksha_store::log::File::open(JOURNAL)
             .await
             .unwrap()
             .read_all()

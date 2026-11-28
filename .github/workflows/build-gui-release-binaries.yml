@@ -2,9 +2,7 @@
 name: "Build eigenwallet release"
 
 on:
-  pull_request:
-  release:
-    types: [created]
+  workflow_dispatch:
 
 concurrency:
   group: build-gui-release-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.event.release.tag_name }}
@@ -16,13 +14,13 @@ jobs:
     if: ${{ github.event_name != 'pull_request' && !contains(github.ref_name, 'preview') && !startsWith(github.ref_name, 'test-') }}
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4.4.0
 
       - name: Set env variables
-        uses: ./.github/actions/set-monero-env
+        uses: $/.github/actions/set-monero-env
 
       - name: Create Draft Release
-        uses: crabnebula-dev/cloud-release@v0
+        uses: crabnebula-dev/cloud-release@v0.2.6
         with:
           command: release draft ${{ env.CN_APPLICATION }} --framework tauri
           api-key: ${{ secrets.CN_API_KEY }}
@@ -45,16 +43,16 @@ jobs:
 
     runs-on: ${{ matrix.host }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4.4.0
 
       - name: Setup build environment (cli tools, dependencies)
-        uses: ./.github/actions/setup-build-environment
+        uses: $/.github/actions/setup-build-environment
         with:
           host: ${{ matrix.host }}
           target: ${{ matrix.target }}
 
       - name: build tauri app and upload to github releases page
-        uses: tauri-apps/tauri-action@v0
+        uses: tauri-apps/tauri-action@v0.6.2
         env:
           GITHUB_TOKEN: ${{ secrets.BOTTY_GITHUB_TOKEN }}
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
@@ -206,7 +204,7 @@ jobs:
 
       - name: Upload to crabnebula release (not for previews or test releases)
         if: ${{ github.event_name != 'pull_request' && !contains(github.ref_name, 'preview') && !startsWith(github.ref_name, 'test-') }}
-        uses: crabnebula-dev/cloud-release@v0
+        uses: crabnebula-dev/cloud-release@v0.2.6
         with:
           command: release upload ${{ env.CN_APPLICATION }} --framework tauri
           api-key: ${{ secrets.CN_API_KEY }}
@@ -218,7 +216,7 @@ jobs:
     needs: [build_gui]
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4.4.0
 
       - name: Download DMG files and generate formula
         env:
@@ -271,13 +269,13 @@ jobs:
     needs: [draft-cb-release, build_gui]
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4.4.0
 
       - name: Set env variables
-        uses: ./.github/actions/set-monero-env
+        uses: $/.github/actions/set-monero-env
 
       - name: Publish Release
-        uses: crabnebula-dev/cloud-release@v0
+        uses: crabnebula-dev/cloud-release@v0.2.6
         with:
           command: release publish ${{ env.CN_APPLICATION }} --framework tauri
           api-key: ${{ secrets.CN_API_KEY }}

@@ -13,6 +13,7 @@ import {
 } from "gui-shared/store";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import browserTakerReducer, {
+  captchaChallengeReceived,
   engineDeathReceived,
   walletReady,
 } from "./browserTakerSlice";
@@ -177,6 +178,7 @@ function holdWebsiteStart(step: WebsiteStartStep | null) {
           lockSats: 100_000,
           step,
         },
+    async () => {},
     async () => {},
     async () => {},
   );
@@ -496,6 +498,30 @@ it("says that it waits for the maker, until the setup error replaces it", async 
     (testId("swap-setup-failure-action") as HTMLElement).click();
   });
   expect(testId("swap-setup-stopped-offered-swap")).toBeNull();
+});
+
+it("shows a CAPTCHA only when a swap start waits for it", async () => {
+  stubBrowser();
+  const store = makeStore();
+  holdWebsiteStart("deposit");
+  await render(store);
+
+  await act(async () => {
+    store.dispatch(
+      captchaChallengeReceived({
+        request_id: "background",
+        site_key: "site-key",
+        timeout_secs: 120,
+        required: false,
+        other_methods_running: false,
+        received_at_ms: Date.now(),
+      }),
+    );
+  });
+  expect(testId("maker-captcha-modal")).toBeNull();
+
+  await act(async () => waitForOffer(store));
+  expect(testId("maker-captcha-modal")).not.toBeNull();
 });
 
 it("focuses a wallet tab that is already open", async () => {

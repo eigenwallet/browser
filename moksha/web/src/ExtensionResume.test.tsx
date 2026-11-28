@@ -206,6 +206,7 @@ it("asks for a website swap's addresses first, and only a valid answer continues
     },
     confirm,
     close,
+    close,
   );
   const element = document.createElement("div");
   document.body.append(element);
@@ -227,12 +228,35 @@ it("asks for a website swap's addresses first, and only a valid answer continues
         </Provider>,
       ),
     );
-    expect(continueButton().disabled).toBe(true);
+    const notice = () =>
+      element.querySelector('[data-testid="swap-step-box-notice"]');
+    const moneroField = element.querySelector(
+      '[data-testid="swap-addresses-monero"]',
+    );
+    expect(document.activeElement).toBe(moneroField);
+    expect(notice()).toBeNull();
+
+    await act(async () => continueButton().click());
+    expect(confirm).not.toHaveBeenCalled();
+    expect(notice()?.textContent).toBe("Enter a Monero address");
+    expect(document.activeElement).toBe(moneroField);
 
     await act(async () => {
       store.dispatch(setMoneroAddress("the-monero-address"));
     });
+    expect(notice()).toBeNull();
     expect(continueButton().disabled).toBe(false);
+    expect(document.activeElement).toBe(continueButton());
+
+    const cancel = element.querySelector<HTMLButtonElement>(
+      '[data-testid="swap-addresses-cancel"]',
+    )!;
+    await act(async () => {
+      cancel.focus();
+      store.dispatch(setMoneroAddress("another-monero-address"));
+    });
+    expect(document.activeElement).toBe(cancel);
+
     await act(async () => continueButton().click());
     expect(confirm).toHaveBeenCalledWith("start");
     expect(close).not.toHaveBeenCalled();
@@ -247,12 +271,13 @@ it("asks for a website swap's addresses first, and only a valid answer continues
         },
         confirm,
         close,
+        close,
       );
     });
     expect(continueButton().disabled).toBe(true);
   } finally {
     await act(async () => {
-      websiteStartReceived(null, confirm, close);
+      websiteStartReceived(null, confirm, close, close);
       root.unmount();
     });
     element.remove();

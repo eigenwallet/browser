@@ -132,7 +132,6 @@ export class ExtensionTransport {
           "checking",
           "unavailable",
           "permission_required",
-          "permission_pending",
           "wallet_closed",
           "connecting",
           "connected",

@@ -147,6 +147,7 @@ describe("hCaptcha widget", () => {
       site_key: "site-key",
       timeout_secs: 3,
       required: true,
+      other_methods_running: false,
       received_at_ms: Date.now(),
     };
     let state = browserTakerReducer(

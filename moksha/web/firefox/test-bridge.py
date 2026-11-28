@@ -87,6 +87,32 @@ class Browser:
                     raise
         return None
 
+    def click(self, selector):
+        element = self.request("POST", "/element", {"using": "css selector", "value": selector})
+        element_id = element["element-6066-11e4-a52e-4f735466cecf"]
+        self.request("POST", f"/element/{element_id}/click", {})
+
+    def chrome_script(self, script, *args):
+        self.request("POST", "/moz/context", {"context": "chrome"})
+        try:
+            return self.script(script, *args)
+        finally:
+            self.request("POST", "/moz/context", {"context": "content"})
+
+    def accept_host_permission(self, check_done):
+        def step():
+            if check_done():
+                return True
+            self.chrome_script(
+                "const win=Services.wm.getMostRecentBrowserWindow();"
+                "const panel=win?.PopupNotifications?.panel;"
+                "if(win?.PopupNotifications?.getNotification('addon-webext-permissions')&&panel?.state==='open'){"
+                "panel.firstElementChild?.button?.click();"
+                "}"
+            )
+            return check_done()
+        wait_for(step)
+
     def screenshot(self, path):
         path.write_bytes(base64.b64decode(self.request("GET", "/screenshot")))
 
@@ -112,36 +138,40 @@ def run(browser, site, extension, screenshots, network, permissions_only=False, 
     install = {"path": str(extension), "temporary": True}
     if private:
         install["allowPrivateBrowsing"] = True
-    browser.request("POST", "/moz/addon/install", install)
+    addon_id = browser.request("POST", "/moz/addon/install", install)
     browser.request("POST", "/url", {"url": site})
     website_tab = browser.request("GET", "/window")
-    permission_tab = wait_for(lambda: browser.find_tab("site-permission.html"))
-    assert browser.find_tab("/index.html") is None, "Asking for access opened a wallet tab"
-    browser.select(permission_tab)
-    wait_for(lambda: browser.script("return document.querySelector('#origin').textContent") == site.rstrip("/"))
-    assert browser.script("return document.querySelector('#warning').textContent.includes('not a known swap site')")
-    assert browser.script("return document.querySelector('#allow').disabled")
-    assert browser.script("return document.querySelector('#allow').getBoundingClientRect().bottom <= innerHeight"), "Permission actions require scrolling at the default popup size"
-    browser.screenshot(screenshots / "unknown-site-warning.png")
-    browser.script("document.querySelector('#deny').click()")
-    browser.select(website_tab)
-    wait_for(lambda: browser.script("return bridgeMessages.some(m=>m.type==='status'&&m.state==='permission_required')"))
-    assert browser.find_tab("/index.html") is None, "Denying access opened a wallet"
+    time.sleep(2)
+    assert browser.find_tab("/index.html") is None, "An ungranted website opened a wallet tab"
+    assert no_engine_loaded(browser), "Ungranted website loaded a wallet engine"
 
-    browser.select(website_tab)
-    browser.request("POST", "/refresh", {})
-    wait_for(lambda: browser.find_tab("site-permission.html"))
-    time.sleep(60)
-    permission_tab = browser.request("GET", "/window")
-    browser.select(website_tab)
-    browser.request("POST", "/refresh", {})
-    wait_for(lambda: browser.script("return bridgeMessages.some(m=>m.type==='available')"))
-    assert browser.script("return !document.body.innerText.includes('Another website is waiting')"), "Reload did not retain the pending access warning"
-    browser.select(permission_tab)
-    browser.script("document.querySelector('#understood').click();document.querySelector('#allow').click()")
-    wallet_tab = wait_for(lambda: browser.find_tab("/index.html"))
-    wallet_url = browser.request("GET", "/url").split("#")[0]
-    print("PASS: approval after a long pause and a website reload, before any wallet tab", flush=True)
+    wallet_url = browser.chrome_script(
+        'return WebExtensionPolicy.getByID(arguments[0]).getURL("index.html");',
+        addon_id,
+    )
+    wallet_tab = browser.request("POST", "/window/new", {"type": "tab"})["handle"]
+    browser.select(wallet_tab)
+    browser.request("POST", "/url", {"url": wallet_url + "#settings"})
+    wait_for(lambda: browser.script("return !!document.querySelector('[data-testid=add-swap-site]')"))
+    browser.click("[data-testid=add-swap-site]")
+    site_origin = site.rstrip("/")
+    wait_for(lambda: browser.script(
+        "return Array.from(document.querySelectorAll('[data-testid=open-tab-site]')).some(el=>el.textContent.includes(arguments[0]))",
+        site_origin,
+    ))
+    browser.screenshot(screenshots / "add-website-picker.png")
+    browser.script(
+        "Array.from(document.querySelectorAll('[data-testid=open-tab-site]')).find(el=>el.textContent.includes(arguments[0])).click()",
+        site_origin,
+    )
+    wait_for(lambda: browser.script("return document.querySelector('[data-testid=add-website-origin]')?.textContent") == site_origin)
+    browser.screenshot(screenshots / "add-website-confirm.png")
+    browser.click("[data-testid=add-website-enable]")
+    browser.accept_host_permission(
+        lambda: browser.script("return !document.querySelector('[data-testid=add-website-dialog]')")
+    )
+    browser.script("location.hash=''")
+    print("PASS: site granted from Settings picker with Firefox host permission", flush=True)
     browser.select(website_tab)
     wait_for(lambda: browser.script("return !!document.querySelector('[data-testid=browser-app]')"), 60)
     assert no_engine_loaded(browser), "Website loaded a wallet engine"
@@ -201,7 +231,6 @@ def run(browser, site, extension, screenshots, network, permissions_only=False, 
     browser.select(new_tab)
     browser.request("POST", "/url", {"url": site})
     wait_for(lambda: browser.script("return !!document.querySelector('[data-testid=browser-app]')"))
-    assert browser.find_tab("site-permission.html") is None, "Session grant was lost"
     handles = browser.request("GET", "/window/handles")
     assert len(handles) == 2, "Connecting created a second wallet tab"
 
@@ -247,7 +276,6 @@ def run(browser, site, extension, screenshots, network, permissions_only=False, 
     browser.select(new_tab)
     browser.request("POST", "/refresh", {})
     wait_for(lambda: browser.script("return !!document.querySelector('[data-testid=browser-app]')"), 60)
-    assert browser.find_tab("site-permission.html") is None, "The restart lost the website's session grant"
     browser.select(wallet_tab)
     browser.script("location.hash=''")
     print("PASS: an intentional restart reloads every wallet tab and keeps the site's session grant", flush=True)
@@ -315,17 +343,17 @@ def run(browser, site, extension, screenshots, network, permissions_only=False, 
     browser.select(new_tab)
     wait_for(lambda: browser.script("return bridgeMessages.some(m=>m.type==='disconnected')"))
     browser.request("POST", "/refresh", {})
-    wait_for(lambda: browser.script("return document.body.innerText.includes('Open your extension')"))
-    assert browser.find_tab("site-permission.html") is None
+    wait_for(lambda: browser.script("return !document.querySelector('[data-testid=browser-app]') && (document.body.innerText.includes('Open your extension') || document.body.innerText.includes('Install Eigenwallet extension'))"))
     browser.select(sites_tab)
     wait_for(lambda: browser.script("return !document.querySelector('input[aria-label='+JSON.stringify(arguments[0])+']').checked", label))
     browser.screenshot(screenshots / "connected-sites.png")
-    browser.script("document.querySelector('input[aria-label='+JSON.stringify(arguments[0])+']').click()", label)
-    wait_for(lambda: browser.script("return document.querySelector('input[aria-label='+JSON.stringify(arguments[0])+']').checked", label))
+    browser.click("input[aria-label=" + json.dumps(label) + "]")
+    browser.accept_host_permission(
+        lambda: browser.script("return document.querySelector('input[aria-label='+JSON.stringify(arguments[0])+']').checked", label)
+    )
     browser.select(new_tab)
     browser.request("POST", "/refresh", {})
     wait_for(lambda: browser.script("return !!document.querySelector('[data-testid=browser-app]')"))
-    assert browser.find_tab("site-permission.html") is None
     browser.select(wallet_tab)
     browser.script("location.hash=''")
     print("PASS: settings site permission revocation and re-enabling", flush=True)
@@ -398,7 +426,7 @@ def run(browser, site, extension, screenshots, network, permissions_only=False, 
         wait_for(lambda: browser.script("return !document.querySelector('[data-testid=captcha-dialog]') && !!document.querySelector('[data-testid=extension-dashboard]')"), 60)
         assert browser.script("return !document.body.innerText.includes('The engine stopped')")
         print("PASS: real optional CAPTCHA survives a price refresh, hides the diagram and cancels cleanly; no token submitted", flush=True)
-    print("PASS: bundled download, unsigned installation instructions, unknown-site warning before any wallet tab, denial, session grant, wallet homepage, site links, wallet tab close and reopen, no second engine, no website worker, privileged-command rejection, reconnect, intentional restart, site disable and re-enable, website review hides diagram and resets help")
+    print("PASS: bundled download, unsigned installation instructions, Settings website picker and host permission, session grant, wallet homepage, site links, wallet tab close and reopen, no second engine, no website worker, privileged-command rejection, reconnect, intentional restart, site disable and re-enable, website review hides diagram and resets help")
 
 
 

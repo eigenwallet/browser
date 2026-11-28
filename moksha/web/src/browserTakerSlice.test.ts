@@ -73,7 +73,10 @@ describe("browserTakerReducer", () => {
       }),
     );
     for (const challenge of challenges) {
-      state = browserTakerReducer(state, captchaChallengeReceived(challenge));
+      state = browserTakerReducer(
+        state,
+        captchaChallengeReceived({ ...challenge, other_methods_running: false }),
+      );
     }
     state = browserTakerReducer(
       state,
@@ -131,6 +134,7 @@ describe("browserTakerReducer", () => {
       site_key: "site-key",
       timeout_secs: 120,
       required: true,
+      other_methods_running: false,
       received_at_ms: 1_000,
     };
     let state = browserTakerReducer(
@@ -154,22 +158,54 @@ describe("browserTakerReducer", () => {
     expect(state.captchaError).toBe("verification failed");
 
     const redial = {
-      ...challenge,
       request_id: "redial-captcha",
+      site_key: "site-key",
+      timeout_secs: 120,
+      required: true,
       received_at_ms: 3_000,
     };
-    state = browserTakerReducer(state, captchaChallengeReceived(redial));
+    state = browserTakerReducer(
+      state,
+      captchaChallengeReceived({ ...redial, other_methods_running: false }),
+    );
 
     expect(state.captchaError).toBeNull();
     expect(state.captchaChallenges).toEqual([redial]);
   });
 
+  it("keeps the expiry of a CAPTCHA when the engine updates it", () => {
+    const challenge = {
+      request_id: "parallel-captcha",
+      site_key: "site-key",
+      timeout_secs: 120,
+      required: true,
+      received_at_ms: 1_000,
+    };
+    let state = browserTakerReducer(
+      undefined,
+      captchaChallengeReceived({ ...challenge, other_methods_running: true }),
+    );
+    expect(state.captchaOtherMethodsRunning).toEqual(["parallel-captcha"]);
+    state = browserTakerReducer(
+      state,
+      captchaChallengeReceived({
+        ...challenge,
+        other_methods_running: false,
+        received_at_ms: 5_000,
+      }),
+    );
+
+    expect(state.captchaChallenges).toEqual([challenge]);
+    expect(state.captchaOtherMethodsRunning).toEqual([]);
+  });
+
   it("clears a CAPTCHA failure when the subscribed maker connects, and with the subscription for an immediate retry", () => {
     let state = readyWalletState();
     const maker = deploymentMaker(state.network).address;
+    const makerPeer = maker.split("/p2p/").at(-1)!;
     state = browserTakerReducer(
       state,
-      makerSubscribed({ maker, peer_id: "maker-peer" }),
+      makerSubscribed({ maker, peer_id: makerPeer }),
     );
     const fail = (request_id: string) => {
       state = browserTakerReducer(
@@ -179,6 +215,7 @@ describe("browserTakerReducer", () => {
           site_key: "site-key",
           timeout_secs: 120,
           required: true,
+          other_methods_running: false,
           received_at_ms: 1_000,
         }),
       );
@@ -196,7 +233,7 @@ describe("browserTakerReducer", () => {
     state = browserTakerReducer(
       state,
       peerConnectionStatusReceived({
-        peer_id: "maker-peer",
+        peer_id: makerPeer,
         status: ConnectionStatus.Connected,
       }),
     );
@@ -206,6 +243,49 @@ describe("browserTakerReducer", () => {
     state = browserTakerReducer(state, makerSubscriptionRetryRequested());
     expect(state.captchaError).toBeNull();
     expect(state.makerSubscription).toBeNull();
+  });
+
+  it("clears a CAPTCHA failure when the maker connects without a subscription", () => {
+    let state = readyWalletState();
+    const makerPeer = deploymentMaker(state.network)
+      .address.split("/p2p/")
+      .at(-1)!;
+    state = browserTakerReducer(
+      state,
+      captchaChallengeReceived({
+        request_id: "timed-out",
+        site_key: "site-key",
+        timeout_secs: 120,
+        required: true,
+        other_methods_running: false,
+        received_at_ms: 1_000,
+      }),
+    );
+    state = browserTakerReducer(
+      state,
+      captchaFinished({
+        request_id: "timed-out",
+        resolution: { type: "Failed", content: "timeout elapsed" },
+      }),
+    );
+
+    state = browserTakerReducer(
+      state,
+      peerConnectionStatusReceived({
+        peer_id: "some-other-peer",
+        status: ConnectionStatus.Connected,
+      }),
+    );
+    expect(state.captchaError).not.toBeNull();
+
+    state = browserTakerReducer(
+      state,
+      peerConnectionStatusReceived({
+        peer_id: makerPeer,
+        status: ConnectionStatus.Connected,
+      }),
+    );
+    expect(state.captchaError).toBeNull();
   });
 
   it("ignores a Bitcoin fee estimate superseded by a newer query", () => {

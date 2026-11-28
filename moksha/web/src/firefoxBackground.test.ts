@@ -10,6 +10,7 @@ function stubBrowser(tabs: { id: number; windowId: number }[]) {
     runtime: {
       id: "moksha",
       getURL: (path: string) => `moz-extension://test/${path}`,
+      getManifest: () => ({ permissions: [] }),
       onMessage: { addListener: vi.fn() },
     },
     tabs: {
@@ -34,7 +35,18 @@ function stubBrowser(tabs: { id: number; windowId: number }[]) {
         remove: vi.fn(async () => {}),
       },
     },
-    scripting: { executeScript: vi.fn(async () => []) },
+    scripting: {
+      executeScript: vi.fn(async () => []),
+      getRegisteredContentScripts: vi.fn(async () => []),
+      registerContentScripts: vi.fn(async () => {}),
+      unregisterContentScripts: vi.fn(async () => {}),
+    },
+    permissions: {
+      contains: vi.fn(async () => true),
+      remove: vi.fn(async () => true),
+      getAll: vi.fn(async () => ({ origins: [] })),
+      onRemoved: { addListener: vi.fn() },
+    },
     browserAction: { onClicked: { addListener: vi.fn() } },
   };
   vi.stubGlobal("browser", browser);
@@ -93,7 +105,6 @@ async function promptOpen(pending = false) {
     standardOrigins: [],
     defaultSites: [],
     network: "testnet",
-    development: false,
     siteMatches: [],
     websites: new Promise(() => {}),
   });
@@ -307,7 +318,6 @@ it("reaches open swap pages without opening a wallet tab, and the toolbar button
     standardOrigins: [],
     defaultSites: [],
     network: "testnet",
-    development: false,
     siteMatches: ["https://swap.test/*"],
     websites: new Promise(() => {}),
   });

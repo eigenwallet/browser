@@ -26,6 +26,7 @@ import {
   websiteControlSnapshot,
 } from "./websiteControl";
 import {
+  backWebsiteStart,
   closeWebsiteStart,
   confirmWebsiteStart,
   endWebsiteStart,
@@ -214,6 +215,9 @@ const uiClient =
             },
             async (id) => {
               await delegate("closeWebsiteStart", [id]);
+            },
+            async (id) => {
+              await delegate("backWebsiteStart", [id]);
             },
           );
           connectedSitesReceived(extras.connectedSites);
@@ -596,10 +600,7 @@ interface PendingCommand {
 const outstanding = new Map<string, PendingCommand>();
 
 interface PendingSeedPhrase {
-  commandDone: boolean;
   seed: string | null;
-  resolve: (seed: string) => void;
-  reject: (error: Error) => void;
 }
 
 const seedPhraseQueries = new Map<string, PendingSeedPhrase>();
@@ -630,18 +631,12 @@ function engineDied(death: EngineDeath): void {
 
   const waiting = [...outstanding.values()];
   outstanding.clear();
-  const seedQueries = [...seedPhraseQueries.values()];
   seedPhraseQueries.clear();
   backupQueries.clear();
 
   for (const pending of waiting) {
     pending.reject(
       new Error(`the engine stopped before ${pending.command} finished`),
-    );
-  }
-  for (const pending of seedQueries) {
-    pending.reject(
-      new Error("the engine stopped before get_seed_phrase finished"),
     );
   }
   endWebsiteControl();
@@ -988,10 +983,6 @@ function handleEngineMessage(data: string): void {
         });
       } else {
         pending.seed = message.event.seed;
-        if (pending.commandDone) {
-          seedPhraseQueries.delete(message.event.query_id);
-          pending.resolve(message.event.seed);
-        }
       }
       break;
     }
@@ -1282,36 +1273,26 @@ function postCommand(command: Command | WebsiteStartCommand): Promise<void> {
   });
 }
 
-export function getSeedPhrase(): Promise<string> {
+export async function getSeedPhrase(): Promise<string> {
   if (uiClient !== null)
-    return delegate("getSeedPhrase", []) as Promise<string>;
+    return (await delegate("getSeedPhrase", [])) as string;
   const queryId = crypto.randomUUID();
-  return new Promise((resolve, reject) => {
-    const pending: PendingSeedPhrase = {
-      commandDone: false,
-      seed: null,
-      resolve,
-      reject,
-    };
-    seedPhraseQueries.set(queryId, pending);
-
-    sendCommand({
+  const pending: PendingSeedPhrase = { seed: null };
+  seedPhraseQueries.set(queryId, pending);
+  try {
+    await sendCommand({
       cmd: "get_seed_phrase",
       args: { query_id: queryId },
-    }).then(
-      () => {
-        pending.commandDone = true;
-        if (pending.seed != null) {
-          seedPhraseQueries.delete(queryId);
-          resolve(pending.seed);
-        }
-      },
-      (error: unknown) => {
-        seedPhraseQueries.delete(queryId);
-        reject(error instanceof Error ? error : new Error(String(error)));
-      },
-    );
-  });
+    });
+    if (pending.seed == null) {
+      throw new Error(
+        "The engine completed the seed query without returning a seed phrase",
+      );
+    }
+    return pending.seed;
+  } finally {
+    seedPhraseQueries.delete(queryId);
+  }
 }
 
 export async function exportWalletBackup(
@@ -1753,7 +1734,11 @@ function announceQuestions(
       if (id != null && !announced.has(id)) announce(id, focusPrompt);
     if (connectedWebsiteSnapshot().length > 0) return;
     for (const { request_id } of browserTaker.captchaChallenges)
-      if (!announced.has(request_id)) announce(request_id, focusWallet);
+      if (
+        !browserTaker.captchaOtherMethodsRunning.includes(request_id) &&
+        !announced.has(request_id)
+      )
+        announce(request_id, focusWallet);
   };
   store.subscribe(check);
   subscribeConnectedWebsites(check);
@@ -1865,6 +1850,7 @@ export async function startExtensionOwner({
       refreshWalletTransactions,
       answerWebsiteControl,
       confirmWebsiteStart,
+      backWebsiteStart,
       closeWebsiteStart,
       cancelCaptcha,
       clearCrashes: () => browserCrashes.clear(),

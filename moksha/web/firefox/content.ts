@@ -62,23 +62,6 @@
       }
     }
   };
-  browser.runtime.onMessage.addListener((message, sender) => {
-    if (
-      message?.type !== "moksha-site-access-result" ||
-      message.session !== session ||
-      sender.id !== browser.runtime.id ||
-      sender.tab !== undefined ||
-      sender.url?.startsWith(browser.runtime.getURL("")) !== true
-    )
-      return undefined;
-    if (message.allowed === true && compatible) void connect();
-    else {
-      status = "permission_required";
-      reply({ type: "status", state: status });
-    }
-    return Promise.resolve({ ok: true });
-  });
-
   browser.runtime.onConnect.addListener((connection) => {
     if (
       connection.name !== "moksha-wallet" ||

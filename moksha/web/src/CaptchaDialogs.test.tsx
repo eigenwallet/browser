@@ -85,6 +85,7 @@ function challenge(request_id: string, required: boolean) {
     site_key: "site-key",
     timeout_secs: 120,
     required,
+    other_methods_running: false,
     received_at_ms: Date.now(),
   });
 }
@@ -105,11 +106,14 @@ async function until(leaving: () => Element | null): Promise<void> {
 const settle = () => until(modal);
 const bar = () => button("captcha-reopen");
 
-async function page(engine: ReturnType<typeof store>): Promise<void> {
+async function page(
+  engine: ReturnType<typeof store>,
+  onlyRequired = false,
+): Promise<void> {
   await act(async () =>
     root.render(
       <Provider store={engine}>
-        <CaptchaDialogs />
+        <CaptchaDialogs onlyRequired={onlyRequired} />
       </Provider>,
     ),
   );
@@ -325,6 +329,45 @@ it("keeps the failure dialog open on Escape while a retry runs", async () => {
   expect(modal()).toBeNull();
 });
 
+it("keeps a CAPTCHA no start waits for out of the extension dialog", async () => {
+  const engine = store();
+  await page(engine, true);
+  await act(async () => void engine.dispatch(challenge("background", false)));
+
+  expect(modal()).toBeNull();
+  expect(bar()).toBeNull();
+
+  await act(async () => void engine.dispatch(challenge("swap", true)));
+
+  expect(modal()).not.toBeNull();
+  expect(widget()).not.toBeNull();
+});
+
+it("opens a CAPTCHA in the extension dialog when a swap start waits for it", async () => {
+  const engine = store();
+  await page(engine, true);
+  await act(async () => void engine.dispatch(challenge("first", false)));
+  expect(modal()).toBeNull();
+
+  await act(async () => void engine.dispatch(startStep("flow", "Starting")));
+
+  expect(modal()).not.toBeNull();
+  expect(widget()).not.toBeNull();
+});
+
+it("keeps a CAPTCHA failure out of the extension dialog when no start waits", async () => {
+  const engine = store();
+  await page(engine, true);
+  await act(async () => void engine.dispatch(challenge("swap", true)));
+  expect(modal()).not.toBeNull();
+
+  await act(async () => void engine.dispatch(expired("swap")));
+  await settle();
+
+  expect(modal()).toBeNull();
+  expect(failureDialog()).toBeNull();
+});
+
 it("ends a Not now when the extension connects again", async () => {
   const engine = store();
   await page(engine);
@@ -363,4 +406,33 @@ it("ends a Not now when a CAPTCHA is verified", async () => {
   );
 
   expect(engine.getState().browserTaker.captchaAside).toBeNull();
+});
+
+it("puts the chip of a CAPTCHA set aside in the header that the page gives", async () => {
+  const engine = store();
+  const header = document.createElement("div");
+  document.body.append(header);
+  await act(async () =>
+    root.render(
+      <Provider store={engine}>
+        <CaptchaDialogs barSlot={header} />
+      </Provider>,
+    ),
+  );
+  await act(async () => void engine.dispatch(challenge("first", false)));
+  expect(header.textContent).toBe("");
+
+  await act(async () => button("captcha-not-now")!.click());
+  await settle();
+
+  expect(header.contains(bar())).toBe(true);
+  expect(document.activeElement).toBe(bar());
+  expect(
+    document.querySelector('[data-testid="captcha-set-aside"]'),
+  ).toBeNull();
+
+  await act(async () => bar()!.click());
+  expect(modal()).not.toBeNull();
+  expect(header.textContent).toBe("");
+  header.remove();
 });

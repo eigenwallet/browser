@@ -11,7 +11,7 @@ const mobile = !!/android|ios/.exec(process.env.TAURI_ENV_PLATFORM);
 const TYPESHARED_CRATES = [
   "../swap/src",
   "../swap-bob/src",
-  "../moksha/engine/src",
+  "../moksha/protocol/src",
 ];
 
 // https://vitejs.dev/config/

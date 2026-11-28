@@ -3,9 +3,10 @@ use super::{
     seed_details_transition, seed_for, seed_resolution_transition, seed_route_transition,
     SeedResolution, SetupFlow,
 };
-use crate::channel::{SeedChoiceError, WalletSetupChoice, WalletSetupResponse, WalletSetupRoute};
-use crate::seeds::RememberedWallet;
-use bdk_wallet::bitcoin::Network;
+use bitcoin::Network;
+use moksha_protocol::{
+    RememberedWallet, SeedChoiceError, WalletSetupChoice, WalletSetupResponse, WalletSetupRoute,
+};
 
 #[wasm_bindgen_test::wasm_bindgen_test]
 async fn an_invalid_phrase_is_a_typed_rejection_with_its_context() {

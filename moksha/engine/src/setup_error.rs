@@ -1,32 +1,14 @@
-use serde::Serialize;
 use std::cell::RefCell;
 use std::collections::HashMap;
-use crate::btc_wallet::LockFundsError;
-use crate::channel::StartStepError;
 use crate::swap::StartSwapError;
 use crate::swap_drivers::RegistryError;
-use crate::transport::CaptchaError;
+use moksha_bitcoin_wallet::LockFundsError;
+use moksha_p2p::captcha::CaptchaAnswerError;
+use moksha_p2p::transport::CaptchaError;
+use moksha_protocol::SwapSetupErrorKind;
 use swap_p2p::protocols::swap_setup::bob::Error as MakerSetupError;
 use swap_p2p::protocols::swap_setup::SwapSetupError;
-use typeshare::typeshare;
 use uuid::Uuid;
-
-#[typeshare]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[allow(dead_code)]
-pub enum SwapSetupErrorKind {
-    MakerUnavailable,
-    MakerIncompatible,
-    AmountNotAccepted,
-    InsufficientBitcoin,
-    CaptchaFailed,
-    InvalidAddress,
-    WalletBusy,
-    OfferExpired,
-    SetupInterrupted,
-    ExtensionDisconnected,
-    Other,
-}
 
 thread_local! {
     static STOPS_BEFORE_LOCK: RefCell<HashMap<Uuid, Option<SwapSetupErrorKind>>> =
@@ -64,7 +46,7 @@ pub(crate) fn stop_reason(error: &anyhow::Error) -> SwapSetupErrorKind {
             CaptchaError::MakerUnavailable => Kind::MakerUnavailable,
         };
     }
-    if find::<StartStepError>(error).is_some() {
+    if find::<CaptchaAnswerError>(error).is_some() {
         return Kind::CaptchaFailed;
     }
     if find::<RegistryError>(error).is_some() {

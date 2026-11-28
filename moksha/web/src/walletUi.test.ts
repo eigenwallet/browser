@@ -267,7 +267,7 @@ it.each([
   ["another extension", { ...walletTab, id: "other" }],
   [
     "an extension page that is not the wallet",
-    { ...walletTab, url: "moz-extension://wallet/site-permission.html" },
+    { ...walletTab, url: "moz-extension://wallet/other.html" },
   ],
 ])("refuses privileged state and calls to %s", async (_name, sender) => {
   const background = owner();

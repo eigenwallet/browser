@@ -1,7 +1,7 @@
 import CloseIcon from "@mui/icons-material/Close";
-import { Box, IconButton, Typography } from "@mui/material";
+import { Box, ButtonBase, IconButton, Typography } from "@mui/material";
 import { alpha } from "@mui/material/styles";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { PROMPT_WINDOW } from "./promptWindow";
 import { SWAP_BOX_HEIGHT, SWAP_FLOW_MAX_WIDTH } from "./SwapFlowCard";
 import SwapLogsDialog from "./SwapLogsDialog";
@@ -24,6 +24,7 @@ const statusSx = {
 
 export default function SwapStepFrame({
   step,
+  onStep,
   title,
   status,
   statusTone = "neutral",
@@ -35,6 +36,7 @@ export default function SwapStepFrame({
   children,
 }: {
   step: (typeof STEPS)[number]["number"];
+  onStep?: (step: (typeof STEPS)[number]["number"]) => void;
   title: string;
   status?: ReactNode;
   statusTone?: keyof typeof statusSx;
@@ -75,17 +77,41 @@ export default function SwapStepFrame({
           px: 2,
         }}
       >
-        {STEPS.map(({ number, name }) => (
-          <Typography
-            key={number}
-            aria-current={number === step ? "step" : undefined}
-            color={number === step ? "text.primary" : "text.secondary"}
-            fontWeight={number === step ? 700 : 500}
-            sx={{ fontSize: "0.8125rem", textAlign: "center" }}
-          >
-            {name}
-          </Typography>
-        ))}
+        {STEPS.map(({ number, name }) =>
+          onStep != null && number < step ? (
+            <ButtonBase
+              key={number}
+              data-testid={`swap-step-${number}`}
+              onClick={() => onStep(number)}
+              sx={{
+                height: "100%",
+                borderRadius: 1,
+                color: "text.secondary",
+                fontFamily: "inherit",
+                fontSize: "0.8125rem",
+                fontWeight: 500,
+                "&:hover": { color: "text.primary" },
+                "&.Mui-focusVisible": {
+                  outline: "2px solid",
+                  outlineColor: "text.primary",
+                  outlineOffset: -2,
+                },
+              }}
+            >
+              {name}
+            </ButtonBase>
+          ) : (
+            <Typography
+              key={number}
+              aria-current={number === step ? "step" : undefined}
+              color={number === step ? "text.primary" : "text.secondary"}
+              fontWeight={number === step ? 700 : 500}
+              sx={{ fontSize: "0.8125rem", textAlign: "center" }}
+            >
+              {name}
+            </Typography>
+          ),
+        )}
       </Box>
       <Box
         aria-hidden
@@ -205,10 +231,12 @@ export default function SwapStepFrame({
 
 export function SwapStepBox({
   action = false,
+  notice = null,
   testId,
   children,
 }: {
   action?: boolean;
+  notice?: { text: string } | null;
   testId?: string;
   children: ReactNode;
 }) {
@@ -216,6 +244,7 @@ export function SwapStepBox({
     <Box
       data-testid={testId}
       sx={{
+        position: "relative",
         flex: "none",
         minWidth: 0,
         display: "flex",
@@ -225,9 +254,53 @@ export function SwapStepBox({
         borderRadius: 2.5,
         border: action ? "2px solid" : "1px dashed",
         borderColor: action ? "text.primary" : "text.secondary",
+        ...(notice != null && { border: "2px solid", borderColor: NOTICE }),
       }}
     >
+      {notice != null && <StepBoxNotice notice={notice} />}
       {children}
+    </Box>
+  );
+}
+
+const NOTICE = "#ffc043";
+
+function StepBoxNotice({ notice }: { notice: { text: string } }) {
+  const [shown, setShown] = useState(notice);
+  const [round, setRound] = useState(0);
+  if (shown !== notice) {
+    setShown(notice);
+    setRound(round + 1);
+  }
+  return (
+    <Box
+      key={round}
+      role="alert"
+      data-testid="swap-step-box-notice"
+      sx={{
+        position: "absolute",
+        top: 0,
+        right: 12,
+        px: 1.25,
+        py: 0.25,
+        borderRadius: 99,
+        bgcolor: NOTICE,
+        color: "#000000",
+        fontSize: "0.75rem",
+        fontWeight: 700,
+        lineHeight: 1.5,
+        whiteSpace: "nowrap",
+        transform: "translateY(-50%)",
+        "@keyframes swap-step-box-notice": {
+          "0%": { opacity: 0, transform: "translateY(-50%) scale(0.7)" },
+          "70%": { transform: "translateY(-50%) scale(1.08)" },
+          "100%": { transform: "translateY(-50%) scale(1)" },
+        },
+        animation: "swap-step-box-notice 280ms ease-out",
+        "@media (prefers-reduced-motion: reduce)": { animation: "none" },
+      }}
+    >
+      {notice.text}
     </Box>
   );
 }

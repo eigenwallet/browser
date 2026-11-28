@@ -78,7 +78,7 @@ function HcaptchaWidget({
   challenge,
   onToken,
 }: {
-  challenge: CaptchaChallenge;
+  challenge: Omit<CaptchaChallenge, "other_methods_running">;
   onToken: (token: string) => void;
 }) {
   const container = useRef<HTMLDivElement>(null);

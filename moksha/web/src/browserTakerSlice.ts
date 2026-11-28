@@ -90,6 +90,7 @@ export interface BrowserTakerState {
   walletSetup: WalletSetupRequest | null;
   walletSetupInProgress: boolean;
   captchaChallenges: BrowserCaptchaChallenge[];
+  captchaOtherMethodsRunning: string[];
   captchaError: string | null;
   captchaRequest: CaptchaRequest;
   captchaAside: CaptchaAside | null;
@@ -127,16 +128,17 @@ export interface BrowserTakerState {
 }
 
 export type CaptchaRequest =
-  | { type: "idle" }
-  | { type: "pending" }
-  | { type: "failed"; error: string };
+  { type: "idle" } | { type: "pending" } | { type: "failed"; error: string };
 
 export interface CaptchaAside {
   request_id: string;
   starts: string[];
 }
 
-export interface BrowserCaptchaChallenge extends CaptchaChallenge {
+export interface BrowserCaptchaChallenge extends Omit<
+  CaptchaChallenge,
+  "other_methods_running"
+> {
   received_at_ms: number;
 }
 
@@ -213,6 +215,7 @@ const initialState: BrowserTakerState = {
   walletSetup: null,
   walletSetupInProgress: false,
   captchaChallenges: [],
+  captchaOtherMethodsRunning: [],
   captchaError: null,
   captchaRequest: { type: "idle" },
   captchaAside: null,
@@ -466,16 +469,26 @@ const browserTakerSlice = createSlice({
     },
     captchaChallengeReceived(
       slice,
-      action: PayloadAction<BrowserCaptchaChallenge>,
+      action: PayloadAction<CaptchaChallenge & { received_at_ms: number }>,
     ) {
+      const { other_methods_running, ...challenge } = action.payload;
+      slice.captchaOtherMethodsRunning =
+        slice.captchaOtherMethodsRunning.filter(
+          (id) => id !== challenge.request_id,
+        );
+      if (other_methods_running)
+        slice.captchaOtherMethodsRunning.push(challenge.request_id);
       const index = slice.captchaChallenges.findIndex(
-        (challenge) => challenge.request_id === action.payload.request_id,
+        (existing) => existing.request_id === challenge.request_id,
       );
       if (index >= 0) {
-        slice.captchaChallenges[index] = action.payload;
+        slice.captchaChallenges[index] = {
+          ...challenge,
+          received_at_ms: slice.captchaChallenges[index].received_at_ms,
+        };
         return;
       }
-      slice.captchaChallenges.push(action.payload);
+      slice.captchaChallenges.push(challenge);
       slice.captchaError = null;
     },
     captchaRequested(slice) {
@@ -501,6 +514,10 @@ const browserTakerSlice = createSlice({
       slice.captchaChallenges = slice.captchaChallenges.filter(
         (challenge) => challenge.request_id !== action.payload.request_id,
       );
+      slice.captchaOtherMethodsRunning =
+        slice.captchaOtherMethodsRunning.filter(
+          (id) => id !== action.payload.request_id,
+        );
       if (finished == null || action.payload.resolution.type === "Cancelled") {
         return;
       }
@@ -751,8 +768,8 @@ const browserTakerSlice = createSlice({
       }
       if (
         action.payload.status === ConnectionStatus.Connected &&
-        slice.makerSubscription?.type === "subscribed" &&
-        slice.makerSubscription.peer_id === action.payload.peer_id
+        action.payload.peer_id ===
+          deploymentMaker(slice.network).address.split("/p2p/").at(-1)
       ) {
         slice.captchaError = null;
       }
@@ -884,6 +901,7 @@ const browserTakerSlice = createSlice({
       slice.bitcoinLockEstimateStatus = bitcoinLockEstimateStatuses();
       slice.selectedBitcoinLockAmount = null;
       slice.captchaChallenges = [];
+      slice.captchaOtherMethodsRunning = [];
       slice.captchaError = null;
       slice.captchaAside = null;
     },
@@ -973,6 +991,7 @@ const browserTakerSlice = createSlice({
         };
       }
       slice.captchaChallenges = [];
+      slice.captchaOtherMethodsRunning = [];
       slice.captchaRequest = { type: "idle" };
       slice.captchaAside = null;
     },

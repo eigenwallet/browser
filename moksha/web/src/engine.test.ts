@@ -271,6 +271,11 @@ describe("seed phrase and wallet backup queries", () => {
       thrown: "Storage unavailable",
     },
     {
+      cmd: "get_seed_phrase",
+      error: null,
+      thrown: "without returning a seed phrase",
+    },
+    {
       cmd: "export_wallet_backup",
       error: null,
       thrown: "without returning an archive",

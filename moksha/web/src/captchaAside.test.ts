@@ -30,6 +30,7 @@ it("counts a CAPTCHA as open until the person sets it aside", () => {
       site_key: "site-key",
       timeout_secs: 120,
       required: false,
+      other_methods_running: false,
       received_at_ms: 0,
     }),
   );

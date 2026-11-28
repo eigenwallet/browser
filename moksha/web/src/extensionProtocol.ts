@@ -184,7 +184,18 @@ export function extensionSnapshot(state: {
         taker.pastSwapsNextOffset === undefined
           ? null
           : taker.pastSwapsNextOffset,
-      captchaChallenges: taker.captchaChallenges,
+      captchaChallenges: taker.captchaChallenges
+        .filter(
+          (challenge) =>
+            !taker.captchaOtherMethodsRunning.includes(challenge.request_id),
+        )
+        .map((challenge) => ({
+          request_id: challenge.request_id,
+          site_key: challenge.site_key,
+          timeout_secs: challenge.timeout_secs,
+          required: challenge.required,
+          received_at_ms: challenge.received_at_ms,
+        })),
       captchaError:
         taker.captchaError === null
           ? null

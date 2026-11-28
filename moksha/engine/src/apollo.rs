@@ -1,10 +1,10 @@
-use crate::channel::{Emitter, EngineEvent};
-use crate::database::AutomergeDatabase;
 use anyhow::{bail, Context, Result};
 use bitcoin_wallet::BitcoinWallet;
 use futures::channel::mpsc;
 use futures::future::{AbortHandle, Abortable};
 use futures::{FutureExt, StreamExt};
+use moksha_protocol::{Emitter, EngineEvent};
+use moksha_swap_db::AutomergeDatabase;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
@@ -107,7 +107,7 @@ pub(crate) fn stop() {
     for abort in aborts.into_values() {
         abort.abort();
     }
-    crate::btc_wallet::clear_reserved();
+    moksha_bitcoin_wallet::clear_reserved();
 }
 
 fn spawn(task: impl Future<Output = ()> + 'static) {
@@ -370,7 +370,7 @@ async fn recovery_loop<E: Emitter + Clone + 'static>(
     db: Arc<AutomergeDatabase>,
     emitter: E,
 ) {
-    let keys = match crate::wallet::apollo_keys() {
+    let keys = match crate::open_wallet::apollo_keys() {
         Ok(keys) => keys,
         Err(error) => {
             tracing::warn!(target: "moksha_engine", ?error, "No Apollo keys, skipping recovery");

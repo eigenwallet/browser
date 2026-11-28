@@ -1,0 +1,54 @@
+[package]
+name = "moksha-monero-wallet"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "The Monero wallet of the Moksha engine: monero-wallet-ng over a Monero daemon reached with fetch"
+
+[dependencies]
+getrandom = { version = "0.3", features = ["wasm_js"] }
+
+moksha-monero-balancer = { path = "../monero-balancer" }
+moksha-protocol = { path = "../protocol" }
+moksha-time = { path = "../time" }
+
+anyhow = "1"
+async-trait = "0.1"
+backoff = { version = "0.4", default-features = false, features = ["wasm-bindgen"] }
+monero-address = { git = "https://github.com/kayabaNerve/monero-oxide.git" }
+monero-daemon-rpc = { git = "https://github.com/kayabaNerve/monero-oxide.git" }
+monero-interface = { git = "https://github.com/kayabaNerve/monero-oxide.git" }
+monero-oxide-ext = { path = "../../monero-oxide-ext" }
+monero-oxide-wallet = { git = "https://github.com/kayabaNerve/monero-oxide.git", package = "monero-wallet" }
+send_wrapper = { version = "0.6", features = ["futures"] }
+swap-bob = { path = "../../swap-bob", default-features = false }
+swap-core = { path = "../../swap-core" }
+tokio = { version = "1", default-features = false, features = ["sync"] }
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+
+[dependencies.web-sys]
+version = "0.3"
+features = [
+  "WorkerGlobalScope",
+  "Request",
+  "RequestInit",
+  "Response",
+]
+
+[dev-dependencies]
+wasm-bindgen-test = "0.3"
+serde_json = "1"
+
+[lints.rust]
+unused_crate_dependencies = "warn"
+unconditional_recursion = "deny"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+debug = "line-tables-only"
+strip = "none"
+
+[workspace]

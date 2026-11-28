@@ -28,7 +28,7 @@ RUN set -eu; \
 RUN cd src-gui-shared && typeshare --lang=typescript --output-file src/models/tauriModel.ts \
         ../swap/src ../swap-bob/src ../monero-rpc-pool/src ../electrum-pool/src \
         ../monero-sys/src ../swap-core/src ../swap-p2p/src ../monero-oxide-ext/src \
-        ../monero-wallet-ng/src ../moksha/engine/src
+        ../monero-wallet-ng/src ../moksha/protocol/src
 
 ARG VITE_NETWORK=testnet
 RUN cd moksha/engine && \

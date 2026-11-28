@@ -9,7 +9,17 @@ interface ExtensionTab {
   id: number;
   windowId: number;
   url?: string;
+  title?: string;
   incognito: boolean;
+}
+
+interface ExtensionContentScript {
+  id: string;
+  matches?: string[];
+  js?: string[];
+  runAt?: "document_start";
+  allFrames?: boolean;
+  persistAcrossSessions?: boolean;
 }
 
 interface ExtensionWindow {
@@ -53,6 +63,7 @@ interface ExtensionBrowser {
   runtime: {
     id: string;
     getURL(path: string): string;
+    getManifest(): { permissions: string[] };
     sendMessage(message: unknown): Promise<unknown>;
     onMessage: ExtensionEvent<
       (
@@ -108,6 +119,15 @@ interface ExtensionBrowser {
       target: { tabId: number; frameIds: number[] };
       files: string[];
     }): Promise<unknown>;
+    registerContentScripts(scripts: ExtensionContentScript[]): Promise<void>;
+    getRegisteredContentScripts(): Promise<ExtensionContentScript[]>;
+    unregisterContentScripts(filter: { ids: string[] }): Promise<void>;
+  };
+  permissions: {
+    contains(permissions: { origins: string[] }): Promise<boolean>;
+    remove(permissions: { origins: string[] }): Promise<boolean>;
+    getAll(): Promise<{ permissions?: string[]; origins?: string[] }>;
+    onRemoved: ExtensionEvent<() => void>;
   };
   browserAction: {
     onClicked: ExtensionEvent<() => void>;

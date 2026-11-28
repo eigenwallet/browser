@@ -1,17 +1,16 @@
-use crate::channel::{
-    await_swap_start_approval, emit_swap_start_step, Emitter, EngineEvent, MakerMultiaddr,
-    MoneroNodeUrl, SwapStartContext, SwapStartStep,
-};
-use crate::database::AutomergeDatabase;
-use crate::monero_wallet::BrowserMoneroWallet;
-use swap_bob::apollo::ApolloKeys;
+use crate::channel::{await_swap_start_approval, emit_swap_start_step};
+use crate::open_wallet;
 use crate::swap_drivers::{DriverCancellation, DriverExit, DriverRetryControl, SwapDriverHandle};
-use crate::transport::{self, MakerAddress};
-use crate::{btc_wallet, wallet};
 use anyhow::{bail, ensure, Context, Result};
 use futures::channel::{mpsc, oneshot};
 use futures::future::LocalBoxFuture;
 use futures::{FutureExt, StreamExt, TryFutureExt};
+use moksha_monero_wallet::BrowserMoneroWallet;
+use moksha_p2p::transport::{self, MakerAddress};
+use moksha_protocol::{
+    Emitter, EngineEvent, MakerMultiaddr, MoneroNodeUrl, SwapStartContext, SwapStartStep,
+};
+use moksha_swap_db::AutomergeDatabase;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::future::Future;
@@ -19,6 +18,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
+use swap_bob::apollo::ApolloKeys;
 use swap_bob::{Behaviour, DisabledProtocols, EventLoop, EventLoopHandle, SwapProgressEmitter};
 use swap_core::monero::MoneroAddressPool;
 use swap_env::env::{self, GetConfig};
@@ -172,6 +172,8 @@ where
 struct Session {
     db: Arc<AutomergeDatabase>,
     wallet: Arc<dyn bitcoin_wallet::BitcoinWallet>,
+    bitcoin: moksha_bitcoin_wallet::BitcoinWallet,
+    enable_apollo: bool,
     handle: EventLoopHandle,
     env_config: env::Config,
 }
@@ -298,7 +300,7 @@ fn poll_http_quotes<E: Emitter + 'static>(
     wasm_bindgen_futures::spawn_local(async move {
         loop {
             let fetched = {
-                let fetch = crate::http_quote::fetch(&url, maker).fuse();
+                let fetch = moksha_p2p::http_quote::fetch(&url, maker).fuse();
                 futures::pin_mut!(fetch);
                 futures::select_biased! {
                     _ = (&mut stopped).fuse() => return,
@@ -337,8 +339,9 @@ pub async fn solve_captcha(
 ) -> Result<()> {
     let (mut session, maker) = connect(maker_addrs, Default::default(), emitter).await?;
     let emitter = emitter.clone();
+    let taker = open_wallet::identity()?;
     wasm_bindgen_futures::spawn_local(async move {
-        let result = transport::ensure_lease(&maker, false, &emitter).await;
+        let result = transport::ensure_lease(&maker, &taker, false, &emitter).await;
         let result = match result {
             Ok(()) => session
                 .handle
@@ -439,7 +442,7 @@ async fn session(
 
     forget_session()?;
 
-    let started = start_event_loop(disabled, emitter).await?;
+    let started = start_event_loop(disabled, emitter)?;
     let session = started.session.clone();
 
     wallet.if_still_open(|open| {
@@ -476,14 +479,21 @@ fn maker_address(maker_addrs: &[MakerMultiaddr]) -> Result<MakerAddress> {
     )
 }
 
-async fn start_event_loop(
+fn start_event_loop(
     disabled: DisabledProtocols,
     emitter: &(impl Emitter + swap_bob::EventLoopEmitter + Clone + 'static),
 ) -> Result<EngineSession> {
     let env_config = env_config()?;
-    let wallet = btc_wallet::handle(&env_config, emitter.clone())?;
+    let bitcoin = open_wallet::bitcoin()?;
+    let enable_apollo = open_wallet::apollo_enabled()?;
+    let wallet = moksha_bitcoin_wallet::handle(
+        bitcoin.clone(),
+        enable_apollo,
+        &env_config,
+        emitter.clone(),
+    )?;
 
-    let identity = wallet::identity()?;
+    let identity = open_wallet::identity()?;
     let (transport, relay) = transport::build(&identity, emitter.clone())?;
 
     let behaviour = Behaviour::new(
@@ -491,16 +501,14 @@ async fn start_event_loop(
         wallet.clone(),
         identity.clone(),
         relay,
-        XmrBtcNamespace::from_is_testnet(
-            env_config.bitcoin_network != bdk_wallet::bitcoin::Network::Bitcoin,
-        ),
+        XmrBtcNamespace::from_is_testnet(env_config.bitcoin_network != bitcoin::Network::Bitcoin),
         Vec::new(),
         env!("CARGO_PKG_VERSION"),
     );
 
     let swarm = swap_bob::swarm::new(identity, transport, behaviour);
 
-    let db = Arc::new(AutomergeDatabase::open().await?);
+    let db = Arc::new(crate::storage::swap_database()?);
     let (mut event_loop, handle) =
         EventLoop::new(swarm, db.clone(), Arc::new(emitter.clone()), disabled)
             .context("Could not start the event loop")?;
@@ -519,6 +527,8 @@ async fn start_event_loop(
         session: Session {
             db,
             wallet,
+            bitcoin,
+            enable_apollo,
             handle,
             env_config,
         },
@@ -589,7 +599,7 @@ fn stop_on_captcha_cancel(error: backoff::Error<anyhow::Error>) -> backoff::Erro
 }
 
 fn retry_deadline_ms(duration: Duration) -> Result<u64> {
-    let now_micros = wallet::now_micros();
+    let now_micros = moksha_time::now_micros();
     anyhow::ensure!(
         now_micros >= 0,
         "The browser clock is before the Unix epoch"
@@ -654,21 +664,21 @@ pub(crate) fn env_config() -> Result<env::Config> {
     #[cfg(test)]
     if let Some(config) = remote_bob::harness_env_config() {
         ensure!(
-            config.bitcoin_network == wallet::network()?,
+            config.bitcoin_network == open_wallet::network()?,
             "The harness environment is for {}, but the wallet is for {}",
             config.bitcoin_network,
-            wallet::network()?
+            open_wallet::network()?
         );
         return Ok(config);
     }
 
-    let mut config = match wallet::network()? {
-        bdk_wallet::bitcoin::Network::Bitcoin => env::Mainnet::get_config(),
-        bdk_wallet::bitcoin::Network::Testnet => env::Testnet::get_config(),
-        bdk_wallet::bitcoin::Network::Regtest => env::Regtest::get_config(),
+    let mut config = match open_wallet::network()? {
+        bitcoin::Network::Bitcoin => env::Mainnet::get_config(),
+        bitcoin::Network::Testnet => env::Testnet::get_config(),
+        bitcoin::Network::Regtest => env::Regtest::get_config(),
         other => bail!("There is no swap environment for {other}"),
     };
-    let confirmations = wallet::monero_double_spend_safe_confirmations()?;
+    let confirmations = open_wallet::monero_double_spend_safe_confirmations()?;
     ensure!(
         (1..=config.monero_finality_confirmations).contains(&confirmations),
         "The Monero lock needs between 1 and {} confirmations, not {confirmations}",
@@ -883,7 +893,7 @@ fn finish_driver_run(swap_id: Uuid, state: BobState) {
         return;
     }
     let kind = take_stop_before_lock(&swap_id)
-        .unwrap_or(Some(crate::setup_error::SwapSetupErrorKind::SetupInterrupted));
+        .unwrap_or(Some(moksha_protocol::SwapSetupErrorKind::SetupInterrupted));
     record_stop_before_lock(swap_id, kind);
 }
 
@@ -966,7 +976,7 @@ async fn prepare_new_swap(
         .await
         .context("Could not derive a change address")?;
 
-    let tx_apollo_fee = match wallet::apollo_enabled()? {
+    let tx_apollo_fee = match session.enable_apollo {
         true => Some(
             swap_bob::apollo::estimate_tx_apollo_fee(session.wallet.as_ref())
                 .await
@@ -975,7 +985,8 @@ async fn prepare_new_swap(
         false => None,
     };
 
-    let tx_lock_fee = crate::btc_wallet::swap_lock_fee(
+    let tx_lock_fee = moksha_bitcoin_wallet::swap_lock_fee(
+        &session.bitcoin,
         session.wallet.network(),
         btc,
         change_address.clone(),
@@ -1127,14 +1138,14 @@ where
 
     loop {
         let refusals = transport::captcha_refusal_receivers(&maker.multiaddrs);
-        transport::ensure_lease(maker, true, emitter).await?;
+        transport::ensure_lease(maker, &open_wallet::identity()?, true, emitter).await?;
         let connection = crate::channel::peer_connection_receiver(maker.peer_id);
         handle
             .refresh()
             .await
             .context("Could not redial the maker after CAPTCHA authorization")?;
 
-        let admission = crate::deadline::within(
+        let admission = moksha_time::deadline::within(
             "the maker connection",
             MAKER_ADMISSION_NETWORK_DEADLINE,
             wait_for_maker_admission(connection, refusals),
@@ -1211,7 +1222,7 @@ fn driver_swap(
         env_config,
         ..
     } = session;
-    let keys = wallet::apollo_keys()?;
+    let keys = open_wallet::apollo_keys()?;
 
     Ok(swap_bob::Swap {
         state: prepared.state,

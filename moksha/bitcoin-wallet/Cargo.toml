@@ -1,0 +1,48 @@
+[package]
+name = "moksha-bitcoin-wallet"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "The Bitcoin wallet of the Moksha engine: bdk in memory, chain data over the Esplora HTTP API"
+
+[dependencies]
+getrandom = { version = "0.3", features = ["wasm_js"] }
+
+moksha-esplora-balancer = { path = "../esplora-balancer" }
+moksha-protocol = { path = "../protocol" }
+moksha-store = { path = "../store" }
+moksha-time = { path = "../time" }
+
+anyhow = "1"
+async-trait = "0.1"
+bdk_esplora = { version = "0.22", default-features = false, features = ["async"] }
+bdk_wallet = "2"
+bitcoin-wallet = { path = "../../bitcoin-wallet", default-features = false }
+futures = "0.3"
+send_wrapper = { version = "0.6", features = ["futures"] }
+serde_json = "1"
+swap-bob = { path = "../../swap-bob", default-features = false }
+swap-core = { path = "../../swap-core" }
+swap-env = { path = "../../swap-env", default-features = false }
+swap-p2p = { path = "../../swap-p2p", default-features = false }
+thiserror = "1"
+tokio = { version = "1", default-features = false, features = ["sync"] }
+tracing = "0.1"
+utxo-ownership-proof = { path = "../../utxo-ownership-proof" }
+js-sys = "0.3"
+wasm-bindgen-futures = "0.4"
+
+[dev-dependencies]
+wasm-bindgen-test = "0.3"
+
+[lints.rust]
+unused_crate_dependencies = "warn"
+unconditional_recursion = "deny"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+debug = "line-tables-only"
+strip = "none"
+
+[workspace]
