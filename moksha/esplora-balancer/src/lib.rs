@@ -8,9 +8,12 @@ compile_error!("moksha-esplora-balancer only supports wasm32-unknown-unknown");
 
 use getrandom_02 as _;
 
+mod broadcast;
 mod cached_client;
 pub mod classify;
+mod deadline;
 mod error;
+mod quorum;
 
 pub use cached_client::CachedEsploraClient;
 pub use classify::{Classify, Verdict};
@@ -20,7 +23,7 @@ use bdk_esplora::esplora_client;
 use bdk_esplora::EsploraAsyncExt;
 use bdk_wallet::bitcoin::{Script, Transaction, Txid};
 use bdk_wallet::chain::spk_client::{FullScanRequest, FullScanResponse, SyncRequest, SyncResponse};
-use futures::future::{select, Either};
+use deadline::{race, within};
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::future::Future;
@@ -186,75 +189,6 @@ impl Balancer {
         })
     }
 
-    pub async fn quorum<T, E, F, Fut>(
-        &self,
-        operation: &'static str,
-        deadline: Duration,
-        want: usize,
-        work: F,
-    ) -> Result<Vec<T>, Error>
-    where
-        F: Fn(Client) -> Fut,
-        Fut: Future<Output = Result<T, E>>,
-        E: Classify + Into<anyhow::Error>,
-    {
-        let want = want.clamp(1, self.backends.len());
-
-        let mut running = self
-            .backends
-            .iter()
-            .map(|backend| {
-                let url = backend.url.as_str();
-                let running = work(backend.client.clone());
-
-                async move { (url, within(operation, deadline, running, url).await) }
-            })
-            .collect::<futures::stream::FuturesUnordered<_>>();
-
-        let mut answers = Vec::new();
-        let mut attempts = Vec::new();
-
-        while let Some((url, outcome)) = futures::StreamExt::next(&mut running).await {
-            match outcome {
-                Ok(answer) => answers.push(answer),
-                Err(error) => attempts.push(Attempt {
-                    url: url.to_string(),
-                    error: error.into(),
-                }),
-            }
-
-            if answers.len() >= want {
-                return Ok(answers);
-            }
-        }
-
-        Err(Error::Exhausted {
-            operation,
-            attempts,
-        })
-    }
-
-    pub async fn agreed_tip_height(&self, want: usize) -> Result<u32, Error> {
-        let heights = self
-            .quorum(
-                "the chain tip",
-                self.request_deadline,
-                want,
-                |client| async move {
-                    client
-                        .get_height()
-                        .await
-                        .map_err(|error| EsploraError::from_client(operations::TIP, &error))
-                },
-            )
-            .await?;
-
-        heights.into_iter().min().ok_or(Error::Exhausted {
-            operation: "the chain tip",
-            attempts: Vec::new(),
-        })
-    }
-
     pub async fn genesis_hash(&self) -> Result<String, Error> {
         self.call(
             "the genesis block hash",
@@ -298,28 +232,6 @@ impl Balancer {
         .await
     }
 
-    pub async fn raw_transaction_quorum(
-        &self,
-        txid: Txid,
-        want: usize,
-    ) -> Result<Option<Transaction>, Error> {
-        let answers = self
-            .quorum(
-                "a raw transaction",
-                self.request_deadline,
-                want,
-                |client| async move {
-                    client
-                        .get_tx(&txid)
-                        .await
-                        .map_err(|error| EsploraError::from_client(operations::RAW_TX, &error))
-                },
-            )
-            .await?;
-
-        Ok(answers.into_iter().flatten().next())
-    }
-
     pub async fn raw_transaction(&self, txid: Txid) -> Result<Option<Transaction>, Error> {
         self.call(
             "a raw transaction",
@@ -331,26 +243,6 @@ impl Balancer {
                     .map_err(|error| EsploraError::from_client(operations::RAW_TX, &error))
             },
         )
-        .await
-    }
-
-    pub async fn broadcast(&self, transaction: &Transaction) -> Result<(), Error> {
-        self.call("a transaction broadcast", self.request_deadline, |client| {
-            let transaction = transaction.clone();
-
-            async move {
-                let Err(error) = client.broadcast(&transaction).await else {
-                    return Ok(());
-                };
-
-                let error = EsploraError::from_client(operations::BROADCAST, &error);
-
-                match already_known(&error) {
-                    true => Ok(()),
-                    false => Err(error),
-                }
-            }
-        })
         .await
     }
 
@@ -406,26 +298,6 @@ impl Balancer {
     }
 }
 
-fn already_known(error: &EsploraError) -> bool {
-    let EsploraError::Http {
-        status, message, ..
-    } = error
-    else {
-        return false;
-    };
-
-    if !(400..500).contains(status) {
-        return false;
-    }
-
-    let message = message.to_ascii_lowercase();
-
-    message.contains("txn-already-known")
-        || message.contains("txn-already-in-mempool")
-        || message.contains("transaction outputs already in utxo set")
-        || message.contains("transaction already in block chain")
-}
-
 pub async fn script_history(
     client: &Client,
     script: &Script,
@@ -457,206 +329,5 @@ async fn request<T, E: std::borrow::Borrow<esplora_client::Error>>(
     }
 }
 
-async fn within<T, E: Classify + Into<anyhow::Error>>(
-    operation: &'static str,
-    deadline: Duration,
-    work: impl Future<Output = Result<T, E>>,
-    url: &str,
-) -> Result<T, WithinError<E>> {
-    let Some(answer) = race(deadline, work).await else {
-        tracing::debug!(%url, %operation, seconds = deadline.as_secs(), "esplora backend did not answer in time");
-
-        return Err(WithinError::Timeout(EsploraError::Timeout {
-            operation,
-            deadline,
-        }));
-    };
-
-    answer.map_err(WithinError::Work)
-}
-
-enum WithinError<E> {
-    Work(E),
-    Timeout(EsploraError),
-}
-
-impl<E: Classify> Classify for WithinError<E> {
-    fn verdict(&self) -> Verdict {
-        match self {
-            Self::Work(error) => error.verdict(),
-            Self::Timeout(error) => error.verdict(),
-        }
-    }
-}
-
-impl<E: Into<anyhow::Error>> From<WithinError<E>> for anyhow::Error {
-    fn from(error: WithinError<E>) -> Self {
-        match error {
-            WithinError::Work(error) => error.into(),
-            WithinError::Timeout(error) => anyhow::Error::new(error),
-        }
-    }
-}
-
-async fn race<T>(deadline: Duration, work: impl Future<Output = T>) -> Option<T> {
-    futures::pin_mut!(work);
-
-    match select(work, futures_timer::Delay::new(deadline)).await {
-        Either::Left((output, _)) => Some(output),
-        Either::Right(_) => None,
-    }
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::cell::RefCell;
-
-    use js_sys as _;
-    use serde as _;
-    use serde_json as _;
-    use wasm_bindgen as _;
-    use wasm_bindgen_futures as _;
-    use web_sys as _;
-
-    fn balancer() -> Balancer {
-        Balancer::new(
-            ["http://a.invalid", "http://b.invalid", "http://c.invalid"].map(String::from),
-        )
-        .expect("three syntactically fine URLs")
-    }
-
-    fn unreachable_backend() -> EsploraError {
-        EsploraError::Transport {
-            operation: "a test",
-            message: "connection refused".into(),
-        }
-    }
-
-    fn counting<'a, T>(
-        calls: &'a Cell<usize>,
-        outcome: impl Fn(usize) -> Result<T, EsploraError> + 'a,
-    ) -> impl Fn(Client) -> std::future::Ready<Result<T, EsploraError>> + 'a {
-        move |_client| {
-            calls.set(calls.get() + 1);
-            std::future::ready(outcome(calls.get()))
-        }
-    }
-
-    #[wasm_bindgen_test::wasm_bindgen_test]
-    async fn a_failure_costs_its_backend_the_starting_position() {
-        let balancer = balancer();
-        let first = Cell::new(0);
-
-        let _ = balancer
-            .call(
-                "a test",
-                REQUEST,
-                counting(&first, |attempt| match attempt {
-                    1 => Err(unreachable_backend()),
-                    _ => Ok(()),
-                }),
-            )
-            .await;
-
-        let served = RefCell::new(Vec::new());
-        let result = balancer
-            .call("a test", REQUEST, |client| {
-                served.borrow_mut().push(client.url().to_string());
-                std::future::ready(Ok::<(), EsploraError>(()))
-            })
-            .await;
-
-        assert!(result.is_ok());
-        assert_eq!(
-            served.borrow().as_slice(),
-            ["http://b.invalid".to_string()],
-            "the second call should start at the backend that answered, not the dead one",
-        );
-    }
-
-    #[wasm_bindgen_test::wasm_bindgen_test]
-    async fn a_broadcast_that_stalled_is_reported_as_ambiguous() {
-        let result = balancer()
-            .call("a test", Duration::from_millis(10), |_client| async {
-                futures_timer::Delay::new(Duration::from_secs(30)).await;
-                Ok::<(), EsploraError>(())
-            })
-            .await;
-
-        let Err(error) = result else {
-            panic!("nothing answered, so this cannot be a success");
-        };
-
-        assert!(error.any_attempt_timed_out());
-    }
-
-    #[wasm_bindgen_test::wasm_bindgen_test]
-    async fn a_broadcast_lost_on_the_way_is_still_ambiguous() {
-        let bad_gateway = || EsploraError::Http {
-            operation: "a test",
-            status: 502,
-            message: "bad gateway".into(),
-        };
-
-        for (case, failure) in [
-            ("transport", unreachable_backend as fn() -> EsploraError),
-            ("bad gateway", bad_gateway),
-        ] {
-            let result = balancer()
-                .call("a test", REQUEST, |_client| {
-                    std::future::ready(Err::<(), _>(failure()))
-                })
-                .await;
-
-            let Err(error) = result else {
-                panic!("{case}: nothing answered");
-            };
-
-            assert!(
-                error.any_attempt_timed_out(),
-                "{case}: this failure cannot prove the node never saw the request",
-            );
-        }
-    }
-
-    #[wasm_bindgen_test::wasm_bindgen_test]
-    async fn a_quorum_returns_as_soon_as_enough_agree() {
-        let calls = Cell::new(0);
-
-        let result = balancer()
-            .quorum(
-                "a test",
-                REQUEST,
-                2,
-                counting(&calls, Ok::<usize, EsploraError>),
-            )
-            .await;
-
-        let answers = result.expect("two of three answered");
-
-        assert_eq!(answers.len(), 2);
-    }
-
-    #[wasm_bindgen_test::wasm_bindgen_test]
-    fn only_a_refusal_for_a_known_transaction_is_already_broadcast() {
-        for (status, message, known) in [
-            (400, "txn-already-known", true),
-            (400, "txn-already-in-mempool", true),
-            (400, "Transaction outputs already in utxo set", true),
-            (400, "Transaction already in block chain", true),
-            (400, "min relay fee not met, 100 < 141", false),
-            (400, "bad-txns-inputs-missingorspent", false),
-            (400, "txn-same-nonwitness-data-in-mempool", false),
-            (502, "upstream said txn-already-known", false),
-        ] {
-            let error = EsploraError::Http {
-                operation: "a transaction broadcast",
-                status,
-                message: message.into(),
-            };
-
-            assert_eq!(already_known(&error), known, "{status} {message}");
-        }
-    }
-}
+mod tests;

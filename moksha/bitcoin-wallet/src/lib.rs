@@ -10,7 +10,8 @@ mod btc_wallet;
 mod esplora;
 mod wallet;
 
-pub use btc_wallet::{
-    clear_reserved, estimate_lock_amount, handle, swap_lock_fee, LockAmountEstimate, LockFundsError,
+pub use btc_wallet::lock_fee::{
+    estimate_lock_amount, swap_lock_fee, LockAmountEstimate, LockFundsError,
 };
-pub use wallet::BitcoinWallet;
+pub use btc_wallet::{clear_reserved, handle};
+pub use wallet::{BitcoinWallet, SeedOrigin};

@@ -12,13 +12,10 @@ struct PendingCaptcha {
     response: Option<oneshot::Sender<Option<String>>>,
 }
 
+#[derive(Default)]
 struct PendingCaptchas(RefCell<HashMap<String, PendingCaptcha>>);
 
 impl PendingCaptchas {
-    fn new() -> Self {
-        Self(RefCell::new(HashMap::new()))
-    }
-
     fn park(&self, request_id: String) -> oneshot::Receiver<Option<String>> {
         let (response, answer) = oneshot::channel();
         self.0.borrow_mut().insert(
@@ -47,7 +44,7 @@ impl PendingCaptchas {
 }
 
 thread_local! {
-    static PENDING_CAPTCHAS: PendingCaptchas = PendingCaptchas::new();
+    static PENDING_CAPTCHAS: PendingCaptchas = PendingCaptchas::default();
 }
 
 pub fn resolve_captcha(request_id: &str, token: Option<String>) -> Result<()> {

@@ -1,34 +1,31 @@
-use crate::channel::{await_swap_start_approval, emit_swap_start_step};
+use crate::channel::emit_swap_start_step;
+use crate::channel::pending::await_swap_start_approval;
 use crate::open_wallet;
-use crate::swap_drivers::{DriverCancellation, DriverExit, DriverRetryControl, SwapDriverHandle};
+use crate::swap_drivers::{DriverCancellation, DriverExit, SwapDriverHandle};
 use anyhow::{bail, ensure, Context, Result};
+use driver::{run_retrying, SwapHandleRelease};
 use futures::channel::{mpsc, oneshot};
-use futures::future::LocalBoxFuture;
-use futures::{FutureExt, StreamExt, TryFutureExt};
-use moksha_monero_wallet::BrowserMoneroWallet;
-use moksha_p2p::transport::{self, MakerAddress};
+use futures::{FutureExt, StreamExt};
+use moksha_p2p::transport;
 use moksha_protocol::{
     Emitter, EngineEvent, MakerMultiaddr, MoneroNodeUrl, SwapStartContext, SwapStartStep,
 };
 use moksha_swap_db::AutomergeDatabase;
+use new_swap::run_started_swap;
+use quotes::{emit_cached_quotes, emit_retained_quote, poll_http_quotes, subscribed_quote};
+use resumed_swap::resume_attempt;
+use session::connect;
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::future::Future;
-use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
-use swap_bob::apollo::ApolloKeys;
-use swap_bob::{Behaviour, DisabledProtocols, EventLoop, EventLoopHandle, SwapProgressEmitter};
+use swap_bob::{DisabledProtocols, EventLoopHandle, SwapProgressEmitter};
 use swap_core::monero::MoneroAddressPool;
 use swap_env::env::{self, GetConfig};
 use swap_machine::bob::BobState;
-use swap_machine::common::{Database, State};
+use swap_machine::common::Database;
 use swap_p2p::protocols::quote::BidQuote;
-use swap_p2p::protocols::rendezvous::XmrBtcNamespace;
 use uuid::Uuid;
-
-const MAKER_ADMISSION_NETWORK_DEADLINE: Duration = Duration::from_secs(60);
 
 #[derive(Clone)]
 struct StartFlowEmitter<E> {
@@ -55,37 +52,6 @@ impl InitiationFinisher {
         response
             .await
             .context("The initiation-finisher task stopped without answering")?
-    }
-}
-
-struct SwapRetryWait<E> {
-    swap_id: Uuid,
-    control: DriverRetryControl,
-    emitter: E,
-}
-
-#[derive(Clone, Default)]
-struct SwapHandleRelease {
-    handle: Rc<RefCell<Option<EventLoopHandle>>>,
-}
-
-impl SwapHandleRelease {
-    fn install(&self, handle: EventLoopHandle, swap_id: Uuid) -> Result<()> {
-        let mut slot = self.handle.borrow_mut();
-        anyhow::ensure!(
-            slot.is_none(),
-            "Swap {swap_id} already has an event-loop handle awaiting release"
-        );
-        slot.replace(handle);
-        Ok(())
-    }
-
-    async fn release(&self, swap_id: Uuid) {
-        let handle = self.handle.borrow_mut().take();
-        let Some(mut handle) = handle else {
-            return;
-        };
-        handle.release_swap_handle(swap_id).await;
     }
 }
 
@@ -142,32 +108,6 @@ where
     }
 }
 
-impl<E> swap_bob::retry::RetryWait for SwapRetryWait<E>
-where
-    E: SwapProgressEmitter + Clone + 'static,
-{
-    fn wait(
-        &mut self,
-        duration: Duration,
-    ) -> LocalBoxFuture<'_, Result<swap_bob::retry::RetryDirective>> {
-        async move {
-            let deadline = retry_deadline_ms(duration)?;
-            let swap_id = self.swap_id;
-            let emitter = self.emitter.clone();
-            self.control
-                .wait(duration, move || {
-                    emitter.emit_swap_progress_event(
-                        swap_id,
-                        swap_bob::progress::TauriSwapProgressEvent::retrying(deadline),
-                    );
-                })
-                .await?;
-            Ok(swap_bob::retry::RetryDirective::Retry)
-        }
-        .boxed_local()
-    }
-}
-
 #[derive(Clone)]
 struct Session {
     db: Arc<AutomergeDatabase>,
@@ -196,14 +136,12 @@ pub(crate) struct MakerSubscription {
 }
 
 thread_local! {
-    static SESSION_LOCK: Rc<futures::lock::Mutex<()>> =
-        Rc::new(futures::lock::Mutex::new(()));
     static LATEST_QUOTES: RefCell<HashMap<libp2p::PeerId, BidQuote>> = RefCell::new(HashMap::new());
 }
 
 pub(crate) fn forget_quotes() {
     LATEST_QUOTES.with(|quotes| quotes.borrow_mut().clear());
-    crate::channel::clear_peer_connections();
+    crate::channel::peer_connections::clear_peer_connections();
 }
 
 pub(crate) fn forget_session() -> Result<()> {
@@ -291,48 +229,6 @@ pub async fn subscribe_maker(
     Ok(())
 }
 
-fn poll_http_quotes<E: Emitter + 'static>(
-    url: url::Url,
-    maker: libp2p::PeerId,
-    emitter: E,
-) -> oneshot::Sender<()> {
-    let (stop, mut stopped) = oneshot::channel();
-    wasm_bindgen_futures::spawn_local(async move {
-        loop {
-            let fetched = {
-                let fetch = moksha_p2p::http_quote::fetch(&url, maker).fuse();
-                futures::pin_mut!(fetch);
-                futures::select_biased! {
-                    _ = (&mut stopped).fuse() => return,
-                    fetched = fetch => fetched,
-                }
-            };
-            match fetched {
-                Ok(quote) => {
-                    LATEST_QUOTES.with(|quotes| quotes.borrow_mut().insert(maker, quote.clone()));
-                    emitter.emit(EngineEvent::MakerQuote {
-                        peer_id: maker.to_string(),
-                        quote,
-                    });
-                }
-                Err(error) => tracing::warn!(
-                    target: "moksha_engine",
-                    error = format!("{error:#}"),
-                    "Could not fetch the maker's HTTP quote",
-                ),
-            }
-
-            let sleep = swap_p2p::timer::sleep(swap_p2p::defaults::QUOTE_INTERVAL).fuse();
-            futures::pin_mut!(sleep);
-            futures::select_biased! {
-                _ = (&mut stopped).fuse() => return,
-                () = sleep => {}
-            }
-        }
-    });
-    stop
-}
-
 pub async fn solve_captcha(
     maker_addrs: &[MakerMultiaddr],
     emitter: &(impl Emitter + swap_bob::EventLoopEmitter + Clone + 'static),
@@ -357,221 +253,6 @@ pub async fn solve_captcha(
     Ok(())
 }
 
-fn emit_cached_quotes<E: Emitter>(
-    quotes: &tokio::sync::watch::Receiver<Vec<swap_bob::QuoteWithAddress>>,
-    selected_peer: libp2p::PeerId,
-    emitter: &E,
-) -> bool {
-    let quotes: Vec<_> = quotes
-        .borrow()
-        .iter()
-        .map(|quote| (quote.peer_id, quote.quote.clone()))
-        .collect();
-    let contains_selected = quotes
-        .iter()
-        .any(|(peer_id, _quote)| *peer_id == selected_peer);
-
-    for (peer_id, quote) in quotes {
-        LATEST_QUOTES.with(|quotes| quotes.borrow_mut().insert(peer_id, quote.clone()));
-        emitter.emit(EngineEvent::MakerQuote {
-            peer_id: peer_id.to_string(),
-            quote,
-        });
-    }
-
-    contains_selected
-}
-
-fn emit_retained_quote<E: Emitter>(peer_id: libp2p::PeerId, emitter: &E) {
-    let quote = LATEST_QUOTES.with(|quotes| quotes.borrow().get(&peer_id).cloned());
-    let Some(quote) = quote else {
-        return;
-    };
-
-    emitter.emit(EngineEvent::MakerQuote {
-        peer_id: peer_id.to_string(),
-        quote,
-    });
-}
-
-fn subscribed_quote(maker_addrs: &[MakerMultiaddr]) -> Result<BidQuote> {
-    let maker = maker_address(maker_addrs)?;
-
-    let subscribed = crate::open_wallet::with_open(|open| {
-        open.maker
-            .borrow()
-            .as_ref()
-            .is_some_and(|subscription| subscription.peer_id == maker.peer_id)
-    })?;
-    if !subscribed {
-        bail!(StartSwapError::MakerNotSubscribed);
-    }
-
-    LATEST_QUOTES
-        .with(|quotes| quotes.borrow().get(&maker.peer_id).cloned())
-        .ok_or(StartSwapError::MakerNotQuoted)
-        .map_err(anyhow::Error::from)
-}
-
-async fn session(
-    disabled: DisabledProtocols,
-    emitter: &(impl Emitter + swap_bob::EventLoopEmitter + Clone + 'static),
-) -> Result<Session> {
-    let compatible_session = || {
-        crate::open_wallet::with_open(|open| {
-            open.session
-                .borrow()
-                .as_ref()
-                .filter(|running| running.disabled == disabled)
-                .map(|running| running.session.clone())
-        })
-    };
-
-    if let Some(session) = compatible_session()? {
-        return Ok(session);
-    }
-
-    let lock = SESSION_LOCK.with(Rc::clone);
-    let _guard = lock.lock().await;
-
-    if let Some(session) = compatible_session()? {
-        return Ok(session);
-    }
-
-    let wallet = crate::open_wallet::open()?;
-
-    forget_session()?;
-
-    let started = start_event_loop(disabled, emitter)?;
-    let session = started.session.clone();
-
-    wallet.if_still_open(|open| {
-        open.session.borrow_mut().replace(started);
-    })?;
-
-    Ok(session)
-}
-
-async fn connect(
-    maker_addrs: &[MakerMultiaddr],
-    disabled: DisabledProtocols,
-    emitter: &(impl Emitter + swap_bob::EventLoopEmitter + Clone + 'static),
-) -> Result<(Session, MakerAddress)> {
-    let maker = maker_address(maker_addrs)?;
-    let mut session = session(disabled, emitter).await?;
-
-    for address in &maker.multiaddrs {
-        session
-            .handle
-            .queue_peer_address(maker.peer_id, address.clone())
-            .await
-            .context("Could not record the maker's address")?;
-    }
-
-    Ok((session, maker))
-}
-
-fn maker_address(maker_addrs: &[MakerMultiaddr]) -> Result<MakerAddress> {
-    MakerAddress::from_multiaddrs(
-        maker_addrs
-            .iter()
-            .map(|address| address.as_multiaddr().clone()),
-    )
-}
-
-fn start_event_loop(
-    disabled: DisabledProtocols,
-    emitter: &(impl Emitter + swap_bob::EventLoopEmitter + Clone + 'static),
-) -> Result<EngineSession> {
-    let env_config = env_config()?;
-    let bitcoin = open_wallet::bitcoin()?;
-    let enable_apollo = open_wallet::apollo_enabled()?;
-    let wallet = moksha_bitcoin_wallet::handle(
-        bitcoin.clone(),
-        enable_apollo,
-        &env_config,
-        emitter.clone(),
-    )?;
-
-    let identity = open_wallet::identity()?;
-    let (transport, relay) = transport::build(&identity, emitter.clone())?;
-
-    let behaviour = Behaviour::new(
-        env_config,
-        wallet.clone(),
-        identity.clone(),
-        relay,
-        XmrBtcNamespace::from_is_testnet(env_config.bitcoin_network != bitcoin::Network::Bitcoin),
-        Vec::new(),
-        env!("CARGO_PKG_VERSION"),
-    );
-
-    let swarm = swap_bob::swarm::new(identity, transport, behaviour);
-
-    let db = Arc::new(crate::storage::swap_database()?);
-    let (mut event_loop, handle) =
-        EventLoop::new(swarm, db.clone(), Arc::new(emitter.clone()), disabled)
-            .context("Could not start the event loop")?;
-
-    let shutdown = event_loop
-        .shutdown_signal()
-        .context("Could not take the event loop's shutdown signal")?;
-
-    wasm_bindgen_futures::spawn_local(async move {
-        tracing::debug!(target: "moksha_engine", "Event loop task started");
-        event_loop.run().await;
-        tracing::debug!(target: "moksha_engine", "Event loop task stopped");
-    });
-
-    Ok(EngineSession {
-        session: Session {
-            db,
-            wallet,
-            bitcoin,
-            enable_apollo,
-            handle,
-            env_config,
-        },
-        disabled,
-        shutdown,
-    })
-}
-
-async fn until_cancelled<E, F>(
-    swap_id: Uuid,
-    mut cancellation: oneshot::Receiver<()>,
-    emitter: &E,
-    operation: F,
-) -> Result<DriverExit>
-where
-    E: Emitter + SwapProgressEmitter + Clone,
-    F: Future<Output = Result<()>>,
-{
-    futures::pin_mut!(operation);
-
-    let exit = futures::select_biased! {
-        outcome = operation.fuse() => match outcome {
-            Ok(()) => DriverExit::Completed,
-            Err(error) if error.is::<transport::CaptchaCancelled>() => DriverExit::Cancelled,
-            Err(error) => return Err(error),
-        },
-        signal = (&mut cancellation).fuse() => {
-            signal.context("The swap-driver actor dropped the cancellation sender")?;
-            DriverExit::Cancelled
-        }
-    };
-
-    if exit == DriverExit::Cancelled {
-        tracing::info!(target: "moksha_engine", %swap_id, "Cancelled; stopping the driver");
-
-        emitter.emit_swap_progress_event(
-            swap_id,
-            swap_bob::progress::TauriSwapProgressEvent::Released,
-        );
-    }
-    Ok(exit)
-}
-
 fn initiation_finisher(handle: SwapDriverHandle) -> InitiationFinisher {
     let (sender, mut requests) = mpsc::unbounded::<FinishInitiationRequest>();
     wasm_bindgen_futures::spawn_local(async move {
@@ -587,77 +268,6 @@ fn initiation_finisher(handle: SwapDriverHandle) -> InitiationFinisher {
         }
     });
     InitiationFinisher { sender }
-}
-
-fn stop_on_captcha_cancel(error: backoff::Error<anyhow::Error>) -> backoff::Error<anyhow::Error> {
-    match error {
-        backoff::Error::Transient { err, .. } if err.is::<transport::CaptchaCancelled>() => {
-            backoff::Error::permanent(err)
-        }
-        error => error,
-    }
-}
-
-fn retry_deadline_ms(duration: Duration) -> Result<u64> {
-    let now_micros = moksha_time::now_micros();
-    anyhow::ensure!(
-        now_micros >= 0,
-        "The browser clock is before the Unix epoch"
-    );
-    let now_ms = u64::try_from(now_micros / 1_000)
-        .context("The browser clock cannot be represented in milliseconds")?;
-    let delay_ms = u64::try_from(duration.as_millis())
-        .context("The retry delay cannot be represented in milliseconds")?;
-    now_ms
-        .checked_add(delay_ms)
-        .context("The retry deadline exceeds the Unix timestamp range")
-}
-
-async fn run_retrying<E, F>(
-    swap_id: Uuid,
-    cancellation: DriverCancellation,
-    emitter: &E,
-    operation: F,
-) -> Result<DriverExit>
-where
-    E: Emitter + SwapProgressEmitter + Clone + 'static,
-    F: FnMut(
-        SwapHandleRelease,
-    ) -> LocalBoxFuture<'static, Result<(), backoff::Error<anyhow::Error>>>,
-{
-    const RETRY_INITIAL_INTERVAL: Duration = Duration::from_secs(1);
-    const RETRY_MAX_INTERVAL: Duration = Duration::from_secs(60);
-
-    let (cancellation, retry_control) = cancellation.into_parts();
-    let mut wait = SwapRetryWait {
-        swap_id,
-        control: retry_control,
-        emitter: emitter.clone(),
-    };
-    let releases = SwapHandleRelease::default();
-    let attempt_releases = releases.clone();
-    let mut operation = operation;
-    let retrying = async move {
-        let outcome = swap_bob::retry::retry_with_wait(
-            "Run browser taker swap",
-            move || operation(attempt_releases.clone()).map_err(stop_on_captcha_cancel),
-            RETRY_INITIAL_INTERVAL,
-            RETRY_MAX_INTERVAL,
-            &mut wait,
-        )
-        .await?;
-        let swap_bob::retry::RetryOutcome::Succeeded(()) = outcome else {
-            bail!("The browser retry wait stopped without driver cancellation");
-        };
-        Ok(())
-    };
-
-    let document = crate::storage::active_wallet()?;
-    let outcome = until_cancelled(swap_id, cancellation, emitter, retrying).await;
-    let persisted = document.wait_for_writes().await;
-    releases.release(swap_id).await;
-    persisted.context("Failed to settle swap document writes")?;
-    outcome
 }
 
 pub(crate) fn env_config() -> Result<env::Config> {
@@ -688,14 +298,6 @@ pub(crate) fn env_config() -> Result<env::Config> {
     Ok(config)
 }
 
-fn parse_address(env_config: &env::Config, address: &str) -> Result<monero_address::MoneroAddress> {
-    monero_address::MoneroAddress::from_str(env_config.monero_network, address.trim())
-        .map_err(|_| StartSwapError::MoneroAddress {
-            address: address.trim().to_owned(),
-        })
-        .map_err(anyhow::Error::from)
-}
-
 pub(crate) fn parse_refund_address(
     network: bitcoin::Network,
     address: Option<&str>,
@@ -717,13 +319,13 @@ pub(crate) fn parse_refund_address(
     Ok(Some(parsed))
 }
 
-async fn monero_wallet(
-    monero_nodes: &[MoneroNodeUrl],
-    monero_receive_address: monero_address::MoneroAddress,
-) -> Result<Arc<dyn swap_bob::MoneroWallet>> {
-    let wallet = BrowserMoneroWallet::connect(monero_nodes, monero_receive_address).await?;
-
-    Ok(Arc::new(wallet))
+pub struct StartSwapRequest {
+    pub maker_addrs: Vec<MakerMultiaddr>,
+    pub btc_sats: u64,
+    pub monero_nodes: Vec<MoneroNodeUrl>,
+    pub monero_receive_address: String,
+    pub bitcoin_refund_address: Option<String>,
+    pub website_origin: Option<String>,
 }
 
 pub async fn start_flow<E>(
@@ -731,25 +333,33 @@ pub async fn start_flow<E>(
     flow_id: Uuid,
     cancellation: DriverCancellation,
     driver_handle: SwapDriverHandle,
-    maker_addrs: &[MakerMultiaddr],
-    btc_sats: u64,
-    monero_nodes: &[MoneroNodeUrl],
-    monero_receive_address: &str,
-    bitcoin_refund_address: Option<&str>,
-    website_origin: Option<&str>,
+    request: StartSwapRequest,
     emitter: &E,
 ) -> Result<DriverExit>
 where
     E: Emitter + SwapProgressEmitter + swap_bob::EventLoopEmitter + Clone + Send + Sync + 'static,
 {
-    let quote = subscribed_quote(maker_addrs)?;
+    let StartSwapRequest {
+        maker_addrs,
+        btc_sats,
+        monero_nodes,
+        monero_receive_address,
+        bitcoin_refund_address,
+        website_origin,
+    } = request;
+    let quote = subscribed_quote(&maker_addrs)?;
     let crossed_run = Arc::new(AtomicBool::new(false));
+    let retry_nodes: Vec<String> = monero_nodes
+        .iter()
+        .map(|node| node.as_str().to_owned())
+        .collect();
     let flow_emitter = StartFlowEmitter {
         inner: emitter.clone(),
         flow_id: flow_id.to_string(),
         context: SwapStartContext {
-            website_origin: website_origin.map(str::to_owned),
+            website_origin,
             bitcoin_refund_address: bitcoin_refund_address
+                .as_deref()
                 .map(str::trim)
                 .filter(|address| !address.is_empty())
                 .map(str::to_owned),
@@ -758,18 +368,14 @@ where
         crossed_run: crossed_run.clone(),
     };
     let mut first = Some(FirstStartAttempt {
-        maker_addrs: maker_addrs.to_vec(),
+        maker_addrs,
         quote,
         btc_sats,
-        monero_nodes: monero_nodes.to_vec(),
-        monero_receive_address: monero_receive_address.to_owned(),
-        bitcoin_refund_address: bitcoin_refund_address.map(str::to_owned),
+        monero_nodes,
+        monero_receive_address,
+        bitcoin_refund_address,
         emitter: flow_emitter,
     });
-    let retry_nodes: Vec<String> = monero_nodes
-        .iter()
-        .map(|node| node.as_str().to_owned())
-        .collect();
     let retry_emitter = emitter.clone();
 
     run_retrying(swap_id, cancellation, emitter, move |releases| {
@@ -850,53 +456,6 @@ where
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn run_started_swap(
-    mut session: Session,
-    maker: MakerAddress,
-    swap: swap_bob::SwapEventLoopHandle,
-    swap_id: Uuid,
-    quote: swap_p2p::protocols::quote::BidQuote,
-    btc_sats: u64,
-    monero_nodes: &[MoneroNodeUrl],
-    monero_receive_address: &str,
-    bitcoin_refund_address: Option<&str>,
-    emitter: &(impl Emitter + SwapProgressEmitter + Clone + 'static),
-) -> Result<()> {
-    let prepared = prepare_new_swap(
-        &session,
-        &maker,
-        swap_id,
-        quote,
-        btc_sats,
-        monero_nodes,
-        monero_receive_address,
-        bitcoin_refund_address,
-    )
-    .await?;
-
-    admit_maker(&mut session.handle, &maker, emitter).await?;
-
-    let emitter = Arc::new(emitter.clone()) as Arc<dyn SwapProgressEmitter>;
-    let swap = driver_swap(session, swap, swap_id, prepared, Some(emitter))?;
-
-    let state = swap_bob::run(swap).await?;
-    finish_driver_run(swap_id, state);
-    Ok(())
-}
-
-fn finish_driver_run(swap_id: Uuid, state: BobState) {
-    use crate::setup_error::{record_stop_before_lock, take_stop_before_lock};
-
-    if !matches!(state, BobState::SafelyAborted) {
-        take_stop_before_lock(&swap_id);
-        return;
-    }
-    let kind = take_stop_before_lock(&swap_id)
-        .unwrap_or(Some(moksha_protocol::SwapSetupErrorKind::SetupInterrupted));
-    record_stop_before_lock(swap_id, kind);
-}
-
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum StartSwapError {
     #[error("The selected maker is not subscribed")]
@@ -920,92 +479,6 @@ struct PreparedSwap {
     state: BobState,
     monero_wallet: Arc<dyn swap_bob::MoneroWallet>,
     monero_receive_pool: MoneroAddressPool,
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn prepare_new_swap(
-    session: &Session,
-    maker: &MakerAddress,
-    swap_id: Uuid,
-    quote: swap_p2p::protocols::quote::BidQuote,
-    btc_sats: u64,
-    monero_nodes: &[MoneroNodeUrl],
-    monero_receive_address: &str,
-    bitcoin_refund_address: Option<&str>,
-) -> Result<PreparedSwap> {
-    let btc = bitcoin::Amount::from_sat(btc_sats);
-
-    if btc < quote.min_quantity || btc > quote.max_quantity {
-        bail!(StartSwapError::AmountOutsideLimits {
-            min: quote.min_quantity.to_sat(),
-            max: quote.max_quantity.to_sat(),
-            asked: btc_sats,
-        });
-    }
-
-    let monero_redeem_address = parse_address(&session.env_config, monero_receive_address)?;
-    let bitcoin_refund_address =
-        parse_refund_address(session.wallet.network(), bitcoin_refund_address)?;
-    let monero_receive_pool = monero_redeem_address.clone().into();
-    let monero_wallet = monero_wallet(monero_nodes, monero_redeem_address.clone()).await?;
-
-    tracing::info!(
-        target: "moksha_engine",
-        price_sats = quote.price.to_sat(),
-        btc_sats,
-        "Quoted; negotiating the swap",
-    );
-
-    session
-        .db
-        .insert_swap_metadata(swap_id, maker.peer_id, monero_redeem_address)
-        .await
-        .context("Could not record this swap's maker and Monero redeem address")?;
-
-    for address in &maker.multiaddrs {
-        session
-            .db
-            .insert_address(maker.peer_id, address.clone())
-            .await
-            .context("Could not record the maker's address for this swap")?;
-    }
-
-    let change_address = session
-        .wallet
-        .new_address()
-        .await
-        .context("Could not derive a change address")?;
-
-    let tx_apollo_fee = match session.enable_apollo {
-        true => Some(
-            swap_bob::apollo::estimate_tx_apollo_fee(session.wallet.as_ref())
-                .await
-                .context("Could not estimate the on-chain backup fee")?,
-        ),
-        false => None,
-    };
-
-    let tx_lock_fee = moksha_bitcoin_wallet::swap_lock_fee(
-        &session.bitcoin,
-        session.wallet.network(),
-        btc,
-        change_address.clone(),
-        tx_apollo_fee.map(|fee| (change_address.clone(), fee)),
-    )
-    .await
-    .context("Could not estimate the lock transaction fee")?;
-
-    Ok(PreparedSwap {
-        state: BobState::Started {
-            btc_amount: btc,
-            change_address,
-            refund_address: bitcoin_refund_address,
-            tx_lock_fee,
-            tx_apollo_fee,
-        },
-        monero_wallet,
-        monero_receive_pool,
-    })
 }
 
 pub async fn resume<E>(
@@ -1033,251 +506,11 @@ where
     .await
 }
 
-async fn resume_attempt<E>(
-    swap_id: Uuid,
-    monero_nodes: &[String],
-    disabled: swap_bob::DisabledProtocols,
-    emitter: E,
-    releases: SwapHandleRelease,
-) -> Result<()>
-where
-    E: Emitter + SwapProgressEmitter + swap_bob::EventLoopEmitter + Clone + 'static,
-{
-    emitter.emit_swap_progress_event(
-        swap_id,
-        swap_bob::progress::TauriSwapProgressEvent::Resuming,
-    );
-    let mut session = session(disabled, &emitter).await?;
-    releases.install(session.handle.clone(), swap_id)?;
-    let outcome = async {
-        let (swap, prepared) = prepare_resumed_swap(&mut session, swap_id, monero_nodes).await?;
-        let emitter = Arc::new(emitter.clone()) as Arc<dyn SwapProgressEmitter>;
-        let swap = driver_swap(session, swap, swap_id, prepared, Some(emitter))?;
-
-        let state = swap_bob::run(swap).await?;
-        finish_driver_run(swap_id, state);
-        Ok(())
-    }
-    .await;
-    releases.release(swap_id).await;
-    outcome
-}
-
-async fn prepare_resumed_swap(
-    session: &mut Session,
-    swap_id: Uuid,
-    monero_nodes: &[String],
-) -> Result<(swap_bob::SwapEventLoopHandle, PreparedSwap)> {
-    let maker = session.db.get_peer_id(swap_id).await?;
-    let maker_addresses = session.db.get_addresses(maker).await?;
-
-    if maker_addresses.is_empty() {
-        tracing::debug!(%swap_id, peer_id = %maker, "No maker address is stored for this swap");
-    }
-
-    let maker = MakerAddress {
-        peer_id: maker,
-        multiaddrs: maker_addresses,
-    };
-    for address in &maker.multiaddrs {
-        session
-            .handle
-            .queue_peer_address(maker.peer_id, address.clone())
-            .await
-            .context("Could not restore the maker's address")?;
-    }
-
-    let monero_receive_pool = session.db.get_monero_address_pool(swap_id).await?;
-    let monero_redeem_address = monero_receive_pool
-        .iter()
-        .find_map(|labeled| labeled.address())
-        .with_context(|| format!("No concrete Monero receive address stored for swap {swap_id}"))?;
-    let monero_wallet: Arc<dyn swap_bob::MoneroWallet> = Arc::new(BrowserMoneroWallet::new(
-        monero_nodes,
-        monero_redeem_address,
-    ));
-
-    let State::Bob(state) = session.db.get_state(swap_id).await? else {
-        bail!("Swap {swap_id} is a maker's swap, not a taker's");
-    };
-
-    tracing::info!(target: "moksha_engine", %swap_id, %state, "Resuming the swap");
-
-    let swap = session
-        .handle
-        .swap_handle(maker.peer_id, swap_id)
-        .await
-        .context("Could not open a swap channel to the maker")?;
-
-    Ok((
-        swap,
-        PreparedSwap {
-            state,
-            monero_wallet,
-            monero_receive_pool,
-        },
-    ))
-}
-
-enum MakerAdmission {
-    Connected,
-    LeaseRefused,
-}
-
-async fn admit_maker<E>(
-    handle: &mut EventLoopHandle,
-    maker: &MakerAddress,
-    emitter: &E,
-) -> Result<()>
-where
-    E: Emitter,
-{
-    if transport::guarded_lease_scopes(&maker.multiaddrs).is_empty() {
-        return Ok(());
-    }
-
-    loop {
-        let refusals = transport::captcha_refusal_receivers(&maker.multiaddrs);
-        transport::ensure_lease(maker, &open_wallet::identity()?, true, emitter).await?;
-        let connection = crate::channel::peer_connection_receiver(maker.peer_id);
-        handle
-            .refresh()
-            .await
-            .context("Could not redial the maker after CAPTCHA authorization")?;
-
-        let admission = moksha_time::deadline::within(
-            "the maker connection",
-            MAKER_ADMISSION_NETWORK_DEADLINE,
-            wait_for_maker_admission(connection, refusals),
-        )
-        .await;
-        match admission {
-            Ok(Ok(MakerAdmission::Connected)) => return Ok(()),
-            Ok(Ok(MakerAdmission::LeaseRefused)) => continue,
-            Ok(Err(error)) => return Err(error),
-            Err(error) => {
-                tracing::warn!(
-                    target: "moksha_engine",
-                    %error,
-                    peer_id = %maker.peer_id,
-                    "The maker did not connect after CAPTCHA authorization",
-                );
-                return Ok(());
-            }
-        }
-    }
-}
-
-async fn wait_for_maker_admission(
-    mut connection: tokio::sync::watch::Receiver<bool>,
-    refusals: Vec<tokio::sync::watch::Receiver<u64>>,
-) -> Result<MakerAdmission> {
-    let connected = async move {
-        loop {
-            if *connection.borrow() {
-                return Ok(MakerAdmission::Connected);
-            }
-            connection
-                .changed()
-                .await
-                .context("The maker connection status channel closed")?;
-        }
-    }
-    .fuse();
-    let mut refusals = refusals
-        .into_iter()
-        .map(|mut refusal| async move {
-            refusal
-                .changed()
-                .await
-                .context("The CAPTCHA lease refusal channel closed")?;
-            Ok(MakerAdmission::LeaseRefused)
-        })
-        .collect::<futures::stream::FuturesUnordered<_>>();
-    let refused = async move {
-        refusals
-            .next()
-            .await
-            .context("The maker has no guarded CAPTCHA lease scope")?
-    }
-    .fuse();
-    futures::pin_mut!(connected, refused);
-
-    futures::select_biased! {
-        result = connected => result,
-        result = refused => result,
-    }
-}
-
-fn driver_swap(
-    session: Session,
-    event_loop_handle: swap_bob::SwapEventLoopHandle,
-    swap_id: Uuid,
-    prepared: PreparedSwap,
-    event_emitter: Option<Arc<dyn SwapProgressEmitter>>,
-) -> Result<swap_bob::Swap> {
-    let Session {
-        db,
-        wallet,
-        env_config,
-        ..
-    } = session;
-    let keys = open_wallet::apollo_keys()?;
-
-    Ok(swap_bob::Swap {
-        state: prepared.state,
-        event_loop_handle,
-        db,
-        bitcoin_wallet: wallet,
-        monero_wallet: prepared.monero_wallet,
-        env_config,
-        id: swap_id,
-        monero_receive_pool: prepared.monero_receive_pool,
-        secret_keys: keys.swap_secret_keys(swap_id),
-        apollo_encryption_key: keys.apollo_encryption_key(),
-        event_emitter,
-        apollo: Some(crate::apollo::handle()),
-    })
-}
-
-pub async fn fetch_quote(
-    maker_addr: &MakerMultiaddr,
-    emitter: &(impl Emitter
-          + swap_bob::EventLoopEmitter
-          + swap_bob::progress::SwapProgressEmitter
-          + Clone
-          + 'static),
-) -> Result<()> {
-    let (mut session, maker) = connect(
-        std::slice::from_ref(maker_addr),
-        Default::default(),
-        emitter,
-    )
-    .await?;
-
-    let borrowed_id = Uuid::new_v4();
-    let mut swap = session
-        .handle
-        .swap_handle(maker.peer_id, borrowed_id)
-        .await
-        .context("Could not open a channel to the maker")?;
-
-    let quote = swap
-        .request_quote()
-        .await
-        .context("The maker would not quote");
-
-    session.handle.release_swap_handle(borrowed_id).await;
-
-    emitter.emit_swap_progress_event(
-        Uuid::nil(),
-        swap_bob::progress::TauriSwapProgressEvent::ReceivedQuote(quote?),
-    );
-
-    Ok(())
-}
-
+mod admission;
+mod driver;
+mod new_swap;
+mod quotes;
 #[cfg(test)]
 mod remote_bob;
-#[cfg(test)]
-mod tests;
+mod resumed_swap;
+mod session;

@@ -1,0 +1,317 @@
+// @vitest-environment jsdom
+import { configureStore } from "@reduxjs/toolkit";
+import {
+  BitcoinLockEstimatePurpose,
+  SwapDriverKind,
+  SwapDriverPhase,
+  SwapSetupErrorKind,
+} from "gui-shared/models";
+import {
+  p2pReducer,
+  ratesReducer,
+  rpcReducer,
+  settingsReducer,
+} from "gui-shared/store";
+import { SnackbarProvider } from "notistack";
+import { act, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import { Provider } from "react-redux";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { SwapPage } from "@/features/swap/swapPageViews";
+import { WebsiteStartSync } from "./websiteStartViews";
+import {
+  swapCardsSlice,
+  websiteStartHeld,
+} from "@/state/swapCardsSlice";
+import { swapsSlice } from "@/state/swapsSlice";
+import engineQueriesReducer from "@/state/engineQueriesSlice";
+import { engineSlice, engineLoadChanged } from "@/state/engineSlice";
+import { websitesSlice } from "@/state/websitesSlice";
+import {
+  bitcoinLockSlice,
+  bitcoinQuickAmountSelected,
+} from "@/state/bitcoinLockSlice";
+import { makerSlice } from "@/state/makerSlice";
+import { captchaSetAside, captchaSlice } from "@/state/captchaSlice";
+import { walletReady, walletSlice } from "@/state/walletSlice";
+import {
+  browserSettingsSlice,
+  swapTutorialFinished,
+} from "@/state/browserSettingsSlice";
+import { sendCommand } from "@/engine-client/engine";
+import { EngineCommandError } from "@/protocol/swapSetupErrors";
+import { useEngine } from "@/engine-client/useEngine";
+import { engineEvent } from "@/protocol/engineEvent";
+import { historySlice } from "@/state/historySlice";
+
+vi.mock("@/state/store", async () => ({
+  useBrowserSelector: (await import("react-redux")).useSelector,
+}));
+vi.mock("@/engine-client/engine", () => ({
+  sendCommand: vi.fn(),
+  cancelSwap: vi.fn(async () => {}),
+  resumeSwap: vi.fn(async () => {}),
+  requestAutoResume: vi.fn(),
+  requestSwapDrivers: vi.fn(),
+  refreshResumableSwaps: vi.fn(),
+  requestBitcoinLockEstimate: vi.fn(),
+  subscribeMakerConnection: () => () => {},
+}));
+vi.mock("@/engine-client/extensionTransport", () => ({
+  usesExtension: true,
+  openExtensionWallet: vi.fn(),
+  subscribeExtensionOpenFailure: () => () => {},
+}));
+
+vi.mock("@/features/swap-setup/SwapTutorial.tsx", () => ({ default: () => null }));
+
+const MAKER =
+  "/dns4/maker.test/tcp/443/wss/p2p/12D3KooWDtaNYVx22f9ZdqxMMDV9G2irvXocLpcnGTN4y84uQDSP";
+const PEER = MAKER.split("/p2p/")[1];
+const estimate = {
+  query_id: "test",
+  purpose: BitcoinLockEstimatePurpose.Entered,
+  entered_sats: 810_000,
+  lock_sats: 809_000,
+  fee_sats: 1_000,
+};
+
+function shop() {
+  const store = configureStore({
+    reducer: {
+      engine: engineSlice.reducer,
+      websites: websitesSlice.reducer,
+      maker: makerSlice.reducer,
+      captcha: captchaSlice.reducer,
+      bitcoinLock: bitcoinLockSlice.reducer,
+      history: historySlice.reducer,
+      wallet: walletSlice.reducer,
+      browserSettings: browserSettingsSlice.reducer,
+      swaps: swapsSlice.reducer,
+      swapCards: swapCardsSlice.reducer,
+      engineQueries: engineQueriesReducer,
+      rpc: rpcReducer,
+      rates: ratesReducer,
+      settings: settingsReducer,
+      p2p: p2pReducer,
+    },
+  });
+  store.dispatch(engineLoadChanged({ phase: "ready" } as never));
+  store.dispatch(
+    walletReady({
+      fingerprint: "wallet",
+      network: "testnet",
+      address: "tb1qwallet",
+      peer_id: PEER,
+    } as never),
+  );
+  store.dispatch(
+    engineEvent({
+      channelName: "BitcoinWalletStatus",
+      event: {
+        confirmed_sats: 2_000_000,
+        pending_sats: 0,
+        max_giveable_sats: 1_900_000,
+        max_giveable_fee_sats: 1_000,
+        address: "tb1qwallet",
+        chain_height: 100,
+      } as never,
+    }),
+  );
+  store.dispatch(
+    engineEvent({
+      channelName: "MakerSubscribed",
+      event: { maker: MAKER, peer_id: PEER },
+    }),
+  );
+  store.dispatch(
+    engineEvent({
+      channelName: "MakerQuote",
+      event: {
+        peer_id: PEER,
+        quote: {
+          price: 7_822_030,
+          min_quantity: 800_000,
+          max_quantity: 1_500_000,
+        },
+      },
+    } as never),
+  );
+  store.dispatch(swapTutorialFinished());
+  store.dispatch(
+    bitcoinQuickAmountSelected({ input: "0.0081", estimate } as never),
+  );
+  return store;
+}
+
+function Page() {
+  return <SwapPage engine={useEngine()} />;
+}
+
+async function page(store: ReturnType<typeof shop>, ui: ReactNode) {
+  const element = document.createElement("div");
+  document.body.append(element);
+  const root = createRoot(element);
+  const show = (view: ReactNode) =>
+    act(async () =>
+      root.render(
+        <Provider store={store}>
+          <SnackbarProvider>{view}</SnackbarProvider>
+        </Provider>,
+      ),
+    );
+  await show(ui);
+  return {
+    element,
+    show,
+    stop: async () => {
+      await act(async () => root.unmount());
+      element.remove();
+    },
+  };
+}
+
+const startButton = (element: HTMLElement) =>
+  element.querySelector<HTMLButtonElement>('[data-testid="swap-start"]');
+const heldButton = (element: HTMLElement) =>
+  element.querySelector<HTMLButtonElement>(
+    '[data-testid="swap-open-approval"]',
+  );
+
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubEnv("VITE_MAKER_ADDRESS", MAKER);
+  vi.stubEnv("VITE_SITE_URL", "https://demo-mainnet.eigenwallet.org/");
+  HTMLElement.prototype.scrollIntoView = vi.fn();
+  vi.mocked(sendCommand).mockReset();
+  vi.mocked(sendCommand).mockResolvedValue(undefined);
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+});
+
+it("keeps a held start through a page change and shows how it ended", async () => {
+  let refuse!: (reason: Error) => void;
+  vi.mocked(sendCommand).mockImplementation((command) =>
+    command.cmd === "start_swap"
+      ? new Promise((_, reject) => {
+          refuse = reject;
+        })
+      : Promise.resolve(),
+  );
+  const store = shop();
+  const view = await page(store, <Page />);
+  try {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve));
+    });
+    const start = startButton(view.element)!;
+    expect(start.textContent).toBe("Continue in extension");
+    await act(async () => start.click());
+
+    expect(sendCommand).toHaveBeenCalledWith({
+      cmd: "start_swap",
+      args: { maker: expect.any(Array), btc_sats: 809_000 },
+    });
+    expect(heldButton(view.element)?.textContent).toBe("Finish in extension");
+
+    await view.show(null);
+    await view.show(<Page />);
+    expect(heldButton(view.element)?.textContent).toBe("Finish in extension");
+    expect(startButton(view.element)).toBeNull();
+
+    await act(async () => {
+      store.dispatch(
+        engineEvent({
+          channelName: "SwapDrivers",
+          event: [
+            {
+              swap_id: "resumed",
+              kind: SwapDriverKind.Resume,
+              phase: SwapDriverPhase.Running,
+            },
+          ],
+        }),
+      );
+    });
+    expect(heldButton(view.element)).not.toBeNull();
+
+    await view.show(null);
+    await act(async () =>
+      refuse(new EngineCommandError("You closed the swap.", null)),
+    );
+    expect(store.getState().swapCards.websiteStart).toEqual({
+      held: false,
+      error: null,
+    });
+
+    await view.show(<Page />);
+    expect(document.body.textContent).not.toContain("You closed the swap.");
+    expect(
+      document.body.querySelector('[data-testid="swap-setup-failure-dialog"]'),
+    ).toBeNull();
+  } finally {
+    await view.stop();
+  }
+});
+
+it("keeps the wallet syncing for a held start on every page", async () => {
+  const store = shop();
+  function Sync() {
+    return <WebsiteStartSync engine={useEngine()} />;
+  }
+  const view = await page(store, <Sync />);
+  const syncs = () =>
+    vi
+      .mocked(sendCommand)
+      .mock.calls.filter(([command]) => command.cmd === "sync_wallet");
+  try {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    });
+    expect(syncs()).toHaveLength(0);
+
+    await act(async () => {
+      store.dispatch(websiteStartHeld(true));
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    });
+    expect(syncs()).toHaveLength(1);
+  } finally {
+    await view.stop();
+  }
+});
+
+it("opens a set-aside CAPTCHA from the swap form", async () => {
+  const store = shop();
+  store.dispatch(
+    engineEvent({
+      channelName: "CaptchaChallenge",
+      event: {
+        request_id: "swap",
+        site_key: "site-key",
+        timeout_secs: 120,
+        required: true,
+        other_methods_running: false,
+      },
+    }),
+  );
+  store.dispatch(captchaSetAside({ request_id: "swap", starts: [] }));
+  const view = await page(store, <Page />);
+  try {
+    const solve = view.element.querySelector<HTMLButtonElement>(
+      '[data-testid="captcha-solve"]',
+    )!;
+    expect(solve.textContent).toBe("Solve CAPTCHA");
+    expect(startButton(view.element)).toBeNull();
+
+    await act(async () => solve.click());
+
+    expect(store.getState().captcha.captchaAside).toBeNull();
+  } finally {
+    await view.stop();
+  }
+});

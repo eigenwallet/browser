@@ -1,6 +1,15 @@
+pub mod browser;
+pub mod chain;
+pub mod docker;
 pub mod firefox;
+pub mod proxy;
 pub mod site;
 pub mod steps;
+
+pub use browser::BrowserPeer;
+pub use chain::{BitcoinBackend, MoneroBackend, SignedTx};
+pub use moksha_e2e_wire::{Command, CommandResult, ErrorInfo};
+pub use proxy::{Fault, HttpProxy, Matcher, RequestRecord, Rule};
 
 use anyhow::{Context, Result};
 use firefox::Firefox;
@@ -11,7 +20,8 @@ use swap_test_harness::{TestContext, alice};
 pub struct Run {
     pub firefox: Firefox,
     pub tabs: Tabs,
-    _site: site::Site,
+    output: PathBuf,
+    site: site::Site,
 }
 
 impl Run {
@@ -20,6 +30,23 @@ impl Run {
         let build = empty_directory(repository_root().join("target/moksha-e2e-build").join(test))?;
         let sync_server = site::sync_server(&output).await?;
         let site = site::Site::build(maker, &sync_server, &build).await?;
+        Self::open(site, output, esplora, monerod).await
+    }
+
+    pub async fn new_browser(self, esplora: &str, monerod: &str) -> Result<Self> {
+        let Run {
+            firefox,
+            output,
+            site,
+            ..
+        } = self;
+        firefox.stop().context("Could not stop the first Firefox")?;
+
+        let output = empty_directory(output.join("second-browser"))?;
+        Self::open(site, output, esplora, monerod).await
+    }
+
+    async fn open(site: site::Site, output: PathBuf, esplora: &str, monerod: &str) -> Result<Self> {
         let firefox = Firefox::start(&site.extension, &output).await?;
 
         let tabs = steps::connect(&firefox, &site.url).await?;
@@ -28,8 +55,25 @@ impl Run {
         Ok(Run {
             firefox,
             tabs,
-            _site: site,
+            output,
+            site,
         })
+    }
+
+    pub async fn restart_browser(&mut self) -> Result<()> {
+        self.tabs = steps::restart_browser(&mut self.firefox, &self.site.url).await?;
+        Ok(())
+    }
+
+    pub async fn quit_browser(&mut self) -> Result<()> {
+        self.firefox.screenshot("before-quit").await?;
+        self.firefox.quit().await
+    }
+
+    pub async fn reopen_browser(&mut self) -> Result<()> {
+        self.firefox.reopen().await?;
+        self.tabs = steps::reopen_site_and_wallet(&self.firefox, &self.site.url).await?;
+        Ok(())
     }
 
     pub async fn deposit(
@@ -46,6 +90,21 @@ impl Run {
         steps::sync_deposit(&self.firefox, &self.tabs).await?;
 
         Ok(deposit)
+    }
+
+    pub async fn open_second_browser(
+        &self,
+        name: &str,
+        esplora: &str,
+        monerod: &str,
+    ) -> Result<(Firefox, Tabs)> {
+        let output = empty_directory(self.firefox.output().join(name))?;
+        let firefox = Firefox::start(&self.site.extension, &output).await?;
+
+        let tabs = steps::connect(&firefox, &self.site.url).await?;
+        steps::use_backends(&firefox, &tabs, esplora, monerod).await?;
+
+        Ok((firefox, tabs))
     }
 
     pub async fn approve_offer(&self, ctx: &mut TestContext) -> Result<alice::Swap> {

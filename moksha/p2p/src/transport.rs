@@ -2,18 +2,24 @@ use anyhow::{bail, ensure, Context, Result};
 use bitcoin::hex::FromHex;
 use core::time::Duration;
 use data_encoding::BASE64URL_NOPAD;
+use futures::channel::oneshot;
 use futures::future::{BoxFuture, LocalBoxFuture};
-use futures::{channel::oneshot, AsyncReadExt, AsyncWriteExt, FutureExt, StreamExt, TryFutureExt};
+use futures::{
+    AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, FutureExt, StreamExt, TryFutureExt,
+};
 use libp2p::core::multiaddr::Protocol;
+use libp2p::core::muxing::StreamMuxerBox;
 use libp2p::core::transport::{DialOpts, ListenerId, TransportError, TransportEvent};
-use libp2p::core::Transport as _;
+use libp2p::core::{Endpoint, Transport as _};
 use libp2p::{identity, relay, Multiaddr, PeerId};
-use moksha_protocol::Emitter;
+use moksha_protocol::{CaptchaChallenge, CaptchaResolution, Emitter};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::pin::Pin;
 use std::task::{Context as TaskContext, Poll};
+use std::{fmt, io};
+use tokio::sync::watch;
 use uuid::Uuid;
 
 const CAPTCHA_PATH: &str = "/captcha-protected";
@@ -98,8 +104,8 @@ enum DeclineReason {
     Unavailable,
 }
 
-impl std::fmt::Display for DeclineReason {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for DeclineReason {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
             Self::NotTrusted => "this wallet is not on the maker's trusted peer list",
             Self::InvalidProof => "the proof was invalid or expired",
@@ -117,8 +123,8 @@ enum RejectionReason {
     VerificationUnavailable,
 }
 
-impl std::fmt::Display for RejectionReason {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for RejectionReason {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
             Self::Cancelled => "The CAPTCHA was cancelled",
             Self::InvalidResponse => "The maker declined every verification method",
@@ -155,16 +161,9 @@ fn verification_timed_out() -> CaptchaError {
 #[error("The swarm dial has no CAPTCHA reconnect lease")]
 pub(crate) struct NoCaptchaLease;
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
+#[error("The CAPTCHA was cancelled")]
 pub struct CaptchaCancelled;
-
-impl std::fmt::Display for CaptchaCancelled {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("The CAPTCHA was cancelled")
-    }
-}
-
-impl std::error::Error for CaptchaCancelled {}
 
 struct PeerProof {
     identity: identity::Keypair,
@@ -203,9 +202,9 @@ enum CaptchaLeaseAction {
 
 type LeaseSocket = Box<dyn LeaseSocketIo>;
 
-trait LeaseSocketIo: futures::AsyncRead + futures::AsyncWrite + Unpin {}
+trait LeaseSocketIo: AsyncRead + AsyncWrite + Unpin {}
 
-impl<T: futures::AsyncRead + futures::AsyncWrite + Unpin> LeaseSocketIo for T {}
+impl<T: AsyncRead + AsyncWrite + Unpin> LeaseSocketIo for T {}
 
 type OpenLeaseSocket = fn(Multiaddr) -> LocalBoxFuture<'static, Result<LeaseSocket>>;
 
@@ -234,7 +233,7 @@ enum CaptchaOutcome {
 
 thread_local! {
     static CAPTCHA_LEASES: RefCell<HashMap<Multiaddr, CaptchaLeaseState>> = RefCell::new(HashMap::new());
-    static CAPTCHA_REFUSALS: RefCell<HashMap<Multiaddr, tokio::sync::watch::Sender<u64>>> = RefCell::new(HashMap::new());
+    static CAPTCHA_REFUSALS: RefCell<HashMap<Multiaddr, watch::Sender<u64>>> = RefCell::new(HashMap::new());
 }
 
 pub fn guarded_lease_scopes(addresses: &[Multiaddr]) -> Vec<Multiaddr> {
@@ -253,7 +252,7 @@ pub fn guarded_lease_scopes(addresses: &[Multiaddr]) -> Vec<Multiaddr> {
 
 pub fn captcha_refusal_receivers(
     addresses: &[Multiaddr],
-) -> Vec<tokio::sync::watch::Receiver<u64>> {
+) -> Vec<watch::Receiver<u64>> {
     CAPTCHA_REFUSALS.with(|refusals| {
         let mut refusals = refusals.borrow_mut();
         guarded_lease_scopes(addresses)
@@ -261,7 +260,7 @@ pub fn captcha_refusal_receivers(
             .map(|lease_scope| {
                 refusals
                     .entry(lease_scope)
-                    .or_insert_with(|| tokio::sync::watch::channel(0).0)
+                    .or_insert_with(|| watch::channel(0).0)
                     .subscribe()
             })
             .collect()
@@ -336,7 +335,7 @@ pub fn build<E>(
     identity: &identity::Keypair,
     emitter: E,
 ) -> Result<(
-    libp2p::core::transport::Boxed<(PeerId, libp2p::core::muxing::StreamMuxerBox)>,
+    libp2p::core::transport::Boxed<(PeerId, StreamMuxerBox)>,
     relay::client::Behaviour,
 )>
 where
@@ -350,7 +349,7 @@ where
         let guarded = is_captcha_guarded(&remote_address);
         async move {
             if !guarded {
-                return Ok::<_, std::io::Error>(connection);
+                return Ok::<_, io::Error>(connection);
             }
             complete_captcha_handshake(
                 &mut connection,
@@ -360,7 +359,7 @@ where
                 open_lease_socket,
             )
             .await
-            .map_err(|error| std::io::Error::other(format!("{error:#}")))?;
+            .map_err(|error| io::Error::other(format!("{error:#}")))?;
             Ok(connection)
         }
     });
@@ -381,7 +380,7 @@ struct LeaseDialTransport;
 
 impl libp2p::core::Transport for LeaseDialTransport {
     type Output = libp2p::websocket_websys::Connection;
-    type Error = std::io::Error;
+    type Error = io::Error;
     type ListenerUpgrade = futures::future::Pending<Result<Self::Output, Self::Error>>;
     type Dial = BoxFuture<'static, Result<Self::Output, Self::Error>>;
 
@@ -404,13 +403,13 @@ impl libp2p::core::Transport for LeaseDialTransport {
     ) -> Result<Self::Dial, TransportError<Self::Error>> {
         if is_captcha_guarded(&address) {
             return Ok(dial_captcha_guard(address, opts)
-                .map_err(|error| std::io::Error::other(format!("{error:#}")))
+                .map_err(|error| io::Error::other(format!("{error:#}")))
                 .boxed());
         }
         let dial = libp2p::websocket_websys::Transport::default()
             .dial(address, opts)
-            .map_err(|error| error.map(std::io::Error::other))?;
-        Ok(dial.map_err(std::io::Error::other).boxed())
+            .map_err(|error| error.map(io::Error::other))?;
+        Ok(dial.map_err(io::Error::other).boxed())
     }
 
     fn poll(
@@ -472,7 +471,7 @@ async fn complete_captcha_handshake<C, E>(
     open_socket: OpenLeaseSocket,
 ) -> Result<()>
 where
-    C: futures::AsyncRead + futures::AsyncWrite + Unpin,
+    C: AsyncRead + AsyncWrite + Unpin,
     E: Emitter + Clone + 'static,
 {
     let result = captcha_handshake(connection, emitter, remote_address, taker, open_socket).await;
@@ -502,7 +501,7 @@ async fn captcha_handshake<C, E>(
     open_socket: OpenLeaseSocket,
 ) -> Result<()>
 where
-    C: futures::AsyncRead + futures::AsyncWrite + Unpin,
+    C: AsyncRead + AsyncWrite + Unpin,
     E: Emitter + Clone + 'static,
 {
     let request_id = match receive_control(connection).await? {
@@ -622,7 +621,7 @@ fn open_lease_socket(remote_address: Multiaddr) -> LocalBoxFuture<'static, Resul
         let dial = dial_captcha_guard(
             remote_address,
             DialOpts {
-                role: libp2p::core::Endpoint::Dialer,
+                role: Endpoint::Dialer,
                 port_use: Default::default(),
             },
         );
@@ -692,7 +691,7 @@ async fn complete_captcha_solve<C, E>(
     required: bool,
 ) -> Result<()>
 where
-    C: futures::AsyncRead + futures::AsyncWrite + Unpin,
+    C: AsyncRead + AsyncWrite + Unpin,
     E: Emitter,
 {
     let offer = moksha_time::deadline::within(
@@ -771,7 +770,7 @@ async fn solve_captcha<C, E>(
     required: bool,
 ) -> Result<()>
 where
-    C: futures::AsyncRead + futures::AsyncWrite + Unpin,
+    C: AsyncRead + AsyncWrite + Unpin,
     E: Emitter,
 {
     let page_request_id = Uuid::new_v4().to_string();
@@ -794,11 +793,11 @@ where
     .context(verification_timed_out())
     .and_then(|result| result);
     let resolution = if cancelled {
-        moksha_protocol::CaptchaResolution::Cancelled
+        CaptchaResolution::Cancelled
     } else if let Err(error) = &result {
-        moksha_protocol::CaptchaResolution::Failed(format!("{error:#}"))
+        CaptchaResolution::Failed(format!("{error:#}"))
     } else {
-        moksha_protocol::CaptchaResolution::Verified
+        CaptchaResolution::Verified
     };
     completion.finish(resolution);
     result
@@ -883,10 +882,10 @@ async fn hydrate_captcha_leases(remote_addresses: &[Multiaddr]) -> Result<()> {
         };
         validate_captcha_lease(&lease)?;
         CAPTCHA_LEASES.with(|leases| {
-            let mut leases = leases.borrow_mut();
-            if !leases.contains_key(&lease_scope) {
-                leases.insert(lease_scope, CaptchaLeaseState::Available(lease));
-            }
+            leases
+                .borrow_mut()
+                .entry(lease_scope)
+                .or_insert(CaptchaLeaseState::Available(lease));
         });
     }
 
@@ -921,7 +920,7 @@ async fn discard_captcha_lease(remote_address: &Multiaddr) -> Result<()> {
         let mut refusals = refusals.borrow_mut();
         refusals
             .entry(lease_scope.clone())
-            .or_insert_with(|| tokio::sync::watch::channel(0).0)
+            .or_insert_with(|| watch::channel(0).0)
             .send_modify(|refusals| *refusals += 1);
     });
     let persistence = spawn_captcha_lease_remove(lease_scope.clone());
@@ -1056,14 +1055,9 @@ impl CaptchaSolve {
         if let Some(lease) = lease.as_ref() {
             validate_captcha_lease(lease)?;
         }
-        let persistence = if let Some(lease) = lease.as_ref() {
-            Some(spawn_captcha_lease_put(
-                self.remote_address.clone(),
-                lease.clone(),
-            ))
-        } else {
-            None
-        };
+        let persistence = lease
+            .as_ref()
+            .map(|lease| spawn_captcha_lease_put(self.remote_address.clone(), lease.clone()));
         finish_captcha_solve(&self.remote_address, lease);
         self.finished = true;
         if let Some(persistence) = persistence {
@@ -1094,7 +1088,7 @@ impl<'a, E: Emitter> CaptchaCompletion<'a, E> {
         }
     }
 
-    fn finish(self, resolution: moksha_protocol::CaptchaResolution) {
+    fn finish(self, resolution: CaptchaResolution) {
         crate::captcha::finish_captcha(self.emitter, self.request_id, resolution);
     }
 }
@@ -1104,7 +1098,7 @@ impl<E: Emitter> Drop for CaptchaCompletion<'_, E> {
         crate::captcha::finish_captcha(
             self.emitter,
             self.request_id,
-            moksha_protocol::CaptchaResolution::Cancelled,
+            CaptchaResolution::Cancelled,
         );
     }
 }
@@ -1118,7 +1112,7 @@ async fn answer_captcha<C, E>(
     required: bool,
 ) -> Result<CaptchaOutcome>
 where
-    C: futures::AsyncRead + futures::AsyncWrite + Unpin,
+    C: AsyncRead + AsyncWrite + Unpin,
     E: Emitter,
 {
     let (reader, mut writer) = AsyncReadExt::split(connection);
@@ -1128,7 +1122,7 @@ where
     })
     .fuse();
     let mut messages = std::pin::pin!(messages);
-    let challenge = moksha_protocol::CaptchaChallenge {
+    let challenge = CaptchaChallenge {
         request_id: page_request_id.to_owned(),
         site_key: prompt.site_key.clone(),
         timeout_secs: prompt.timeout_secs,
@@ -1147,7 +1141,7 @@ where
                     crate::captcha::finish_captcha(
                         emitter,
                         page_request_id,
-                        moksha_protocol::CaptchaResolution::Cancelled,
+                        CaptchaResolution::Cancelled,
                     );
                     if running.is_empty() {
                         return cancel_admission(&mut writer, &prompt.request_id).await;
@@ -1187,7 +1181,7 @@ where
                     crate::captcha::finish_captcha(
                         emitter,
                         page_request_id,
-                        moksha_protocol::CaptchaResolution::Failed(format!(
+                        CaptchaResolution::Failed(format!(
                             "The maker declined the CAPTCHA: {reason}"
                         )),
                     );
@@ -1196,7 +1190,7 @@ where
                 if running == [VerificationMethod::Captcha] {
                     crate::captcha::update_captcha(
                         emitter,
-                        moksha_protocol::CaptchaChallenge {
+                        CaptchaChallenge {
                             other_methods_running: false,
                             ..challenge.clone()
                         },
@@ -1216,7 +1210,7 @@ where
 
 async fn cancel_admission<W>(writer: &mut W, request_id: &str) -> Result<CaptchaOutcome>
 where
-    W: futures::AsyncWrite + Unpin,
+    W: AsyncWrite + Unpin,
 {
     send_control(
         writer,
@@ -1319,7 +1313,7 @@ fn captcha_outcome(message: ServerControl, expected_request_id: &str) -> Result<
     }
 }
 
-async fn send_control<C: futures::AsyncWrite + Unpin, T: Serialize>(
+async fn send_control<C: AsyncWrite + Unpin, T: Serialize>(
     connection: &mut C,
     message: &T,
 ) -> Result<()> {
@@ -1343,7 +1337,7 @@ async fn send_control<C: futures::AsyncWrite + Unpin, T: Serialize>(
         .context("Could not flush the CAPTCHA response")
 }
 
-async fn receive_control<C: futures::AsyncRead + Unpin, T: for<'de> Deserialize<'de>>(
+async fn receive_control<C: AsyncRead + Unpin, T: for<'de> Deserialize<'de>>(
     connection: &mut C,
 ) -> Result<T> {
     let mut length = [0u8; 4];

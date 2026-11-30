@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>e2e-wasm peer</title>
+</head>
+<body>
+  <script type="module">
+    const wsUrl = new URLSearchParams(window.location.search).get("ws");
+    if (!wsUrl) {
+      console.error("e2e-wasm host: missing ?ws= query parameter");
+    } else {
+      const worker = new Worker("/worker.js", { type: "module" });
+      worker.addEventListener("error", (event) => {
+        console.error("e2e-wasm worker error:", event.message, event);
+      });
+      worker.addEventListener("messageerror", (event) => {
+        console.error("e2e-wasm worker messageerror:", event);
+      });
+      worker.postMessage({ wsUrl });
+    }
+  </script>
+</body>
+</html>

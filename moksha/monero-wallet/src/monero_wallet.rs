@@ -73,7 +73,7 @@ impl MoneroWallet for BrowserMoneroWallet {
     }
 
     async fn block_height(&self) -> Result<u64> {
-        self.with_daemon(|daemon| ops::block_height(daemon)).await
+        self.with_daemon(ops::block_height).await
     }
 
     async fn is_transaction_present(&self, tx_hash: &TxHash) -> Result<bool> {

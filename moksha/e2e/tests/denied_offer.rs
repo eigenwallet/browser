@@ -1,8 +1,10 @@
+#![recursion_limit = "256"]
+
 use anyhow::{Context, Result, ensure};
 use moksha_e2e::firefox::Firefox;
 use moksha_e2e::steps::Tabs;
 use moksha_e2e::{Run, steps};
-use serde_json::{Value, json};
+use serde_json::json;
 use std::time::Duration;
 use swap_env::env;
 
@@ -38,7 +40,7 @@ async fn denied_offer() {
             "The maker got a swap although the person denied the offer"
         );
         ctx.assert_bob_received_no_xmr().await;
-        let (received, spent) = received_and_spent(&ctx.esplora_url(), &deposit).await?;
+        let (received, spent) = steps::received_and_spent(&ctx.esplora_url(), &deposit).await?;
         ensure!(
             received == funding && spent == 0,
             "The deposit is {funding} and no transaction must spend it, but electrs shows \
@@ -109,26 +111,4 @@ async fn swap_remains(
         .await?
         .as_u64()
         .context("The count of swap cards and setup failure dialogs is not a number")
-}
-
-async fn received_and_spent(esplora: &str, address: &str) -> Result<(bitcoin::Amount, u64)> {
-    let stats: Value = reqwest::get(format!("{esplora}/address/{address}"))
-        .await
-        .with_context(|| format!("Could not ask electrs about {address}"))?
-        .json()
-        .await
-        .with_context(|| {
-            format!("electrs answered with something other than JSON for {address}")
-        })?;
-
-    let (mut received, mut spent) = (0, 0);
-    for part in ["chain_stats", "mempool_stats"] {
-        received += stats[part]["funded_txo_sum"]
-            .as_u64()
-            .with_context(|| format!("electrs gave no {part}.funded_txo_sum for {address}"))?;
-        spent += stats[part]["spent_txo_count"]
-            .as_u64()
-            .with_context(|| format!("electrs gave no {part}.spent_txo_count for {address}"))?;
-    }
-    Ok((bitcoin::Amount::from_sat(received), spent))
 }

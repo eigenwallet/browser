@@ -1,12 +1,15 @@
 use crate::firefox::Firefox;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::ops::RangeInclusive;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const STEP: Duration = Duration::from_secs(180);
 
 const BALANCE_SYNC: Duration = Duration::from_secs(20);
+
+const START_ANSWER: Duration = Duration::from_secs(2);
 
 pub struct Tabs {
     pub site: String,
@@ -46,14 +49,75 @@ pub async fn use_backends(
     Ok(())
 }
 
+pub async fn turn_off_on_chain_backup(firefox: &Firefox, tabs: &Tabs) -> Result<()> {
+    firefox.switch_to(&tabs.wallet).await?;
+    firefox
+        .script("location.hash = 'settings';", json!([]))
+        .await?;
+    backup_toggle_off(firefox).await?;
+    firefox.screenshot("on-chain-backup-off").await?;
+    restart_engine(firefox).await?;
+    firefox.script("location.hash = '';", json!([])).await?;
+    Ok(())
+}
+
+async fn backup_toggle_off(firefox: &Firefox) -> Result<()> {
+    firefox
+        .wait_until(
+            "the on-chain backup to be off",
+            STEP,
+            "const toggle = document.querySelector('[data-testid=\"on-chain-backup\"] input');
+             if (!toggle) return false;
+             if (toggle.checked) toggle.click();
+             return !toggle.checked;",
+            json!([]),
+        )
+        .await?;
+    Ok(())
+}
+
+pub async fn keep_swap_data_local(firefox: &Firefox, tabs: &Tabs) -> Result<()> {
+    firefox.switch_to(&tabs.wallet).await?;
+    firefox
+        .script("location.hash = 'settings';", json!([]))
+        .await?;
+    firefox.fill("sync-server-urls", "", STEP).await?;
+    backup_toggle_off(firefox).await?;
+    restart_engine(firefox).await?;
+
+    firefox
+        .script("location.hash = 'settings';", json!([]))
+        .await?;
+    firefox
+        .wait_until(
+            "Settings to show no sync server and no on-chain backup",
+            STEP,
+            "const sync = document.querySelector('[data-testid=\"sync-server-urls\"]');
+             const toggle = document.querySelector('[data-testid=\"on-chain-backup\"] input');
+             if (!sync || !toggle || sync.value !== '' || toggle.checked) return false;
+             // So that the screenshot shows both settings.
+             sync.scrollIntoView({ block: 'start' });
+             return true;",
+            json!([]),
+        )
+        .await?;
+    firefox.screenshot("swap-data-local").await?;
+    firefox.script("location.hash = '';", json!([])).await?;
+    Ok(())
+}
+
 async fn restart_engine(firefox: &Firefox) -> Result<()> {
+    press_and_wait_for_reload(firefox, "extension-engine-restart").await
+}
+
+pub async fn press_and_wait_for_reload(firefox: &Firefox, test_id: &str) -> Result<()> {
     firefox
         .script(
             "document.documentElement.dataset.restarting = 'true';",
             json!([]),
         )
         .await?;
-    firefox.click("extension-engine-restart", STEP).await?;
+    firefox.click(test_id, STEP).await?;
 
     let deadline = tokio::time::Instant::now() + STEP;
     loop {
@@ -69,7 +133,7 @@ async fn restart_engine(firefox: &Firefox) -> Result<()> {
         }
         if tokio::time::Instant::now() >= deadline {
             firefox.screenshot("timeout").await?;
-            bail!("The wallet tab did not come back after the engine restart");
+            bail!("The wallet tab did not come back after {test_id} restarted the engine");
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
@@ -86,6 +150,35 @@ pub async fn reopen_wallet(firefox: &Firefox, tabs: &mut Tabs) -> Result<()> {
 
     tabs.wallet = wait_for_wallet_tab(firefox).await?;
     firefox.screenshot("wallet-reopened").await
+}
+
+pub async fn restart_browser(firefox: &mut Firefox, site: &str) -> Result<Tabs> {
+    firefox.screenshot("before-restart").await?;
+    firefox.restart().await?;
+    reopen_site_and_wallet(firefox, site).await
+}
+
+pub async fn reopen_site_and_wallet(firefox: &Firefox, site: &str) -> Result<Tabs> {
+    firefox.navigate(site).await?;
+    let site_tab = firefox.current_tab().await?;
+    firefox.screenshot("site-after-restart").await?;
+    firefox.click("extension-notice", STEP).await?;
+    firefox.press("extension-notice-open-wallet", STEP).await?;
+
+    let wallet = wait_for_wallet_tab(firefox).await?;
+    firefox
+        .wait_until(
+            "the wallet to show the swap after the restart",
+            STEP,
+            "return !!document.querySelector('[data-testid=\"swap-cards\"]');",
+            json!([]),
+        )
+        .await?;
+    firefox.screenshot("wallet-after-restart").await?;
+    Ok(Tabs {
+        site: site_tab,
+        wallet,
+    })
 }
 
 async fn wait_for_wallet_tab(firefox: &Firefox) -> Result<String> {
@@ -131,6 +224,63 @@ pub async fn create_wallet(firefox: &Firefox, tabs: &Tabs) -> Result<()> {
     wait_for_wallet(firefox, "wallet-created").await
 }
 
+pub async fn create_wallet_with_phrase(firefox: &Firefox, tabs: &Tabs) -> Result<String> {
+    choose_setup_route(firefox, tabs, "setup-new-seed").await?;
+    let phrase = firefox
+        .wait_until(
+            "the recovery phrase to be shown",
+            STEP,
+            "const screen = document.querySelector('[data-testid=\"setup-screen-backup\"]');
+             if (!screen) return false;
+             screen.querySelector('[data-testid=\"seed-reveal\"]')?.click();
+             const words = [...screen.querySelectorAll('[data-testid=\"seed-words\"] li')]
+                 .map((word) => word.lastElementChild.innerText.trim());
+             if (words.length === 0 || !words.every((word) => /^[a-z]+$/.test(word))) return false;
+             return words.join(' ');",
+            json!([]),
+        )
+        .await?;
+    firefox.screenshot("recovery-phrase").await?;
+
+    firefox
+        .wait_until(
+            "the written-down confirmation to be checked",
+            STEP,
+            "const confirm = document.querySelector('[data-testid=\"setup-screen-backup\"] input[type=checkbox]');
+             if (!confirm || confirm.disabled) return false;
+             if (!confirm.checked) confirm.click();
+             return confirm.checked;",
+            json!([]),
+        )
+        .await?;
+    firefox.press("setup-backup-continue", STEP).await?;
+    wait_for_wallet(firefox, "wallet-created").await?;
+
+    Ok(phrase
+        .as_str()
+        .context("The recovery phrase is not a string")?
+        .to_owned())
+}
+
+pub async fn restore_backup(firefox: &Firefox, tabs: &Tabs, backup: &Path) -> Result<()> {
+    choose_setup_route(firefox, tabs, "setup-restore-backup").await?;
+    firefox.upload("setup-backup-file", backup, STEP).await?;
+    firefox.screenshot("backup-file").await?;
+    firefox.click("setup-backup-restore", STEP).await?;
+    wait_for_wallet(firefox, "wallet-restored").await
+}
+
+pub async fn download_backup(firefox: &Firefox, tabs: &Tabs) -> Result<PathBuf> {
+    firefox.switch_to(&tabs.wallet).await?;
+    firefox
+        .script("location.hash = 'wallet';", json!([]))
+        .await?;
+    let backup = firefox.download("wallet-backup-download", STEP).await?;
+    firefox.screenshot("backup-downloaded").await?;
+    firefox.script("location.hash = '';", json!([])).await?;
+    Ok(backup)
+}
+
 pub async fn restore_wallet(firefox: &Firefox, tabs: &Tabs, phrase: &str) -> Result<()> {
     choose_setup_route(firefox, tabs, "setup-existing-seed").await?;
     firefox.fill("setup-seed-input", phrase, STEP).await?;
@@ -139,7 +289,7 @@ pub async fn restore_wallet(firefox: &Firefox, tabs: &Tabs, phrase: &str) -> Res
     wait_for_wallet(firefox, "wallet-restored").await
 }
 
-async fn choose_setup_route(firefox: &Firefox, tabs: &Tabs, route: &str) -> Result<()> {
+pub async fn choose_setup_route(firefox: &Firefox, tabs: &Tabs, route: &str) -> Result<()> {
     firefox.switch_to(&tabs.wallet).await?;
     firefox.click(route, STEP).await?;
     firefox.click("setup-route-continue", STEP).await
@@ -150,7 +300,8 @@ async fn wait_for_wallet(firefox: &Firefox, screenshot: &str) -> Result<()> {
         .wait_until(
             "the wallet to open",
             STEP,
-            "return !!document.querySelector('[data-testid=\"extension-dashboard\"]');",
+            "return !!document.querySelector(
+                 '[data-testid=\"extension-dashboard\"], [data-testid^=\"swap-card-\"]');",
             json!([]),
         )
         .await?;
@@ -258,17 +409,40 @@ async fn enter_addresses(firefox: &Firefox, tabs: &Tabs, monero_address: &str) -
 }
 
 async fn press_start_until(firefox: &Firefox, next: &str) -> Result<()> {
-    firefox
-        .wait_until(
-            &format!("the start button to lead to {next}"),
-            STEP,
-            "if (document.querySelector(`[data-testid=\"${arguments[0]}\"]`)) return true;
-             document.querySelector('[data-testid=\"swap-start\"]')?.click();
-             return false;",
-            json!([next]),
-        )
-        .await?;
-    Ok(())
+    let deadline = tokio::time::Instant::now() + STEP;
+    loop {
+        firefox
+            .wait_until(
+                "the start button to be enabled and uncovered",
+                STEP,
+                "const button = document.querySelector('[data-testid=\"swap-start\"]');
+                 if (!button || button.disabled) return false;
+                 button.scrollIntoView({ block: 'center' });
+                 const box = button.getBoundingClientRect();
+                 const top = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+                 return button.contains(top);",
+                json!([]),
+            )
+            .await?;
+        match firefox.press("swap-start", STEP).await {
+            Ok(()) => {
+                let answered = tokio::time::Instant::now() + START_ANSWER;
+                while tokio::time::Instant::now() < answered {
+                    if firefox.present(next).await? {
+                        return Ok(());
+                    }
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                }
+            }
+            Err(error) if format!("{error:#}").contains("stale") => {}
+            Err(error) => return Err(error),
+        }
+
+        if tokio::time::Instant::now() >= deadline {
+            firefox.screenshot("timeout").await?;
+            bail!("Timed out after {STEP:?} waiting for the start button to lead to {next}");
+        }
+    }
 }
 
 async fn fill_swap_form(firefox: &Firefox, tabs: &Tabs, btc: bitcoin::Amount) -> Result<()> {
@@ -294,7 +468,56 @@ async fn fill_swap_form(firefox: &Firefox, tabs: &Tabs, btc: bitcoin::Amount) ->
 
 pub async fn sync_deposit(firefox: &Firefox, tabs: &Tabs) -> Result<()> {
     firefox.switch_to(&tabs.wallet).await?;
-    firefox.click("swap-deposit-sync", STEP).await
+
+    firefox
+        .wait_until(
+            "the wallet to find the deposit",
+            STEP,
+            "if (!document.querySelector('[data-testid=\"swap-deposit-pane\"]')) return true;
+             document.querySelector('[data-testid=\"swap-deposit-sync\"]')?.click();
+             return false;",
+            json!([]),
+        )
+        .await?;
+    Ok(())
+}
+
+pub async fn deposit_asked(firefox: &Firefox, tabs: &Tabs) -> Result<bitcoin::Amount> {
+    firefox.switch_to(&tabs.wallet).await?;
+    let shown = firefox.text("swap-deposit-amount", STEP).await?;
+    let btc = shown
+        .split_whitespace()
+        .find_map(|word| word.parse::<f64>().ok())
+        .with_context(|| format!("The deposit page asks for {shown:?}, which is no amount"))?;
+    bitcoin::Amount::from_btc(btc)
+        .with_context(|| format!("The deposit page asks for {shown:?}, which is no Bitcoin"))
+}
+
+pub async fn tip_height(esplora: &str) -> Result<u32> {
+    reqwest::get(format!("{esplora}/blocks/tip/height"))
+        .await
+        .context("Could not ask electrs for the tip")?
+        .text()
+        .await
+        .context("electrs sent no tip height")?
+        .trim()
+        .parse()
+        .context("The tip height of electrs is not a number")
+}
+
+pub async fn wait_for_tip(esplora: &str, height: u32, timeout: Duration) -> Result<()> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        let tip = tip_height(esplora).await?;
+        if tip >= height {
+            return Ok(());
+        }
+        ensure!(
+            tokio::time::Instant::now() < deadline,
+            "electrs reached only block {tip} of {height} within {timeout:?}"
+        );
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
 }
 
 pub async fn wait_for_offer(firefox: &Firefox, tabs: &Tabs) -> Result<()> {
@@ -345,6 +568,30 @@ pub async fn wait_for_result(
     Ok(())
 }
 
+pub async fn wait_until_synced(firefox: &Firefox, tabs: &Tabs) -> Result<()> {
+    firefox.switch_to(&tabs.wallet).await?;
+    firefox
+        .script("location.hash = 'diagnostics';", json!([]))
+        .await?;
+    firefox.click("diagnostics-section-sync", STEP).await?;
+    let before = firefox.text("sync-server-health", STEP).await?;
+    firefox
+        .wait_until(
+            "a sync server to confirm the wallet's changes",
+            STEP,
+            "const sync = document.querySelector('[data-testid=\"diagnostics-section-sync\"]');
+             const health = document.querySelector('[data-testid=\"sync-server-health\"]');
+             return !!sync && !!health
+                 && sync.innerText.includes('Synced')
+                 && health.innerText.trim() !== arguments[0];",
+            json!([before]),
+        )
+        .await?;
+    firefox.screenshot("synced").await?;
+    firefox.script("location.hash = '';", json!([])).await?;
+    Ok(())
+}
+
 pub async fn wait_until_spent(esplora: &str, address: &str, timeout: Duration) -> Result<()> {
     let url = format!("{esplora}/address/{address}");
     let deadline = tokio::time::Instant::now() + timeout;
@@ -373,4 +620,88 @@ pub async fn wait_until_spent(esplora: &str, address: &str, timeout: Duration) -
         );
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
+}
+
+pub async fn received_and_spent(esplora: &str, address: &str) -> Result<(bitcoin::Amount, u64)> {
+    let stats: Value = reqwest::get(format!("{esplora}/address/{address}"))
+        .await
+        .with_context(|| format!("Could not ask electrs about {address}"))?
+        .json()
+        .await
+        .with_context(|| {
+            format!("electrs answered with something other than JSON for {address}")
+        })?;
+
+    let (mut received, mut spent) = (0, 0);
+    for part in ["chain_stats", "mempool_stats"] {
+        received += stats[part]["funded_txo_sum"]
+            .as_u64()
+            .with_context(|| format!("electrs gave no {part}.funded_txo_sum for {address}"))?;
+        spent += stats[part]["spent_txo_count"]
+            .as_u64()
+            .with_context(|| format!("electrs gave no {part}.spent_txo_count for {address}"))?;
+    }
+    Ok((bitcoin::Amount::from_sat(received), spent))
+}
+
+pub async fn receive_address(firefox: &Firefox, tabs: &Tabs) -> Result<String> {
+    firefox.switch_to(&tabs.wallet).await?;
+    firefox
+        .script("location.hash = 'wallet';", json!([]))
+        .await?;
+
+    let address = firefox
+        .wait_until(
+            "the Wallet page to show a regtest address",
+            STEP,
+            "const pane = document.querySelector('[data-testid=\"wallet-pane\"]');
+             return pane?.innerText.split(/\\s+/).find((word) => word.startsWith('bcrt1')) || false;",
+            json!([]),
+        )
+        .await?;
+    firefox.screenshot("receive-address").await?;
+    firefox.script("location.hash = '';", json!([])).await?;
+
+    Ok(address
+        .as_str()
+        .context("The receive address is not a string")?
+        .to_owned())
+}
+
+const PANIC_ADDRESS: &str = "moksha-e2e-panic";
+
+pub async fn crash_engine(firefox: &Firefox, tabs: &Tabs) -> Result<String> {
+    firefox.switch_to(&tabs.wallet).await?;
+    let answer = firefox
+        .script(
+            "const address = arguments[0];
+             const port = browser.runtime.connect({ name: 'moksha-wallet-ui' });
+             return new Promise((resolve) => {
+                 port.onMessage.addListener((message) => {
+                     if (message.type === 'state') {
+                         port.postMessage({ type: 'state-received' });
+                         return;
+                     }
+                     if (message.id !== 1) return;
+                     port.disconnect();
+                     resolve(message);
+                 });
+                 port.postMessage({
+                     type: 'call',
+                     id: 1,
+                     name: 'sendCommand',
+                     args: [{ cmd: 'validate_monero_address', args: { address, network: 'testnet' } }],
+                 });
+             });",
+            json!([PANIC_ADDRESS]),
+        )
+        .await?;
+    ensure!(
+        answer["type"] == "error",
+        "The engine answered the validation of {PANIC_ADDRESS} instead of stopping: {answer}"
+    );
+
+    let shown = firefox.text("engine-died-dialog", STEP).await?;
+    firefox.screenshot("engine-died").await?;
+    Ok(shown)
 }

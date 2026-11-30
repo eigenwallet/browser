@@ -1,3 +1,4 @@
+use js_sys::Date;
 use moksha_protocol::{Emitter, EngineEvent};
 use swap_bob::logging::LogWriter;
 use tracing::{Level, Subscriber};
@@ -5,7 +6,6 @@ use tracing_subscriber::filter::Targets;
 use tracing_subscriber::fmt;
 use tracing_subscriber::fmt::format::Writer;
 use tracing_subscriber::fmt::time::FormatTime;
-use tracing_subscriber::prelude::*;
 use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::Layer;
 
@@ -52,6 +52,9 @@ pub fn install<E>(emitter: E) -> anyhow::Result<()>
 where
     E: Emitter + Clone + Send + Sync + 'static,
 {
+    use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::util::SubscriberInitExt;
+
     tracing_subscriber::registry()
         .with(layer(emitter))
         .try_init()?;
@@ -68,11 +71,7 @@ struct BrowserTime;
 
 impl FormatTime for BrowserTime {
     fn format_time(&self, writer: &mut Writer<'_>) -> std::fmt::Result {
-        write!(
-            writer,
-            "{}",
-            String::from(js_sys::Date::new_0().to_iso_string())
-        )
+        write!(writer, "{}", String::from(Date::new_0().to_iso_string()))
     }
 }
 

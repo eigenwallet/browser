@@ -120,7 +120,7 @@ generate-sqlx-cache:
 
 alias eslint := check_gui_eslint
 check_gui_eslint:
-	npx eslint src-gui/src src-gui-shared/src moksha/web/src moksha/web/package-wasm.ts
+	npx eslint src-gui/src src-gui-shared/src moksha/web/src moksha/web/firefox moksha/web/firefoxPermissions.test.ts moksha/web/package-wasm.ts
 
 alias tsc := check_gui_tsc
 

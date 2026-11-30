@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use base64::Engine;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -9,7 +9,13 @@ use swap_test_harness::firefox::FirefoxContainer;
 const WIDTH: u32 = 1440;
 const HEIGHT: u32 = 1050;
 
+const PROFILE: &str = "/tmp/moksha-profile";
+
+const QUIT: Duration = Duration::from_secs(30);
+
 const POLL: Duration = Duration::from_millis(250);
+
+const DOWNLOADS: &str = "downloads";
 
 const ELEMENT: &str = "element-6066-11e4-a52e-4f735466cecf";
 
@@ -24,6 +30,9 @@ pub struct Firefox {
 
 impl Firefox {
     pub async fn start(extension: &Path, output: &Path) -> Result<Self> {
+        let downloads = output.join(DOWNLOADS);
+        std::fs::create_dir_all(&downloads)
+            .with_context(|| format!("Could not create {}", downloads.display()))?;
         let screen_size = format!("SCREEN_SIZE={WIDTH}x{HEIGHT}");
         let output_volume = format!("{}:/output", path(output)?);
         let extension_volume = format!("{}:/extension:ro", path(extension)?);
@@ -52,19 +61,110 @@ impl Firefox {
             screenshots: AtomicUsize::new(0),
         };
 
-        firefox.session = firefox
+        let created = tokio::process::Command::new("docker")
+            .args(["exec", firefox.container.name(), "mkdir", PROFILE])
+            .status()
+            .await
+            .context("Could not run docker exec")?;
+        ensure!(created.success(), "Could not create the Firefox profile");
+
+        firefox.open().await?;
+        Ok(firefox)
+    }
+
+    pub async fn restart(&mut self) -> Result<()> {
+        self.quit().await?;
+        self.reopen().await
+    }
+
+    pub async fn quit(&mut self) -> Result<()> {
+        ensure!(!self.session.is_empty(), "No Firefox is open to quit");
+        let session = std::mem::take(&mut self.session);
+        self.request(reqwest::Method::DELETE, &format!("/session/{session}"), None)
+            .await
+            .context("Could not quit Firefox")?;
+        self.wait_until_quit().await
+    }
+
+    pub async fn reopen(&mut self) -> Result<()> {
+        ensure!(
+            self.session.is_empty(),
+            "A Firefox is already open; quit it first"
+        );
+        self.open().await
+    }
+
+    async fn wait_until_quit(&self) -> Result<()> {
+        let deadline = tokio::time::Instant::now() + QUIT;
+        loop {
+            if self.firefox_processes().await? == 0 {
+                return Ok(());
+            }
+
+            ensure!(
+                tokio::time::Instant::now() < deadline,
+                "Firefox processes were still running {QUIT:?} after Firefox quit"
+            );
+            tokio::time::sleep(POLL).await;
+        }
+    }
+
+    async fn firefox_processes(&self) -> Result<u32> {
+        let output = tokio::process::Command::new("docker")
+            .args([
+                "exec",
+                self.container.name(),
+                "sh",
+                "-ec",
+                r#"readlink /proc/self/exe >/dev/null
+                   count=0
+                   for process in /proc/[0-9]*; do
+                       exe=$(readlink "$process/exe" 2>/dev/null) || continue
+                       case $exe in /usr/lib/firefox-esr/*) count=$((count + 1)) ;; esac
+                   done
+                   echo "$count""#,
+            ])
+            .output()
+            .await
+            .context("Could not run docker exec")?;
+        ensure!(
+            output.status.success(),
+            "Could not list the Firefox processes ({}): {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+
+        String::from_utf8(output.stdout)
+            .context("The Firefox process count is not UTF-8")?
+            .trim()
+            .parse()
+            .context("The Firefox process count is not a number")
+    }
+
+    async fn open(&mut self) -> Result<()> {
+        self.session = self
             .request(
                 reqwest::Method::POST,
                 "/session",
                 Some(json!({ "capabilities": { "alwaysMatch": {
                     "browserName": "firefox",
-                    "moz:firefoxOptions": { "prefs": {
-                        "focusmanager.testmode": true,
-                        "dom.storageManager.prompt.testing": true,
-                        "dom.storageManager.prompt.testing.allow": true,
-                        "devtools.console.stdout.content": true,
-                        "devtools.console.stdout.chrome": true,
-                    } },
+                    "moz:firefoxOptions": {
+                        "args": ["-profile", PROFILE],
+                        "prefs": {
+                            "focusmanager.testmode": true,
+                            "dom.storageManager.prompt.testing": true,
+                            "dom.storageManager.prompt.testing.allow": true,
+                            "devtools.console.stdout.content": true,
+                            "devtools.console.stdout.chrome": true,
+                            "extensions.webextensions.keepUuidOnUninstall": true,
+                            "extensions.webextensions.keepStorageOnUninstall": true,
+                            "browser.download.folderList": 2,
+                            "browser.download.dir": format!("/output/{DOWNLOADS}"),
+                            "browser.download.useDownloadDir": true,
+                            "browser.download.always_ask_before_handling_new_types": false,
+                            "browser.download.alwaysOpenPanel": false,
+                        },
+                    },
                 } } })),
             )
             .await
@@ -73,24 +173,22 @@ impl Firefox {
             .context("geckodriver answered without a session id")?
             .to_owned();
 
-        firefox
-            .command(
-                reqwest::Method::POST,
-                "/window/rect",
-                json!({ "x": 0, "y": 0, "width": WIDTH, "height": HEIGHT }),
-            )
-            .await
-            .context("Could not size the Firefox window")?;
-        firefox
-            .command(
-                reqwest::Method::POST,
-                "/moz/addon/install",
-                json!({ "path": "/extension", "temporary": true }),
-            )
-            .await
-            .context("Could not install the extension")?;
+        self.command(
+            reqwest::Method::POST,
+            "/window/rect",
+            json!({ "x": 0, "y": 0, "width": WIDTH, "height": HEIGHT }),
+        )
+        .await
+        .context("Could not size the Firefox window")?;
+        self.command(
+            reqwest::Method::POST,
+            "/moz/addon/install",
+            json!({ "path": "/extension", "temporary": true }),
+        )
+        .await
+        .context("Could not install the extension")?;
 
-        Ok(firefox)
+        Ok(())
     }
 
     async fn request(
@@ -281,17 +379,7 @@ impl Firefox {
         )
         .await?;
 
-        let element = self
-            .command(
-                reqwest::Method::POST,
-                "/element",
-                json!({ "using": "css selector", "value": format!("[data-testid=\"{test_id}\"]") }),
-            )
-            .await
-            .with_context(|| format!("Could not find {test_id}"))?;
-        let element = element[ELEMENT]
-            .as_str()
-            .with_context(|| format!("geckodriver returned no element reference for {test_id}"))?;
+        let element = self.element(test_id).await?;
         self.command(
             reqwest::Method::POST,
             &format!("/element/{element}/click"),
@@ -300,6 +388,91 @@ impl Firefox {
         .await
         .with_context(|| format!("Could not press {test_id}"))?;
         Ok(())
+    }
+
+    async fn element(&self, test_id: &str) -> Result<String> {
+        let element = self
+            .command(
+                reqwest::Method::POST,
+                "/element",
+                json!({ "using": "css selector", "value": format!("[data-testid=\"{test_id}\"]") }),
+            )
+            .await
+            .with_context(|| format!("Could not find {test_id}"))?;
+        Ok(element[ELEMENT]
+            .as_str()
+            .with_context(|| format!("geckodriver returned no element reference for {test_id}"))?
+            .to_owned())
+    }
+
+    pub async fn download(&self, test_id: &str, timeout: Duration) -> Result<PathBuf> {
+        let downloads = self.output.join(DOWNLOADS);
+        let before = files(&downloads)?;
+        self.press(test_id, timeout).await?;
+
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            let now = files(&downloads)?;
+            let saving = now.iter().any(|file| {
+                file.extension()
+                    .is_some_and(|extension| extension == "part")
+            });
+            let mut new = Vec::new();
+            for file in now.into_iter().filter(|file| !before.contains(file)) {
+                match std::fs::metadata(&file) {
+                    Ok(metadata) if metadata.len() > 0 => new.push(file),
+                    Ok(_) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        return Err(error)
+                            .with_context(|| format!("Could not read {}", file.display()));
+                    }
+                }
+            }
+            let mut new = new.into_iter();
+            if !saving && let Some(file) = new.next() {
+                ensure!(
+                    new.next().is_none(),
+                    "{test_id} downloaded more than one file"
+                );
+                return Ok(file);
+            }
+
+            if tokio::time::Instant::now() >= deadline {
+                self.screenshot("timeout").await?;
+                bail!("Timed out after {timeout:?} waiting for the download of {test_id}");
+            }
+            tokio::time::sleep(POLL).await;
+        }
+    }
+
+    pub async fn upload(&self, test_id: &str, file: &Path, timeout: Duration) -> Result<()> {
+        let inside = file
+            .strip_prefix(&self.output)
+            .with_context(|| format!("{} is not in {}", file.display(), self.output.display()))?;
+        let inside = Path::new("/output").join(inside);
+
+        self.wait_until(
+            &format!("{test_id} to be enabled"),
+            timeout,
+            "const element = document.querySelector(`[data-testid=\"${arguments[0]}\"]`);
+             return !!element && !element.disabled;",
+            json!([test_id]),
+        )
+        .await?;
+        let element = self.element(test_id).await?;
+        self.command(
+            reqwest::Method::POST,
+            &format!("/element/{element}/value"),
+            json!({ "text": path(&inside)? }),
+        )
+        .await
+        .with_context(|| format!("Could not choose {} in {test_id}", inside.display()))?;
+        Ok(())
+    }
+
+    pub fn output(&self) -> &Path {
+        &self.output
     }
 
     pub async fn fill(&self, test_id: &str, value: &str, timeout: Duration) -> Result<()> {
@@ -347,6 +520,27 @@ impl Firefox {
             .as_bool()
             .context("The presence check returned a non-boolean")
     }
+
+    pub fn stop(self) -> Result<()> {
+        let name = self.container.name().to_owned();
+        drop(self);
+
+        let listed = std::process::Command::new("docker")
+            .args(["ps", "--quiet", "--filter"])
+            .arg(format!("name=^{name}$"))
+            .output()
+            .context("Could not run docker ps")?;
+        ensure!(
+            listed.status.success(),
+            "docker ps failed: {}",
+            String::from_utf8_lossy(&listed.stderr).trim()
+        );
+        ensure!(
+            listed.stdout.trim_ascii().is_empty(),
+            "The Firefox container {name} still runs after it was stopped"
+        );
+        Ok(())
+    }
 }
 
 impl Drop for Firefox {
@@ -368,6 +562,17 @@ impl Drop for Firefox {
         }
 
     }
+}
+
+fn files(directory: &Path) -> Result<Vec<PathBuf>> {
+    std::fs::read_dir(directory)
+        .with_context(|| format!("Could not list {}", directory.display()))?
+        .map(|entry| {
+            Ok(entry
+                .with_context(|| format!("Could not list {}", directory.display()))?
+                .path())
+        })
+        .collect()
 }
 
 fn path(path: &Path) -> Result<&str> {

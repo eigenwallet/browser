@@ -52,6 +52,19 @@ jobs:
           wasm: "true"
       - run: just moksha check
 
+  moksha_clippy:
+    name: Moksha / clippy (wasm32)
+    runs-on: [self-hosted, ubuntu-22.04]
+    timeout-minutes: 20
+    if: github.event_name == 'push' || !github.event.pull_request.draft
+    steps:
+      - uses: actions/checkout@v4.4.0
+      - uses: $/.github/actions/setup-build-environment
+        with:
+          host: ubuntu-22.04
+          wasm: "true"
+      - run: just moksha clippy
+
   moksha_web:
     name: Moksha / web & native crates
     runs-on: [self-hosted, ubuntu-22.04]
@@ -113,6 +126,22 @@ jobs:
           name: moksha-firefox-unit-logs
           path: target/moksha-test
           retention-days: 14
+      - name: Prune leftover Docker containers
+        if: always()
+        run: just moksha test prune
+
+  moksha_backends:
+    name: Moksha / backends (Firefox)
+    runs-on: [self-hosted, ubuntu-22.04]
+    timeout-minutes: 30
+    if: github.event_name == 'push' || !github.event.pull_request.draft
+    steps:
+      - uses: actions/checkout@v4.4.0
+      - uses: $/.github/actions/setup-build-environment
+        with:
+          host: ubuntu-22.04
+          wasm: "true"
+      - run: just moksha test backends
       - name: Prune leftover Docker containers
         if: always()
         run: just moksha test prune
@@ -215,6 +244,7 @@ jobs:
       - rust_clippy
       - rust_check_stable
       - moksha_check
+      - moksha_clippy
       - moksha_web
       - moksha_build
       - moksha_firefox_unit

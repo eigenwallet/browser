@@ -103,7 +103,7 @@
         const snapshot = JSON.parse(message.data!).extensionSnapshot;
         if (snapshot)
           status =
-            snapshot.browserTaker.lifecycle.phase === "dead"
+            snapshot.engine.lifecycle.phase === "dead"
               ? "engine_stopped"
               : "connected";
       }

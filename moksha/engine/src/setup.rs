@@ -1,10 +1,12 @@
-use crate::channel::await_setup_response;
+use crate::channel::pending::await_setup_response;
+use crate::open_wallet::WalletSettings;
 use anyhow::{Context as _, Result};
 use bip39::{Language, Mnemonic};
 use bitcoin::Network;
+use moksha_bitcoin_wallet::SeedOrigin;
 use moksha_protocol::{
-    Emitter, SeedChoiceError, SyncServerUrls, WalletSetupChoice, WalletSetupResponse,
-    WalletSetupRoute, WalletSetupStep,
+    Emitter, SeedChoiceError, WalletSetupChoice, WalletSetupResponse, WalletSetupRoute,
+    WalletSetupStep,
 };
 
 enum SetupFlow {
@@ -13,15 +15,11 @@ enum SetupFlow {
     SeedDetails(WalletSetupRoute, Option<SeedChoiceError>),
     OpenWallet(WalletSetupChoice),
     BackupSeed(Mnemonic),
-    Finish(Mnemonic, bool),
+    Finish(Mnemonic, SeedOrigin),
 }
 
 pub async fn run<E>(
-    esplora_urls: &[String],
-    sync_servers: SyncServerUrls,
-    network: Network,
-    monero_double_spend_safe_confirmations: u64,
-    enable_apollo: bool,
+    settings: WalletSettings,
     remembered_wallet: Option<String>,
     replacement: crate::swap_drivers::WalletReplacementGuard,
     emitter: &E,
@@ -29,6 +27,7 @@ pub async fn run<E>(
 where
     E: Emitter + Clone + 'static,
 {
+    let network = settings.network;
     let mut flow = initial_flow(network, remembered_wallet.as_deref()).await?;
 
     loop {
@@ -45,21 +44,11 @@ where
                 let confirmed = request_seed_backup(network, emitter, &mnemonic).await?;
                 backup_flow_transition(mnemonic, confirmed)
             }
-            SetupFlow::Finish(mnemonic, newly_generated) => {
+            SetupFlow::Finish(mnemonic, origin) => {
                 crate::seeds::remember(network, &mnemonic).await?;
 
-                return crate::open_wallet::init(
-                    Some(mnemonic.to_string()),
-                    newly_generated,
-                    esplora_urls.iter().cloned(),
-                    sync_servers,
-                    network,
-                    monero_double_spend_safe_confirmations,
-                    enable_apollo,
-                    replacement,
-                    emitter,
-                )
-                .await;
+                return crate::open_wallet::init(mnemonic, origin, settings, replacement, emitter)
+                    .await;
             }
         };
     }
@@ -99,7 +88,7 @@ enum SeedResolution {
 fn seed_resolution_transition(resolution: SeedResolution) -> SetupFlow {
     match resolution {
         SeedResolution::Generated(mnemonic) => SetupFlow::BackupSeed(mnemonic),
-        SeedResolution::Provided(mnemonic) => SetupFlow::Finish(mnemonic, false),
+        SeedResolution::Provided(mnemonic) => SetupFlow::Finish(mnemonic, SeedOrigin::Provided),
         SeedResolution::Nothing => SetupFlow::ChooseSeed,
         SeedResolution::Rejected(error) => {
             tracing::warn!(target: "moksha_engine", ?error, "Could not use that seed, asking again");
@@ -114,7 +103,7 @@ fn seed_resolution_transition(resolution: SeedResolution) -> SetupFlow {
 
 fn backup_flow_transition(mnemonic: Mnemonic, confirmed: bool) -> SetupFlow {
     if confirmed {
-        return SetupFlow::Finish(mnemonic, true);
+        return SetupFlow::Finish(mnemonic, SeedOrigin::Generated);
     }
 
     tracing::info!(target: "moksha_engine", "Seed backup declined; starting over");
@@ -133,13 +122,7 @@ async fn seed_for(network: Network, choice: WalletSetupChoice) -> Result<SeedRes
                 .await
                 .map(SeedResolution::Provided)
         }
-        WalletSetupChoice::NewSeed => {
-            let entropy: [u8; 16] = crate::seeds::rand_entropy()?;
-
-            Mnemonic::from_entropy(&entropy)
-                .context("Failed to generate a seed phrase")
-                .map(SeedResolution::Generated)
-        }
+        WalletSetupChoice::NewSeed => crate::seeds::generate().map(SeedResolution::Generated),
         WalletSetupChoice::ExistingSeed { seed } => {
             let mnemonic = if seed
                 .iter()
@@ -182,7 +165,9 @@ fn seed_phrase_error(error: bip39::Error) -> anyhow::Error {
 }
 
 async fn request_introduction(emitter: &impl Emitter) -> Result<SetupFlow> {
-    introduction_transition(await_setup_response(emitter, WalletSetupStep::Introduction).await?)
+    introduction_transition(
+        await_setup_response(emitter, WalletSetupStep::Introduction, None).await?,
+    )
 }
 
 fn introduction_transition(response: WalletSetupResponse) -> Result<SetupFlow> {
@@ -195,7 +180,7 @@ fn introduction_transition(response: WalletSetupResponse) -> Result<SetupFlow> {
 async fn request_seed_route(network: Network, emitter: &impl Emitter) -> Result<SetupFlow> {
     let wallets = crate::seeds::list(network).await?;
     let step = WalletSetupStep::ChooseSeed { wallets };
-    let response = await_setup_response(emitter, step).await?;
+    let response = await_setup_response(emitter, step, None).await?;
 
     seed_route_transition(response)
 }
@@ -220,7 +205,7 @@ async fn request_seed_details(
         error,
         wallets,
     };
-    let response = await_setup_response(emitter, step).await?;
+    let response = await_setup_response(emitter, step, None).await?;
 
     seed_details_transition(route, response)
 }
@@ -265,11 +250,10 @@ async fn request_seed_backup(
     mnemonic: &Mnemonic,
 ) -> Result<bool> {
     let step = WalletSetupStep::BackupSeed {
-        seed: mnemonic.to_string(),
         first_wallet_setup: crate::seeds::list(network).await?.is_empty(),
     };
 
-    backup_transition(await_setup_response(emitter, step).await?)
+    backup_transition(await_setup_response(emitter, step, Some(mnemonic.clone())).await?)
 }
 
 fn backup_transition(response: WalletSetupResponse) -> Result<bool> {

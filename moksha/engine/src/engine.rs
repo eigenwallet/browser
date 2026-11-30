@@ -1,3 +1,7 @@
+use crate::open_wallet::WalletSettings;
+use crate::swap::StartSwapRequest;
+use crate::swap_drivers::{SwapDriverHandle, SwapDrivers};
+use crate::wallet_operations::{WalletOperationHandle, WalletOperations};
 use anyhow::{bail, Context, Result};
 use futures::channel::mpsc;
 use futures::StreamExt;
@@ -5,25 +9,28 @@ use moksha_protocol::{
     BitcoinLockAmountEstimate, BitcoinNetwork, Command, CommandFailure, CommandRequest, Emitter,
     EngineEvent, SeedPhrase, WalletBackupExport, WalletOperationKind,
 };
+use monero_address::MoneroAddress;
 use std::cell::RefCell;
+use std::collections::HashSet;
+use std::fmt;
+use std::future::Future;
+use swap_bob::{EventLoopEmitter, SwapProgressEmitter};
+use uuid::Uuid;
 
 const QUEUE_DEPTH: usize = 32;
 
 const CONCURRENT_COMMANDS: usize = 32;
 
+#[cfg(feature = "regtest")]
+const REGTEST_PANIC_ADDRESS: &str = "moksha-e2e-panic";
+
 thread_local! {
     static COMMANDS: RefCell<Option<mpsc::Sender<CommandRequest>>> = const { RefCell::new(None) };
-    static SWAP_DRIVERS: RefCell<Option<crate::swap_drivers::SwapDrivers>> =
-        const { RefCell::new(None) };
-    static WALLET_OPERATIONS: RefCell<Option<crate::wallet_operations::WalletOperations>> =
-        const { RefCell::new(None) };
+    static SWAP_DRIVERS: RefCell<Option<SwapDrivers>> = const { RefCell::new(None) };
+    static WALLET_OPERATIONS: RefCell<Option<WalletOperations>> = const { RefCell::new(None) };
 }
 
-pub fn start<
-    E: Emitter + swap_bob::EventLoopEmitter + swap_bob::SwapProgressEmitter + Clone + 'static,
->(
-    emitter: E,
-) {
+pub fn start<E: Emitter + EventLoopEmitter + SwapProgressEmitter + Clone + 'static>(emitter: E) {
     let (sender, receiver) = mpsc::channel(QUEUE_DEPTH);
     COMMANDS.with(|slot| slot.borrow_mut().replace(sender));
 
@@ -44,20 +51,20 @@ pub fn start<
 }
 
 #[cfg(test)]
-pub(crate) fn swap_driver_handle() -> Result<crate::swap_drivers::SwapDriverHandle> {
+pub(crate) fn swap_driver_handle() -> Result<SwapDriverHandle> {
     SWAP_DRIVERS.with(|slot| {
         slot.borrow()
             .as_ref()
             .context("The swap-driver actor has not been started")
-            .map(crate::swap_drivers::SwapDrivers::handle)
+            .map(SwapDrivers::handle)
     })
 }
 
 #[derive(Debug)]
 pub struct Busy;
 
-impl std::fmt::Display for Busy {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for Busy {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "The engine is busy; try again in a moment")
     }
 }
@@ -65,7 +72,7 @@ impl std::fmt::Display for Busy {
 impl std::error::Error for Busy {}
 
 pub fn submit(request: CommandRequest) -> Result<()> {
-    uuid::Uuid::parse_str(&request.request_id)
+    Uuid::parse_str(&request.request_id)
         .with_context(|| format!("{} is not a command request id", request.request_id))?;
     COMMANDS.with(|slot| {
         let mut slot = slot.borrow_mut();
@@ -82,13 +89,11 @@ pub fn submit(request: CommandRequest) -> Result<()> {
     })
 }
 
-async fn run<
-    E: Emitter + swap_bob::EventLoopEmitter + swap_bob::SwapProgressEmitter + Clone + 'static,
->(
+async fn run<E: Emitter + EventLoopEmitter + SwapProgressEmitter + Clone + 'static>(
     commands: mpsc::Receiver<CommandRequest>,
     emitter: E,
-    swap_drivers: crate::swap_drivers::SwapDriverHandle,
-    wallet_operations: crate::wallet_operations::WalletOperationHandle,
+    swap_drivers: SwapDriverHandle,
+    wallet_operations: WalletOperationHandle,
 ) {
     commands
         .for_each_concurrent(CONCURRENT_COMMANDS, |request| {
@@ -102,13 +107,11 @@ async fn run<
         .await;
 }
 
-async fn execute<
-    E: Emitter + swap_bob::EventLoopEmitter + swap_bob::SwapProgressEmitter + Clone + 'static,
->(
+async fn execute<E: Emitter + EventLoopEmitter + SwapProgressEmitter + Clone + 'static>(
     request: CommandRequest,
     emitter: E,
-    swap_drivers: crate::swap_drivers::SwapDriverHandle,
-    wallet_operations: crate::wallet_operations::WalletOperationHandle,
+    swap_drivers: SwapDriverHandle,
+    wallet_operations: WalletOperationHandle,
 ) {
     let request_id = request.request_id;
     let command = request.command;
@@ -132,11 +135,13 @@ async fn execute<
                 wallet_operations
                     .start(WalletOperationKind::Setup, move || async move {
                         crate::setup::run(
-                            &esplora_urls,
-                            sync_servers,
-                            bitcoin_network(network),
-                            monero_double_spend_safe_confirmations,
-                            enable_apollo,
+                            WalletSettings {
+                                esplora_urls,
+                                sync_servers,
+                                network: bitcoin_network(network),
+                                monero_double_spend_safe_confirmations,
+                                enable_apollo,
+                            },
                             remembered_wallet,
                             replacement,
                             &operation_emitter,
@@ -171,6 +176,10 @@ async fn execute<
                 .context("Failed to start the full wallet scan")
         }
         Command::ValidateMoneroAddress { address, network } => {
+            #[cfg(feature = "regtest")]
+            if address == REGTEST_PANIC_ADDRESS {
+                panic!("moksha-e2e stopped the engine on purpose");
+            }
             let network = match network {
                 BitcoinNetwork::Mainnet => monero_address::Network::Mainnet,
                 BitcoinNetwork::Testnet if cfg!(feature = "regtest") => {
@@ -178,7 +187,7 @@ async fn execute<
                 }
                 BitcoinNetwork::Testnet => monero_address::Network::Stagenet,
             };
-            monero_address::MoneroAddress::from_str(network, address.trim())
+            MoneroAddress::from_str(network, address.trim())
                 .map(|_| ())
                 .context("Invalid Monero address")
         }
@@ -227,21 +236,19 @@ async fn execute<
             let driver_handle = swap_drivers.clone();
             swap_drivers
                 .start(move |identity, cancellation| async move {
-                    let crate::swap_drivers::DriverKind::Start { flow_id } = identity.kind else {
-                        bail!("The swap-driver actor assigned a resume identity to a start");
-                    };
-
                     crate::swap::start_flow(
                         identity.swap_id,
-                        flow_id,
+                        identity.flow_id,
                         cancellation,
                         driver_handle,
-                        &maker,
-                        btc_sats,
-                        &monero_nodes,
-                        &monero_receive_address,
-                        bitcoin_refund_address.as_deref(),
-                        website_origin.as_deref(),
+                        StartSwapRequest {
+                            maker_addrs: maker,
+                            btc_sats,
+                            monero_nodes,
+                            monero_receive_address,
+                            bitcoin_refund_address,
+                            website_origin,
+                        },
                         &driver_emitter,
                     )
                     .await
@@ -265,7 +272,7 @@ async fn execute<
             monero_nodes,
         } => {
             async {
-                let parsed = uuid::Uuid::parse_str(&swap_id)
+                let parsed = Uuid::parse_str(&swap_id)
                     .with_context(|| format!("{swap_id} is not a swap id"))?;
                 set_auto_resume(parsed, true)
                     .await
@@ -282,7 +289,7 @@ async fn execute<
                     .context("Failed to read running swaps before startup resume")?
                     .into_iter()
                     .map(|driver| driver.swap_id)
-                    .collect::<std::collections::HashSet<_>>();
+                    .collect::<HashSet<_>>();
                 let swap_ids = async {
                     let database = crate::storage::swap_database()?;
                     database.auto_resumable_swap_ids().await
@@ -305,19 +312,19 @@ async fn execute<
             emitter.emit(EngineEvent::SwapDrivers(snapshot));
         }),
         Command::ResolveApproval { request_id, accept } => {
-            crate::channel::resolve_approval(&request_id, accept)
+            crate::channel::pending::resolve_approval(&request_id, accept)
         }
         Command::ResolveSetup {
             request_id,
             response,
-        } => crate::channel::resolve_setup(&request_id, response),
+        } => crate::channel::pending::resolve_setup(&request_id, response),
         Command::ResolveCaptcha { request_id, token } => {
             moksha_p2p::captcha::resolve_captcha(&request_id, token)
         }
         Command::ResolveSwapStart {
             request_id,
             response,
-        } => crate::channel::resolve_swap_start(&request_id, response),
+        } => crate::channel::pending::resolve_swap_start(&request_id, response),
         Command::CancelSwap {
             swap_id,
             disable_auto_resume,
@@ -337,10 +344,19 @@ async fn execute<
         Command::SyncSummary => crate::open_wallet::sync_summary().await.map(|summary| {
             emitter.emit(EngineEvent::SyncSummary(summary));
         }),
-        Command::GetSeedPhrase { query_id } => crate::open_wallet::seed_phrase()
+        Command::GetSeedPhrase {
+            query_id,
+            fingerprint,
+        } => crate::open_wallet::seed_phrase(&fingerprint)
             .await
             .map(|seed| emitter.emit(EngineEvent::SeedPhrase(SeedPhrase { query_id, seed })))
-            .context("Failed to read the active wallet's seed phrase"),
+            .context("Failed to read the open wallet's seed phrase"),
+        Command::GetSetupSeed {
+            query_id,
+            request_id,
+        } => crate::channel::pending::setup_seed(&request_id)
+            .map(|seed| emitter.emit(EngineEvent::SeedPhrase(SeedPhrase { query_id, seed })))
+            .context("Failed to read the seed of the wallet setup"),
         Command::ExportWalletBackup {
             query_id,
             network,
@@ -384,13 +400,13 @@ async fn execute<
 }
 
 async fn resume_each<F, Fut>(
-    swap_ids: Vec<uuid::Uuid>,
-    live: std::collections::HashSet<String>,
+    swap_ids: Vec<Uuid>,
+    live: HashSet<String>,
     mut resume: F,
 ) -> Result<()>
 where
-    F: FnMut(uuid::Uuid) -> Fut,
-    Fut: std::future::Future<Output = Result<()>>,
+    F: FnMut(Uuid) -> Fut,
+    Fut: Future<Output = Result<()>>,
 {
     let mut failures = Vec::new();
     for swap_id in swap_ids {
@@ -414,24 +430,24 @@ where
     Ok(())
 }
 
-async fn set_auto_resume(swap_id: uuid::Uuid, auto_resume: bool) -> Result<()> {
+async fn set_auto_resume(swap_id: Uuid, auto_resume: bool) -> Result<()> {
     crate::storage::swap_database()?
         .set_auto_resume(swap_id, auto_resume)
         .await
 }
 
 async fn cancel_swap<F, Fut>(
-    swap_drivers: &crate::swap_drivers::SwapDriverHandle,
+    swap_drivers: &SwapDriverHandle,
     swap_id: &str,
     disable_auto_resume: bool,
     set_auto_resume: F,
 ) -> Result<()>
 where
-    F: FnOnce(uuid::Uuid, bool) -> Fut,
-    Fut: std::future::Future<Output = Result<()>>,
+    F: FnOnce(Uuid, bool) -> Fut,
+    Fut: Future<Output = Result<()>>,
 {
     let swap_id =
-        uuid::Uuid::parse_str(swap_id).with_context(|| format!("{swap_id} is not a swap id"))?;
+        Uuid::parse_str(swap_id).with_context(|| format!("{swap_id} is not a swap id"))?;
     let stopped = swap_drivers
         .cancel(swap_id)
         .await
@@ -460,22 +476,18 @@ where
 }
 
 async fn resume_swap_driver<E>(
-    swap_drivers: &crate::swap_drivers::SwapDriverHandle,
-    swap_id: uuid::Uuid,
+    swap_drivers: &SwapDriverHandle,
+    swap_id: Uuid,
     monero_nodes: Vec<String>,
     emitter: E,
 ) -> Result<()>
 where
-    E: Emitter + swap_bob::EventLoopEmitter + swap_bob::SwapProgressEmitter + Clone + 'static,
+    E: Emitter + EventLoopEmitter + SwapProgressEmitter + Clone + 'static,
 {
     swap_drivers
-        .resume(swap_id, move |identity, cancellation| async move {
-            let crate::swap_drivers::DriverKind::Resume = identity.kind else {
-                bail!("The swap-driver actor assigned a start identity to a resume");
-            };
-
+        .resume(swap_id, move |swap_id, cancellation| async move {
             crate::swap::resume(
-                identity.swap_id,
+                swap_id,
                 cancellation,
                 &monero_nodes,
                 Default::default(),

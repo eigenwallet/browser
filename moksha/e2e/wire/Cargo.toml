@@ -1,0 +1,9 @@
+[package]
+name = "moksha-e2e-wire"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Shared command and response wire types between the native moksha-e2e runner and the Firefox Wasm peer."
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }

@@ -2,6 +2,7 @@ use crate::document_keys::{StateOrder, SwapDocumentKey, WriteStamp};
 use anyhow::{Context, Result};
 use automerge::{AutoCommit, ReadDoc, ScalarValue, Value, ROOT};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum InvalidValue {
@@ -119,7 +120,7 @@ pub(super) fn resolve_lww(
     let distinct_values = candidates
         .iter()
         .map(StampedValue::value)
-        .collect::<std::collections::BTreeSet<_>>();
+        .collect::<BTreeSet<_>>();
     let greatest = candidates
         .iter()
         .map(StampedValue::order)
@@ -132,7 +133,7 @@ pub(super) fn resolve_lww(
     if winners
         .iter()
         .map(|candidate| candidate.value())
-        .collect::<std::collections::BTreeSet<_>>()
+        .collect::<BTreeSet<_>>()
         .len()
         > 1
     {
@@ -161,7 +162,7 @@ pub(super) fn resolve_write_once(
     let values = candidates
         .iter()
         .map(StampedValue::value)
-        .collect::<std::collections::BTreeSet<_>>();
+        .collect::<BTreeSet<_>>();
     if values.len() > 1 {
         return Err(PolicyError::ConcurrentValues);
     }

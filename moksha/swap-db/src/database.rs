@@ -1,31 +1,42 @@
+mod apollo;
 mod conflict_policy;
+mod history;
+mod resumable;
+mod scan;
 
+use self::apollo::{after_stored_stamp, apollo_progress_in, apollo_swap_ids, put_apollo_progress};
 use self::conflict_policy::{
-    latest_stamp, observe_membership, observe_stamped, observe_string, resolve_lww,
-    resolve_membership, resolve_state_entry, resolve_write_once, PolicyError, StampedValue,
+    observe_membership, observe_stamped, resolve_membership, resolve_write_once, StampedValue,
+};
+use self::history::{paginate_finished_records, past_swap_rows, wallet_transaction_swaps};
+use self::resumable::{resumable_entries, resumable_swap_scan};
+use self::scan::{
+    auto_resume_scan, fail_blocked_swap, monero_address_scan, peer_address_scan, peer_scan,
+    policy_error, report_issues, state_records_in, states_by_swap_in, swap_safety_issues,
+    StorageIssueSeverity, StorageScan,
 };
 use crate::document_keys::{StateEntryId, StateOrder, SwapDocumentKey, SwapField, WriteStamp};
 use anyhow::{bail, Context, Result};
 use async_trait::async_trait;
-use automerge::{transaction::Transactable, ActorId, AutoCommit, ReadDoc, ROOT};
+use automerge::transaction::Transactable;
+use automerge::{ActorId, AutoCommit, ReadDoc, ROOT};
+use js_sys::Date;
 use libp2p::{Multiaddr, PeerId};
-use moksha_protocol::{
-    BlockedResumableSwap, PastSwap, PastSwapRow, PastSwapsPage, ReadyResumableSwap, ResumableSwap,
-    StorageIssueReason, StorageKeyClass, StorageWarning, SwapStateEntry, SwapTransaction,
-    SwapTransactionKind, UnreadablePastSwap, WalletTransactionSwap,
-};
+use moksha_protocol::{PastSwapsPage, ResumableSwap, StorageIssueReason, WalletTransactionSwap};
 use moksha_store::document::Document;
+use monero_address::MoneroAddress;
+use rust_decimal::Decimal;
 use send_wrapper::SendWrapper;
-use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
-    str::FromStr,
-    sync::Mutex,
-};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Mutex;
+use std::time::Duration;
 use swap_core::monero::{LabeledMoneroAddress, MoneroAddressPool, TransferProof};
 use swap_db::Swap;
+use swap_machine::alice::AliceState;
 use swap_machine::bob::ApolloProgress;
 use swap_machine::common::{Database, PendingApollo, RecoveredSwap, State};
 use uuid::Uuid;
+use wasm_bindgen::JsValue;
 
 pub struct AutomergeDatabase {
     document: SendWrapper<Document>,
@@ -49,45 +60,10 @@ struct SwapRecord {
     last_state: State,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct StorageScan<T> {
-    pub(crate) values: Vec<T>,
-    pub(crate) issues: Vec<StorageIssue>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct StorageIssue {
-    pub(crate) swap_id: Option<Uuid>,
-    pub(crate) key_class: StorageKeyClass,
-    pub(crate) reason: StorageIssueReason,
-    pub(crate) severity: StorageIssueSeverity,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum StorageIssueSeverity {
-    Warning,
-    Blocked,
-}
-
 #[derive(Default)]
 struct WriterClock {
     greatest_observed: Option<i64>,
     last_allocated: Option<i64>,
-}
-
-impl<T> StorageScan<T> {
-    fn new() -> Self {
-        Self {
-            values: Vec::new(),
-            issues: Vec::new(),
-        }
-    }
-}
-
-impl StorageIssue {
-    fn blocks(&self, swap_id: Uuid) -> bool {
-        self.severity == StorageIssueSeverity::Blocked && self.swap_id == Some(swap_id)
-    }
 }
 
 pub fn validate_backup_document(document: &AutoCommit) -> Result<()> {
@@ -141,7 +117,7 @@ impl AutomergeDatabase {
         &self,
         swap_id: Uuid,
         peer_id: PeerId,
-        monero_redeem_address: monero_address::MoneroAddress,
+        monero_redeem_address: MoneroAddress,
     ) -> Result<()> {
         let peer_key = SwapDocumentKey::SwapField {
             swap_id,
@@ -199,7 +175,7 @@ impl AutomergeDatabase {
         Ok(scan)
     }
 
-    fn monero_redeem_address(&self, swap_id: Uuid) -> Result<monero_address::MoneroAddress> {
+    fn monero_redeem_address(&self, swap_id: Uuid) -> Result<MoneroAddress> {
         let key = SwapDocumentKey::SwapField {
             swap_id,
             field: SwapField::MoneroAddress,
@@ -427,100 +403,6 @@ impl AutomergeDatabase {
     }
 }
 
-fn resumable_swap_scan(database: &AutomergeDatabase) -> Result<StorageScan<ReadyResumableSwap>> {
-    let states = database.states_by_swap()?;
-    let mut scan = StorageScan {
-        values: Vec::new(),
-        issues: states.issues,
-    };
-
-    for (swap_id, states) in states.values {
-        let (peer, safety_issues) = database.document.read(|document| {
-            Ok((
-                peer_scan(document, swap_id)?,
-                swap_safety_issues(document, swap_id)?,
-            ))
-        })?;
-        let has_peer = !peer.values.is_empty();
-        scan.issues.extend(peer.issues);
-        scan.issues.extend(safety_issues);
-        if !has_peer || scan.issues.iter().any(|issue| issue.blocks(swap_id)) {
-            continue;
-        }
-        let latest = states
-            .last()
-            .with_context(|| format!("No state in database for swap: {swap_id}"))?;
-        let latest_state = parse_state(&latest.blob, swap_id)?;
-        let State::Bob(latest_state) = latest_state else {
-            continue;
-        };
-        if !swap_machine::bob::is_resumable(&latest_state) {
-            continue;
-        }
-        let bob_states = bob_history(&states, swap_id)?.states;
-        let Some((terms, btc_lock_fee)) =
-            agreed_terms(&bob_states).and_then(|terms| Some((terms, terms.tx_lock.fee().ok()?)))
-        else {
-            scan.issues.push(StorageIssue {
-                swap_id: Some(swap_id),
-                key_class: StorageKeyClass::StateEntry,
-                reason: StorageIssueReason::InvalidState,
-                severity: StorageIssueSeverity::Blocked,
-            });
-            continue;
-        };
-        scan.values.push(ReadyResumableSwap {
-            swap_id: swap_id.to_string(),
-            btc_amount: terms.tx_lock.lock_amount().to_sat(),
-            xmr_amount: terms.xmr.as_pico(),
-            btc_lock_fee: btc_lock_fee.to_sat(),
-            cancel_timelock: u32::from(terms.cancel_timelock),
-            punish_timelock: u32::from(terms.punish_timelock),
-            state_name: latest_state.to_string(),
-            updated_at: format_state_time(latest.order.micros()),
-            warnings: Vec::new(),
-        });
-    }
-
-    Ok(scan)
-}
-
-fn resumable_entries(scan: StorageScan<ReadyResumableSwap>) -> Result<Vec<ResumableSwap>> {
-    let mut entries = Vec::new();
-    for mut ready in scan.values {
-        let swap_id = Uuid::parse_str(&ready.swap_id)
-            .context("A resumable row contains an invalid internal swap id")?;
-        let warnings = scan
-            .issues
-            .iter()
-            .filter(|issue| {
-                issue.severity == StorageIssueSeverity::Warning && issue.swap_id == Some(swap_id)
-            })
-            .map(|issue| (issue.key_class, issue.reason))
-            .collect::<BTreeSet<_>>();
-        ready.warnings = warnings
-            .into_iter()
-            .map(|(key_class, reason)| StorageWarning { key_class, reason })
-            .collect();
-        entries.push(ResumableSwap::Ready(ready));
-    }
-
-    let blocked = scan
-        .issues
-        .into_iter()
-        .filter(|issue| issue.severity == StorageIssueSeverity::Blocked)
-        .map(|issue| (issue.swap_id, issue.key_class, issue.reason))
-        .collect::<BTreeSet<_>>();
-    entries.extend(blocked.into_iter().map(|(swap_id, key_class, reason)| {
-        ResumableSwap::Blocked(BlockedResumableSwap {
-            swap_id: swap_id.map(|swap_id| swap_id.to_string()),
-            key_class,
-            reason,
-        })
-    }));
-    Ok(entries)
-}
-
 #[async_trait]
 impl Database for AutomergeDatabase {
     async fn insert_peer_id(&self, swap_id: Uuid, peer_id: PeerId) -> Result<()> {
@@ -571,7 +453,7 @@ impl Database for AutomergeDatabase {
         single_address_pool(self.monero_redeem_address(swap_id)?)
     }
 
-    async fn get_monero_addresses(&self) -> Result<Vec<monero_address::MoneroAddress>> {
+    async fn get_monero_addresses(&self) -> Result<Vec<MoneroAddress>> {
         let scan = self.document.read(monero_address_scan)?;
         report_issues(&scan.issues);
         let mut unique = BTreeMap::new();
@@ -863,7 +745,7 @@ impl Database for AutomergeDatabase {
         _swap_id: Uuid,
         _peer_id: PeerId,
         _state: State,
-        _timeout: std::time::Duration,
+        _timeout: Duration,
     ) -> Result<()> {
         bail!("The browser database stores no maker swaps")
     }
@@ -900,103 +782,6 @@ async fn insert_set_member(document: &Document, key: SwapDocumentKey) -> Result<
         .await
 }
 
-fn monero_address_scan(
-    document: &AutoCommit,
-) -> Result<StorageScan<monero_address::MoneroAddress>> {
-    let mut scan = StorageScan::new();
-    for encoded_key in document.keys(ROOT) {
-        let Ok(key) = SwapDocumentKey::decode(&encoded_key) else {
-            scan.issues.push(StorageIssue {
-                swap_id: None,
-                key_class: StorageKeyClass::DocumentKey,
-                reason: StorageIssueReason::MalformedKey,
-                severity: StorageIssueSeverity::Blocked,
-            });
-            continue;
-        };
-        let SwapDocumentKey::SwapField {
-            swap_id,
-            field: SwapField::MoneroAddress,
-        } = &key
-        else {
-            continue;
-        };
-        let address = match resolve_write_once(observe_stamped(document, &key)?) {
-            Ok(Some(address)) => address,
-            Ok(None) => {
-                scan.issues.push(StorageIssue {
-                    swap_id: Some(*swap_id),
-                    key_class: StorageKeyClass::MoneroAddress,
-                    reason: StorageIssueReason::InvalidValue,
-                    severity: StorageIssueSeverity::Blocked,
-                });
-                continue;
-            }
-            Err(error) => {
-                scan.issues.push(policy_issue(
-                    Some(*swap_id),
-                    StorageKeyClass::MoneroAddress,
-                    StorageIssueSeverity::Blocked,
-                    error,
-                ));
-                continue;
-            }
-        };
-        let Ok(address) = monero_address::MoneroAddress::from_str_with_unchecked_network(&address)
-        else {
-            scan.issues.push(StorageIssue {
-                swap_id: Some(*swap_id),
-                key_class: StorageKeyClass::MoneroAddress,
-                reason: StorageIssueReason::InvalidValue,
-                severity: StorageIssueSeverity::Blocked,
-            });
-            continue;
-        };
-        scan.values.push(address);
-    }
-    Ok(scan)
-}
-
-fn peer_address_scan(
-    document: &AutoCommit,
-    peer_filter: Option<&PeerId>,
-) -> Result<StorageScan<(PeerId, Multiaddr)>> {
-    let mut scan = StorageScan::new();
-    for encoded_key in document.keys(ROOT) {
-        let Ok(key) = SwapDocumentKey::decode(&encoded_key) else {
-            scan.issues.push(StorageIssue {
-                swap_id: None,
-                key_class: StorageKeyClass::DocumentKey,
-                reason: StorageIssueReason::MalformedKey,
-                severity: StorageIssueSeverity::Blocked,
-            });
-            continue;
-        };
-        let SwapDocumentKey::PeerAddress { peer_id, address } = &key else {
-            continue;
-        };
-        if peer_filter.is_some_and(|filter| filter != peer_id) {
-            continue;
-        }
-        match resolve_membership(observe_membership(document, &key)?) {
-            Ok(true) => scan.values.push((peer_id.clone(), address.clone())),
-            Ok(false) => scan.issues.push(StorageIssue {
-                swap_id: None,
-                key_class: StorageKeyClass::PeerAddress,
-                reason: StorageIssueReason::InvalidValue,
-                severity: StorageIssueSeverity::Warning,
-            }),
-            Err(error) => scan.issues.push(policy_issue(
-                None,
-                StorageKeyClass::PeerAddress,
-                StorageIssueSeverity::Warning,
-                error,
-            )),
-        }
-    }
-    Ok(scan)
-}
-
 fn ensure_insertable(
     document: &AutoCommit,
     key: &SwapDocumentKey,
@@ -1021,94 +806,6 @@ fn address_present(document: &AutoCommit, key: &SwapDocumentKey) -> Result<bool>
         .map_err(|error| policy_error("peer address", error))
 }
 
-fn peer_scan(document: &AutoCommit, swap_id: Uuid) -> Result<StorageScan<PeerId>> {
-    let key = SwapDocumentKey::SwapField {
-        swap_id,
-        field: SwapField::MakerPeer,
-    };
-    let resolution = match resolve_lww(observe_stamped(document, &key)?) {
-        Ok(resolution) => resolution,
-        Err(error) => {
-            return Ok(StorageScan {
-                values: Vec::new(),
-                issues: vec![policy_issue(
-                    Some(swap_id),
-                    StorageKeyClass::MakerPeer,
-                    StorageIssueSeverity::Blocked,
-                    error,
-                )],
-            });
-        }
-    };
-    let mut scan = StorageScan::new();
-    if resolution.used_concurrent_rule {
-        scan.issues.push(StorageIssue {
-            swap_id: Some(swap_id),
-            key_class: StorageKeyClass::MakerPeer,
-            reason: StorageIssueReason::ConcurrentValues,
-            severity: StorageIssueSeverity::Warning,
-        });
-    }
-    let Some(peer) = resolution.value else {
-        return Ok(scan);
-    };
-    let Ok(peer) = PeerId::from_str(&peer) else {
-        scan.issues.push(StorageIssue {
-            swap_id: Some(swap_id),
-            key_class: StorageKeyClass::MakerPeer,
-            reason: StorageIssueReason::InvalidValue,
-            severity: StorageIssueSeverity::Blocked,
-        });
-        return Ok(scan);
-    };
-    scan.values.push(peer);
-    Ok(scan)
-}
-
-fn auto_resume_scan(document: &AutoCommit, swap_id: Uuid) -> Result<StorageScan<bool>> {
-    let key = SwapDocumentKey::SwapField {
-        swap_id,
-        field: SwapField::AutoResume,
-    };
-    let resolution = match resolve_lww(observe_stamped(document, &key)?) {
-        Ok(resolution) => resolution,
-        Err(error) => {
-            return Ok(StorageScan {
-                values: Vec::new(),
-                issues: vec![policy_issue(
-                    Some(swap_id),
-                    StorageKeyClass::AutoResume,
-                    StorageIssueSeverity::Warning,
-                    error,
-                )],
-            });
-        }
-    };
-    let mut scan = StorageScan::new();
-    if resolution.used_concurrent_rule {
-        scan.issues.push(StorageIssue {
-            swap_id: Some(swap_id),
-            key_class: StorageKeyClass::AutoResume,
-            reason: StorageIssueReason::ConcurrentValues,
-            severity: StorageIssueSeverity::Warning,
-        });
-    }
-    let Some(preference) = resolution.value else {
-        return Ok(scan);
-    };
-    let Ok(preference) = preference.parse() else {
-        scan.issues.push(StorageIssue {
-            swap_id: Some(swap_id),
-            key_class: StorageKeyClass::AutoResume,
-            reason: StorageIssueReason::InvalidValue,
-            severity: StorageIssueSeverity::Warning,
-        });
-        return Ok(scan);
-    };
-    scan.values.push(preference);
-    Ok(scan)
-}
-
 fn put_auto_resume(
     document: &mut AutoCommit,
     swap_id: Uuid,
@@ -1123,84 +820,6 @@ fn put_auto_resume(
     document
         .put(ROOT, key.encode()?, stored)
         .map_err(Into::into)
-}
-
-fn apollo_progress_key(swap_id: Uuid) -> SwapDocumentKey {
-    SwapDocumentKey::SwapField {
-        swap_id,
-        field: SwapField::ApolloProgress,
-    }
-}
-
-fn apollo_progress_in(document: &AutoCommit, swap_id: Uuid) -> Result<Option<ApolloProgress>> {
-    let key = apollo_progress_key(swap_id);
-    let resolution = resolve_lww(observe_stamped(document, &key)?)
-        .map_err(|error| policy_error("Apollo progress", error))?;
-    if resolution.used_concurrent_rule {
-        tracing::warn!(
-            %swap_id,
-            "Concurrent Apollo progress rows, using the latest"
-        );
-    }
-    resolution
-        .value
-        .map(|value| {
-            serde_json::from_str::<ApolloProgress>(&value)
-                .with_context(|| format!("Failed to decode the Apollo progress of swap {swap_id}"))
-        })
-        .transpose()
-}
-
-fn put_apollo_progress(
-    document: &mut AutoCommit,
-    swap_id: Uuid,
-    stamp: WriteStamp,
-    progress: &ApolloProgress,
-) -> Result<()> {
-    let value = serde_json::to_string(progress)
-        .with_context(|| format!("Failed to encode the Apollo progress of swap {swap_id}"))?;
-    let stored = StampedValue::new(stamp, value).encode()?;
-    document
-        .put(ROOT, apollo_progress_key(swap_id).encode()?, stored)
-        .map_err(Into::into)
-}
-
-fn after_stored_stamp(
-    document: &AutoCommit,
-    swap_id: Uuid,
-    stamp: WriteStamp,
-    actor: &ActorId,
-) -> Result<WriteStamp> {
-    let key = apollo_progress_key(swap_id);
-    let Some(stored) = latest_stamp(observe_stamped(document, &key)?)
-        .map_err(|error| policy_error("Apollo progress", error))?
-    else {
-        return Ok(stamp);
-    };
-    if stored.order() < stamp.order() {
-        return Ok(stamp);
-    }
-    let micros = stored
-        .order()
-        .micros()
-        .checked_add(1)
-        .context("The Apollo progress timestamp range is exhausted")?;
-    WriteStamp::new(micros, actor.clone()).context("Could not create a document write stamp")
-}
-
-fn apollo_swap_ids(document: &AutoCommit) -> Result<Vec<Uuid>> {
-    let mut swap_ids = Vec::new();
-    for encoded_key in document.keys(ROOT) {
-        let Ok(SwapDocumentKey::SwapField {
-            swap_id,
-            field: SwapField::ApolloProgress,
-        }) = SwapDocumentKey::decode(&encoded_key)
-        else {
-            continue;
-        };
-        swap_ids.push(swap_id);
-    }
-    Ok(swap_ids)
 }
 
 fn resolve_auto_resume(scan: StorageScan<bool>, swap_id: Uuid) -> Result<bool> {
@@ -1228,247 +847,6 @@ fn auto_resume_candidates_in(document: &AutoCommit, candidates: Vec<Uuid>) -> Re
     Ok(selected)
 }
 
-fn swap_safety_issues(document: &AutoCommit, swap_id: Uuid) -> Result<Vec<StorageIssue>> {
-    let mut issues = Vec::new();
-    let address_key = SwapDocumentKey::SwapField {
-        swap_id,
-        field: SwapField::MoneroAddress,
-    };
-    match resolve_write_once(observe_stamped(document, &address_key)?) {
-        Ok(Some(address)) => {
-            if monero_address::MoneroAddress::from_str_with_unchecked_network(&address).is_err() {
-                issues.push(StorageIssue {
-                    swap_id: Some(swap_id),
-                    key_class: StorageKeyClass::MoneroAddress,
-                    reason: StorageIssueReason::InvalidValue,
-                    severity: StorageIssueSeverity::Blocked,
-                });
-            }
-        }
-        Ok(None) => {}
-        Err(error) => issues.push(policy_issue(
-            Some(swap_id),
-            StorageKeyClass::MoneroAddress,
-            StorageIssueSeverity::Blocked,
-            error,
-        )),
-    }
-
-    let proof_key = SwapDocumentKey::SwapField {
-        swap_id,
-        field: SwapField::TransferProof,
-    };
-    match resolve_write_once(observe_stamped(document, &proof_key)?) {
-        Ok(Some(proof)) => {
-            if serde_json::from_str::<TransferProof>(&proof).is_err() {
-                issues.push(StorageIssue {
-                    swap_id: Some(swap_id),
-                    key_class: StorageKeyClass::TransferProof,
-                    reason: StorageIssueReason::InvalidValue,
-                    severity: StorageIssueSeverity::Blocked,
-                });
-            }
-        }
-        Ok(None) => {}
-        Err(error) => issues.push(policy_issue(
-            Some(swap_id),
-            StorageKeyClass::TransferProof,
-            StorageIssueSeverity::Blocked,
-            error,
-        )),
-    }
-
-    let apollo_key = apollo_progress_key(swap_id);
-    match resolve_lww(observe_stamped(document, &apollo_key)?) {
-        Ok(resolution) => {
-            if resolution
-                .value
-                .is_some_and(|value| serde_json::from_str::<ApolloProgress>(&value).is_err())
-            {
-                issues.push(StorageIssue {
-                    swap_id: Some(swap_id),
-                    key_class: StorageKeyClass::ApolloProgress,
-                    reason: StorageIssueReason::InvalidValue,
-                    severity: StorageIssueSeverity::Warning,
-                });
-            }
-        }
-        Err(error) => issues.push(policy_issue(
-            Some(swap_id),
-            StorageKeyClass::ApolloProgress,
-            StorageIssueSeverity::Warning,
-            error,
-        )),
-    }
-    issues.extend(auto_resume_scan(document, swap_id)?.issues);
-    Ok(issues)
-}
-
-fn state_records_in(document: &AutoCommit, swap_id: Uuid) -> Result<StorageScan<StateRecord>> {
-    let mut scan = StorageScan::new();
-    for entry in document.map_range(ROOT, SwapDocumentKey::state_range(swap_id)?) {
-        let encoded_key = entry.key.into_owned();
-        let Ok(key) = SwapDocumentKey::decode(&encoded_key) else {
-            scan.issues.push(StorageIssue {
-                swap_id: Some(swap_id),
-                key_class: StorageKeyClass::DocumentKey,
-                reason: StorageIssueReason::MalformedKey,
-                severity: StorageIssueSeverity::Blocked,
-            });
-            continue;
-        };
-        let SwapDocumentKey::StateEntry {
-            swap_id: candidate,
-            entry_id,
-        } = &key
-        else {
-            scan.issues.push(StorageIssue {
-                swap_id: Some(swap_id),
-                key_class: StorageKeyClass::DocumentKey,
-                reason: StorageIssueReason::MalformedKey,
-                severity: StorageIssueSeverity::Blocked,
-            });
-            continue;
-        };
-        if *candidate != swap_id {
-            scan.issues.push(StorageIssue {
-                swap_id: Some(swap_id),
-                key_class: StorageKeyClass::DocumentKey,
-                reason: StorageIssueReason::MalformedKey,
-                severity: StorageIssueSeverity::Blocked,
-            });
-            continue;
-        }
-        scan_state_entry(document, &key, swap_id, entry_id, &mut scan)?;
-    }
-    scan.values
-        .sort_by(|left, right| left.order.cmp(&right.order));
-    Ok(scan)
-}
-
-fn states_by_swap_in(document: &AutoCommit) -> Result<StorageScan<(Uuid, Vec<StateRecord>)>> {
-    let mut grouped: BTreeMap<Uuid, Vec<StateRecord>> = BTreeMap::new();
-    let mut issues = Vec::new();
-    for encoded_key in document.keys(ROOT) {
-        let Ok(key) = SwapDocumentKey::decode(&encoded_key) else {
-            issues.push(StorageIssue {
-                swap_id: None,
-                key_class: StorageKeyClass::DocumentKey,
-                reason: StorageIssueReason::MalformedKey,
-                severity: StorageIssueSeverity::Blocked,
-            });
-            continue;
-        };
-        let SwapDocumentKey::StateEntry { swap_id, entry_id } = &key else {
-            continue;
-        };
-        let mut entry = StorageScan::new();
-        scan_state_entry(document, &key, *swap_id, entry_id, &mut entry)?;
-        grouped.entry(*swap_id).or_default().extend(entry.values);
-        issues.extend(entry.issues);
-    }
-    for records in grouped.values_mut() {
-        records.sort_by(|left, right| left.order.cmp(&right.order));
-    }
-    Ok(StorageScan {
-        values: grouped.into_iter().collect(),
-        issues,
-    })
-}
-
-fn scan_state_entry(
-    document: &AutoCommit,
-    key: &SwapDocumentKey,
-    swap_id: Uuid,
-    entry_id: &StateEntryId,
-    scan: &mut StorageScan<StateRecord>,
-) -> Result<()> {
-    let blob = match resolve_state_entry(observe_string(document, key)?) {
-        Ok(Some(blob)) => blob,
-        Ok(None) => {
-            scan.issues.push(StorageIssue {
-                swap_id: Some(swap_id),
-                key_class: StorageKeyClass::StateEntry,
-                reason: StorageIssueReason::InvalidValue,
-                severity: StorageIssueSeverity::Blocked,
-            });
-            return Ok(());
-        }
-        Err(error) => {
-            scan.issues.push(policy_issue(
-                Some(swap_id),
-                StorageKeyClass::StateEntry,
-                StorageIssueSeverity::Blocked,
-                error,
-            ));
-            return Ok(());
-        }
-    };
-    if serde_json::from_str::<Swap>(&blob).is_err() {
-        scan.issues.push(StorageIssue {
-            swap_id: Some(swap_id),
-            key_class: StorageKeyClass::StateEntry,
-            reason: StorageIssueReason::InvalidState,
-            severity: StorageIssueSeverity::Blocked,
-        });
-        return Ok(());
-    }
-    scan.values.push(StateRecord {
-        order: entry_id.order(),
-        blob,
-    });
-    Ok(())
-}
-
-fn policy_error(field: &str, error: PolicyError) -> anyhow::Error {
-    anyhow::anyhow!("The stored {field} violates {:?}", policy_reason(error))
-}
-
-fn policy_issue(
-    swap_id: Option<Uuid>,
-    key_class: StorageKeyClass,
-    severity: StorageIssueSeverity,
-    error: PolicyError,
-) -> StorageIssue {
-    StorageIssue {
-        swap_id,
-        key_class,
-        reason: policy_reason(error),
-        severity,
-    }
-}
-
-fn policy_reason(error: PolicyError) -> StorageIssueReason {
-    match error {
-        PolicyError::Invalid(_) => StorageIssueReason::InvalidValue,
-        PolicyError::ConcurrentValues => StorageIssueReason::ConcurrentValues,
-        PolicyError::AmbiguousStamp => StorageIssueReason::AmbiguousStamp,
-    }
-}
-
-fn fail_blocked_swap(issues: &[StorageIssue], swap_id: Uuid, context: &str) -> Result<()> {
-    let Some(issue) = issues.iter().find(|issue| issue.blocks(swap_id)) else {
-        return Ok(());
-    };
-    bail!(
-        "{context} for {swap_id}: {:?} has {:?}",
-        issue.key_class,
-        issue.reason
-    )
-}
-
-fn report_issues(issues: &[StorageIssue]) {
-    for issue in issues {
-        tracing::warn!(
-            swap_id = ?issue.swap_id,
-            key_class = ?issue.key_class,
-            reason = ?issue.reason,
-            severity = ?issue.severity,
-            "Browser storage issue"
-        );
-    }
-}
-
 fn greatest_valid_state_micros(document: &AutoCommit) -> Result<Option<i64>> {
     Ok(document
         .keys(ROOT)
@@ -1483,10 +861,7 @@ fn greatest_valid_state_micros(document: &AutoCommit) -> Result<Option<i64>> {
         .max())
 }
 
-fn single_redeem_address(
-    address_pool: MoneroAddressPool,
-    swap_id: Uuid,
-) -> Result<monero_address::MoneroAddress> {
+fn single_redeem_address(address_pool: MoneroAddressPool, swap_id: Uuid) -> Result<MoneroAddress> {
     let mut addresses = address_pool.iter();
     let first = addresses
         .next()
@@ -1499,16 +874,14 @@ fn single_redeem_address(
         .with_context(|| format!("The Monero address of swap {swap_id} is not concrete"))
 }
 
-pub(crate) fn single_address_pool(
-    address: monero_address::MoneroAddress,
-) -> Result<MoneroAddressPool> {
+pub(crate) fn single_address_pool(address: MoneroAddress) -> Result<MoneroAddressPool> {
     Ok(MoneroAddressPool::new(vec![
-        LabeledMoneroAddress::with_address(address, rust_decimal::Decimal::ONE, String::new())?,
+        LabeledMoneroAddress::with_address(address, Decimal::ONE, String::new())?,
     ]))
 }
 
-fn parse_monero_address(address: &str, swap_id: Uuid) -> Result<monero_address::MoneroAddress> {
-    monero_address::MoneroAddress::from_str_with_unchecked_network(address)
+fn parse_monero_address(address: &str, swap_id: Uuid) -> Result<MoneroAddress> {
+    MoneroAddress::from_str_with_unchecked_network(address)
         .with_context(|| format!("Invalid Monero address stored for swap {swap_id}"))
 }
 
@@ -1518,338 +891,8 @@ fn parse_state(state: &str, swap_id: Uuid) -> Result<State> {
     Ok(swap.into())
 }
 
-fn is_finished_taker_swap(record: &SwapRecord) -> bool {
-    let State::Bob(state) = &record.last_state else {
-        return false;
-    };
-
-    swap_machine::bob::is_swap_complete(state)
-        && !matches!(state, swap_machine::bob::BobState::SafelyAborted)
-}
-
-fn paginate_finished_records(
-    mut records: Vec<SwapRecord>,
-    limit: u32,
-    offset: u32,
-) -> Result<(Vec<SwapRecord>, Option<u32>)> {
-    anyhow::ensure!(limit > 0, "A past-swap page limit must be positive");
-    let take = limit
-        .checked_add(1)
-        .context("The past-swap page limit is too large")?;
-    records.sort_by(|left, right| left.last_order.cmp(&right.last_order));
-    let mut finished = records
-        .into_iter()
-        .rev()
-        .filter(is_finished_taker_swap)
-        .skip(offset as usize)
-        .take(take as usize)
-        .collect::<Vec<_>>();
-    let has_more = finished.len() > limit as usize;
-    if has_more {
-        finished.truncate(limit as usize);
-    }
-    let next_offset = has_more
-        .then(|| {
-            offset
-                .checked_add(limit)
-                .context("The past-swap page offset is exhausted")
-        })
-        .transpose()?;
-
-    Ok((finished, next_offset))
-}
-
-fn past_swap_rows(
-    records: Vec<SwapRecord>,
-    address_of: impl Fn(Uuid) -> Result<monero_address::MoneroAddress>,
-) -> Vec<PastSwapRow> {
-    let mut rows = Vec::new();
-    for record in records {
-        let swap_id = record.swap_id;
-        let finished_at_micros = record.last_order.micros();
-        match past_swap_row(record, &address_of) {
-            Ok(swap) => rows.push(PastSwapRow::Readable(swap)),
-            Err(error) => {
-                let error = format!("{error:#}");
-                tracing::warn!(
-                    %swap_id,
-                    error = %error,
-                    "Could not read a past swap"
-                );
-                rows.push(PastSwapRow::Unreadable(UnreadablePastSwap {
-                    swap_id: swap_id.to_string(),
-                    finished_at_micros,
-                    error,
-                }));
-            }
-        }
-    }
-    rows
-}
-
-fn past_swap_row(
-    record: SwapRecord,
-    address_of: impl Fn(Uuid) -> Result<monero_address::MoneroAddress>,
-) -> Result<PastSwap> {
-    let State::Bob(last_state) = &record.last_state else {
-        bail!(
-            "Past swap {} does not contain a taker state",
-            record.swap_id
-        );
-    };
-    let BobHistory { states, entries } = bob_history(&record.states, record.swap_id)?;
-    let (btc_amount, xmr_amount) = agreed_amounts(&states).with_context(|| {
-        format!(
-            "Completed swap {} has no state containing its agreed amounts",
-            record.swap_id
-        )
-    })?;
-    let transactions = swap_transactions(&states, last_state)
-        .with_context(|| format!("Failed to read the transactions of swap {}", record.swap_id))?;
-
-    Ok(PastSwap {
-        swap_id: record.swap_id.to_string(),
-        btc_amount,
-        xmr_amount,
-        state_name: last_state.to_string(),
-        finished_at_micros: record.last_order.micros(),
-        transactions,
-        monero_receive_address: address_of(record.swap_id)?.to_string(),
-        states: entries,
-    })
-}
-
-struct BobHistory {
-    states: Vec<swap_machine::bob::BobState>,
-    entries: Vec<SwapStateEntry>,
-}
-
-fn bob_history(records: &[StateRecord], swap_id: Uuid) -> Result<BobHistory> {
-    let mut history = BobHistory {
-        states: Vec::new(),
-        entries: Vec::new(),
-    };
-    for record in records {
-        let State::Bob(state) = parse_state(&record.blob, swap_id)? else {
-            continue;
-        };
-        history.entries.push(SwapStateEntry {
-            state_name: state.to_string(),
-            entered_at_micros: record.order.micros(),
-        });
-        history.states.push(state);
-    }
-    Ok(history)
-}
-
-#[derive(Clone, Copy)]
-struct AgreedTerms<'a> {
-    tx_lock: &'a swap_core::bitcoin::TxLock,
-    xmr: swap_core::monero::Amount,
-    cancel_timelock: swap_core::bitcoin::CancelTimelock,
-    punish_timelock: swap_core::bitcoin::PunishTimelock,
-}
-
-fn agreed_terms(states: &[swap_machine::bob::BobState]) -> Option<AgreedTerms<'_>> {
-    use swap_machine::bob::BobState;
-
-    states.iter().find_map(|state| match state {
-        BobState::SwapSetupCompleted(setup) => Some(AgreedTerms {
-            tx_lock: &setup.tx_lock,
-            xmr: setup.xmr,
-            cancel_timelock: setup.cancel_timelock,
-            punish_timelock: setup.punish_timelock,
-        }),
-        BobState::BtcLocked { state3, .. } => Some(AgreedTerms {
-            tx_lock: &state3.tx_lock,
-            xmr: state3.xmr_amount(),
-            cancel_timelock: state3.cancel_timelock,
-            punish_timelock: state3.punish_timelock,
-        }),
-        _ => None,
-    })
-}
-
-fn agreed_amounts(states: &[swap_machine::bob::BobState]) -> Option<(u64, u64)> {
-    let terms = agreed_terms(states)?;
-    Some((terms.tx_lock.lock_amount().to_sat(), terms.xmr.as_pico()))
-}
-
-fn wallet_transaction_swaps(
-    records: Vec<SwapRecord>,
-    address_of: impl Fn(Uuid) -> Result<monero_address::MoneroAddress>,
-) -> Result<HashMap<String, WalletTransactionSwap>> {
-    let mut swaps = HashMap::new();
-    for record in records {
-        let State::Bob(last_state) = &record.last_state else {
-            continue;
-        };
-        let BobHistory { states, entries } = bob_history(&record.states, record.swap_id)?;
-        let Some((btc_amount, xmr_amount)) = agreed_amounts(&states) else {
-            continue;
-        };
-        let transactions = swap_transactions(&states, last_state).with_context(|| {
-            format!("Failed to read the transactions of swap {}", record.swap_id)
-        })?;
-        let monero_receive_address = address_of(record.swap_id)?.to_string();
-        let finished_at_micros =
-            swap_machine::bob::is_swap_complete(last_state).then(|| record.last_order.micros());
-        for transaction in transactions.iter().filter(|tx| tx.kind.is_bitcoin()) {
-            let swap = WalletTransactionSwap {
-                swap_id: record.swap_id.to_string(),
-                kind: transaction.kind,
-                btc_amount,
-                xmr_amount,
-                state_name: last_state.to_string(),
-                finished_at_micros,
-                transactions: transactions.clone(),
-                monero_receive_address: monero_receive_address.clone(),
-                states: entries.clone(),
-            };
-            if let Some(other) = swaps.insert(transaction.txid.clone(), swap) {
-                bail!(
-                    "Bitcoin transaction {} belongs to swap {} and to swap {}",
-                    transaction.txid,
-                    other.swap_id,
-                    record.swap_id
-                );
-            }
-        }
-    }
-    Ok(swaps)
-}
-
-fn swap_transaction(kind: SwapTransactionKind, txid: impl ToString) -> SwapTransaction {
-    SwapTransaction {
-        kind,
-        txid: txid.to_string(),
-    }
-}
-
-fn swap_transactions(
-    states: &[swap_machine::bob::BobState],
-    last_state: &swap_machine::bob::BobState,
-) -> Result<Vec<SwapTransaction>> {
-    use swap_machine::bob::BobState;
-    use SwapTransactionKind as Kind;
-
-    let mut transactions = Vec::new();
-    if let Some(terms) = agreed_terms(states) {
-        transactions.push(swap_transaction(Kind::BitcoinLock, terms.tx_lock.txid()));
-    }
-    if let Some(proof) = states.iter().find_map(|state| match state {
-        BobState::XmrLockTransactionSeen {
-            lock_transfer_proof,
-            ..
-        } => Some(lock_transfer_proof),
-        BobState::XmrRedeemConstructed { state, .. }
-        | BobState::XmrRedeemPublished { state, .. } => Some(&state.lock_transfer_proof),
-        _ => None,
-    }) {
-        transactions.push(swap_transaction(Kind::MoneroLock, &proof.tx_hash.0));
-    }
-    if let Some(tx) = states.iter().find_map(|state| match state {
-        BobState::XmrRedeemConstructed { xmr_redeem_tx, .. }
-        | BobState::XmrRedeemPublished { xmr_redeem_tx, .. } => Some(xmr_redeem_tx),
-        _ => None,
-    }) {
-        transactions.push(swap_transaction(
-            Kind::MoneroRedeem,
-            swap_core::monero::TxHash::from_tx(tx).0,
-        ));
-    }
-
-    let Some((state, published)) = std::iter::once(last_state)
-        .chain(states.iter().rev())
-        .find_map(published_after_lock)
-    else {
-        return Ok(transactions);
-    };
-    for &kind in published {
-        let txid = match kind {
-            Kind::BitcoinCancel => state
-                .construct_tx_cancel()
-                .context("Failed to rebuild the cancel transaction")?
-                .txid(),
-            Kind::BitcoinRefund => state
-                .construct_tx_refund()
-                .context("Failed to rebuild the refund transaction")?
-                .txid(),
-            Kind::BitcoinPartialRefund => state
-                .construct_tx_partial_refund()
-                .context("Failed to rebuild the partial refund transaction")?
-                .txid(),
-            Kind::BitcoinEarlyRefund => state.construct_tx_early_refund().txid(),
-            Kind::BitcoinAmnesty => state
-                .construct_tx_amnesty()
-                .context("Failed to rebuild the amnesty transaction")?
-                .txid(),
-            Kind::BitcoinWithhold => state
-                .construct_tx_withhold()
-                .context("Failed to rebuild the withhold transaction")?
-                .txid(),
-            Kind::BitcoinMercy => state
-                .construct_tx_mercy()
-                .context("Failed to rebuild the mercy transaction")?
-                .txid(),
-            Kind::BitcoinLock | Kind::MoneroLock | Kind::MoneroRedeem => {
-                bail!("A {kind:?} transaction is not rebuilt from the cancel state")
-            }
-        };
-        transactions.push(swap_transaction(kind, txid));
-    }
-
-    Ok(transactions)
-}
-
-fn published_after_lock(
-    state: &swap_machine::bob::BobState,
-) -> Option<(&swap_machine::bob::State6, &'static [SwapTransactionKind])> {
-    use swap_machine::bob::BobState;
-    use SwapTransactionKind::*;
-
-    Some(match state {
-        BobState::BtcCancelPublished(state)
-        | BobState::BtcCancelled(state)
-        | BobState::BtcPunished { state, .. } => (state, &[BitcoinCancel]),
-        BobState::BtcRefundPublished(state) | BobState::BtcRefunded(state) => {
-            (state, &[BitcoinCancel, BitcoinRefund])
-        }
-        BobState::BtcEarlyRefundPublished(state) | BobState::BtcEarlyRefunded(state) => {
-            (state, &[BitcoinEarlyRefund])
-        }
-        BobState::BtcPartialRefundPublished(state)
-        | BobState::BtcPartiallyRefunded(state)
-        | BobState::WaitingForReclaimTimelockExpiration(state)
-        | BobState::ReclaimTimelockExpired(state) => {
-            (state, &[BitcoinCancel, BitcoinPartialRefund])
-        }
-        BobState::BtcReclaimPublished(state) | BobState::BtcReclaimConfirmed(state) => (
-            state,
-            &[BitcoinCancel, BitcoinPartialRefund, BitcoinAmnesty],
-        ),
-        BobState::BtcWithholdPublished(state) | BobState::BtcWithheld(state) => (
-            state,
-            &[BitcoinCancel, BitcoinPartialRefund, BitcoinWithhold],
-        ),
-        BobState::BtcMercyPublished(state) | BobState::BtcMercyConfirmed(state) => (
-            state,
-            &[
-                BitcoinCancel,
-                BitcoinPartialRefund,
-                BitcoinWithhold,
-                BitcoinMercy,
-            ],
-        ),
-        _ => return None,
-    })
-}
-
 fn safely_aborted(state: &State) -> bool {
-    matches!(
-        state,
-        State::Alice(swap_machine::alice::AliceState::SafelyAborted)
-    )
+    matches!(state, State::Alice(AliceState::SafelyAborted))
 }
 
 fn current_micros() -> Result<i64> {
@@ -1857,7 +900,7 @@ fn current_micros() -> Result<i64> {
 }
 
 fn format_state_time(id: i64) -> String {
-    let date = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(id as f64 / 1_000.0));
+    let date = Date::new(&JsValue::from_f64(id as f64 / 1_000.0));
     format!(
         "{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:03} +00:00:00",
         date.get_utc_full_year(),

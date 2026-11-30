@@ -20,6 +20,7 @@
 
     "baseUrl": "./src",
     "paths": {
+      "@/*": ["./*"],
       "gui-shared/api": ["../../../src-gui-shared/src/api.ts"],
       "gui-shared/components": ["../../../src-gui-shared/src/components.ts"],
       "gui-shared/host": ["../../../src-gui-shared/src/host.ts"],
@@ -28,5 +29,5 @@
       "gui-shared/utils": ["../../../src-gui-shared/src/utils.ts"]
     }
   },
-  "include": ["src", "firefox", "package-wasm.ts", "firefox-extension.ts", "firefox-dev.ts", "firefox-dev.test.ts"]
+  "include": ["src", "firefox", "package-wasm.ts", "firefox-extension.ts", "firefox-dev.ts", "firefox-dev.test.ts", "firefoxPermissions.test.ts"]
 }

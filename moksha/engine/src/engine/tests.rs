@@ -2,16 +2,18 @@ use super::*;
 use crate::swap_drivers::DriverExit;
 use futures::channel::oneshot;
 use futures::FutureExt;
+use futures_timer::Delay;
 use moksha_protocol::EngineEvent;
 use std::cell::RefCell;
 use std::collections::HashSet;
+use std::rc::Rc;
 use std::time::Duration;
 
 #[wasm_bindgen_test::wasm_bindgen_test]
 async fn one_refused_swap_does_not_stop_the_others() {
-    let first = uuid::Uuid::new_v4();
-    let refused = uuid::Uuid::new_v4();
-    let last = uuid::Uuid::new_v4();
+    let first = Uuid::new_v4();
+    let refused = Uuid::new_v4();
+    let last = Uuid::new_v4();
     let attempted = RefCell::new(Vec::new());
     let record = &attempted;
 
@@ -44,8 +46,8 @@ async fn one_refused_swap_does_not_stop_the_others() {
 
 #[wasm_bindgen_test::wasm_bindgen_test]
 async fn a_swap_that_already_has_a_driver_is_left_alone() {
-    let live_swap = uuid::Uuid::new_v4();
-    let stored = uuid::Uuid::new_v4();
+    let live_swap = Uuid::new_v4();
+    let stored = Uuid::new_v4();
     let attempted = RefCell::new(Vec::new());
     let record = &attempted;
 
@@ -65,8 +67,8 @@ async fn a_swap_that_already_has_a_driver_is_left_alone() {
 
 #[wasm_bindgen_test::wasm_bindgen_test]
 async fn every_refusal_is_reported_together() {
-    let first = uuid::Uuid::new_v4();
-    let second = uuid::Uuid::new_v4();
+    let first = Uuid::new_v4();
+    let second = Uuid::new_v4();
 
     let error = resume_each(vec![first, second], HashSet::new(), |swap_id| async move {
         anyhow::bail!("A wallet replacement is in progress, so swap {swap_id} cannot start")
@@ -88,13 +90,10 @@ impl Emitter for SilentEmitter {
     fn emit(&self, _event: EngineEvent) {}
 }
 
-async fn stoppable_driver(
-    handle: &crate::swap_drivers::SwapDriverHandle,
-    swap_id: uuid::Uuid,
-) -> oneshot::Receiver<()> {
+async fn stoppable_driver(handle: &SwapDriverHandle, swap_id: Uuid) -> oneshot::Receiver<()> {
     let (stopped, signalled) = oneshot::channel();
     handle
-        .resume(swap_id, move |_identity, mut cancellation| async move {
+        .resume(swap_id, move |_, mut cancellation| async move {
             cancellation
                 .signalled()
                 .await
@@ -110,7 +109,7 @@ async fn stoppable_driver(
 
 async fn was_cancelled(signalled: oneshot::Receiver<()>) -> bool {
     let signalled = signalled.fuse();
-    let budget = futures_timer::Delay::new(CANCELLATION_BUDGET).fuse();
+    let budget = Delay::new(CANCELLATION_BUDGET).fuse();
     futures::pin_mut!(signalled, budget);
 
     futures::select! {
@@ -123,7 +122,7 @@ async fn was_cancelled(signalled: oneshot::Receiver<()>) -> bool {
 async fn a_swap_stops_even_when_its_preference_cannot_be_written() {
     let drivers = crate::swap_drivers::start(SilentEmitter);
     let handle = drivers.handle();
-    let swap_id = uuid::Uuid::new_v4();
+    let swap_id = Uuid::new_v4();
     let signalled = stoppable_driver(&handle, swap_id).await;
 
     let error = cancel_swap(&handle, &swap_id.to_string(), true, |_, _| async {
@@ -146,9 +145,9 @@ async fn a_swap_stops_even_when_its_preference_cannot_be_written() {
 async fn stopping_a_swap_records_that_it_must_not_resume() {
     let drivers = crate::swap_drivers::start(SilentEmitter);
     let handle = drivers.handle();
-    let swap_id = uuid::Uuid::new_v4();
+    let swap_id = Uuid::new_v4();
     let signalled = stoppable_driver(&handle, swap_id).await;
-    let written = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let written = Rc::new(RefCell::new(Vec::new()));
     let recorder = written.clone();
 
     cancel_swap(&handle, &swap_id.to_string(), true, move |id, resume| {
@@ -166,7 +165,7 @@ async fn stopping_a_swap_records_that_it_must_not_resume() {
 async fn a_swap_kept_for_startup_resume_writes_no_preference() {
     let drivers = crate::swap_drivers::start(SilentEmitter);
     let handle = drivers.handle();
-    let swap_id = uuid::Uuid::new_v4();
+    let swap_id = Uuid::new_v4();
     let signalled = stoppable_driver(&handle, swap_id).await;
 
     cancel_swap(&handle, &swap_id.to_string(), false, |_, _| async {
@@ -182,8 +181,8 @@ async fn a_swap_kept_for_startup_resume_writes_no_preference() {
 async fn a_swap_with_no_driver_still_records_the_preference() {
     let drivers = crate::swap_drivers::start(SilentEmitter);
     let handle = drivers.handle();
-    let swap_id = uuid::Uuid::new_v4();
-    let written = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let swap_id = Uuid::new_v4();
+    let written = Rc::new(RefCell::new(Vec::new()));
     let recorder = written.clone();
 
     let error = cancel_swap(&handle, &swap_id.to_string(), true, move |id, resume| {
@@ -204,7 +203,7 @@ async fn a_swap_with_no_driver_still_records_the_preference() {
 async fn a_failed_cancellation_and_a_failed_write_are_both_reported() {
     let drivers = crate::swap_drivers::start(SilentEmitter);
     let handle = drivers.handle();
-    let swap_id = uuid::Uuid::new_v4();
+    let swap_id = Uuid::new_v4();
 
     let error = cancel_swap(&handle, &swap_id.to_string(), true, |_, _| async {
         anyhow::bail!("This Automerge document handle is poisoned")

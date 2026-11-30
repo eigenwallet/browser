@@ -4,6 +4,7 @@ use super::{
     SeedResolution, SetupFlow,
 };
 use bitcoin::Network;
+use moksha_bitcoin_wallet::SeedOrigin;
 use moksha_protocol::{
     RememberedWallet, SeedChoiceError, WalletSetupChoice, WalletSetupResponse, WalletSetupRoute,
 };
@@ -133,12 +134,13 @@ fn setup_navigation_walks_every_forward_and_back_transition() {
         "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
             .parse()
             .expect("valid mnemonic");
-    let resolutions: [(SeedResolution, fn(&SetupFlow) -> bool); 5] = [
+    type ExpectedStep = fn(&SetupFlow) -> bool;
+    let resolutions: [(SeedResolution, ExpectedStep); 5] = [
         (SeedResolution::Generated(mnemonic.clone()), |flow| {
             matches!(flow, SetupFlow::BackupSeed(_))
         }),
         (SeedResolution::Provided(mnemonic.clone()), |flow| {
-            matches!(flow, SetupFlow::Finish(_, false))
+            matches!(flow, SetupFlow::Finish(_, SeedOrigin::Provided))
         }),
         (SeedResolution::Nothing, |flow| {
             matches!(flow, SetupFlow::ChooseSeed)
@@ -178,7 +180,7 @@ fn setup_navigation_walks_every_forward_and_back_transition() {
 
     assert!(matches!(
         backup_flow_transition(mnemonic.clone(), true),
-        SetupFlow::Finish(_, true)
+        SetupFlow::Finish(_, SeedOrigin::Generated)
     ));
     assert!(matches!(
         backup_flow_transition(mnemonic, false),

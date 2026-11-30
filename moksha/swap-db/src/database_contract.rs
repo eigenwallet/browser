@@ -1,11 +1,10 @@
 use libp2p::{Multiaddr, PeerId};
+use monero_address::MoneroAddress;
 use monero_oxide_ext::PrivateKey;
-use swap_core::monero::{MoneroAddressPool, TransferProof, TxHash};
-use swap_machine::{
-    alice::AliceState,
-    bob::{ApolloProgress, BobState},
-    common::{Database, RecoveredSwap, State},
-};
+use swap_core::monero::{LabeledMoneroAddress, MoneroAddressPool, TransferProof, TxHash};
+use swap_machine::alice::AliceState;
+use swap_machine::bob::{ApolloProgress, BobState};
+use swap_machine::common::{Database, RecoveredSwap, State};
 use uuid::Uuid;
 
 const ADDRESS_A: &str = "44Ato7HveWidJYUAVw5QffEcEtSH1DwzSP3FPPkHxNAS4LX9CqgucphTisH978FLHE34YNEx7FcbBfQLQUU8m3NUC4VqsRa";
@@ -482,9 +481,8 @@ fn peer(last: u8) -> PeerId {
         .to_peer_id()
 }
 
-fn monero_address(value: &str) -> monero_address::MoneroAddress {
-    monero_address::MoneroAddress::from_str_with_unchecked_network(value)
-        .expect("valid Monero address")
+fn monero_address(value: &str) -> MoneroAddress {
+    MoneroAddress::from_str_with_unchecked_network(value).expect("valid Monero address")
 }
 
 fn transfer_proof(name: &str, scalar: u64) -> TransferProof {
@@ -497,11 +495,11 @@ fn transfer_proof(name: &str, scalar: u64) -> TransferProof {
 }
 
 trait OneAddress {
-    fn into_iter(self) -> std::vec::IntoIter<swap_core::monero::LabeledMoneroAddress>;
+    fn into_iter(self) -> std::vec::IntoIter<LabeledMoneroAddress>;
 }
 
-impl OneAddress for monero_address::MoneroAddress {
-    fn into_iter(self) -> std::vec::IntoIter<swap_core::monero::LabeledMoneroAddress> {
+impl OneAddress for MoneroAddress {
+    fn into_iter(self) -> std::vec::IntoIter<LabeledMoneroAddress> {
         let pool = MoneroAddressPool::from(self);
         pool.iter().cloned().collect::<Vec<_>>().into_iter()
     }

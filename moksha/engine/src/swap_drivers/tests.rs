@@ -1,6 +1,13 @@
-use super::*;
-use futures::{executor::LocalPool, task::LocalSpawnExt};
+use super::{build, DriverCancellation, DriverExit, DriverIdentity, SwapDrivers};
+use anyhow::{Context, Result};
+use futures::{channel::oneshot, executor::LocalPool, task::LocalSpawnExt, Future};
+use moksha_protocol::{
+    Emitter, EngineEvent, SwapDriverPhase, SwapDriverTransition, SwapDriverTransitionKind,
+    SwapStartStep,
+};
 use std::{cell::RefCell, future::pending};
+use std::{rc::Rc, time::Duration};
+use uuid::Uuid;
 
 #[derive(Clone, Default)]
 struct RecordingEmitter {
@@ -36,7 +43,8 @@ where
     let mut pool = LocalPool::new();
     pool.spawner()
         .spawn_local(async move {
-            recorded_outcome.borrow_mut().replace(actor.await);
+            let outcome = actor.await;
+            recorded_outcome.borrow_mut().replace(outcome);
         })
         .expect("the actor should spawn");
 
@@ -50,17 +58,15 @@ where
     outcome.expect("the actor should stop cleanly");
 }
 
-fn cancellation_driver(
-    _identity: DriverIdentity,
+async fn cancellation_driver<I>(
+    _identity: I,
     mut cancellation: DriverCancellation,
-) -> impl Future<Output = Result<DriverExit>> {
-    async move {
-        cancellation
-            .signalled()
-            .await
-            .context("The cancellation sender disappeared")?;
-        Ok(DriverExit::Cancelled)
-    }
+) -> Result<DriverExit> {
+    cancellation
+        .signalled()
+        .await
+        .context("The cancellation sender disappeared")?;
+    Ok(DriverExit::Cancelled)
 }
 
 #[wasm_bindgen_test::wasm_bindgen_test]
@@ -265,15 +271,13 @@ fn start_installs_and_announces_the_entry_before_replying() {
             .expect("the driver should register");
 
         assert_eq!(
+            *emitter.starts.borrow(),
+            vec![(identity.flow_id.to_string(), identity.swap_id.to_string())]
+        );
+        let identity = DriverIdentity::from(identity);
+        assert_eq!(
             *emitter.transitions.borrow(),
             vec![identity.transition(SwapDriverTransitionKind::Started)]
-        );
-        let DriverKind::Start { flow_id } = identity.kind else {
-            panic!("the actor returned a resume identity for a start request");
-        };
-        assert_eq!(
-            *emitter.starts.borrow(),
-            vec![(flow_id.to_string(), identity.swap_id.to_string())]
         );
         assert_eq!(
             handle.snapshot().await.expect("the snapshot should arrive"),

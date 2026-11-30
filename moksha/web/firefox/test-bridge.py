@@ -206,7 +206,7 @@ def run(browser, site, extension, screenshots, network, permissions_only=False, 
     browser.screenshot(screenshots / "extension-home.png")
 
     browser.select(website_tab)
-    for command in ["get_seed_phrase", "export_wallet_backup", "resolve_approval", "resolve_swap_start", "setup_wallet"]:
+    for command in ["get_seed_phrase", "get_setup_seed", "export_wallet_backup", "resolve_approval", "resolve_swap_start", "setup_wallet"]:
         session = browser.script("return bridgeMessages.find(m=>m.channel==='moksha-page'&&m.type==='connect').session")
         browser.script("const s=document.createElement('script');s.textContent='window.postMessage('+JSON.stringify(arguments[0])+',location.origin)';document.head.append(s);s.remove()", {
             "channel": "moksha-page", "network": network, "session": session, "buildCommit": browser.script("return bridgeMessages.find(m=>m.channel==='moksha-page'&&m.type==='connect').buildCommit"), "type": "command", "id": command, "command": {"cmd": command, "args": {"accept": True}},

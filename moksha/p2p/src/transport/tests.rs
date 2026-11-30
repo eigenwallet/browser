@@ -1362,7 +1362,8 @@ fn control_types(connection: &ScriptedConnection) -> Vec<String> {
 }
 
 thread_local! {
-    static LEASE_SOCKETS: RefCell<VecDeque<ScriptedConnection>> = RefCell::new(VecDeque::new());
+    static LEASE_SOCKETS: RefCell<VecDeque<ScriptedConnection>> =
+        const { RefCell::new(VecDeque::new()) };
 }
 
 fn scripted_lease_socket(_: Multiaddr) -> LocalBoxFuture<'static, Result<LeaseSocket>> {

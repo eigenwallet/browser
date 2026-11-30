@@ -31,9 +31,13 @@ from pathlib import Path
 FIREFOX_IMAGE = "moksha-e2e-firefox"
 IMAGE_LABEL = "org.eigenwallet.moksha-test=firefox"
 HARNESS_IMAGES = ("bitcoin/bitcoin", "vulpemventures/electrs", "ghcr.io/sethforprivacy/simple-monerod")
-HARNESS_CONTAINER = re.compile(r"^[A-Za-z0-9]{4}(?:[A-Za-z0-9]{4})?_(bitcoind|electrs|monerod)$")
-HARNESS_NETWORK = re.compile(r"^(?:[A-Za-z0-9]{8}|[A-Za-z0-9]{4}_monero_network)$")
-HARNESS_VOLUME = re.compile(r"^[A-Za-z0-9]{8}$")
+HARNESS_CONTAINER = re.compile(
+    r"^(?:[A-Za-z0-9]{4}(?:[A-Za-z0-9]{4})?_(?:bitcoind|electrs|monerod)|e2e-(?:bitcoind|electrs|monerod)-[0-9a-f]{12})$"
+)
+HARNESS_NETWORK = re.compile(
+    r"^(?:[A-Za-z0-9]{8}|[A-Za-z0-9]{4}_monero_network|e2e-btc-net-[0-9a-f]{12})$"
+)
+HARNESS_VOLUME = re.compile(r"^(?:[A-Za-z0-9]{8}|e2e-btc-vol-[0-9a-f]{12})$")
 YOUNG = timedelta(hours=2)
 
 

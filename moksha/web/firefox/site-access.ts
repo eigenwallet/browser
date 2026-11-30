@@ -1,4 +1,4 @@
-import { fromWalletTab, PROMPT_PAGE } from "../src/walletTab";
+import { fromWalletTab, PROMPT_PAGE } from "../src/extension/platform/walletTab";
 import { hostPattern } from "./site-policy";
 
 export interface SiteFilter {
@@ -19,7 +19,7 @@ export interface WebsiteHost {
 
 export interface SiteAccessConfig {
   standardOrigins: string[];
-  defaultSites?: { origin: string; url: string }[];
+  defaultOrigins?: string[];
   network: string;
   openWallet: (site: { granted: boolean }) => Promise<unknown>;
   websites: Promise<WebsiteHost>;
@@ -27,7 +27,6 @@ export interface SiteAccessConfig {
 
 interface Site {
   origin: string;
-  url: string;
   privateWindow: boolean;
 }
 
@@ -70,7 +69,7 @@ function websiteOrigin(tab: ExtensionTab): string | null {
 export function installSiteAccess(
   {
     standardOrigins,
-    defaultSites = [],
+    defaultOrigins = [],
     network,
     openWallet,
     websites,
@@ -120,18 +119,14 @@ export function installSiteAccess(
     const sites = new Map<string, Site>(
       standardOrigins.map((origin) => [
         grantKey(origin, false),
-        { origin, url: origin, privateWindow: false },
+        { origin, privateWindow: false },
       ]),
     );
-    for (const site of defaultSites)
-      sites.set(grantKey(site.origin, false), {
-        ...site,
-        privateWindow: false,
-      });
+    for (const origin of defaultOrigins)
+      sites.set(grantKey(origin, false), { origin, privateWindow: false });
     for (const key of Object.keys(all)) {
       const site = keySite(key);
-      if (site !== null && !sites.has(key))
-        sites.set(key, { ...site, url: site.origin });
+      if (site !== null && !sites.has(key)) sites.set(key, site);
     }
     return [...sites.values()]
       .map((site) => ({
@@ -148,8 +143,7 @@ export function installSiteAccess(
   async function openSite(origin: unknown, sender: ExtensionSender) {
     if (typeof origin !== "string")
       throw new Error("This website is not in the extension's site list");
-    const listed = (await listSites()).filter((site) => site.origin === origin);
-    if (listed.length === 0)
+    if (!(await listSites()).some((site) => site.origin === origin))
       throw new Error("This website is not in the extension's site list");
     const all = await api.storage.session.get(null);
     const openable = (privateWindow: boolean) =>
@@ -169,12 +163,10 @@ export function installSiteAccess(
     const { incognito: privateWindow, windowId } = senderTab(sender);
     if (!openable(privateWindow))
       throw new Error("Enable this website in the extension Settings first");
-    const site = listed.find((entry) => entry.privateWindow === privateWindow);
-    const url = site ? site.url : origin;
     const opened = await api.tabs.create(
       sender.url?.split("#")[0] === promptPage
-        ? { url, active: true }
-        : { url, windowId, active: true },
+        ? { url: origin, active: true }
+        : { url: origin, windowId, active: true },
     );
     await api.windows.update(opened.windowId, { focused: true });
     return { ok: true };
@@ -323,15 +315,20 @@ export function installSiteAccess(
       return { state: "permission_required" };
     const host = await websites;
     const { attached } = await updatePermissions(async () => {
-      if (!(await isGranted(origin, sender)))
+      const all = await api.storage.session.get(null);
+      const privateWindow = senderTab(sender).incognito === true;
+      if (!granted(all, origin, privateWindow))
         throw new Error("Website access was revoked");
+      const key = grantKey(origin, privateWindow);
+      if (standardOrigins.includes(origin) && all[key] === undefined)
+        await api.storage.session.set({ [key]: true });
       return {
         attached: host.attach({
           origin,
           network,
           session: message.session as string,
           tabId: senderTab(sender).id,
-          privateWindow: senderTab(sender).incognito === true,
+          privateWindow,
         }),
       };
     });

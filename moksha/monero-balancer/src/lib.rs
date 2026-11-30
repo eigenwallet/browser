@@ -185,14 +185,6 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
     use std::sync::Arc;
 
-    use js_sys as _;
-    use send_wrapper as _;
-    use serde as _;
-    use serde_json as _;
-    use wasm_bindgen as _;
-    use wasm_bindgen_futures as _;
-    use web_sys as _;
-
     #[derive(Clone)]
     struct OwnFault {
         calls: Arc<AtomicUsize>,

@@ -1,7 +1,8 @@
 use super::*;
+use uuid::Uuid;
 
 fn name() -> String {
-    format!("log-test-{}", uuid::Uuid::new_v4())
+    format!("log-test-{}", Uuid::new_v4())
 }
 
 fn change(value: u8) -> Record {

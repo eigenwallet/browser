@@ -1,3 +1,5 @@
+#![recursion_limit = "256"]
+
 use anyhow::{Context, Result, ensure};
 use moksha_e2e::firefox::Firefox;
 use moksha_e2e::steps::Tabs;
@@ -5,8 +7,6 @@ use moksha_e2e::{Run, steps};
 use serde_json::{Value, json};
 use std::time::Duration;
 use swap_env::env;
-
-const ADDRESS: Duration = Duration::from_secs(30);
 
 const ACTIVITY: Duration = Duration::from_secs(30);
 
@@ -23,7 +23,7 @@ async fn wallet_receive() {
         let (firefox, tabs) = (&run.firefox, &run.tabs);
         steps::create_wallet(firefox, tabs).await?;
 
-        let address = receive_address(firefox, tabs).await?;
+        let address = steps::receive_address(firefox, tabs).await?;
         let funding = ctx.btc_amount();
         ctx.fund_bitcoin(&address, funding)
             .await
@@ -58,28 +58,6 @@ struct Received {
     amount: bitcoin::Amount,
 }
 
-async fn receive_address(firefox: &Firefox, tabs: &Tabs) -> Result<String> {
-    firefox.switch_to(&tabs.wallet).await?;
-    firefox
-        .script("location.hash = 'wallet';", json!([]))
-        .await?;
-
-    let address = firefox
-        .wait_until(
-            "the Wallet page to show a regtest address",
-            ADDRESS,
-            "const pane = document.querySelector('[data-testid=\"wallet-pane\"]');
-             return pane?.innerText.split(/\\s+/).find((word) => word.startsWith('bcrt1')) || false;",
-            json!([]),
-        )
-        .await?;
-    firefox.screenshot("receive-address").await?;
-
-    Ok(address
-        .as_str()
-        .context("The receive address is not a string")?
-        .to_owned())
-}
 
 async fn wait_for_activity(firefox: &Firefox, tabs: &Tabs) -> Result<Vec<Received>> {
     firefox.switch_to(&tabs.wallet).await?;

@@ -1,4 +1,6 @@
-use anyhow::{Context, ensure};
+#![recursion_limit = "256"]
+
+use anyhow::ensure;
 use moksha_e2e::{Run, steps};
 use std::time::Duration;
 use swap::asb::FixedRate;
@@ -22,21 +24,8 @@ async fn wallet_reload_mid_swap() {
         steps::create_wallet(&run.firefox, &run.tabs).await?;
 
         let btc = ctx.btc_amount();
-        let deposit = steps::request_swap(
-            &run.firefox,
-            &run.tabs,
-            btc,
-            &ctx.bob_monero_receive_address().await,
-        )
-        .await?;
-        ctx.fund_bitcoin(&deposit, btc * 10)
-            .await
-            .context("Could not fund the deposit address")?;
-        steps::sync_deposit(&run.firefox, &run.tabs).await?;
-
-        steps::wait_for_offer(&run.firefox, &run.tabs).await?;
-        steps::approve_lock(&run.firefox, &run.tabs).await?;
-        let swap = ctx.alice_next_swap().await;
+        let deposit = run.deposit(&ctx, btc, btc * 10).await?;
+        let swap = run.approve_offer(&mut ctx).await?;
         let esplora = ctx.esplora_url();
 
         let (alice, ()) = tokio::try_join!(

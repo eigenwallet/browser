@@ -57,7 +57,7 @@ fn overlap_is_rejected_before_the_second_future_is_built() {
     run_actor_test(|operations, emitter| async move {
         let handle = operations.handle();
         handle
-            .start(WalletOperationKind::Sync, || pending())
+            .start(WalletOperationKind::Sync, pending)
             .await
             .expect("the first operation should register");
         assert_eq!(emitter.0.borrow().started, vec![WalletOperationKind::Sync]);

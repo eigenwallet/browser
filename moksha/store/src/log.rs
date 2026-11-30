@@ -1,4 +1,7 @@
 use anyhow::{bail, Context, Result};
+use serde_bytes::{ByteBuf, Bytes};
+use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 
 const HEADER_LEN: usize = 8;
 const CHANGE: u8 = 1;
@@ -275,12 +278,12 @@ fn read_i64(bytes: &[u8], start: usize) -> Result<i64> {
 
 pub struct File {
     key: String,
-    bytes: std::cell::RefCell<Vec<u8>>,
-    closed: std::cell::Cell<bool>,
+    bytes: RefCell<Vec<u8>>,
+    closed: Cell<bool>,
 }
 
 thread_local! {
-    static OPEN_EXTENSION_FILES: std::cell::RefCell<std::collections::HashSet<String>> = Default::default();
+    static OPEN_EXTENSION_FILES: RefCell<HashSet<String>> = Default::default();
 }
 
 impl File {
@@ -293,11 +296,9 @@ impl File {
         let file = Self {
             key,
             bytes: Default::default(),
-            closed: std::cell::Cell::new(false),
+            closed: Cell::new(false),
         };
-        if let Some(bytes) =
-            crate::extension_storage::get::<serde_bytes::ByteBuf>(&file.key).await?
-        {
+        if let Some(bytes) = crate::extension_storage::get::<ByteBuf>(&file.key).await? {
             *file.bytes.borrow_mut() = bytes.into_vec();
         }
         Ok(file)
@@ -330,7 +331,7 @@ impl File {
     pub async fn flush(&self) -> Result<()> {
         self.ensure_open()?;
         let bytes = self.bytes.borrow().clone();
-        crate::extension_storage::put(&self.key, serde_bytes::Bytes::new(&bytes)).await
+        crate::extension_storage::put(&self.key, Bytes::new(&bytes)).await
     }
 
     fn ensure_open(&self) -> Result<()> {

@@ -22,7 +22,8 @@ mod wallet_operations;
 
 use channel::WorkerEmitter;
 use moksha_protocol::CommandRequest;
-use wasm_bindgen::prelude::*;
+use wasm_bindgen::prelude::wasm_bindgen;
+use wasm_bindgen::JsValue;
 
 #[wasm_bindgen]
 pub fn start() -> Result<(), JsValue> {

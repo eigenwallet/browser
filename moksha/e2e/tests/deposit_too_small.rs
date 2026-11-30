@@ -1,3 +1,5 @@
+#![recursion_limit = "256"]
+
 use anyhow::ensure;
 use moksha_e2e::{Run, steps};
 use rust_decimal::Decimal;

@@ -1,7 +1,10 @@
+use crate::open_wallet::WalletSettings;
 use anyhow::{bail, Context, Result};
+use bip39::Mnemonic;
 use bitcoin::Network;
 use futures::channel::{mpsc, oneshot};
 use futures::StreamExt;
+use moksha_bitcoin_wallet::SeedOrigin;
 use moksha_protocol::{Emitter, EngineEvent, MakerMultiaddr, MoneroNodeUrl, SyncServerUrls};
 use serde::{Deserialize, Serialize};
 use std::cell::{Cell, RefCell};
@@ -26,8 +29,6 @@ thread_local! {
     static SWAPS: RefCell<HashMap<Uuid, swap_bob::Swap>> = RefCell::new(HashMap::new());
 
     static RECOVERED: RefCell<Vec<Uuid>> = const { RefCell::new(Vec::new()) };
-
-    static MNEMONIC: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
 pub(super) fn harness_env_config() -> Option<env::Config> {
@@ -52,7 +53,7 @@ enum Call {
         esplora_url: String,
         monero_node: MoneroNodeUrl,
         maker: MakerMultiaddr,
-        env_config: env::Config,
+        env_config: Box<env::Config>,
         mnemonic: Option<String>,
     },
     Sync,
@@ -179,7 +180,7 @@ async fn answer(call: Call) -> Result<serde_json::Value> {
             maker,
             env_config,
             mnemonic,
-        } => setup(esplora_url, monero_node, maker, env_config, mnemonic).await,
+        } => setup(esplora_url, monero_node, maker, *env_config, mnemonic).await,
         Call::Sync => {
             wallet()?.sync().await?;
             Ok(serde_json::Value::Null)
@@ -277,14 +278,27 @@ async fn setup(
     let replacement = crate::engine::swap_driver_handle()?
         .begin_wallet_replacement()
         .await?;
+    let (mnemonic, origin) = if let Some(words) = mnemonic {
+        let mnemonic = words
+            .trim()
+            .parse::<Mnemonic>()
+            .context("Not a valid BIP39 mnemonic")?;
+        (mnemonic, SeedOrigin::Provided)
+    } else {
+        (crate::seeds::generate()?, SeedOrigin::Generated)
+    };
+    let words = mnemonic.to_string();
     crate::open_wallet::init(
         mnemonic,
-        false,
-        [esplora_url],
-        SyncServerUrls::default(),
-        Network::Regtest,
-        env_config.monero_double_spend_safe_confirmations,
-        true,
+        origin,
+        WalletSettings {
+            esplora_urls: vec![esplora_url],
+            sync_servers: SyncServerUrls::default(),
+            network: Network::Regtest,
+            monero_double_spend_safe_confirmations: env_config
+                .monero_double_spend_safe_confirmations,
+            enable_apollo: true,
+        },
         replacement,
         &RemoteEmitter,
     )
@@ -298,9 +312,7 @@ async fn setup(
 
     let ready = Ready {
         address: wallet()?.new_address().await?.to_string(),
-        mnemonic: MNEMONIC
-            .with(|slot| slot.borrow().clone())
-            .context("The wallet did not report its mnemonic")?,
+        mnemonic: words,
     };
     Ok(serde_json::to_value(ready)?)
 }
@@ -322,7 +334,7 @@ async fn start(swap_id: Uuid, btc_sats: u64, monero_receive_address: &str) -> Re
         .request_quote()
         .await
         .context("The maker would not quote")?;
-    let prepared = super::prepare_new_swap(
+    let prepared = super::new_swap::prepare_new_swap(
         &session,
         &maker,
         swap_id,
@@ -333,18 +345,18 @@ async fn start(swap_id: Uuid, btc_sats: u64, monero_receive_address: &str) -> Re
         None,
     )
     .await?;
-    super::admit_maker(&mut session.handle, &maker, &RemoteEmitter).await?;
+    super::admission::admit_maker(&mut session.handle, &maker, &RemoteEmitter).await?;
 
-    keep(super::driver_swap(
+    keep(super::driver::driver_swap(
         session, handle, swap_id, prepared, None,
     )?)
 }
 
 async fn resume(swap_id: Uuid) -> Result<BobState> {
     let environment = environment()?;
-    let mut session = super::session(Default::default(), &RemoteEmitter).await?;
+    let mut session = super::session::session(Default::default(), &RemoteEmitter).await?;
 
-    let maker = super::maker_address(std::slice::from_ref(&environment.maker))?;
+    let maker = super::session::maker_address(std::slice::from_ref(&environment.maker))?;
     for address in &maker.multiaddrs {
         session
             .db
@@ -352,14 +364,14 @@ async fn resume(swap_id: Uuid) -> Result<BobState> {
             .await
             .context("Could not record the maker's address")?;
     }
-    let (handle, prepared) = super::prepare_resumed_swap(
+    let (handle, prepared) = super::resumed_swap::prepare_resumed_swap(
         &mut session,
         swap_id,
         &[environment.monero_node.as_str().to_owned()],
     )
     .await?;
 
-    keep(super::driver_swap(
+    keep(super::driver::driver_swap(
         session, handle, swap_id, prepared, None,
     )?)
 }
@@ -475,9 +487,6 @@ impl Emitter for RemoteEmitter {
             EngineEvent::CliLog(log) => {
                 web_sys::console::log_1(&log.buffer.trim_end().into());
             }
-            EngineEvent::WalletReady(ready) => {
-                MNEMONIC.with(|slot| slot.borrow_mut().replace(ready.mnemonic.clone()));
-            }
             EngineEvent::ApolloRecovered { swap_ids } => {
                 RECOVERED.with(|recovered| recovered.borrow_mut().extend(swap_ids));
             }
@@ -492,7 +501,7 @@ impl swap_bob::EventLoopEmitter for RemoteEmitter {
         peer_id: libp2p::PeerId,
         change: swap_p2p::observe::ConnectionChange,
     ) {
-        crate::channel::emit_peer_connection_change(self, peer_id, change);
+        crate::channel::peer_connections::emit_peer_connection_change(self, peer_id, change);
     }
 
     fn emit_quotes_progress(

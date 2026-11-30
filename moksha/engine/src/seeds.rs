@@ -243,6 +243,12 @@ fn actor_at(document: &automerge::AutoCommit) -> Result<Option<ActorId>> {
     Ok(actors.into_iter().next().map(ActorId::from))
 }
 
+pub(crate) fn generate() -> Result<Mnemonic> {
+    let entropy: [u8; 16] = rand_entropy()?;
+
+    Mnemonic::from_entropy(&entropy).context("Failed to generate a seed phrase")
+}
+
 pub(crate) fn rand_entropy<const N: usize>() -> Result<[u8; N]> {
     let mut bytes = [0u8; N];
     getrandom::fill(&mut bytes).context("No entropy available")?;

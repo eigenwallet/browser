@@ -1,16 +1,17 @@
 use anyhow::{Context, Result};
+use js_sys::Uint8Array;
 use moksha_monero_balancer::Balanced;
 use moksha_time::deadline;
 use monero_daemon_rpc::{HttpTransport, MoneroDaemon};
 use monero_interface::InterfaceError;
 use send_wrapper::SendWrapper;
 use std::future::Future;
-use wasm_bindgen::prelude::*;
-use wasm_bindgen::JsCast;
+use std::time::Duration;
+use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
-use web_sys::{Request, RequestInit, Response};
+use web_sys::{Request, RequestInit, Response, WorkerGlobalScope};
 
-const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
+const TIMEOUT: Duration = Duration::from_secs(180);
 
 #[derive(Clone)]
 pub struct FetchTransport {
@@ -55,7 +56,7 @@ impl HttpTransport for FetchTransport {
                 .await
                 .map_err(|e| InterfaceError::InterfaceError(describe(&e)))?;
 
-                let bytes = js_sys::Uint8Array::new(&buffer).to_vec();
+                let bytes = Uint8Array::new(&buffer).to_vec();
 
                 if let Some(limit) = response_size_limit {
                     if bytes.len() > limit {
@@ -77,13 +78,13 @@ impl HttpTransport for FetchTransport {
 async fn fetch(url: &str, body: Vec<u8>) -> Result<Response, InterfaceError> {
     let options = RequestInit::new();
     options.set_method("POST");
-    options.set_body(&js_sys::Uint8Array::from(body.as_slice()).into());
+    options.set_body(&Uint8Array::from(body.as_slice()).into());
 
     let request = Request::new_with_str_and_init(url, &options)
         .map_err(|e| InterfaceError::InterfaceError(describe(&e)))?;
 
     let scope = js_sys::global()
-        .dyn_into::<web_sys::WorkerGlobalScope>()
+        .dyn_into::<WorkerGlobalScope>()
         .map_err(|_| {
             InterfaceError::InternalError(
                 "the Monero transport is not running in a Worker".to_owned(),
@@ -124,6 +125,3 @@ pub async fn connect(nodes: &[String]) -> Result<MoneroDaemon<Balanced<FetchTran
         .await
         .with_context(|| format!("none of {} is a usable Monero daemon", nodes.join(", ")))
 }
-
-#[cfg(test)]
-mod browser_tests;

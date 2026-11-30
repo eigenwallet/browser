@@ -1,9 +1,12 @@
 use anyhow::{Context, Result};
-use serde::{de::DeserializeOwned, Serialize};
-use wasm_bindgen::prelude::*;
+use js_sys::Reflect;
+use serde::de::DeserializeOwned;
+use serde::Serialize;
+use wasm_bindgen::prelude::wasm_bindgen;
+use wasm_bindgen::JsValue;
 
 pub fn require_bridge() -> Result<()> {
-    let bridge = js_sys::Reflect::get(&js_sys::global(), &"mokshaExtensionStorage".into())
+    let bridge = Reflect::get(&js_sys::global(), &"mokshaExtensionStorage".into())
         .map_err(|error| anyhow::anyhow!("Could not inspect extension storage: {error:?}"))?;
     anyhow::ensure!(
         bridge.is_function(),

@@ -96,11 +96,71 @@ enum BobBitcoinFunding {
     Fake,
 }
 
+#[derive(Clone, Copy)]
+pub struct MakerQuote {
+    pub min_buy: bitcoin::Amount,
+    pub max_buy: bitcoin::Amount,
+}
+
+impl Default for MakerQuote {
+    fn default() -> Self {
+        Self {
+            min_buy: bitcoin::Amount::from_sat(u64::MIN),
+            max_buy: bitcoin::Amount::from_sat(u64::MAX),
+        }
+    }
+}
+
+pub async fn setup_test_with_quote<T, F, C>(
+    config: C,
+    developer_tip_ratio: Option<(Decimal, bool)>,
+    refund_policy: Option<RefundPolicy>,
+    quote: MakerQuote,
+    testfn: T,
+) where
+    T: Fn(TestContext) -> F,
+    F: Future<Output = Result<()>>,
+    C: GetConfig,
+{
+    setup_test_with_bob_funding_and_quote(
+        config,
+        developer_tip_ratio,
+        refund_policy,
+        BobBitcoinFunding::OnChain,
+        quote,
+        testfn,
+    )
+    .await;
+}
+
 async fn setup_test_with_bob_funding<T, F, C>(
+    config: C,
+    developer_tip_ratio: Option<(Decimal, bool)>,
+    refund_policy: Option<RefundPolicy>,
+    bob_bitcoin_funding: BobBitcoinFunding,
+    testfn: T,
+) where
+    T: Fn(TestContext) -> F,
+    F: Future<Output = Result<()>>,
+    C: GetConfig,
+{
+    setup_test_with_bob_funding_and_quote(
+        config,
+        developer_tip_ratio,
+        refund_policy,
+        bob_bitcoin_funding,
+        MakerQuote::default(),
+        testfn,
+    )
+    .await;
+}
+
+async fn setup_test_with_bob_funding_and_quote<T, F, C>(
     _config: C,
     developer_tip_ratio: Option<(Decimal, bool)>,
     refund_policy: Option<RefundPolicy>,
     bob_bitcoin_funding: BobBitcoinFunding,
+    quote: MakerQuote,
     testfn: T,
 ) where
     T: Fn(TestContext) -> F,
@@ -257,6 +317,7 @@ ask_spread = "0"
         developer_tip.clone(),
         alice_hermes_funding_amount,
         refund_policy.clone().unwrap_or_default(),
+        quote,
         alice_rpc_port,
     )
     .await;
@@ -378,6 +439,7 @@ ask_spread = "0"
         developer_tip_monero_wallet,
         developer_tip,
         refund_policy: refund_policy.unwrap_or_default(),
+        alice_quote: quote,
         alice_hermes_funding_amount,
         monerod_container_id: containers._monerod_container.id().to_string(),
         bitcoind_url: containers.bitcoind_url.clone(),
@@ -530,6 +592,7 @@ async fn start_alice(
     developer_tip: TipConfig,
     hermes_funding_amount: monero::Amount,
     refund_policy: RefundPolicy,
+    quote: MakerQuote,
     rpc_port: u16,
 ) -> (
     AliceApplicationHandle,
@@ -548,8 +611,7 @@ async fn start_alice(
             .unwrap(),
     );
 
-    let min_buy = bitcoin::Amount::from_sat(u64::MIN);
-    let max_buy = bitcoin::Amount::from_sat(u64::MAX);
+    let MakerQuote { min_buy, max_buy } = quote;
     let latest_rate = FixedRate::default();
     let resume_only = false;
 
@@ -1070,6 +1132,7 @@ pub struct TestContext {
     xmr_amount: monero::Amount,
     developer_tip: TipConfig,
     refund_policy: RefundPolicy,
+    alice_quote: MakerQuote,
     alice_hermes_funding_amount: monero::Amount,
 
     alice_seed: Seed,
@@ -1146,6 +1209,7 @@ impl TestContext {
             self.developer_tip.clone(),
             self.alice_hermes_funding_amount,
             self.refund_policy.clone(),
+            self.alice_quote,
             self.alice_rpc_port,
         )
         .await;
@@ -1183,6 +1247,7 @@ impl TestContext {
             self.developer_tip.clone(),
             self.alice_hermes_funding_amount,
             self.refund_policy.clone(),
+            self.alice_quote,
             self.alice_rpc_port,
         )
         .await;
@@ -2081,9 +2146,12 @@ fn ws_listen_address() -> Multiaddr {
 async fn mine(bitcoind_client: Client, reward_address: bitcoin::Address) -> Result<()> {
     loop {
         tokio::time::sleep(Duration::from_secs(1)).await;
-        bitcoind_client
+        if let Err(error) = bitcoind_client
             .generatetoaddress(1, reward_address.clone())
-            .await?;
+            .await
+        {
+            tracing::warn!("Could not mine a regtest block, trying again: {error:#}");
+        }
     }
 }
 

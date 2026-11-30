@@ -1,11 +1,11 @@
-use std::cell::RefCell;
-use std::collections::HashMap;
 use crate::swap::StartSwapError;
 use crate::swap_drivers::RegistryError;
 use moksha_bitcoin_wallet::LockFundsError;
 use moksha_p2p::captcha::CaptchaAnswerError;
 use moksha_p2p::transport::CaptchaError;
 use moksha_protocol::SwapSetupErrorKind;
+use std::cell::RefCell;
+use std::collections::HashMap;
 use swap_p2p::protocols::swap_setup::bob::Error as MakerSetupError;
 use swap_p2p::protocols::swap_setup::SwapSetupError;
 use uuid::Uuid;

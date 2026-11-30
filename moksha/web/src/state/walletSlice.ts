@@ -1,0 +1,198 @@
+import { createSlice, type PayloadAction } from "@reduxjs/toolkit";
+import {
+  type BitcoinNetwork,
+  type BitcoinWalletStatus,
+  type Command,
+  WalletOperationKind,
+  type WalletOperationOutcome,
+  type WalletReady,
+  type WalletSetupRequest,
+  type WalletSetupResponse,
+  WalletSetupRoute,
+} from "gui-shared/models";
+import { onEngine } from "@/protocol/engineEvent";
+import { endpointUrls } from "@/shared/lib/endpoints";
+import {
+  activeWalletMissing,
+  type MoneroLockConfirmations,
+} from "./browserSettingsSlice";
+import { engineDeathReceived } from "./engineSlice";
+
+export interface WalletState {
+  wallet: WalletReady | null;
+  bitcoin: BitcoinWalletStatus | null;
+  lastKnownBalance: { address: string; sats: number } | null;
+  walletSetup: WalletSetupRequest | null;
+  walletSetupInProgress: boolean;
+  walletSetupError: string | null;
+  walletOperations: Partial<
+    Record<WalletOperationKind, WalletOperationOutcome>
+  >;
+  activeWalletOperation: WalletOperationKind | null;
+}
+
+const initialState: WalletState = {
+  wallet: null,
+  bitcoin: null,
+  lastKnownBalance: null,
+  walletSetup: null,
+  walletSetupInProgress: false,
+  walletSetupError: null,
+  walletOperations: {},
+  activeWalletOperation: null,
+};
+
+export const PERSISTED_WALLET_FIELDS = [
+  "lastKnownBalance",
+] as const satisfies readonly (keyof WalletState)[];
+
+export function setupWalletCommand(
+  esploraUrl: string,
+  syncServers: string,
+  network: BitcoinNetwork,
+  moneroLockConfirmations: MoneroLockConfirmations,
+  onChainBackup: boolean,
+  rememberedWallet: string | null,
+): Command {
+  return {
+    cmd: "setup_wallet",
+    args: {
+      esplora_urls: endpointUrls(esploraUrl),
+      sync_servers: endpointUrls(syncServers),
+      network,
+      monero_double_spend_safe_confirmations: moneroLockConfirmations,
+      enable_apollo: onChainBackup,
+      ...(rememberedWallet === null
+        ? {}
+        : { remembered_wallet: rememberedWallet }),
+    },
+  };
+}
+
+export const walletSlice = createSlice({
+  name: "wallet",
+  initialState,
+  reducers: {
+    walletReady(slice, action: PayloadAction<WalletReady>) {
+      slice.wallet = action.payload;
+      slice.bitcoin = null;
+      slice.walletSetup = null;
+      slice.walletSetupInProgress = false;
+      slice.walletSetupError = null;
+      slice.walletOperations = {};
+    },
+    walletSetupFailed(slice, action: PayloadAction<string>) {
+      slice.walletSetupInProgress = false;
+      slice.walletSetupError = action.payload;
+    },
+  },
+  extraReducers: (builder) =>
+    builder
+      .addCase(activeWalletMissing, (slice, action) => {
+        slice.walletSetupError = action.payload;
+      })
+      .addCase(engineDeathReceived, (slice) => {
+        slice.walletSetupInProgress = false;
+        slice.activeWalletOperation = null;
+      })
+      .addMatcher(onEngine("WalletSetup"), (slice, action) => {
+        const request = action.payload.event;
+
+        if (!request.answered) {
+          slice.walletSetup = request;
+          slice.walletSetupInProgress = false;
+          slice.walletSetupError = null;
+          return;
+        }
+
+        if (slice.walletSetup?.request_id === request.request_id) {
+          slice.walletSetup = null;
+          slice.walletSetupInProgress =
+            request.step.type === "BackupSeed" ||
+            (request.step.type === "SeedDetails" &&
+              request.step.content.route !== WalletSetupRoute.New);
+        }
+      })
+      .addMatcher(onEngine("BitcoinWalletStatus"), (slice, action) => {
+        const status = action.payload.event;
+        slice.bitcoin = status;
+        if (slice.wallet != null) {
+          slice.lastKnownBalance = {
+            address: slice.wallet.address,
+            sats: status.confirmed_sats + status.pending_sats,
+          };
+        }
+      })
+      .addMatcher(onEngine("WalletOperationStarted"), (slice, action) => {
+        const { operation } = action.payload.event;
+        slice.activeWalletOperation = operation;
+        delete slice.walletOperations[operation];
+        if (operation === WalletOperationKind.Sync) {
+          delete slice.walletOperations[WalletOperationKind.Setup];
+        }
+      })
+      .addMatcher(onEngine("WalletOperationFinished"), (slice, action) => {
+        const { operation, outcome } = action.payload.event;
+        if (slice.activeWalletOperation === operation) {
+          slice.activeWalletOperation = null;
+        }
+        slice.walletOperations[operation] = outcome;
+        if (
+          operation === WalletOperationKind.Sync &&
+          outcome.type === "Completed"
+        ) {
+          slice.walletSetupError = null;
+          return;
+        }
+        if (operation !== WalletOperationKind.Setup) {
+          return;
+        }
+
+        slice.walletSetup = null;
+        slice.walletSetupInProgress = false;
+        if (outcome.type === "Failed") {
+          if (slice.wallet != null) {
+            slice.walletSetupError = null;
+            return;
+          }
+          slice.walletSetupError = outcome.content.error;
+          return;
+        }
+        slice.walletSetupError = null;
+      }),
+  selectors: {
+    selectWallet: (slice) => slice.wallet,
+    selectBitcoinStatus: (slice) => slice.bitcoin,
+    selectLastKnownBalance: (slice) => slice.lastKnownBalance,
+    selectWalletSetup: (slice) => slice.walletSetup,
+    selectWalletSetupInProgress: (slice) => slice.walletSetupInProgress,
+    selectWalletSetupError: (slice) => slice.walletSetupError,
+    selectWalletOperations: (slice) => slice.walletOperations,
+    selectActiveWalletOperation: (slice) => slice.activeWalletOperation,
+  },
+});
+
+export const { walletReady, walletSetupFailed } = walletSlice.actions;
+
+export function automaticSetupAnswer(
+  request: WalletSetupRequest,
+): WalletSetupResponse | null {
+  if (request.step.type === "Introduction") return { type: "Continue" };
+  if (
+    request.step.type === "SeedDetails" &&
+    request.step.content.route === WalletSetupRoute.New
+  )
+    return { type: "Choice", content: { type: "NewSeed" } };
+  return null;
+}
+
+export const {
+  selectWallet,
+  selectBitcoinStatus,
+  selectLastKnownBalance,
+  selectWalletSetup,
+  selectWalletSetupInProgress,
+  selectWalletSetupError,
+  selectWalletOperations,
+  selectActiveWalletOperation,
+} = walletSlice.selectors;

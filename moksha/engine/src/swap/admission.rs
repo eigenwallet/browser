@@ -1,0 +1,102 @@
+use crate::open_wallet;
+use anyhow::{Context, Result};
+use futures::{FutureExt, StreamExt};
+use moksha_p2p::transport::{self, MakerAddress};
+use moksha_protocol::Emitter;
+use std::time::Duration;
+use swap_bob::EventLoopHandle;
+
+const MAKER_ADMISSION_NETWORK_DEADLINE: Duration = Duration::from_secs(60);
+
+enum MakerAdmission {
+    Connected,
+    LeaseRefused,
+}
+
+pub(super) async fn admit_maker<E>(
+    handle: &mut EventLoopHandle,
+    maker: &MakerAddress,
+    emitter: &E,
+) -> Result<()>
+where
+    E: Emitter,
+{
+    if transport::guarded_lease_scopes(&maker.multiaddrs).is_empty() {
+        return Ok(());
+    }
+
+    loop {
+        let refusals = transport::captcha_refusal_receivers(&maker.multiaddrs);
+        transport::ensure_lease(maker, &open_wallet::identity()?, true, emitter).await?;
+        let connection = crate::channel::peer_connections::peer_connection_receiver(maker.peer_id);
+        handle
+            .refresh()
+            .await
+            .context("Could not redial the maker after CAPTCHA authorization")?;
+
+        let admission = moksha_time::deadline::within(
+            "the maker connection",
+            MAKER_ADMISSION_NETWORK_DEADLINE,
+            wait_for_maker_admission(connection, refusals),
+        )
+        .await;
+        match admission {
+            Ok(Ok(MakerAdmission::Connected)) => return Ok(()),
+            Ok(Ok(MakerAdmission::LeaseRefused)) => continue,
+            Ok(Err(error)) => return Err(error),
+            Err(error) => {
+                tracing::warn!(
+                    target: "moksha_engine",
+                    %error,
+                    peer_id = %maker.peer_id,
+                    "The maker did not connect after CAPTCHA authorization",
+                );
+                return Ok(());
+            }
+        }
+    }
+}
+
+async fn wait_for_maker_admission(
+    mut connection: tokio::sync::watch::Receiver<bool>,
+    refusals: Vec<tokio::sync::watch::Receiver<u64>>,
+) -> Result<MakerAdmission> {
+    let connected = async move {
+        loop {
+            if *connection.borrow() {
+                return Ok(MakerAdmission::Connected);
+            }
+            connection
+                .changed()
+                .await
+                .context("The maker connection status channel closed")?;
+        }
+    }
+    .fuse();
+    let mut refusals = refusals
+        .into_iter()
+        .map(|mut refusal| async move {
+            refusal
+                .changed()
+                .await
+                .context("The CAPTCHA lease refusal channel closed")?;
+            Ok(MakerAdmission::LeaseRefused)
+        })
+        .collect::<futures::stream::FuturesUnordered<_>>();
+    let refused = async move {
+        refusals
+            .next()
+            .await
+            .context("The maker has no guarded CAPTCHA lease scope")?
+    }
+    .fuse();
+    futures::pin_mut!(connected, refused);
+
+    futures::select_biased! {
+        result = connected => result,
+        result = refused => result,
+    }
+}
+
+#[cfg(test)]
+mod tests;

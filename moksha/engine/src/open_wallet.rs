@@ -3,7 +3,7 @@ use anyhow::{Context, Result};
 use bip39::Mnemonic;
 use bitcoin::Network;
 use libp2p::identity;
-use moksha_bitcoin_wallet::BitcoinWallet;
+use moksha_bitcoin_wallet::{BitcoinWallet, SeedOrigin};
 use moksha_protocol::{
     Emitter, EngineEvent, SyncServerUrls, SyncSummary, WalletReady, WalletTransaction,
 };
@@ -16,6 +16,14 @@ use swap_bob::apollo::{ApolloEncryptionKey, ApolloKeys};
 use swap_machine::bob::SwapSecretKeys;
 
 pub(crate) const NO_WALLET: &str = "No wallet yet — create or restore one first";
+
+pub struct WalletSettings {
+    pub esplora_urls: Vec<String>,
+    pub sync_servers: SyncServerUrls,
+    pub network: Network,
+    pub monero_double_spend_safe_confirmations: u64,
+    pub enable_apollo: bool,
+}
 
 pub(crate) struct OpenWallet {
     pub(crate) bitcoin: BitcoinWallet,
@@ -166,12 +174,15 @@ pub(crate) async fn sync_summary() -> Result<SyncSummary> {
     }
 }
 
-pub(crate) async fn seed_phrase() -> Result<String> {
+pub(crate) async fn seed_phrase(fingerprint: &str) -> Result<String> {
     let open = open()?;
+    anyhow::ensure!(
+        open.fingerprint == fingerprint,
+        "The wallet {fingerprint} is not the open wallet"
+    );
     let network = open.bitcoin.network()?;
-    let fingerprint = open.fingerprint.clone();
 
-    let mnemonic = crate::seeds::open(network, &fingerprint).await?;
+    let mnemonic = crate::seeds::open(network, fingerprint).await?;
 
     open.if_still_open(|_| ())
         .context("The active wallet changed while its seed phrase was being read")?;
@@ -188,38 +199,29 @@ pub(crate) fn fingerprint(mnemonic: &Mnemonic) -> String {
 }
 
 pub async fn init<E>(
-    mnemonic: Option<String>,
-    newly_generated: bool,
-    esplora_urls: impl IntoIterator<Item = String>,
-    sync_servers: SyncServerUrls,
-    network: Network,
-    monero_double_spend_safe_confirmations: u64,
-    enable_apollo: bool,
+    mnemonic: Mnemonic,
+    origin: SeedOrigin,
+    settings: WalletSettings,
     replacement: crate::swap_drivers::WalletReplacementGuard,
     emitter: &E,
 ) -> Result<()>
 where
     E: Emitter + Clone + 'static,
 {
-    let mnemonic = match mnemonic {
-        Some(words) => words
-            .trim()
-            .parse::<Mnemonic>()
-            .context("Not a valid BIP39 mnemonic")?,
-        None => {
-            let entropy: [u8; 16] = crate::seeds::rand_entropy()?;
-            Mnemonic::from_entropy(&entropy).context("Failed to generate a mnemonic")?
-        }
-    };
-
+    let WalletSettings {
+        esplora_urls,
+        sync_servers,
+        network,
+        monero_double_spend_safe_confirmations,
+        enable_apollo,
+    } = settings;
     let seed = mnemonic.to_seed("");
     let identity = moksha_p2p::network_identity(&seed)?;
     let apollo_keys = EngineApolloKeys::derive(&seed);
 
     let fingerprint = fingerprint(&mnemonic);
     let cache_key = crate::storage::bitcoin_cache_key(network, &fingerprint)?;
-    let bitcoin =
-        BitcoinWallet::open(&seed, cache_key, network, esplora_urls, newly_generated).await?;
+    let bitcoin = BitcoinWallet::open(&seed, cache_key, network, esplora_urls, origin).await?;
 
     let address = bitcoin.first_address()?;
     let peer_id = identity.public().to_peer_id().to_string();
@@ -278,7 +280,6 @@ where
 
     emitter.emit(EngineEvent::WalletReady(WalletReady {
         fingerprint,
-        mnemonic: mnemonic.to_string(),
         address: address.to_string(),
         network: network.to_string(),
         peer_id,

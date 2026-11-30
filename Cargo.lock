@@ -702,6 +702,7 @@ checksum = "8b52af3cb4058c895d37317bb27508dccc8e5f2d39454016b297bf4a400597b8"
 dependencies = [
  "axum-core",
  "axum-macros",
+ "base64 0.22.1",
  "bytes",
  "form_urlencoded",
  "futures-util",
@@ -720,8 +721,10 @@ dependencies = [
  "serde_json",
  "serde_path_to_error",
  "serde_urlencoded",
+ "sha1",
  "sync_wrapper 1.0.2",
  "tokio",
+ "tokio-tungstenite 0.28.0",
  "tower",
  "tower-layer",
  "tower-service",
@@ -6338,15 +6341,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "moksha-browser-test-fixture"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "moksha-e2e"
 version = "0.1.0"
 dependencies = [
@@ -6355,15 +6349,29 @@ dependencies = [
  "base64 0.22.1",
  "bip39",
  "bitcoin 0.32.8",
+ "futures",
+ "hex",
+ "moksha-e2e-wire",
  "moksha-sync-server",
  "reqwest 0.12.28",
  "rust_decimal",
+ "serde",
  "serde_json",
  "swap",
  "swap-env",
  "swap-test-harness",
  "tokio",
  "tracing",
+ "tracing-subscriber",
+ "uuid",
+ "zip",
+]
+
+[[package]]
+name = "moksha-e2e-wire"
+version = "0.1.0"
+dependencies = [
+ "serde",
 ]
 
 [[package]]
@@ -11098,7 +11106,7 @@ dependencies = [
  "serde_json",
  "thiserror 1.0.69",
  "tokio",
- "tokio-tungstenite",
+ "tokio-tungstenite 0.15.0",
  "tracing",
  "tracing-subscriber",
  "url",
@@ -11270,7 +11278,7 @@ dependencies = [
  "tempfile",
  "testcontainers",
  "tokio",
- "tokio-tungstenite",
+ "tokio-tungstenite 0.15.0",
  "tokio-util",
  "tracing",
  "tracing-subscriber",
@@ -12183,9 +12191,21 @@ dependencies = [
  "rustls 0.19.1",
  "tokio",
  "tokio-rustls 0.22.0",
- "tungstenite",
+ "tungstenite 0.14.0",
  "webpki 0.21.4",
  "webpki-roots 0.21.1",
+]
+
+[[package]]
+name = "tokio-tungstenite"
+version = "0.28.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d25a406cddcc431a75d3d9afc6a7c0f7428d4891dd973e4d54c56b46127bf857"
+dependencies = [
+ "futures-util",
+ "log",
+ "tokio",
+ "tungstenite 0.28.0",
 ]
 
 [[package]]
@@ -13630,6 +13650,23 @@ dependencies = [
  "url",
  "utf-8",
  "webpki 0.21.4",
+]
+
+[[package]]
+name = "tungstenite"
+version = "0.28.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8628dcc84e5a09eb3d8423d6cb682965dea9133204e8fb3efee74c2a0c259442"
+dependencies = [
+ "bytes",
+ "data-encoding",
+ "http 1.4.0",
+ "httparse",
+ "log",
+ "rand 0.9.2",
+ "sha1",
+ "thiserror 2.0.18",
+ "utf-8",
 ]
 
 [[package]]

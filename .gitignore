@@ -53,3 +53,5 @@ node_modules
 /moksha/SELF-HOST.md
 /moksha/engine/SIGNING.md
 /moksha/engine/SQLITE-PLAN.md
+
+/moksha/e2e/wasm/pkg/

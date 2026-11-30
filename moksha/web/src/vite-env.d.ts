@@ -22,7 +22,7 @@ declare module "virtual:moksha-site-config" {
     network: "mainnet" | "testnet";
     siteMatches: string[];
     standardOrigins: string[];
-    defaultSites: { origin: string; url: string }[];
+    defaultOrigins: string[];
   };
   export default config;
 }

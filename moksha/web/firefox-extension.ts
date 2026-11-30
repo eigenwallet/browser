@@ -48,7 +48,7 @@ export function firefoxExtension(engineDirectory: string): Plugin {
     network: process.env.VITE_NETWORK === "mainnet" ? "mainnet" : "testnet",
     siteMatches,
     standardOrigins: siteOrigins,
-    defaultSites: [{ origin: siteUrl.origin, url: siteUrl.href }],
+    defaultOrigins: [siteUrl.origin],
   });
   return {
     name: "firefox-extension",

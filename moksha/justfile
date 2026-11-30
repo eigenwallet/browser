@@ -28,6 +28,16 @@ check:
 		env -u CC -u CXX cargo check --locked --all-targets --target wasm32-unknown-unknown
 	done
 
+[doc("Lint the browser-only crates for wasm32")]
+clippy:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	for crate in bitcoin-wallet engine esplora-balancer monero-balancer monero-wallet p2p protocol store swap-db sync test-storage time; do
+		cd "{{ root }}/moksha/$crate"
+		env -u CC -u CXX cargo clippy --locked --all-targets --target wasm32-unknown-unknown -- -D warnings
+		env -u CC -u CXX cargo clippy --locked --all-targets --all-features --target wasm32-unknown-unknown -- -D warnings
+	done
+
 [doc("Build the mainnet website, engine and downloadable XPI")]
 mainnet:
 	cd moksha/engine && env -u CC -u CXX cargo build --release --target wasm32-unknown-unknown

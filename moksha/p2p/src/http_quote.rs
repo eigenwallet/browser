@@ -6,6 +6,7 @@ use swap_p2p::protocols::quote::BidQuote;
 use url::Url;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
+use web_sys::{Request, Response, WorkerGlobalScope};
 
 const REQUEST_DEADLINE: Duration = Duration::from_secs(30);
 
@@ -37,12 +38,12 @@ fn parse(body: &str, maker: PeerId) -> Result<BidQuote> {
 }
 
 async fn get_text(url: &Url) -> Result<String> {
-    let request = web_sys::Request::new_with_str(url.as_str())
+    let request = Request::new_with_str(url.as_str())
         .map_err(|error| anyhow!("Could not build the request: {error:?}"))?;
     let scope = js_sys::global()
-        .dyn_into::<web_sys::WorkerGlobalScope>()
+        .dyn_into::<WorkerGlobalScope>()
         .map_err(|_| anyhow!("The engine is not running in a Worker"))?;
-    let response: web_sys::Response = JsFuture::from(scope.fetch_with_request(&request))
+    let response: Response = JsFuture::from(scope.fetch_with_request(&request))
         .await
         .map_err(|error| anyhow!("Could not reach {url}: {error:?}"))?
         .dyn_into()

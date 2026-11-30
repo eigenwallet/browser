@@ -6249,8 +6249,8 @@ __metadata:
     babel-plugin-react-compiler: "npm:^1.0.0"
     gui-shared: "workspace:*"
     jsdom: "npm:26.1.0"
-    react: "npm:^19.1.0"
-    react-dom: "npm:^19.1.0"
+    react: "npm:^19.2.0"
+    react-dom: "npm:^19.2.0"
     react-qr-code: "npm:^2.0.15"
     react-redux: "npm:^9.2.0"
     redux-persist: "npm:^6.0.0"
@@ -6959,7 +6959,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"react-dom@npm:^19.1.0":
+"react-dom@npm:^19.1.0, react-dom@npm:^19.2.0":
   version: 19.2.3
   resolution: "react-dom@npm:19.2.3"
   dependencies:
@@ -7065,7 +7065,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"react@npm:^19.1.0":
+"react@npm:^19.1.0, react@npm:^19.2.0":
   version: 19.2.3
   resolution: "react@npm:19.2.3"
   checksum: 10c0/094220b3ba3a76c1b668f972ace1dd15509b157aead1b40391d1c8e657e720c201d9719537375eff08f5e0514748c0319063392a6f000e31303aafc4471f1436

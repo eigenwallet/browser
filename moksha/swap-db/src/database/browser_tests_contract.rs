@@ -67,13 +67,13 @@ async fn persisted_database_contract() {
     let healthy_swap = Uuid::new_v4();
     let divergent_swap = Uuid::new_v4();
     let maker = peer(41);
-    let first_state = State::Alice(swap_machine::alice::AliceState::BtcRedeemed);
-    let current_state = State::Alice(swap_machine::alice::AliceState::SafelyAborted);
-    let left_address = monero_address::MoneroAddress::from_str_with_unchecked_network(
+    let first_state = State::Alice(AliceState::BtcRedeemed);
+    let current_state = State::Alice(AliceState::SafelyAborted);
+    let left_address = MoneroAddress::from_str_with_unchecked_network(
     "44Ato7HveWidJYUAVw5QffEcEtSH1DwzSP3FPPkHxNAS4LX9CqgucphTisH978FLHE34YNEx7FcbBfQLQUU8m3NUC4VqsRa",
 )
 .expect("valid left Monero address");
-    let right_address = monero_address::MoneroAddress::from_str_with_unchecked_network(
+    let right_address = MoneroAddress::from_str_with_unchecked_network(
     "53gEuGZUhP9JMEBZoGaFNzhwEgiG7hwQdMCqFxiyiTeFPmkbt1mAoNybEUvYBKHcnrSgxnVWgZsTvRBaHBNXPa8tHiCU51a",
 )
 .expect("valid right Monero address");

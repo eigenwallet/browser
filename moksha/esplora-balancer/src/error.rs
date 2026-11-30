@@ -57,7 +57,7 @@ pub enum EsploraError {
 }
 
 impl EsploraError {
-    pub(crate) fn from_client(operation: Operation, error: &ClientError) -> Self {
+    pub fn from_client(operation: Operation, error: &ClientError) -> Self {
         let Operation { name, absence } = operation;
         let operation = name;
 

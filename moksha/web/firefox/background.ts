@@ -3,7 +3,7 @@ import {
   PROMPT_IDLE,
   PROMPT_PAGE,
   PROMPT_SHOWN,
-} from "../src/walletTab";
+} from "../src/extension/platform/walletTab";
 import { installSiteAccess, type SiteAccessConfig } from "./site-access";
 
 export { openMoksha };
@@ -156,14 +156,14 @@ async function attachExistingPages(siteMatches: string[]) {
 
 export function installBackground({
   standardOrigins,
-  defaultSites,
+  defaultOrigins,
   network,
   siteMatches,
   websites,
 }: Omit<SiteAccessConfig, "openWallet"> & { siteMatches: string[] }) {
   installSiteAccess({
     standardOrigins,
-    defaultSites,
+    defaultOrigins,
     network,
     openWallet: openFromSite,
     websites,

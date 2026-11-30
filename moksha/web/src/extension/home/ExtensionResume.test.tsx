@@ -1,0 +1,418 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { configureStore } from "@reduxjs/toolkit";
+import { Provider } from "react-redux";
+import { SnackbarProvider } from "notistack";
+import {
+  ratesReducer,
+  settingsReducer,
+  p2pReducer,
+  rpcReducer,
+} from "gui-shared/store";
+import { afterEach, expect, it, vi } from "vitest";
+import { engineSlice } from "@/state/engineSlice";
+import { websiteStartChanged, websitesSlice } from "@/state/websitesSlice";
+import { captchaSlice } from "@/state/captchaSlice";
+import { walletReady, walletSlice } from "@/state/walletSlice";
+import {
+  browserSettingsSlice,
+  setMoneroAddress,
+} from "@/state/browserSettingsSlice";
+import { swapCardsSlice } from "@/state/swapCardsSlice";
+import { swapsSlice, swapDriverQueryStopped } from "@/state/swapsSlice";
+import { engineEvent } from "@/protocol/engineEvent";
+import engineQueriesReducer, {
+  engineQueryFailed,
+  engineQueryRequested,
+} from "@/state/engineQueriesSlice";
+import { ExtensionActivity } from "@/features/swap/swapPageViews";
+import ExtensionHome from "./ExtensionHome";
+import ExtensionConnectionStatus from "./ExtensionConnectionStatus";
+import { useEngine } from "@/engine-client/useEngine";
+import {
+  type ResumableSwap,
+  SwapDriverKind,
+  SwapDriverPhase,
+} from "gui-shared/models";
+import {
+  cancelSwap,
+  closeWebsiteStart,
+  confirmWebsiteStart,
+  sendCommand,
+  requestAutoResume,
+  requestSwapDrivers,
+} from "@/engine-client/engine";
+import { historySlice } from "@/state/historySlice";
+
+vi.mock("@/shared/lib/extensionApi", () => ({
+  extensionApi: () => ({
+    browserAction: {
+      getUserSettings: vi.fn(async () => ({ isOnToolbar: true })),
+    },
+    extension: { isAllowedIncognitoAccess: vi.fn(async () => true) },
+  }),
+}));
+vi.mock("@/state/store", async () => ({
+  useBrowserSelector: (await import("react-redux")).useSelector,
+}));
+vi.mock("@/engine-client/engine", () => ({
+  sendCommand: vi.fn(async () => {}),
+  cancelSwap: vi.fn(async () => {}),
+  requestAutoResume: vi.fn(),
+  requestSwapDrivers: vi.fn(),
+  refreshResumableSwaps: vi.fn(),
+  confirmWebsiteStart: vi.fn(async () => {}),
+  closeWebsiteStart: vi.fn(async () => {}),
+  backWebsiteStart: vi.fn(async () => {}),
+}));
+const transport = vi.hoisted(() => ({ website: false }));
+vi.mock("@/engine-client/extensionTransport", () => ({
+  get usesExtension() {
+    return transport.website;
+  },
+  openExtensionWallet: vi.fn(),
+  subscribeExtensionOpenFailure: () => () => {},
+}));
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+  vi.clearAllMocks();
+});
+
+it("shows a saved swap without a live driver and resumes its exact ID from the extension home", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubEnv("VITE_SITE_URL", "https://demo-mainnet.eigenwallet.org/");
+  const initial = engineSlice.reducer(undefined, { type: "init" });
+  const store = configureStore({
+    reducer: {
+      engine: engineSlice.reducer,
+      websites: websitesSlice.reducer,
+      captcha: captchaSlice.reducer,
+      history: historySlice.reducer,
+      wallet: walletSlice.reducer,
+      browserSettings: browserSettingsSlice.reducer,
+      swaps: swapsSlice.reducer,
+      swapCards: swapCardsSlice.reducer,
+      engineQueries: engineQueriesReducer,
+      rpc: rpcReducer,
+      rates: ratesReducer,
+      settings: settingsReducer,
+      p2p: p2pReducer,
+    },
+    preloadedState: {
+      engine: { ...initial, lifecycle: { phase: "ready" as const } },
+    },
+  });
+  store.dispatch(
+    walletReady({
+      fingerprint: "preview",
+      address: "test",
+      network: "testnet",
+      peer_id: "test",
+    }),
+  );
+  store.dispatch(engineEvent({ channelName: "SwapDrivers", event: [] }));
+  store.dispatch(engineEvent({ channelName: "SwapDrivers", event: [] }));
+  const resumable: ResumableSwap[] = [
+    {
+      type: "Ready",
+      content: {
+        swap_id: "saved-swap",
+        btc_amount: 100000,
+        xmr_amount: 2000000000000,
+        btc_lock_fee: 1000,
+        cancel_timelock: 20,
+        punish_timelock: 40,
+        state_name: "btc is locked",
+        updated_at: "2026-10-24 09:00:00 UTC",
+        warnings: [],
+      },
+    },
+  ];
+  store.dispatch(
+    engineEvent({ channelName: "ResumableSwaps", event: resumable }),
+  );
+  store.dispatch(
+    engineEvent({ channelName: "ResumableSwaps", event: resumable }),
+  );
+  const element = document.createElement("div");
+  document.body.append(element);
+  const root = createRoot(element);
+  try {
+    await act(async () =>
+      root.render(
+        <Provider store={store}>
+          <SnackbarProvider>
+            <WalletHome />
+          </SnackbarProvider>
+        </Provider>,
+      ),
+    );
+    const resume = element.querySelector<HTMLButtonElement>(
+      '[data-testid="swap-resume-saved-swap"]',
+    );
+    expect(resume).not.toBeNull();
+    await act(async () => resume!.click());
+    expect(sendCommand).toHaveBeenCalledWith({
+      cmd: "resume_swap",
+      args: { swap_id: "saved-swap", monero_nodes: expect.any(Array) },
+    });
+    await act(async () => {
+      store.dispatch(
+        engineQueryRequested({ key: "autoResume", requestId: "startup" }),
+      );
+      store.dispatch(
+        engineQueryFailed({
+          key: "autoResume",
+          requestId: "startup",
+          error: "Could not read saved swaps",
+        }),
+      );
+      store.dispatch(swapDriverQueryStopped("Could not read drivers"));
+    });
+    const autoResumeAlert = [
+      ...element.querySelectorAll('[role="alert"]'),
+    ].find((alert) =>
+      alert.textContent?.includes("Could not auto-resume swaps"),
+    )!;
+    const driversAlert = [...element.querySelectorAll('[role="alert"]')].find(
+      (alert) =>
+        alert.textContent?.includes("Could not read active swap drivers"),
+    )!;
+    await act(async () => {
+      autoResumeAlert.querySelector<HTMLButtonElement>("button")!.click();
+      driversAlert.querySelector<HTMLButtonElement>("button")!.click();
+    });
+    expect(requestAutoResume).toHaveBeenCalledOnce();
+    expect(requestSwapDrivers).toHaveBeenCalledOnce();
+  } finally {
+    await act(async () => root.unmount());
+    element.remove();
+  }
+});
+
+function WalletHome() {
+  const engine = useEngine();
+  return (
+    <>
+      <ExtensionConnectionStatus />
+      <ExtensionHome
+        balance="0 BTC"
+        setup={null}
+        swaps={<ExtensionActivity engine={engine} />}
+      />
+    </>
+  );
+}
+
+it("asks for a website swap's addresses first, and only a valid answer continues", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubEnv("VITE_SITE_URL", "https://demo-mainnet.eigenwallet.org/");
+  const store = configureStore({
+    reducer: {
+      engine: engineSlice.reducer,
+      websites: websitesSlice.reducer,
+      captcha: captchaSlice.reducer,
+      history: historySlice.reducer,
+      wallet: walletSlice.reducer,
+      browserSettings: browserSettingsSlice.reducer,
+      swaps: swapsSlice.reducer,
+      swapCards: swapCardsSlice.reducer,
+      engineQueries: engineQueriesReducer,
+      rpc: rpcReducer,
+      rates: ratesReducer,
+      settings: settingsReducer,
+      p2p: p2pReducer,
+    },
+  });
+  store.dispatch(setMoneroAddress(""));
+  const confirm = vi.mocked(confirmWebsiteStart);
+  const close = vi.mocked(closeWebsiteStart);
+  confirm.mockClear();
+  close.mockClear();
+  store.dispatch(
+    websiteStartChanged({
+      id: "start",
+      origin: "https://shop.example",
+      lockSats: 10_000,
+      step: "details",
+    }),
+  );
+  const element = document.createElement("div");
+  document.body.append(element);
+  const root = createRoot(element);
+  function Activity() {
+    return <ExtensionActivity engine={useEngine()} />;
+  }
+  const continueButton = () =>
+    element.querySelector<HTMLButtonElement>(
+      '[data-testid="swap-addresses-continue"]',
+    )!;
+  try {
+    await act(async () =>
+      root.render(
+        <Provider store={store}>
+          <SnackbarProvider>
+            <Activity />
+          </SnackbarProvider>
+        </Provider>,
+      ),
+    );
+    const notice = () =>
+      element.querySelector('[data-testid="swap-step-box-notice"]');
+    const moneroField = element.querySelector(
+      '[data-testid="swap-addresses-monero"]',
+    );
+    expect(document.activeElement).toBe(moneroField);
+    expect(notice()).toBeNull();
+
+    await act(async () => continueButton().click());
+    expect(confirm).not.toHaveBeenCalled();
+    expect(notice()?.textContent).toBe("Enter a Monero address");
+    expect(document.activeElement).toBe(moneroField);
+
+    await act(async () => {
+      store.dispatch(setMoneroAddress("the-monero-address"));
+    });
+    expect(notice()).toBeNull();
+    expect(continueButton().disabled).toBe(false);
+    expect(document.activeElement).toBe(continueButton());
+
+    const cancel = element.querySelector<HTMLButtonElement>(
+      '[data-testid="swap-addresses-cancel"]',
+    )!;
+    await act(async () => {
+      cancel.focus();
+      store.dispatch(setMoneroAddress("another-monero-address"));
+    });
+    expect(document.activeElement).toBe(cancel);
+
+    await act(async () => continueButton().click());
+    expect(confirm).toHaveBeenCalledWith("start");
+    expect(close).not.toHaveBeenCalled();
+
+    await act(async () => {
+      store.dispatch(
+        websiteStartChanged({
+          id: "start",
+          origin: "https://shop.example",
+          lockSats: 10_000,
+          step: "checking",
+        }),
+      );
+    });
+    expect(continueButton().disabled).toBe(true);
+  } finally {
+    await act(async () => root.unmount());
+    element.remove();
+  }
+});
+
+it.each([
+  [false, false],
+  [true, true],
+])(
+  "can cancel setup before approval (negotiating: %s, website: %s)",
+  async (negotiating, website) => {
+    transport.website = website;
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    vi.stubEnv("VITE_SITE_URL", "https://demo-mainnet.eigenwallet.org/");
+    const store = configureStore({
+      reducer: {
+        engine: engineSlice.reducer,
+        websites: websitesSlice.reducer,
+        captcha: captchaSlice.reducer,
+        history: historySlice.reducer,
+        wallet: walletSlice.reducer,
+        browserSettings: browserSettingsSlice.reducer,
+        swaps: swapsSlice.reducer,
+        swapCards: swapCardsSlice.reducer,
+        engineQueries: engineQueriesReducer,
+        rpc: rpcReducer,
+        rates: ratesReducer,
+        settings: settingsReducer,
+        p2p: p2pReducer,
+      },
+    });
+    const driver = {
+      swap_id: "starting-swap",
+      flow_id: "starting-flow",
+      kind: SwapDriverKind.Start,
+      phase: SwapDriverPhase.Initiating,
+    };
+    store.dispatch(
+      engineEvent({ channelName: "SwapDrivers", event: [driver] }),
+    );
+    store.dispatch(
+      engineEvent({
+        channelName: "SwapStart",
+        event: {
+          flow_id: driver.flow_id,
+          step: { type: "Starting", content: { swap_id: driver.swap_id } },
+          answered: false,
+        },
+      }),
+    );
+    if (negotiating) {
+      store.dispatch(
+        engineEvent({
+          channelName: "SwapProgress",
+          event: {
+            swap_id: driver.swap_id,
+            event: {
+              type: "SwapSetupInflight",
+              content: { btc_lock_amount: 100000 },
+            },
+          },
+        }),
+      );
+    }
+    const element = document.createElement("div");
+    document.body.append(element);
+    const root = createRoot(element);
+    function Activity() {
+      return <ExtensionActivity engine={useEngine()} />;
+    }
+    try {
+      await act(async () =>
+        root.render(
+          <Provider store={store}>
+            <SnackbarProvider>
+              <Activity />
+            </SnackbarProvider>
+          </Provider>,
+        ),
+      );
+      const button = element.querySelector<HTMLButtonElement>(
+        '[data-testid="swap-cancel-starting-swap"]',
+      )!;
+      expect(button.disabled).toBe(false);
+      const frame = element.querySelector(
+        '[data-testid="swap-start-starting-swap"]',
+      )!;
+      expect(frame.textContent).toContain(
+        negotiating
+          ? "Negotiating the final offer for"
+          : "Getting your swap ready",
+      );
+      await act(async () => button.click());
+      expect(cancelSwap).toHaveBeenCalledWith(driver.swap_id, true);
+      await act(async () =>
+        store.dispatch(
+          engineEvent({
+            channelName: "SwapDrivers",
+            event: [{ ...driver, phase: SwapDriverPhase.Stopping }],
+          }),
+        ),
+      );
+      expect(button.disabled).toBe(true);
+      expect(button.querySelector('[role="progressbar"]')).not.toBeNull();
+    } finally {
+      transport.website = false;
+      await act(async () => root.unmount());
+      element.remove();
+    }
+  },
+);

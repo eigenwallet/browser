@@ -2498,7 +2498,6 @@ dependencies = [
  "monero-oxide-ext",
  "monero-wallet",
  "send_wrapper",
- "serde_json",
  "swap-bob",
  "swap-core",
  "tokio",

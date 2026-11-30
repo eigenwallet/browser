@@ -1,7 +1,9 @@
 use super::*;
 use crate::document::Document;
-use automerge::{transaction::Transactable, ActorId, ReadDoc, ROOT};
+use automerge::transaction::Transactable;
+use automerge::{ActorId, AutoCommit, ReadDoc, ROOT};
 use futures::{pin_mut, poll};
+use uuid::Uuid;
 use wasm_bindgen_test::wasm_bindgen_test;
 
 async fn open(name: &str, actor: ActorId) -> Result<Document> {
@@ -9,7 +11,7 @@ async fn open(name: &str, actor: ActorId) -> Result<Document> {
 }
 
 async fn temporary(actor: ActorId) -> Result<Document> {
-    open(&format!("document-test-{}", uuid::Uuid::new_v4()), actor).await
+    open(&format!("document-test-{}", Uuid::new_v4()), actor).await
 }
 
 #[wasm_bindgen(inline_js = r#"
@@ -60,7 +62,7 @@ impl Drop for Backend {
 async fn extension_writes_are_serialized_durable_and_fail_closed() {
     install_storage();
     let _backend = Backend;
-    let name = format!("extension-contract-{}", uuid::Uuid::new_v4());
+    let name = format!("extension-contract-{}", Uuid::new_v4());
     let document = open(&name, ActorId::from([1; 16])).await.unwrap();
     {
         let first = document.change(|doc| {
@@ -114,7 +116,7 @@ async fn extension_writes_are_serialized_durable_and_fail_closed() {
 async fn cancelling_an_extension_write_finishes_before_resume() {
     install_storage();
     let _backend = Backend;
-    let name = format!("extension-cancel-{}", uuid::Uuid::new_v4());
+    let name = format!("extension-cancel-{}", Uuid::new_v4());
     let document = open(&name, ActorId::from([2; 16])).await.unwrap();
     {
         let write = document.change(|doc| {
@@ -163,9 +165,9 @@ async fn cancelling_an_extension_write_finishes_before_resume() {
 async fn cancelled_remote_changes_and_sync_metadata_finish_durably() {
     install_storage();
     let _backend = Backend;
-    let name = format!("extension-receive-{}", uuid::Uuid::new_v4());
+    let name = format!("extension-receive-{}", Uuid::new_v4());
     let document = open(&name, ActorId::from([3; 16])).await.unwrap();
-    let mut source = automerge::AutoCommit::new();
+    let mut source = AutoCommit::new();
     source.put(ROOT, "remote", 1).unwrap();
     source.commit();
     let bytes = source.get_changes(&[])[0].raw_bytes().to_vec();

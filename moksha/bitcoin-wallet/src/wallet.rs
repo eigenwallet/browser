@@ -22,9 +22,16 @@ const STOP_GAP: usize = 20;
 
 const PARALLEL_REQUESTS: usize = 5;
 
+type Unsaved = HashMap<String, ChangeSet>;
+
 thread_local! {
-    static PERSIST_LOCK: Rc<futures::lock::Mutex<()>> =
-        Rc::new(futures::lock::Mutex::new(()));
+    static UNSAVED: Rc<futures::lock::Mutex<Unsaved>> = Rc::default();
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SeedOrigin {
+    Generated,
+    Provided,
 }
 
 #[derive(Clone)]
@@ -92,13 +99,11 @@ impl BitcoinWallet {
         cache_key: String,
         network: Network,
         esplora_urls: impl IntoIterator<Item = String>,
-        newly_generated: bool,
+        origin: SeedOrigin,
     ) -> Result<Self> {
         let master = Xpriv::new_master(network, seed).context("Failed to derive the master key")?;
 
-        let stored = cached_changeset(&cache_key)
-            .await
-            .context("Failed to read the stored wallet cache")?;
+        let stored = wallet_changeset(&cache_key).await?;
 
         let seen_before = stored.is_some();
         let scanned = seen_before
@@ -106,7 +111,7 @@ impl BitcoinWallet {
                 .await
                 .context("Failed to read the full scan marker")?
                 .is_some();
-        if newly_generated {
+        if origin == SeedOrigin::Generated {
             mark_full_scan(&cache_key).await?;
         }
 
@@ -146,7 +151,7 @@ impl BitcoinWallet {
             client,
             cache_key,
             subscriptions: RefCell::new(HashMap::new()),
-            requires_full_scan: requires_full_scan(newly_generated, scanned),
+            requires_full_scan: requires_full_scan(origin, scanned),
         })))
     }
 
@@ -163,8 +168,8 @@ impl BitcoinWallet {
     }
 }
 
-fn requires_full_scan(newly_generated: bool, scanned: bool) -> bool {
-    !newly_generated && !scanned
+fn requires_full_scan(origin: SeedOrigin, scanned: bool) -> bool {
+    origin == SeedOrigin::Provided && !scanned
 }
 
 fn full_scan_marker_key(key: &str) -> String {
@@ -219,8 +224,8 @@ impl BitcoinWallet {
         enable_apollo: bool,
         emitter: &(impl Emitter + ?Sized),
     ) -> Result<()> {
-        let apollo = crate::btc_wallet::apollo_output_shape(
-            crate::btc_wallet::apollo_fee(self, enable_apollo).await?,
+        let apollo = crate::btc_wallet::lock_fee::apollo_output_shape(
+            crate::btc_wallet::lock_fee::apollo_fee(self, enable_apollo).await?,
         );
         let snapshot = self.with_wallet(|wallet| wallet_status_snapshot(wallet, apollo))??;
         let status = self.finish_wallet_status(snapshot).await?;
@@ -248,8 +253,8 @@ impl BitcoinWallet {
             .await
             .context("Chain scan failed")?;
 
-        let apollo = crate::btc_wallet::apollo_output_shape(
-            crate::btc_wallet::apollo_fee(self, enable_apollo).await?,
+        let apollo = crate::btc_wallet::lock_fee::apollo_output_shape(
+            crate::btc_wallet::lock_fee::apollo_fee(self, enable_apollo).await?,
         );
         let snapshot = self
             .with_wallet(|wallet| {
@@ -272,10 +277,10 @@ impl BitcoinWallet {
         &self,
         snapshot: WalletStatusSnapshot,
     ) -> Result<BitcoinWalletStatus> {
-        let fee_rate = crate::btc_wallet::status_fee_rate(self)
+        let fee_rate = crate::btc_wallet::fee::status_fee_rate(self)
             .await
             .context("Failed to estimate the shared lock output's fee")?;
-        let (max_giveable, max_giveable_fee) = crate::btc_wallet::max_giveable_from_snapshot(
+        let (max_giveable, max_giveable_fee) = crate::btc_wallet::fee::max_giveable_from_snapshot(
             snapshot.dummy_max_giveable,
             snapshot.max_giveable_weight,
             fee_rate,
@@ -325,28 +330,32 @@ impl BitcoinWallet {
     pub(crate) async fn persist_staged(&self) -> Result<()> {
         use bdk_wallet::chain::Merge;
 
-        let lock = PERSIST_LOCK.with(|lock| lock.clone());
-        let _guard = lock.lock().await;
+        let unsaved = UNSAVED.with(Rc::clone);
+        let mut unsaved = unsaved.lock().await;
 
         let key = &self.0.cache_key;
-        let stored = cached_changeset(key)
-            .await
-            .context("Failed to read the stored wallet cache before persisting")?;
-        let Some(staged) = self.borrow_wallet()?.take_staged() else {
+        let staged = self.borrow_wallet()?.take_staged();
+        let changes = unsaved.entry(key.clone()).or_default();
+        if let Some(staged) = staged {
+            changes.merge(staged);
+        }
+        if changes.is_empty() {
+            unsaved.remove(key);
             return Ok(());
-        };
+        }
+        let changes = changes.clone();
 
-        let mut changeset = if let Some(changeset) = stored {
-            changeset
-        } else {
-            ChangeSet::default()
-        };
-        changeset.merge(staged);
+        let mut changeset = cached_changeset(key)
+            .await
+            .context("Failed to read the stored wallet cache before persisting")?
+            .unwrap_or_default();
+        changeset.merge(changes);
         let changeset =
             serde_json::to_string(&changeset).context("Failed to serialize the stored wallet")?;
         moksha_store::cache::put(key, &changeset)
             .await
             .context("Failed to store the wallet")?;
+        unsaved.remove(key);
 
         Ok(())
     }
@@ -450,6 +459,24 @@ fn newest_first(left: &WalletTransaction, right: &WalletTransaction) -> Ordering
     order.then_with(|| left.txid.cmp(&right.txid))
 }
 
+async fn wallet_changeset(key: &str) -> Result<Option<ChangeSet>> {
+    use bdk_wallet::chain::Merge;
+
+    let unsaved = UNSAVED.with(Rc::clone);
+    let unsaved = unsaved.lock().await;
+
+    let stored = cached_changeset(key)
+        .await
+        .context("Failed to read the stored wallet cache")?;
+    let Some(changes) = unsaved.get(key) else {
+        return Ok(stored);
+    };
+    let mut changeset = stored.unwrap_or_default();
+    changeset.merge(changes.clone());
+
+    Ok(Some(changeset))
+}
+
 async fn cached_changeset(key: &str) -> Result<Option<ChangeSet>> {
     moksha_store::cache::get(key)
         .await?
@@ -466,3 +493,6 @@ mod transaction_tests;
 
 #[cfg(test)]
 mod cache_tests;
+
+#[cfg(test)]
+mod persist_tests;

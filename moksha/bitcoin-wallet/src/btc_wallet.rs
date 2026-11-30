@@ -1,37 +1,17 @@
-#[derive(Debug, thiserror::Error)]
-pub enum LockFundsError {
-    #[error("The wallet has no Bitcoin that a lock can spend")]
-    NothingSpendable,
-    #[error("The wallet can spend {available}, not the on-chain backup fee {backup_fee}")]
-    BackupFeeTooHigh {
-        available: Amount,
-        backup_fee: Amount,
-    },
-    #[error("The wallet can spend {available}, not {lock}")]
-    LockTooHigh { available: Amount, lock: Amount },
-    #[error("The lock of {lock} needs a fee of {needed}, but only {rest} is left")]
-    FeeTooHigh {
-        lock: Amount,
-        needed: Amount,
-        rest: Amount,
-    },
-}
-
 use crate::esplora::{self, EsploraError};
 use crate::wallet;
-use anyhow::{anyhow, bail, Context, Result};
-use bdk_esplora::esplora_client;
+use anyhow::{anyhow, Context, Result};
 use bdk_wallet::bitcoin::OutPoint;
-use bdk_wallet::bitcoin::{
-    Address, Amount, FeeRate, Network, Psbt, ScriptBuf, Transaction, Txid, Weight,
-};
+use bdk_wallet::bitcoin::{Address, Amount, FeeRate, Network, Psbt, Transaction, Txid, Weight};
 use bdk_wallet::{Balance, KeychainKind};
-use bitcoin_wallet::primitives::{Confirmed, ScriptStatus, Subscription, Watchable};
+use bitcoin_wallet::primitives::{ScriptStatus, Subscription, Watchable};
 use bitcoin_wallet::{
-    bitcoin_address, dummy_drain, estimate_fee, max_giveable_from, weight_of_send_to,
-    ApolloOutputShape, BitcoinWallet, SubscriptionBackend,
+    bitcoin_address, dummy_drain, max_giveable_from, weight_of_send_to, ApolloOutputShape,
+    BitcoinWallet, SubscriptionBackend,
 };
+use fee::{estimate_fee_for_target, fee_rate};
 use moksha_protocol::Emitter;
+use script_status::status_of_script;
 use send_wrapper::SendWrapper;
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -39,15 +19,17 @@ use std::future::Future;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
+use subscriptions::EsploraSubscriptions;
 use tokio::sync::watch;
+
+pub(super) mod fee;
+pub(super) mod lock_fee;
+mod script_status;
+mod subscriptions;
 
 const SUBSCRIPTION_IDLE_TIMEOUT: Duration = Duration::from_secs(4 * 60);
 
 const FEE_TARGET_BLOCK: u32 = 1;
-
-const MAX_HISTORY_PAGES: usize = 10;
-
-const HISTORY_PAGE_SIZE: usize = 25;
 
 thread_local! {
     static RESERVED: RefCell<HashSet<OutPoint>> = RefCell::new(HashSet::new());
@@ -154,321 +136,6 @@ impl BrowserWallet {
     }
 }
 
-async fn fee_rate(client: &esplora::Client, target_block: u32) -> Result<FeeRate> {
-    let estimates = client
-        .fee_estimates()
-        .await
-        .context("Failed to fetch fee estimates from esplora")?;
-
-    let Some(sat_per_vb) = esplora_client::convert_fee_rate(target_block as usize, estimates)
-    else {
-        tracing::debug!(
-            target_block,
-            "esplora has no fee estimate; using the minimum relay fee rate"
-        );
-
-        return Ok(FeeRate::BROADCAST_MIN);
-    };
-
-    if sat_per_vb <= 0.0 {
-        bail!("esplora returned a fee rate of {sat_per_vb} sat/vbyte");
-    }
-
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let sat_per_kwu = (f64::from(sat_per_vb) * 250.0).ceil() as u64;
-    Ok(FeeRate::from_sat_per_kwu(sat_per_kwu))
-}
-
-async fn estimate_fee_for_target(
-    wallet: &wallet::BitcoinWallet,
-    target_block: u32,
-    weight: Weight,
-    transfer_amount: Option<Amount>,
-) -> Result<Amount> {
-    let client = wallet.client();
-    let fee_rate = fee_rate(&client, target_block).await?;
-
-    estimate_fee(weight, transfer_amount, fee_rate, FeeRate::BROADCAST_MIN)
-}
-
-pub(crate) async fn status_fee_rate(wallet: &wallet::BitcoinWallet) -> Result<FeeRate> {
-    let client = wallet.client();
-    fee_rate(&client, FEE_TARGET_BLOCK).await
-}
-
-pub(crate) fn max_giveable_from_snapshot(
-    dummy_max_giveable: Option<Amount>,
-    weight: Weight,
-    fee_rate: FeeRate,
-) -> Result<(Amount, Amount)> {
-    let fee = estimate_fee(weight, dummy_max_giveable, fee_rate, FeeRate::BROADCAST_MIN)?;
-
-    Ok(max_giveable_from(dummy_max_giveable, fee))
-}
-
-pub async fn swap_lock_fee(
-    wallet: &wallet::BitcoinWallet,
-    network: Network,
-    lock: Amount,
-    change: Address,
-    apollo: Option<(Address, Amount)>,
-) -> Result<Amount> {
-    use bdk_wallet::bitcoin::hashes::Hash;
-    use bdk_wallet::bitcoin::WScriptHash;
-    use swap_core::bitcoin::{TxLock, MAX_TX_LOCK_INPUTS};
-
-    let fee_rate = status_fee_rate(wallet).await?;
-
-    let (spendable, _) = wallet.with_wallet(|wallet| {
-        dummy_drain(
-            wallet,
-            TxLock::script_size(),
-            Some(MAX_TX_LOCK_INPUTS),
-            None,
-            &reserved(),
-        )
-    })??;
-    let Some(available) = spendable else {
-        bail!(LockFundsError::NothingSpendable);
-    };
-    let available = match &apollo {
-        Some((_, tx_apollo_fee)) => {
-            available
-                .checked_sub(*tx_apollo_fee)
-                .ok_or(LockFundsError::BackupFeeTooHigh {
-                    available,
-                    backup_fee: *tx_apollo_fee,
-                })?
-        }
-        None => available,
-    };
-
-    let lock_address =
-        Address::from_script(&ScriptBuf::new_p2wsh(&WScriptHash::all_zeros()), network)
-            .context("Could not make the placeholder lock address")?;
-
-    let needed_fee = |fee: Amount| -> Result<Amount> {
-        let psbt = wallet.with_wallet(|w| match &apollo {
-            Some((apollo_address, tx_apollo_fee)) => bitcoin_wallet::build_psbt_with_apollo_output(
-                w,
-                network,
-                lock_address.clone(),
-                lock,
-                apollo_address.clone(),
-                *tx_apollo_fee,
-                fee,
-                Some(change.clone()),
-                Some(MAX_TX_LOCK_INPUTS),
-                &reserved(),
-            ),
-            None => bitcoin_wallet::build_psbt(
-                w,
-                network,
-                lock_address.clone(),
-                lock,
-                fee,
-                Some(change.clone()),
-                Some(MAX_TX_LOCK_INPUTS),
-                &reserved(),
-            ),
-        })??;
-        let weight = bitcoin_wallet::estimated_signed_p2wpkh_weight(&psbt.unsigned_tx);
-
-        estimate_fee(weight, Some(lock), fee_rate, FeeRate::BROADCAST_MIN)
-    };
-
-    let mut fee = Amount::ZERO;
-    for _ in 0..=MAX_TX_LOCK_INPUTS {
-        let total = lock
-            .checked_add(fee)
-            .context("The lock amount and its fee overflow")?;
-        if total > available {
-            let rest = available
-                .checked_sub(lock)
-                .ok_or(LockFundsError::LockTooHigh { available, lock })?;
-            let needed = needed_fee(rest)?;
-            if needed > rest {
-                bail!(LockFundsError::FeeTooHigh { lock, needed, rest });
-            }
-
-            return Ok(rest);
-        }
-
-        let needed = needed_fee(fee)?;
-        if needed <= fee {
-            return Ok(fee);
-        }
-        fee = needed;
-    }
-
-    bail!("The lock fee did not settle after {MAX_TX_LOCK_INPUTS} rounds")
-}
-
-pub struct LockAmountEstimate {
-    pub entered: Amount,
-    pub lock: Amount,
-    pub fee: Amount,
-    pub apollo_fee: Option<Amount>,
-}
-
-pub(crate) async fn apollo_fee(
-    wallet: &wallet::BitcoinWallet,
-    enable_apollo: bool,
-) -> Result<Option<Amount>> {
-    if !enable_apollo {
-        return Ok(None);
-    }
-    let fee = estimate_fee_for_target(
-        wallet,
-        swap_bob::apollo::TX_APOLLO_TARGET_BLOCKS,
-        swap_bob::apollo::tx_apollo_max_weight(),
-        None,
-    )
-    .await
-    .context("Could not estimate the on-chain backup fee")?;
-
-    Ok(Some(fee))
-}
-
-pub(crate) fn apollo_output_shape(apollo_fee: Option<Amount>) -> Option<ApolloOutputShape> {
-    use swap_core::bitcoin::TxLock;
-
-    apollo_fee.map(|amount| ApolloOutputShape {
-        script_size: P2WPKH_SCRIPT_SIZE,
-        amount,
-        change_script_size: TxLock::script_size(),
-    })
-}
-
-const P2WPKH_SCRIPT_SIZE: usize = 22;
-
-fn lock_weight(apollo_fee: Option<Amount>) -> Weight {
-    use swap_core::bitcoin::TxLock;
-
-    match apollo_fee {
-        Some(_) => {
-            TxLock::weight()
-                + bdk_wallet::bitcoin::TxOut {
-                    value: Amount::ZERO,
-                    script_pubkey: ScriptBuf::from(vec![0u8; P2WPKH_SCRIPT_SIZE]),
-                }
-                .weight()
-        }
-        None => TxLock::weight(),
-    }
-}
-
-pub async fn estimate_lock_amount(
-    wallet: &wallet::BitcoinWallet,
-    enable_apollo: bool,
-    input: moksha_protocol::BitcoinLockAmountInput,
-) -> Result<LockAmountEstimate> {
-    use moksha_protocol::BitcoinLockAmountInput;
-
-    let apollo_fee = apollo_fee(wallet, enable_apollo).await?;
-    let weight = lock_weight(apollo_fee);
-    let backup = apollo_fee.unwrap_or(Amount::ZERO);
-
-    match input {
-        BitcoinLockAmountInput::Entered { entered_sats } => {
-            let entered = Amount::from_sat(entered_sats);
-            let lock_fee =
-                estimate_fee_for_target(wallet, FEE_TARGET_BLOCK, weight, Some(entered)).await?;
-            let fee = lock_fee.checked_add(backup).context("The fees overflow")?;
-            let lock = entered
-                .checked_sub(fee)
-                .context("The estimated fees exceed the entered amount")?;
-
-            Ok(LockAmountEstimate {
-                entered,
-                lock,
-                fee,
-                apollo_fee,
-            })
-        }
-        BitcoinLockAmountInput::Locked { lock_sats } => {
-            let lock = Amount::from_sat(lock_sats);
-            let lock_fee =
-                estimate_fee_for_target(wallet, FEE_TARGET_BLOCK, weight, Some(lock)).await?;
-            let fee = lock_fee.checked_add(backup).context("The fees overflow")?;
-            let entered = lock
-                .checked_add(fee)
-                .context("The fee-inclusive Bitcoin amount exceeds the amount limit")?;
-
-            Ok(LockAmountEstimate {
-                entered,
-                lock,
-                fee,
-                apollo_fee,
-            })
-        }
-    }
-}
-
-async fn status_of_script(client: &esplora::Client, tx: &dyn Watchable) -> Result<ScriptStatus> {
-    let (script, txid) = tx.script_and_txid();
-
-    client
-        .call("a script status", esplora::SCRIPT_STATUS, move |backend| {
-            let script = script.clone();
-            async move { walk_script_history(&backend, &script, txid).await }
-        })
-        .await
-        .with_context(|| format!("Failed to determine the status of {txid}"))
-}
-
-async fn walk_script_history(
-    client: &esplora::BackendClient,
-    script: &ScriptBuf,
-    txid: Txid,
-) -> Result<ScriptStatus> {
-    let mut last_seen = None;
-    let mut status = None;
-
-    for _ in 0..MAX_HISTORY_PAGES {
-        let page = esplora::script_history(client, script, last_seen)
-            .await
-            .with_context(|| format!("Failed to fetch the history of the script of {txid}"))?;
-
-        if let Some(entry) = page.iter().find(|entry| entry.txid == txid) {
-            status = Some(entry.status.clone());
-            break;
-        }
-
-        if page.len() < HISTORY_PAGE_SIZE {
-            return Ok(ScriptStatus::Unseen);
-        }
-
-        let Some(last_confirmed) = page.iter().rev().find(|entry| entry.status.confirmed) else {
-            return Ok(ScriptStatus::Unseen);
-        };
-
-        last_seen = Some(last_confirmed.txid);
-    }
-
-    let Some(status) = status else {
-        bail!(
-            "Could not determine the status of {txid}: its script has more than {MAX_HISTORY_PAGES} pages of history"
-        );
-    };
-
-    if !status.confirmed {
-        return Ok(ScriptStatus::InMempool);
-    }
-
-    let inclusion_height = status
-        .block_height
-        .with_context(|| format!("esplora called {txid} confirmed but gave no block height"))?;
-
-    let latest_block = esplora::tip_height_of(client)
-        .await
-        .context("Failed to fetch the chain tip from esplora")?;
-
-    Ok(ScriptStatus::Confirmed(
-        Confirmed::from_inclusion_and_latest_block(inclusion_height, latest_block),
-    ))
-}
-
 async fn resolve_ambiguous_broadcast(
     client: &esplora::Client,
     transaction: &Transaction,
@@ -506,53 +173,6 @@ async fn resolve_ambiguous_broadcast(
     );
 
     Ok(())
-}
-
-#[derive(Clone)]
-struct EsploraSubscriptions {
-    wallet: wallet::BitcoinWallet,
-}
-
-impl SubscriptionBackend for EsploraSubscriptions {
-    type Instant = f64;
-
-    async fn status_of(&self, tx: &dyn Watchable) -> Result<ScriptStatus> {
-        let client = self.wallet.client();
-
-        status_of_script(&client, tx).await
-    }
-
-    fn poll_interval(&self) -> Duration {
-        Duration::from_secs(30)
-    }
-
-    async fn sleep(&self, duration: Duration) {
-        swap_p2p::timer::sleep(duration).await
-    }
-
-    fn now(&self) -> f64 {
-        js_sys::Date::now()
-    }
-
-    fn elapsed(&self, since: f64) -> Duration {
-        Duration::from_millis((js_sys::Date::now() - since).max(0.0) as u64)
-    }
-
-    async fn drop_if_unwanted(&self, txid: Txid, script: &ScriptBuf) -> bool {
-        self.wallet.with_subscriptions(|subscriptions| {
-            let key = (txid, script.clone());
-
-            if subscriptions
-                .get(&key)
-                .is_some_and(|sender| sender.receiver_count() > 0)
-            {
-                return false;
-            }
-
-            subscriptions.remove(&key);
-            true
-        })
-    }
 }
 
 #[async_trait::async_trait]
