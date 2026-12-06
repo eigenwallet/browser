@@ -1,12 +1,8 @@
 import { SwapDriverPhase } from "gui-shared/models";
 import type { SwapsState } from "@/state/swapsSlice";
-import type {
-  WebsiteControlRequest,
-  WebsiteStartRequest,
-} from "@/protocol/websiteRequests";
+import type { WebsiteStartRequest } from "@/protocol/websiteRequests";
 
 export interface PromptQuestionSource {
-  review: WebsiteControlRequest | null;
   start: WebsiteStartRequest | null;
   swaps: Pick<SwapsState, "startFlows" | "drivers">;
 }
@@ -17,28 +13,23 @@ export interface PromptQuestionState extends PromptQuestionSource {
 
 interface PromptAnswers {
   sent(id: string): boolean;
-  declineReview(id: string): Promise<void>;
   closeStart(id: string): Promise<void>;
   declineOffer(requestId: string): Promise<void>;
   cancelSetup(swapId: string): Promise<void>;
 }
 
-type PromptQuestion =
-  | { kind: "review"; id: string }
-  | { kind: "start"; id: string }
-  | { kind: "offer"; id: string }
-  | { kind: "setup"; id: string };
+export type PromptQuestion =
+  | { kind: "start"; id: string; start: WebsiteStartRequest }
+  | { kind: "offer"; id: string; swapId: string }
+  | { kind: "setup"; id: string; swapId: string };
 
 function closableQuestions({
-  review,
   start,
   swaps,
 }: PromptQuestionSource): PromptQuestion[] {
   const questions: PromptQuestion[] = [];
-  if (review !== null)
-    questions.push({ kind: "review", id: review.id });
   if (start !== null && start.step !== "starting")
-    questions.push({ kind: "start", id: start.id });
+    questions.push({ kind: "start", id: start.id, start });
   for (const { swap_id, request } of Object.values(swaps.startFlows)) {
     const { step, request_id } = request;
     if (
@@ -46,18 +37,17 @@ function closableQuestions({
       step.content.answer == null &&
       request_id != null
     )
-      questions.push({ kind: "offer", id: request_id });
+      questions.push({ kind: "offer", id: request_id, swapId: swap_id });
     if (
       step.type === "Starting" &&
       swaps.drivers[swap_id]?.phase !== SwapDriverPhase.Stopping
     )
-      questions.push({ kind: "setup", id: swap_id });
+      questions.push({ kind: "setup", id: swap_id, swapId: swap_id });
   }
   return questions;
 }
 
 export function visibleQuestionIds(source: PromptQuestionSource): string[] {
-  if (source.review !== null) return [source.review.id];
   return closableQuestions(source).map(({ id }) => id);
 }
 
@@ -71,17 +61,28 @@ export function waitingQuestionIds(
     .map(({ id }) => id);
 }
 
+export function siteQuestions(
+  origin: string,
+  privateWindow: boolean,
+  startedOn: (swapId: string) => boolean,
+): (question: PromptQuestion) => boolean {
+  return (question) =>
+    question.kind === "start"
+      ? question.start.origin === origin &&
+        question.start.privateWindow === privateWindow
+      : startedOn(question.swapId);
+}
+
 export async function cancelQuestions(
   state: PromptQuestionState,
   answers: PromptAnswers,
-  shown: ReadonlySet<string>,
+  include: (question: PromptQuestion) => boolean,
 ): Promise<void> {
   const cancels: Promise<void>[] = [];
   for (const question of closableQuestions(state)) {
-    if (!shown.has(question.id) || answers.sent(question.id)) continue;
-    if (question.kind === "review")
-      cancels.push(answers.declineReview(question.id));
-    if (question.kind === "start") cancels.push(answers.closeStart(question.id));
+    if (!include(question) || answers.sent(question.id)) continue;
+    if (question.kind === "start")
+      cancels.push(answers.closeStart(question.id));
     if (!state.engineRunning) continue;
     if (question.kind === "offer")
       cancels.push(answers.declineOffer(question.id));
@@ -92,7 +93,5 @@ export async function cancelQuestions(
     result.status === "rejected" ? [String(result.reason)] : [],
   );
   if (failures.length > 0)
-    throw new Error(
-      `Could not cancel every question of the closed prompt: ${failures.join("; ")}`,
-    );
+    throw new Error(`Could not cancel every question: ${failures.join("; ")}`);
 }

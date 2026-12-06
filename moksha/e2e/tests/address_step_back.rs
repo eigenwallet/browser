@@ -2,7 +2,6 @@
 
 use anyhow::{Context, Result, ensure};
 use moksha_e2e::firefox::Firefox;
-use moksha_e2e::steps::Tabs;
 use moksha_e2e::{Run, steps};
 use serde_json::json;
 use std::time::Duration;
@@ -42,15 +41,15 @@ async fn address_step_back() {
         let btc = ctx.btc_amount();
         steps::request_swap(firefox, tabs, btc, &first_address).await?;
 
-        back_to_addresses(firefox, tabs, &first_address).await?;
-        continue_with_no_address(firefox, tabs).await?;
+        back_to_addresses(firefox, &first_address).await?;
+        continue_with_no_address(firefox).await?;
         let deposit =
-            answer_addresses_again(firefox, tabs, &ctx.bob_monero_receive_address().await).await?;
+            answer_addresses_again(firefox, &ctx.bob_monero_receive_address().await).await?;
 
         ctx.fund_bitcoin(&deposit, btc * 10)
             .await
             .context("Could not fund the deposit address")?;
-        steps::sync_deposit(firefox, tabs).await?;
+        steps::sync_deposit(firefox).await?;
         let swap = run.approve_offer(&mut ctx).await?;
 
         let (alice, ()) = tokio::try_join!(
@@ -69,8 +68,8 @@ async fn address_step_back() {
     .await;
 }
 
-async fn back_to_addresses(firefox: &Firefox, tabs: &Tabs, kept: &str) -> Result<()> {
-    firefox.switch_to(&tabs.wallet).await?;
+async fn back_to_addresses(firefox: &Firefox, kept: &str) -> Result<()> {
+    steps::switch_to_prompt(firefox).await?;
     firefox.click("swap-deposit-back", BACK).await?;
     firefox
         .wait_until(
@@ -85,8 +84,8 @@ async fn back_to_addresses(firefox: &Firefox, tabs: &Tabs, kept: &str) -> Result
     firefox.screenshot("back").await
 }
 
-async fn continue_with_no_address(firefox: &Firefox, tabs: &Tabs) -> Result<()> {
-    firefox.switch_to(&tabs.wallet).await?;
+async fn continue_with_no_address(firefox: &Firefox) -> Result<()> {
+    steps::switch_to_prompt(firefox).await?;
     firefox.fill("swap-addresses-monero", "", NOTICE).await?;
     firefox
         .wait_until(
@@ -118,10 +117,9 @@ async fn continue_with_no_address(firefox: &Firefox, tabs: &Tabs) -> Result<()> 
 
 async fn answer_addresses_again(
     firefox: &Firefox,
-    tabs: &Tabs,
     monero_address: &str,
 ) -> Result<String> {
-    firefox.switch_to(&tabs.wallet).await?;
+    steps::switch_to_prompt(firefox).await?;
     firefox
         .fill("swap-addresses-monero", monero_address, DEPOSIT)
         .await?;

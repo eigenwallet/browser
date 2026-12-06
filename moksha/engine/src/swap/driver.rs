@@ -174,9 +174,8 @@ where
 
     let document = crate::storage::active_wallet()?;
     let outcome = until_cancelled(swap_id, cancellation, emitter, retrying).await;
-    let persisted = document.wait_for_writes().await;
+    document.wait_for_writes().await;
     releases.release(swap_id).await;
-    persisted.context("Failed to settle swap document writes")?;
     outcome
 }
 

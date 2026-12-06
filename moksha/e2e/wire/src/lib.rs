@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Envelope {
@@ -56,6 +57,47 @@ pub enum Command {
     MoneroGetBlocksBin {
         handle: u64,
     },
+
+    OpenDocument {
+        name: String,
+    },
+    CloseDocument {
+        handle: u64,
+    },
+    DocumentPut {
+        handle: u64,
+        key: String,
+        value: String,
+        durability: Durability,
+    },
+    DocumentEnsureDurable {
+        handle: u64,
+    },
+    DocumentInspect {
+        handle: u64,
+    },
+    ReadDocumentEntries {
+        handle: u64,
+    },
+    CachePut {
+        key: String,
+        value: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Durability {
+    BestEffort,
+    Required,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DocumentSnapshot {
+    pub entries: BTreeMap<String, String>,
+    pub is_durable: bool,
+    pub records: u32,
+    pub unflushed_bytes: u64,
+    pub last_flush_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -76,6 +118,9 @@ pub enum CommandResult {
     Bytes(Vec<u8>),
     MoneroHeight(usize),
     MoneroBlockCount(usize),
+    Done,
+    Document(DocumentSnapshot),
+    Entries(BTreeMap<String, String>),
     Error(ErrorInfo),
 }
 

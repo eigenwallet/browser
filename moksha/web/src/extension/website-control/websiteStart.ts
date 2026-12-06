@@ -37,7 +37,9 @@ export function endWebsiteStart() {
 
 export async function awaitWebsiteStart<Addresses>({
   origin,
-  lockSats,
+  privateWindow,
+  maker,
+  enteredSats,
   funded,
   checkAmount,
   addresses,
@@ -45,11 +47,14 @@ export async function awaitWebsiteStart<Addresses>({
   subscribe,
   signal,
   focus,
+  busy,
   refused,
   show,
 }: {
   origin: string;
-  lockSats: number;
+  privateWindow: boolean;
+  maker: { label: string; peerId: string };
+  enteredSats: number;
   funded: () => boolean | null;
   checkAmount: () => void;
   addresses: () => Addresses;
@@ -57,10 +62,11 @@ export async function awaitWebsiteStart<Addresses>({
   subscribe: (listener: () => void) => () => void;
   signal: AbortSignal;
   focus: () => Promise<unknown>;
+  busy: () => boolean;
   refused: (message: string, kind: SwapSetupErrorKind | null) => Error;
   show: (start: WebsiteStartRequest | null) => void;
 }) {
-  if (held !== null)
+  if (held !== null || busy())
     throw refused(
       "The wallet extension is holding another swap. Finish or close it in the extension, then try again.",
       SwapSetupErrorKind.WalletBusy,
@@ -75,7 +81,7 @@ export async function awaitWebsiteStart<Addresses>({
     stop: () => {},
   };
   const showStep = (step: WebsiteStartStep) =>
-    show({ id, origin, lockSats, step });
+    show({ id, origin, privateWindow, maker, enteredSats, step });
 
   const stops = new Set<() => void>();
   const until = (ready: () => boolean) =>

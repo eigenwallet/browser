@@ -26,6 +26,8 @@ export function EngineButton({
   command,
   disabled = false,
   loading = false,
+  showProgress,
+  ariaLabel,
   fullWidth = false,
   variant = "contained",
   size,
@@ -41,6 +43,8 @@ export function EngineButton({
   command: () => Parameters<EngineState["run"]>[0];
   disabled?: boolean;
   loading?: boolean;
+  showProgress?: boolean;
+  ariaLabel?: string;
   fullWidth?: boolean;
   variant?: ButtonProps["variant"];
   size?: ButtonProps["size"];
@@ -59,6 +63,8 @@ export function EngineButton({
       fullWidth={fullWidth}
       disabled={disabled || engine.lifecycle.phase === "dead"}
       loading={loading}
+      showProgress={showProgress}
+      aria-label={ariaLabel}
       tooltipTitle={tooltipTitle}
       sx={sx}
       startIcon={startIcon}

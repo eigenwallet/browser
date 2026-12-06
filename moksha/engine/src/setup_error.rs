@@ -38,6 +38,7 @@ pub(crate) fn stop_reason(error: &anyhow::Error) -> SwapSetupErrorKind {
             StartSwapError::MoneroAddress { .. }
             | StartSwapError::BitcoinAddress { .. }
             | StartSwapError::BitcoinAddressNetwork { .. } => Kind::InvalidAddress,
+            StartSwapError::StorageNotDurable(_) => Kind::StorageNotDurable,
         };
     }
     if let Some(captcha) = find::<CaptchaError>(error) {

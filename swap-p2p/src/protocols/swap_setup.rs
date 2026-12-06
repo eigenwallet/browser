@@ -262,7 +262,7 @@ mod tests {
         let rate_error = SwapFeeError::RateOutsideLimits {
             rate: SwapFeeRate(999),
             min: SwapFeeRate(1000),
-            max: SwapFeeRate(3000),
+            max: SwapFeeRate(10000),
         };
         let cases: Vec<(anyhow::Error, SwapSetupError)> = vec![
             (

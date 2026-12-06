@@ -138,4 +138,13 @@ impl std::fmt::Debug for WalletSetupChoice {
 pub struct RememberedWallet {
     pub id: String,
     pub created_at_ms: f64,
+    pub finished_swaps: FinishedSwapCount,
+}
+
+#[typeshare]
+#[derive(Clone, Debug, Serialize, PartialEq)]
+#[serde(tag = "type", content = "content")]
+pub enum FinishedSwapCount {
+    Counted(u32),
+    Unreadable(String),
 }

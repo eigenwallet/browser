@@ -1,5 +1,6 @@
 import { DesktopWindowsOutlined, ExtensionOutlined } from "@mui/icons-material";
 import { Box, Typography } from "@mui/material";
+import { WindowPage } from "./AppWindow";
 
 export function isMobileDevice(
   device: Pick<Navigator, "userAgent" | "maxTouchPoints">,
@@ -18,15 +19,18 @@ export function browserRequirement(
   return null;
 }
 
-export default function BrowserRequired({ reason }: { reason: "mobile" | "firefox" }) {
+export default function BrowserRequired({
+  reason,
+}: {
+  reason: "mobile" | "firefox";
+}) {
   const mobile = reason === "mobile";
   return (
-    <Box
-      component="main"
-      data-testid={mobile ? "desktop-only" : "firefox-only"}
-      sx={{ minHeight: "100dvh", display: "grid", placeItems: "center", p: 3 }}
+    <WindowPage
+      testId={mobile ? "desktop-only" : "firefox-only"}
+      maxWidth={400}
     >
-      <Box sx={{ maxWidth: 400, textAlign: "center" }}>
+      <Box sx={{ textAlign: "center" }}>
         <Box
           sx={{
             width: 80,
@@ -37,13 +41,19 @@ export default function BrowserRequired({ reason }: { reason: "mobile" | "firefo
             display: "grid",
             placeItems: "center",
             bgcolor: "action.hover",
-            color: "primary.main",
+            color: "primary.tint",
           }}
         >
-          {mobile ? <DesktopWindowsOutlined sx={{ fontSize: 40 }} /> : <ExtensionOutlined sx={{ fontSize: 40 }} />}
+          {mobile ? (
+            <DesktopWindowsOutlined sx={{ fontSize: 40 }} />
+          ) : (
+            <ExtensionOutlined sx={{ fontSize: 40 }} />
+          )}
         </Box>
         <Typography component="h1" variant="h4" sx={{ mb: 2 }}>
-          {mobile ? "Use Firefox on a desktop computer" : "Open this page in Firefox"}
+          {mobile
+            ? "Use Firefox on a desktop computer"
+            : "Open this page in Firefox"}
         </Typography>
         <Typography color="text.secondary" lineHeight={1.7}>
           {mobile
@@ -51,6 +61,6 @@ export default function BrowserRequired({ reason }: { reason: "mobile" | "firefo
             : "This site needs the Eigenwallet Firefox extension."}
         </Typography>
       </Box>
-    </Box>
+    </WindowPage>
   );
 }

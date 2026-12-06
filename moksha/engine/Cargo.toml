@@ -1,6 +1,6 @@
 [package]
 name = "moksha-engine"
-version = "0.13.0"
+version = "0.14.0"
 edition = "2021"
 publish = false
 description = "A browser-based taker (Bob), compiled to WebAssembly"
@@ -52,8 +52,6 @@ zip = { version = "4.6.1", default-features = false }
 bitcoin-wallet = { path = "../../bitcoin-wallet", default-features = false }
 
 tokio = { version = "1", default-features = false, features = ["sync"] }
-
-monero-wallet-ng = { path = "../../monero-wallet-ng" }
 
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"

@@ -16,8 +16,6 @@ const SWAPS: Duration = Duration::from_secs(900);
 
 const LOCK: Duration = Duration::from_secs(180);
 
-const NEW_SWAP: Duration = Duration::from_secs(60);
-
 const PAGE: Duration = Duration::from_secs(60);
 
 const RECEIVE: Duration = Duration::from_secs(120);
@@ -43,8 +41,8 @@ async fn concurrent_swaps() {
 
         steps::wait_until_spent(&ctx.esplora_url(), &deposit, LOCK).await?;
         steps::wait_for_balance(firefox, tabs, btc * 2..=btc * 9).await?;
+        widget_keeps_form(firefox, tabs).await?;
 
-        start_another_swap(firefox, tabs).await?;
         let second_address = ctx
             .bob_donation_monero_wallet
             .main_wallet()
@@ -82,9 +80,6 @@ async fn concurrent_swaps() {
             "Alice ended the second swap in {second_alice} rather than redeeming"
         );
 
-        wait_for_completed(firefox, &tabs.site, &first_id, PAGE).await?;
-        wait_for_completed(firefox, &tabs.site, &second_id, PAGE).await?;
-
         let bob = received_monero(&ctx.bob_monero_wallet, "The wallet of Bob").await?;
         let donation =
             received_monero(&ctx.bob_donation_monero_wallet, "The donation wallet").await?;
@@ -113,33 +108,48 @@ fn locked_monero(swap: &alice::Swap) -> Result<monero::Amount> {
     Ok(state3.xmr)
 }
 
-async fn start_another_swap(firefox: &Firefox, tabs: &Tabs) -> Result<()> {
+async fn widget_keeps_form(firefox: &Firefox, tabs: &Tabs) -> Result<()> {
     firefox.switch_to(&tabs.site).await?;
-    firefox.click("swap-new", NEW_SWAP).await?;
-    firefox
+    firefox.enter_widget(PAGE).await?;
+    let cards = firefox
         .wait_until(
-            "the site to show the form again",
-            NEW_SWAP,
-            "return !!document.querySelector('[data-testid=\"swap-sats\"]');",
+            "the widget to show the swap form while the first swap runs",
+            PAGE,
+            "if (!document.querySelector('[data-testid=\"swap-sats\"]')) return null;
+             return { cards: document.querySelectorAll('[data-testid^=\"swap-card-\"]').length };",
             json!([]),
         )
         .await?;
-    firefox.screenshot("another-swap").await
+    ensure!(
+        cards == json!({ "cards": 0 }),
+        "The widget shows swap cards beside its form: {cards}"
+    );
+    firefox.screenshot("widget-form-beside-swap").await
 }
 
 async fn wait_for_both_swaps(firefox: &Firefox, tabs: &Tabs, first_id: &str) -> Result<()> {
+    steps::switch_to_prompt(firefox).await?;
+    firefox
+        .wait_until(
+            "the prompt window to show the setup of the second swap",
+            PAGE,
+            "return [...document.querySelectorAll(
+                 '[data-testid^=\"swap-start-\"], [data-testid=\"lock-bitcoin-approval\"]',
+             )].some((setup) => setup.dataset.testid !== `swap-start-${arguments[0]}`);",
+            json!([first_id]),
+        )
+        .await?;
+    firefox.screenshot("second-setup").await?;
+
     firefox.switch_to(&tabs.wallet).await?;
     firefox
         .wait_until(
-            "the setup of the second swap beside the running first swap",
+            "the wallet tab to show the running first swap alone",
             PAGE,
             "const first = document.querySelector(`[data-testid=\"swap-card-${arguments[0]}\"]`);
              if (!first || first.querySelector('[data-testid=\"swap-result-chip\"]')) return false;
-             const second = [...document.querySelectorAll(
-                 '[data-testid^=\"swap-start-\"], [data-testid=\"lock-bitcoin-approval\"]',
-             )].some((setup) => setup.dataset.testid !== `swap-start-${arguments[0]}`);
              const header = document.querySelector('[data-testid=\"open-swaps-notice\"]');
-             return second && header?.innerText.trim() === 'One swap running';",
+             return header?.innerText.trim() === 'One swap running';",
             json!([first_id]),
         )
         .await?;

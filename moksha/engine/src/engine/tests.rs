@@ -126,7 +126,7 @@ async fn a_swap_stops_even_when_its_preference_cannot_be_written() {
     let signalled = stoppable_driver(&handle, swap_id).await;
 
     let error = cancel_swap(&handle, &swap_id.to_string(), true, |_, _| async {
-        anyhow::bail!("This Automerge document handle is poisoned")
+        anyhow::bail!("Extension storage write failed")
     })
     .await
     .expect_err("the preference write should fail");
@@ -136,7 +136,7 @@ async fn a_swap_stops_even_when_its_preference_cannot_be_written() {
         "a document that cannot be written must not keep the swap running"
     );
     assert!(
-        crate::channel::error_chain(&error).contains("poisoned"),
+        crate::channel::error_chain(&error).contains("Extension storage write failed"),
         "the write failure must still be reported: {error:#}"
     );
 }
@@ -206,12 +206,15 @@ async fn a_failed_cancellation_and_a_failed_write_are_both_reported() {
     let swap_id = Uuid::new_v4();
 
     let error = cancel_swap(&handle, &swap_id.to_string(), true, |_, _| async {
-        anyhow::bail!("This Automerge document handle is poisoned")
+        anyhow::bail!("Extension storage write failed")
     })
     .await
     .expect_err("neither step can succeed");
 
     let reported = crate::channel::error_chain(&error);
     assert!(reported.contains("no running driver"), "{reported}");
-    assert!(reported.contains("poisoned"), "{reported}");
+    assert!(
+        reported.contains("Extension storage write failed"),
+        "{reported}"
+    );
 }

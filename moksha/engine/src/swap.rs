@@ -473,6 +473,8 @@ pub(crate) enum StartSwapError {
         address: String,
         network: bitcoin::Network,
     },
+    #[error("Wallet storage is not durable")]
+    StorageNotDurable(#[source] anyhow::Error),
 }
 
 struct PreparedSwap {

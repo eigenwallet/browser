@@ -11,7 +11,6 @@ import {
   WALLET_UI_PORT,
   walletUiStateReceived,
   type WalletUiClientMessage,
-  type WalletUiLogUpdate,
   type WalletUiOwnerMessage,
 } from "@/protocol/walletUiProtocol";
 
@@ -48,7 +47,6 @@ export function connectWalletUi({
     number,
     { resolve: (value: unknown) => void; reject: (error: Error) => void }
   >();
-  const logObservers = new Map<number, (update: WalletUiLogUpdate) => void>();
   const deadline = Date.now() + CONNECT_DEADLINE_MS;
 
   const local = (action: UnknownAction): UnknownAction => ({
@@ -61,8 +59,6 @@ export function connectWalletUi({
     failed = reason;
     for (const call of calls.values()) call.reject(new Error(reason));
     calls.clear();
-    for (const observer of logObservers.values()) observer({ failure: reason });
-    logObservers.clear();
     dispatch(local(engineDeathReceived({ reason })));
   }
 
@@ -80,6 +76,7 @@ export function connectWalletUi({
     if (message.type === "state") {
       if (!connected) {
         connected = true;
+        console.info("Wallet tab connected to background page");
         for (const queued of waiting.splice(0)) port!.postMessage(queued);
       }
       for (const [key, value] of Object.entries(message.slices))
@@ -103,10 +100,6 @@ export function connectWalletUi({
     }
     if (message.type === "restarting") {
       reloading = true;
-      return;
-    }
-    if (message.type === "logs") {
-      logObservers.get(message.id)?.(message.update);
       return;
     }
     const call = calls.get(message.id);
@@ -185,27 +178,6 @@ export function connectWalletUi({
     },
     call,
     connectionLost: () => failed !== null,
-    observeLogs(listener: (update: WalletUiLogUpdate) => void) {
-      if (failed !== null) {
-        listener({ failure: failed });
-        return () => {};
-      }
-      const id = ++nextId;
-      logObservers.set(id, listener);
-      try {
-        send({ type: "observe-logs", id });
-      } catch (error) {
-        logObservers.delete(id);
-        listener({
-          failure: error instanceof Error ? error.message : String(error),
-        });
-        return () => {};
-      }
-      return () => {
-        if (!logObservers.delete(id) || failed !== null) return;
-        send({ type: "unobserve-logs", id });
-      };
-    },
     async reloadOwner(
       name: "reloadEngine" | "closeWallet" | "restartInRecovery",
     ) {

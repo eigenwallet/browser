@@ -183,7 +183,7 @@ export function RestoreFromPhrase({
         </Button>
       }
     >
-      <StepHeading>Enter your recovery phrase</StepHeading>
+      <StepHeading>Enter your seed phrase</StepHeading>
       <Box component="ul" sx={LIST_SX}>
         <li>Enter the 12 words in order, separated by spaces</li>
         <li>This restores the wallet’s balance and its swaps</li>
@@ -197,7 +197,7 @@ export function RestoreFromPhrase({
         maxRows={5}
         disabled={pending}
         error={engineError != null}
-        label="Recovery phrase"
+        label="Seed phrase"
         placeholder="12 words separated by spaces"
         value={seed}
         onChange={(event) => {

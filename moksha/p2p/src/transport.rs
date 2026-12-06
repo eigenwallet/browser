@@ -977,7 +977,9 @@ fn captcha_lease_cache_key(lease_scope: &Multiaddr) -> String {
 fn spawn_captcha_lease_get(lease_scope: Multiaddr) -> oneshot::Receiver<Result<Option<String>>> {
     let (sender, receiver) = oneshot::channel();
     wasm_bindgen_futures::spawn_local(async move {
-        let result = moksha_store::cache::get(&captcha_lease_cache_key(&lease_scope)).await;
+        let result = moksha_store::cache::get(&captcha_lease_cache_key(&lease_scope))
+            .await
+            .map_err(Into::into);
         let _ = sender.send(result);
     });
     receiver
@@ -986,7 +988,9 @@ fn spawn_captcha_lease_get(lease_scope: Multiaddr) -> oneshot::Receiver<Result<O
 fn spawn_captcha_lease_put(lease_scope: Multiaddr, lease: String) -> oneshot::Receiver<Result<()>> {
     let (sender, receiver) = oneshot::channel();
     wasm_bindgen_futures::spawn_local(async move {
-        let result = moksha_store::cache::put(&captcha_lease_cache_key(&lease_scope), &lease).await;
+        let result = moksha_store::cache::put(&captcha_lease_cache_key(&lease_scope), &lease)
+            .await
+            .map_err(Into::into);
         let _ = sender.send(result);
     });
     receiver
@@ -995,7 +999,9 @@ fn spawn_captcha_lease_put(lease_scope: Multiaddr, lease: String) -> oneshot::Re
 fn spawn_captcha_lease_remove(lease_scope: Multiaddr) -> oneshot::Receiver<Result<()>> {
     let (sender, receiver) = oneshot::channel();
     wasm_bindgen_futures::spawn_local(async move {
-        let result = moksha_store::cache::remove(&captcha_lease_cache_key(&lease_scope)).await;
+        let result = moksha_store::cache::remove(&captcha_lease_cache_key(&lease_scope))
+            .await
+            .map_err(Into::into);
         let _ = sender.send(result);
     });
     receiver

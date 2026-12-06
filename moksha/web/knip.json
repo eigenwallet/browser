@@ -4,9 +4,18 @@
     "src/app/main.tsx",
     "index.html",
     "src/background/background.ts",
-    "background.html"
+    "background.html",
+    "src/widget.tsx",
+    "widget.html",
+    "site/captcha.ts",
+    "site/index.html",
+    "site/captcha.html",
+    "firefox/content.ts",
+    "firefox/extension-worker.ts",
+    "firefox/verify-widget.ts",
+    "firefox/dev-reload.ts"
   ],
-  "project": ["src/**/*.{ts,tsx,js,jsx}"],
+  "project": ["src/**/*.{ts,tsx,js,jsx}", "site/**/*.ts", "firefox/**/*.ts"],
   "ignoreExportsUsedInFile": true,
   "tags": ["-lintignore"]
 }

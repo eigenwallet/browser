@@ -10,34 +10,23 @@ import {
   SvgIcon,
   Tooltip,
 } from "@mui/material";
-import {
-  CircularProgressWithSubtitle,
-  CliLogsBox,
-} from "gui-shared/components";
-import type { CliLog } from "gui-shared/models";
-import { useLogScrollback, type HashedLog } from "gui-shared/store";
-import { useMemo, useState } from "react";
-import { openExtensionWallet, usesExtension } from "@/engine-client/extensionTransport";
+import { CircularProgressWithSubtitle } from "gui-shared/components";
+import { useLogScrollback } from "gui-shared/store";
+import { useMemo, useState, type ReactNode } from "react";
+import LogViewer from "@/shared/ui/logViewer/LogViewer";
+import { toLogLine, type LogLine } from "@/shared/ui/logViewer/logLines";
 import { PROMPT_WINDOW } from "@/extension/prompt/promptWindow";
+import { SwapIdentity } from "./SwapCardFrame";
 
-export default function SwapLogsDialog({ swapId }: { swapId: string | null }) {
+export default function SwapLogsDialog({
+  swapId,
+  details,
+}: {
+  swapId: string | null;
+  details?: ReactNode;
+}) {
   const [open, setOpen] = useState(false);
   const testId = swapId === null ? "swap-logs" : `swap-logs-${swapId}`;
-
-  if (usesExtension) {
-    return (
-      <Tooltip title="View logs in the extension">
-        <IconButton
-          size="small"
-          aria-label="View logs in the extension"
-          data-testid={testId}
-          onClick={openExtensionWallet}
-        >
-          <LogsIcon />
-        </IconButton>
-      </Tooltip>
-    );
-  }
 
   return (
     <>
@@ -52,7 +41,11 @@ export default function SwapLogsDialog({ swapId }: { swapId: string | null }) {
         </IconButton>
       </Tooltip>
       {open && (
-        <OpenSwapLogsDialog swapId={swapId} onClose={() => setOpen(false)} />
+        <OpenSwapLogsDialog
+          swapId={swapId}
+          details={details}
+          onClose={() => setOpen(false)}
+        />
       )}
     </>
   );
@@ -60,9 +53,11 @@ export default function SwapLogsDialog({ swapId }: { swapId: string | null }) {
 
 function OpenSwapLogsDialog({
   swapId,
+  details,
   onClose,
 }: {
   swapId: string | null;
+  details: ReactNode;
   onClose: () => void;
 }) {
   const { logs, failure } = useLogScrollback();
@@ -70,9 +65,17 @@ function OpenSwapLogsDialog({
     () =>
       swapId === null
         ? logs
-        : (logs?.filter(({ log }) => isRelatedToSwap(log, swapId)) ?? null),
+        : (logs?.filter((entry) => isRelatedToSwap(toLogLine(entry), swapId)) ??
+          null),
     [logs, swapId],
   );
+
+  const close = (
+    <Button onClick={onClose} variant="contained">
+      Close
+    </Button>
+  );
+  const loaded = failure == null && swapLogs != null && swapLogs.length > 0;
 
   return (
     <Dialog
@@ -81,11 +84,22 @@ function OpenSwapLogsDialog({
       fullWidth
       maxWidth="lg"
       fullScreen={PROMPT_WINDOW}
+      slotProps={{
+        paper: {
+          sx: loaded && !PROMPT_WINDOW ? { height: "min(760px, 90vh)" } : {},
+        },
+      }}
     >
-      <DialogTitle sx={{ overflowWrap: "anywhere" }}>
-        {swapId === null ? "Logs" : `Logs of swap ${swapId}`}
+      <DialogTitle sx={{ display: "flex", alignItems: "center", gap: 1 }}>
+        Logs
+        {swapId !== null && (
+          <Box sx={{ display: "flex", alignItems: "center", gap: 0.25 }}>
+            <SwapIdentity swapId={swapId} />
+            {details}
+          </Box>
+        )}
       </DialogTitle>
-      <DialogContent>
+      <DialogContent sx={{ display: "flex", flexDirection: "column" }}>
         {failure != null ? (
           <Alert severity="error">
             The persisted log could not be read: {failure.message}
@@ -107,24 +121,22 @@ function OpenSwapLogsDialog({
               : "No retained engine logs mention this swap."}
           </Alert>
         ) : (
-          <CliLogsBox
-            minHeight="min(20rem, 70vh)"
+          <LogViewer
             logs={swapLogs}
             label={swapId === null ? "Logs" : "Logs relevant to the swap"}
+            fileName={swapId === null ? "moksha-log" : `moksha-swap-${swapId}`}
+            height="100%"
+            actions={close}
           />
         )}
       </DialogContent>
-      <DialogActions>
-        <Button onClick={onClose} variant="contained">
-          Close
-        </Button>
-      </DialogActions>
+      {!loaded && <DialogActions>{close}</DialogActions>}
     </Dialog>
   );
 }
 
-export function isRelatedToSwap(log: CliLog | string, swapId: string): boolean {
-  return (typeof log === "string" ? log : JSON.stringify(log)).includes(swapId);
+export function isRelatedToSwap(line: LogLine, swapId: string): boolean {
+  return line.haystack.includes(swapId.toLowerCase());
 }
 
 function LogsIcon() {

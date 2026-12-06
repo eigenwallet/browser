@@ -1,14 +1,19 @@
-import { Button, CircularProgress, Tooltip, type ButtonProps } from "@mui/material";
+import { CircularProgress, type ButtonProps } from "@mui/material";
 import { useSnackbar } from "notistack";
-import { startTransition, useActionState } from "react";
+import { startTransition, useActionState, useRef } from "react";
+import LiveStatus from "./LiveStatus";
+import ReasonButton from "./ReasonButton";
 
 export default function ActionButton<T>({
   onInvoke,
   onSuccess,
   displayErrorSnackbar = true,
   loading = false,
+  showProgress = true,
   tooltipTitle,
   disabled = false,
+  disabledReason = null,
+  busyStatus,
   endIcon,
   children,
   ...rest
@@ -17,9 +22,13 @@ export default function ActionButton<T>({
   onSuccess?: (result: T) => void;
   displayErrorSnackbar?: boolean;
   loading?: boolean;
+  showProgress?: boolean;
   tooltipTitle?: string;
+  disabledReason?: string | null;
+  busyStatus?: string;
 }) {
   const { enqueueSnackbar } = useSnackbar();
+  const running = useRef(false);
   const [, invoke, pending] = useActionState(async () => {
     try {
       const result = await onInvoke();
@@ -31,23 +40,41 @@ export default function ActionButton<T>({
           autoHideDuration: 60 * 1000,
           variant: "error",
         });
+    } finally {
+      running.current = false;
     }
     return null;
   }, null);
   const busy = pending || loading;
 
   const button = (
-    <span>
-      <Button
-        {...rest}
-        disabled={disabled || busy}
-        endIcon={busy ? <CircularProgress size={24} color="inherit" /> : endIcon}
-        onClick={() => startTransition(invoke)}
-      >
-        {children}
-      </Button>
-    </span>
+    <ReasonButton
+      {...rest}
+      disabled={disabled}
+      disabledReason={disabledReason}
+      busy={busy}
+      tooltip={tooltipTitle}
+      endIcon={
+        busy && showProgress ? (
+          <CircularProgress size={24} color="inherit" />
+        ) : (
+          endIcon
+        )
+      }
+      onClick={() => {
+        if (running.current) return;
+        running.current = true;
+        startTransition(invoke);
+      }}
+    >
+      {children}
+    </ReasonButton>
   );
-  if (tooltipTitle === undefined) return button;
-  return <Tooltip title={tooltipTitle}>{button}</Tooltip>;
+  if (busyStatus === undefined) return button;
+  return (
+    <>
+      {button}
+      <LiveStatus>{busy ? busyStatus : null}</LiveStatus>
+    </>
+  );
 }

@@ -22,25 +22,11 @@ import {
   selectEngineQuery,
 } from "./engineQueriesSlice";
 import { pastSwapsReloaded, selectPastSwapsNextOffset } from "./historySlice";
-import {
-  selectEngineLifecycle,
-  selectExtensionConnection,
-  selectRecoveryMode,
-} from "./engineSlice";
-import { selectEndpoints, selectMoneroNodes } from "./browserSettingsSlice";
-import {
-  makerDialAddresses,
-  makerQuoteUrl,
-  makerSubscriptionCommandCompleted,
-  makerSubscriptionFailed,
-  makerSubscriptionRequested,
-  selectMakerSubscription,
-} from "./makerSlice";
-import { BUILD_NETWORK } from "@/shared/lib/buildNetwork";
+import { selectEngineLifecycle, selectRecoveryMode } from "./engineSlice";
+import { selectMoneroNodes } from "./browserSettingsSlice";
 import { browserWalletChanged } from "./swapsSlice";
 import {
   automaticSetupAnswer,
-  selectWallet,
   selectWalletSetup,
   walletReady,
   walletSetupFailed,
@@ -69,8 +55,7 @@ export const startAppListening = listenerMiddleware.startListening.withTypes<
 
 export interface ListenerEngine {
   sendCommand(command: Command): Promise<void>;
-  clearCrashes(): void;
-  usesExtension: boolean;
+  isWidget: boolean;
 }
 
 type RefreshedQuery = Exclude<EngineQueryKey, "autoResume">;
@@ -112,10 +97,10 @@ const BOUNDED_QUERIES: Record<
     missingResponseError:
       "The engine completed the backup query without returning a status",
   },
-  moneroScannerWorkload: {
-    command: { cmd: "monero_scanner_workload" },
+  storageDiagnostics: {
+    command: { cmd: "storage_diagnostics" },
     missingResponseError:
-      "The engine completed the scanner query without returning a workload",
+      "The engine completed the storage query without returning diagnostics",
   },
   syncSummary: {
     command: { cmd: "sync_summary" },
@@ -144,11 +129,12 @@ export function startEngineListeners(
   startFollowUpListeners(engine);
   startEstimateListener(engine);
   startSetupAnswerListener(engine);
-  if (import.meta.env.VITE_FIREFOX_EXTENSION !== true)
-    startMakerSubscriptionListener(engine);
+}
+
+export function startCrashListener(clearCrashes: () => void): void {
   startAppListening({
     actionCreator: engineCrashesClearWanted,
-    effect: () => engine.clearCrashes(),
+    effect: clearCrashes,
   });
 }
 
@@ -156,7 +142,7 @@ function startQueryListeners(engine: ListenerEngine): void {
   let walletTransactionsStale = false;
 
   async function readWalletTransactions(api: ListenerApi): Promise<void> {
-    if (engine.usesExtension) return;
+    if (engine.isWidget) return;
     if (
       selectEngineQuery(api.getState(), "walletTransactions").type === "pending"
     ) {
@@ -178,11 +164,15 @@ function startQueryListeners(engine: ListenerEngine): void {
     }
   }
 
+  let pastSwapsStale = false;
+
   async function reloadPastSwaps(api: ListenerApi): Promise<void> {
     if (selectEngineQuery(api.getState(), "pastSwaps").type === "pending") {
+      pastSwapsStale = true;
       return;
     }
 
+    pastSwapsStale = false;
     api.dispatch(pastSwapsReloaded());
     await loadPastSwapsPage(api, 0);
   }
@@ -207,6 +197,7 @@ function startQueryListeners(engine: ListenerEngine): void {
       { cmd: "list_past_swaps", args: { limit: PAST_SWAPS_PAGE_SIZE, offset } },
       "The engine completed the past-swap query without returning a page",
     );
+    if (pastSwapsStale) return reloadPastSwaps(api);
     if (selectEngineQuery(api.getState(), "pastSwaps").type === "ready") {
       await loadOlderPastSwaps(api);
     }
@@ -267,7 +258,7 @@ function startFollowUpListeners(engine: ListenerEngine): void {
       dispatch(browserWalletChanged());
       dispatch(peerStateCleared());
       dispatch(walletReady(action.payload.event));
-      if (!engine.usesExtension) dispatch(autoResumeRequested());
+      if (!engine.isWidget) dispatch(autoResumeRequested());
       dispatch(engineQueryWanted("syncSummary"));
       refreshSwapLists(dispatch);
       dispatch(engineQueryWanted("swapDrivers"));
@@ -349,7 +340,7 @@ function startAutoResumeListener(engine: ListenerEngine): void {
   startAppListening({
     actionCreator: autoResumeRequested,
     effect: async (_action, api) => {
-      if (engine.usesExtension || selectRecoveryMode(api.getState())) return;
+      if (engine.isWidget || selectRecoveryMode(api.getState())) return;
       if (selectEngineQuery(api.getState(), "autoResume").type === "pending") {
         return;
       }
@@ -520,60 +511,6 @@ function startSetupAnswerListener(engine: ListenerEngine): void {
         });
       } catch (error) {
         dispatch(walletSetupFailed(errorMessage(error)));
-      }
-    },
-  });
-}
-
-function wantedMakerSubscription(
-  state: BrowserRootState,
-  engine: ListenerEngine,
-): string | null {
-  if (
-    engine.usesExtension &&
-    selectExtensionConnection(state).state !== "connected"
-  )
-    return null;
-  const maker = selectEndpoints(state).maker.trim();
-  if (
-    maker === "" ||
-    selectEngineLifecycle(state).phase !== "ready" ||
-    selectWallet(state) == null ||
-    selectMakerSubscription(state)?.maker === maker
-  )
-    return null;
-  return maker;
-}
-
-function startMakerSubscriptionListener(engine: ListenerEngine): void {
-  startAppListening({
-    predicate: (_action, state) =>
-      wantedMakerSubscription(state, engine) !== null,
-    effect: async (_action, { getState, dispatch }) => {
-      const maker = wantedMakerSubscription(getState(), engine);
-      if (maker === null) return;
-      const requestId = crypto.randomUUID();
-      const request = engine.sendCommand({
-        cmd: "subscribe_maker",
-        args: {
-          maker: makerDialAddresses(BUILD_NETWORK),
-          quote_url: makerQuoteUrl(BUILD_NETWORK),
-        },
-      });
-      dispatch(makerSubscriptionRequested({ maker, request_id: requestId }));
-      try {
-        await request;
-        dispatch(
-          makerSubscriptionCommandCompleted({ maker, request_id: requestId }),
-        );
-      } catch (error) {
-        dispatch(
-          makerSubscriptionFailed({
-            maker,
-            request_id: requestId,
-            error: errorMessage(error),
-          }),
-        );
       }
     },
   });

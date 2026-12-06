@@ -16,25 +16,28 @@ import { engineEvent } from "@/protocol/engineEvent";
 import { swapCardsSlice } from "@/state/swapCardsSlice";
 import { swapsSlice } from "@/state/swapsSlice";
 import CaptchaDialogs from "./CaptchaDialogs";
-import { clearWebsiteCaptchas, receiveWebsiteCaptcha } from "@/website/websiteCaptcha";
+import {
+  clearWebsiteCaptchas,
+  receiveWebsiteCaptcha,
+} from "@/website/websiteCaptcha";
 
 vi.mock("@/state/store", async () => ({
   useBrowserSelector: (await import("react-redux")).useSelector,
 }));
 
 const solveCaptcha = vi.fn();
-vi.mock("@/engine-client/engine", () => ({ solveCaptcha: () => solveCaptcha() }));
+vi.mock("@/engine-client/engine", () => ({
+  solveCaptcha: () => solveCaptcha(),
+}));
 
-const removeWidget = vi.fn();
-vi.mock("./hcaptchaApi", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./hcaptchaApi")>();
-  return {
-    ...actual,
-    loadHcaptcha: () =>
-      Promise.resolve({ render: () => 1, reset: () => {}, remove: () => {} }),
-    renderHcaptcha: () => removeWidget,
-  };
-});
+const SITE = "https://site.test";
+vi.mock("@/extension/platform/extensionRole", async (original) => ({
+  ...(await original<typeof import("@/extension/platform/extensionRole")>()),
+  isWidget: true,
+}));
+vi.mock("@/widgetTransport", () => ({
+  widgetSite: () => ({ captchaUrl: `${SITE}/captcha.html` }),
+}));
 
 let container: HTMLDivElement;
 let elsewhere: HTMLDivElement;
@@ -57,7 +60,6 @@ afterEach(async () => {
   elsewhere.remove();
   clearWebsiteCaptchas();
   answers.mockClear();
-  removeWidget.mockClear();
   solveCaptcha.mockClear();
   vi.unstubAllGlobals();
 });
@@ -111,7 +113,8 @@ function challenge(request_id: string, required: boolean) {
 
 const modal = () =>
   document.querySelector('[role="dialog"][aria-modal="true"]');
-const widget = () => document.querySelector('[data-testid="hcaptcha-widget"]');
+const widget = () =>
+  document.querySelector<HTMLIFrameElement>('[data-testid="captcha-frame"]');
 const button = (testId: string) =>
   document.querySelector<HTMLButtonElement>(`[data-testid="${testId}"]`);
 
@@ -155,7 +158,7 @@ it.each([true, false])(
     expect(modal()).toBeNull();
     expect(elsewhere.getAttribute("aria-hidden")).toBeNull();
     expect(engine.getState().captcha.captchaChallenges).toHaveLength(1);
-    expect(removeWidget).toHaveBeenCalled();
+    expect(widget()).toBeNull();
     expect(answers).not.toHaveBeenCalled();
     expect(solveCaptcha).not.toHaveBeenCalled();
 
@@ -167,6 +170,37 @@ it.each([true, false])(
     expect(solveCaptcha).not.toHaveBeenCalled();
   },
 );
+
+it("sends the token of the website's CAPTCHA frame to the extension", async () => {
+  const engine = store();
+  await page(engine);
+  await act(async () => deliver(engine, "first", true));
+
+  expect(widget()?.src).toBe(`${SITE}/captcha.html`);
+  const child = widget()!.contentWindow!;
+  const posted = vi.fn();
+  child.postMessage = posted;
+  const message = (data: unknown) =>
+    act(async () => {
+      window.dispatchEvent(
+        new MessageEvent("message", { data, origin: SITE, source: child }),
+      );
+    });
+  await message({ type: "ready" });
+  const [request] = posted.mock.calls[0] as [
+    { nonce: string; siteKey: string },
+  ];
+  expect(request.siteKey).toBe("site-key");
+  await message({ type: "token", nonce: request.nonce, token: "solved" });
+
+  expect(answers).toHaveBeenCalledOnce();
+  expect(answers).toHaveBeenCalledWith({
+    nonce: "nonce-first",
+    kind: "token",
+    token: "solved",
+  });
+  expect(solveCaptcha).not.toHaveBeenCalled();
+});
 
 const expired = (request_id: string) =>
   captchaFinished({

@@ -20,6 +20,7 @@ import {
 import { extensionReconnected } from "./engineSlice";
 import { engineQueriesStopped } from "./engineQueriesSlice";
 import { walletReady } from "./walletSlice";
+import { widgetBitcoinChanged, widgetWalletChanged } from "./widgetSnapshot";
 
 export const bitcoinLockEstimateWanted = createAction<{
   purpose: BitcoinLockEstimatePurpose;
@@ -145,7 +146,9 @@ export const bitcoinLockSlice = createSlice({
           action.payload.input;
       })
       .addCase(walletReady, clearEstimates)
+      .addCase(widgetWalletChanged, clearEstimates)
       .addCase(extensionReconnected, clearEstimates)
+      .addCase(widgetBitcoinChanged, clearEstimates)
       .addMatcher(onEngine("BitcoinLockAmountEstimate"), (slice, action) => {
         const estimate = action.payload.event;
         const status = slice.bitcoinLockEstimateStatus[estimate.purpose];

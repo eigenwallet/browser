@@ -6,13 +6,6 @@ export const SWAP_CARD_MAX_WIDTH = 666;
 export const SWAP_BOX_HEIGHT = 731;
 export const SWAP_CARD_HEIGHT = 446;
 
-export const swapFlowDialogPaperSx = {
-  maxWidth: SWAP_FLOW_MAX_WIDTH,
-  height: `min(${SWAP_BOX_HEIGHT}px, calc(100dvh - 64px))`,
-  borderRadius: 3,
-  overflow: "hidden",
-} as const;
-
 export const promptContentSx = {
   width: "100%",
   height: "100%",
@@ -30,8 +23,6 @@ export const swapFlowCardSx = {
   mx: "auto",
   p: { xs: 2, sm: 3 },
   borderRadius: 3,
-  border: "1px solid",
-  borderColor: "divider",
   boxShadow: 3,
   display: "flex",
   flexDirection: "column",
@@ -44,21 +35,6 @@ export const swapFlowActionSx = {
   fontSize: "1.125rem",
 } as const;
 
-export const swapFlowActionsSx = {
-  mt: "auto",
-  position: { xs: "sticky", sm: "static" },
-  bottom: 0,
-  zIndex: 1,
-  mx: { xs: -2, sm: 0 },
-  px: { xs: 2, sm: 0 },
-  py: { xs: 1.5, sm: 0 },
-  borderTop: { xs: 1, sm: 0 },
-  borderColor: "divider",
-  bgcolor: "background.paper",
-  display: "flex",
-  gap: 1,
-} as const;
-
 export default function SwapFlowCard({
   children,
   disabledReason,
@@ -67,7 +43,7 @@ export default function SwapFlowCard({
   disabledReason?: string;
 }) {
   return (
-    <Paper elevation={3} sx={{ ...swapFlowCardSx, position: "relative" }}>
+    <Paper variant="outlined" sx={{ ...swapFlowCardSx, position: "relative" }}>
       <Box
         aria-disabled={disabledReason != null || undefined}
         inert={disabledReason != null}

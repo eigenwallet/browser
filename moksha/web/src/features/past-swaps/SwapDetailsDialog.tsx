@@ -26,7 +26,8 @@ import {
 } from "gui-shared/models";
 import { useState, type ReactNode } from "react";
 import { ActivityTile } from "@/shared/ui/activityTiles";
-import { usesExtension } from "@/engine-client/extensionTransport";
+import { VISUALLY_HIDDEN } from "@/shared/ui/visuallyHidden";
+import { focusOnMount } from "@/shared/lib/focusOnMount";
 
 export interface SwapDetails {
   makerAddress: string | null;
@@ -43,7 +44,6 @@ export function runningSwapPrivateDetails(
   approved: LockBitcoinDetails | null,
   stored: WalletTransactionSwap | null,
 ): Pick<SwapDetails, "moneroReceiveAddress" | "progress"> {
-  if (usesExtension) return {};
   if (stored !== null) {
     return {
       moneroReceiveAddress: stored.monero_receive_address,
@@ -84,7 +84,8 @@ export default function SwapDetailsDialog({
           <InformationIcon />
         </IconButton>
       </Tooltip>
-      <SwapDetailsFrame
+      <DetailsDialogFrame
+        title="Swap details"
         titleId={`swap-details-title-${swapId}`}
         testId={`swap-details-dialog-${swapId}`}
         open={open}
@@ -115,7 +116,7 @@ export default function SwapDetailsDialog({
         )}
         <ActivityTile label="Swap" component="div">
           <DetailsRow label="Swap ID">
-            <MonospaceCopy value={swapId} />
+            <MonospaceCopy value={swapId} copyLabel="Copy swap ID" />
           </DetailsRow>
           <DetailsRow label="Maker address">
             <Box component="span" sx={{ fontFamily: "monospace" }}>
@@ -141,22 +142,26 @@ export default function SwapDetailsDialog({
             )}
           </DetailsRow>
         </ActivityTile>
-      </SwapDetailsFrame>
+      </DetailsDialogFrame>
     </>
   );
 }
 
-export function SwapDetailsFrame({
+export function DetailsDialogFrame({
+  title,
   titleId,
   testId,
   open,
   onClose,
+  actions,
   children,
 }: {
+  title: string;
   titleId: string;
   testId: string;
   open: boolean;
   onClose: () => void;
+  actions?: ReactNode;
   children: ReactNode;
 }) {
   return (
@@ -169,13 +174,21 @@ export function SwapDetailsFrame({
       data-testid={testId}
       data-dialog-purpose="details"
     >
-      <DialogTitle id={titleId}>Swap details</DialogTitle>
+      <DialogTitle
+        id={titleId}
+        tabIndex={-1}
+        ref={focusOnMount}
+        sx={{ outline: "none" }}
+      >
+        {title}
+      </DialogTitle>
       <DialogContent
         sx={{ display: "flex", flexDirection: "column", gap: 1.25 }}
       >
         {children}
       </DialogContent>
       <DialogActions>
+        {actions}
         <Button variant="contained" onClick={onClose}>
           Done
         </Button>
@@ -218,21 +231,36 @@ export function DetailsRow({
 
 export function MonospaceCopy({
   value,
+  copyLabel,
   short = false,
 }: {
   value: string;
+  copyLabel: string;
   short?: boolean;
 }) {
   return (
-    <ClickToCopy content={value} showIcon>
+    <ClickToCopy content={value}>
       <Typography
         component="span"
         variant="body2"
         title={short ? value : undefined}
         sx={{ fontFamily: "monospace", overflowWrap: "anywhere" }}
       >
-        {short ? `${value.slice(0, 8)}…${value.slice(-8)}` : value}
+        {short ? (
+          <>
+            <span aria-hidden="true">{`${value.slice(0, 8)}…${value.slice(-8)}`}</span>
+            <span style={VISUALLY_HIDDEN}>{value}</span>
+          </>
+        ) : (
+          value
+        )}
       </Typography>
+      <ButtonBase
+        aria-label={copyLabel}
+        sx={{ borderRadius: 0.5, color: "inherit", fontSize: "inherit" }}
+      >
+        <ContentCopyIcon sx={{ fontSize: "0.8em" }} />
+      </ButtonBase>
     </ClickToCopy>
   );
 }
@@ -259,8 +287,8 @@ export function ReceiveAddressTile({
         {address !== null && (
           <ClickToCopy content={address}>
             <Button
-              component="span"
               size="small"
+              aria-label="Copy Monero receive address"
               variant="outlined"
               color="inherit"
               startIcon={<ContentCopyIcon />}
@@ -308,7 +336,7 @@ export function SwapProgressTile({
   states: SwapStateEntry[] | undefined;
   running: boolean;
 }) {
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(running);
   if (states === undefined || states.length === 0) return null;
 
   const last = states.length - 1;

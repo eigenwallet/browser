@@ -8,21 +8,27 @@ use self::apollo::{after_stored_stamp, apollo_progress_in, apollo_swap_ids, put_
 use self::conflict_policy::{
     observe_membership, observe_stamped, resolve_membership, resolve_write_once, StampedValue,
 };
-use self::history::{paginate_finished_records, past_swap_rows, wallet_transaction_swaps};
+use self::history::{
+    is_finished_taker_swap, paginate_finished_records, past_swap_rows, wallet_transaction_swaps,
+};
 use self::resumable::{resumable_entries, resumable_swap_scan};
 use self::scan::{
-    auto_resume_scan, fail_blocked_swap, monero_address_scan, peer_address_scan, peer_scan,
-    policy_error, report_issues, state_records_in, states_by_swap_in, swap_safety_issues,
-    StorageIssueSeverity, StorageScan,
+    auto_resume_scan, blocks, fail_blocked_swap, monero_address_scan, peer_address_scan,
+    peer_scan, policy_error, report_issues, state_records_in, states_by_swap_in,
+    swap_safety_issues, StorageScan,
 };
 use crate::document_keys::{StateEntryId, StateOrder, SwapDocumentKey, SwapField, WriteStamp};
-use anyhow::{bail, Context, Result};
+use crate::SwapDbError;
+use anyhow::{bail, Context};
 use async_trait::async_trait;
 use automerge::transaction::Transactable;
 use automerge::{ActorId, AutoCommit, ReadDoc, ROOT};
 use js_sys::Date;
 use libp2p::{Multiaddr, PeerId};
-use moksha_protocol::{PastSwapsPage, ResumableSwap, StorageIssueReason, WalletTransactionSwap};
+use moksha_protocol::{
+    PastSwapsPage, ResumableSwap, StorageIssueReason, StorageIssueSeverity, SwapStorageIssue,
+    WalletTransactionSwap,
+};
 use moksha_store::document::Document;
 use monero_address::MoneroAddress;
 use rust_decimal::Decimal;
@@ -66,10 +72,29 @@ struct WriterClock {
     last_allocated: Option<i64>,
 }
 
-pub fn validate_backup_document(document: &AutoCommit) -> Result<()> {
+pub fn validate_backup_document(document: &AutoCommit) -> Result<(), SwapDbError> {
+    let issues = storage_issues_in(document)?;
+    let valid = issues.iter().all(|issue| {
+        issue.severity != StorageIssueSeverity::Blocked
+            && issue.reason == StorageIssueReason::ConcurrentValues
+    });
+    if !valid {
+        return Err(SwapDbError::InvalidBackupData(format!("{issues:?}")));
+    }
+    Ok(())
+}
+
+pub fn storage_issues(document: &Document) -> Result<Vec<SwapStorageIssue>, SwapDbError> {
+    document.with_document(storage_issues_in)?
+}
+
+fn storage_issues_in(document: &AutoCommit) -> Result<Vec<SwapStorageIssue>, SwapDbError> {
     let mut swaps = BTreeSet::new();
     for key in document.keys(ROOT) {
-        match SwapDocumentKey::decode(&key)? {
+        let Ok(key) = SwapDocumentKey::decode(&key) else {
+            continue;
+        };
+        match key {
             SwapDocumentKey::SwapField { swap_id, .. }
             | SwapDocumentKey::StateEntry { swap_id, .. } => {
                 swaps.insert(swap_id);
@@ -83,21 +108,14 @@ pub fn validate_backup_document(document: &AutoCommit) -> Result<()> {
         issues.extend(peer_scan(document, swap_id)?.issues);
         issues.extend(swap_safety_issues(document, swap_id)?);
     }
-    anyhow::ensure!(
-        issues.iter().all(|issue| {
-            issue.severity != StorageIssueSeverity::Blocked
-                && issue.reason == StorageIssueReason::ConcurrentValues
-        }),
-        "Backup contains invalid or conflicting swap data: {issues:?}"
-    );
-    Ok(())
+    Ok(issues)
 }
 
 impl AutomergeDatabase {
-    pub fn new(document: Document) -> Result<Self> {
+    pub fn new(document: Document) -> Result<Self, SwapDbError> {
         let actor = document.actor()?;
-        StateEntryId::new(0, actor.clone()).context("The swap document has an invalid actor")?;
-        let greatest_observed = document.read(greatest_valid_state_micros)?;
+        StateEntryId::new(0, actor.clone())?;
+        let greatest_observed = document.with_document(greatest_valid_state_micros)?;
         Ok(Self {
             document: SendWrapper::new(document),
             actor,
@@ -109,8 +127,15 @@ impl AutomergeDatabase {
     }
 
     #[cfg(test)]
-    async fn for_contract_test() -> Result<Self> {
+    async fn for_contract_test() -> Result<Self, SwapDbError> {
         Self::new(tests::temporary_document(ActorId::from([7_u8; 16])).await?)
+    }
+
+    pub(super) fn read<T>(
+        &self,
+        operation: impl FnOnce(&AutoCommit) -> Result<T, SwapDbError>,
+    ) -> Result<T, SwapDbError> {
+        self.document.with_document(operation)?
     }
 
     pub async fn insert_swap_metadata(
@@ -118,7 +143,7 @@ impl AutomergeDatabase {
         swap_id: Uuid,
         peer_id: PeerId,
         monero_redeem_address: MoneroAddress,
-    ) -> Result<()> {
+    ) -> Result<(), SwapDbError> {
         let peer_key = SwapDocumentKey::SwapField {
             swap_id,
             field: SwapField::MakerPeer,
@@ -131,7 +156,7 @@ impl AutomergeDatabase {
         let address = monero_redeem_address.to_string();
         let stamp = self.write_stamp()?;
         self.document
-            .change(|document| {
+            .change_best_effort(|document| {
                 let write_peer = ensure_insertable(document, &peer_key, &peer_id, "maker")?;
                 let write_address =
                     ensure_insertable(document, &address_key, &address, "Monero address")?;
@@ -151,21 +176,20 @@ impl AutomergeDatabase {
                 }
                 Ok(())
             })
-            .await
+            .await?;
+        Ok(())
     }
 
-    fn state_records(&self, swap_id: Uuid) -> Result<Vec<StateRecord>> {
-        let scan = self
-            .document
-            .read(|document| state_records_in(document, swap_id))?;
+    fn state_records(&self, swap_id: Uuid) -> Result<Vec<StateRecord>, SwapDbError> {
+        let scan = self.read(|document| state_records_in(document, swap_id))?;
         self.observe_states(scan.values.iter().map(|record| record.order.micros()))?;
-        fail_blocked_swap(&scan.issues, swap_id, "Could not read swap states")?;
+        fail_blocked_swap(&scan.issues, swap_id)?;
         report_issues(&scan.issues);
         Ok(scan.values)
     }
 
-    fn states_by_swap(&self) -> Result<StorageScan<(Uuid, Vec<StateRecord>)>> {
-        let scan = self.document.read(states_by_swap_in)?;
+    fn states_by_swap(&self) -> Result<StorageScan<(Uuid, Vec<StateRecord>)>, SwapDbError> {
+        let scan = self.read(states_by_swap_in)?;
         self.observe_states(
             scan.values
                 .iter()
@@ -175,56 +199,66 @@ impl AutomergeDatabase {
         Ok(scan)
     }
 
-    fn monero_redeem_address(&self, swap_id: Uuid) -> Result<MoneroAddress> {
+    fn monero_redeem_address(&self, swap_id: Uuid) -> Result<MoneroAddress, SwapDbError> {
         let key = SwapDocumentKey::SwapField {
             swap_id,
             field: SwapField::MoneroAddress,
         };
-        let address = self.document.read(|document| {
+        let address = self.read(|document| {
             resolve_write_once(observe_stamped(document, &key)?)
                 .map_err(|error| policy_error("Monero redeem address", error))?
-                .with_context(|| format!("No Monero redeem address is stored for swap {swap_id}"))
+                .ok_or_else(|| {
+                    SwapDbError::InvalidData(format!(
+                        "No Monero redeem address is stored for swap {swap_id}"
+                    ))
+                })
         })?;
         parse_monero_address(&address, swap_id)
     }
 
-    fn peer(&self, swap_id: Uuid) -> Result<Option<PeerId>> {
-        let scan = self
-            .document
-            .read(|document| peer_scan(document, swap_id))?;
-        fail_blocked_swap(&scan.issues, swap_id, "Could not read the maker peer")?;
+    fn apollo_progress(&self, swap_id: Uuid) -> Result<Option<ApolloProgress>, SwapDbError> {
+        self.read(|document| apollo_progress_in(document, swap_id))
+    }
+
+    fn peer(&self, swap_id: Uuid) -> Result<Option<PeerId>, SwapDbError> {
+        let scan = self.read(|document| peer_scan(document, swap_id))?;
+        fail_blocked_swap(&scan.issues, swap_id)?;
         report_issues(&scan.issues);
         Ok(scan.values.into_iter().next())
     }
 
     #[cfg(test)]
-    fn auto_resume(&self, swap_id: Uuid) -> Result<bool> {
-        let scan = self
-            .document
-            .read(|document| auto_resume_scan(document, swap_id))?;
+    fn auto_resume(&self, swap_id: Uuid) -> Result<bool, SwapDbError> {
+        let scan = self.read(|document| auto_resume_scan(document, swap_id))?;
         resolve_auto_resume(scan, swap_id)
     }
 
-    pub async fn set_auto_resume(&self, swap_id: Uuid, auto_resume: bool) -> Result<()> {
+    pub async fn set_auto_resume(
+        &self,
+        swap_id: Uuid,
+        auto_resume: bool,
+    ) -> Result<(), SwapDbError> {
         let stamp = self.write_stamp()?;
         self.document
-            .change(|document| put_auto_resume(document, swap_id, stamp, auto_resume))
-            .await
+            .change_best_effort(|document| {
+                put_auto_resume(document, swap_id, stamp, auto_resume).map_err(Into::into)
+            })
+            .await?;
+        Ok(())
     }
 
-    fn auto_resume_candidates(&self, candidates: Vec<Uuid>) -> Result<Vec<Uuid>> {
-        self.document
-            .read(|document| auto_resume_candidates_in(document, candidates))
+    fn auto_resume_candidates(&self, candidates: Vec<Uuid>) -> Result<Vec<Uuid>, SwapDbError> {
+        self.read(|document| auto_resume_candidates_in(document, candidates))
     }
 
-    fn swap_scan(&self) -> Result<StorageScan<(PeerId, Uuid, Vec<StateRecord>)>> {
+    fn swap_scan(&self) -> Result<StorageScan<(PeerId, Uuid, Vec<StateRecord>)>, SwapDbError> {
         let states = self.states_by_swap()?;
         let mut scan = StorageScan {
             values: Vec::new(),
             issues: states.issues,
         };
         for (swap_id, records) in states.values {
-            let (peer, safety_issues) = self.document.read(|document| {
+            let (peer, safety_issues) = self.read(|document| {
                 Ok((
                     peer_scan(document, swap_id)?,
                     swap_safety_issues(document, swap_id)?,
@@ -233,7 +267,7 @@ impl AutomergeDatabase {
             let peer_id = peer.values.into_iter().next();
             scan.issues.extend(peer.issues);
             scan.issues.extend(safety_issues);
-            if scan.issues.iter().any(|issue| issue.blocks(swap_id)) {
+            if scan.issues.iter().any(|issue| blocks(issue, swap_id)) {
                 continue;
             }
             let Some(peer_id) = peer_id else {
@@ -244,19 +278,32 @@ impl AutomergeDatabase {
         Ok(scan)
     }
 
-    fn ordered_swap_records(&self) -> Result<Vec<SwapRecord>> {
+    fn all_swaps(&self) -> Result<Vec<(PeerId, Uuid, State)>, SwapDbError> {
         let scan = self.swap_scan()?;
         report_issues(&scan.issues);
         let mut swaps = Vec::new();
         for (peer_id, swap_id, states) in scan.values {
-            let first = states
-                .first()
-                .with_context(|| format!("No state in database for swap: {swap_id}"))?;
-            let last = states
-                .last()
-                .with_context(|| format!("No state in database for swap: {swap_id}"))?;
-            let first_state = parse_state(&first.blob, swap_id)?;
-            let last_state = parse_state(&last.blob, swap_id)?;
+            let latest = states.last().ok_or_else(|| {
+                SwapDbError::InvalidData(format!("No state in database for swap: {swap_id}"))
+            })?;
+            swaps.push((peer_id, swap_id, parse_state(&latest.blob)?));
+        }
+        Ok(swaps)
+    }
+
+    fn ordered_swap_records(&self) -> Result<Vec<SwapRecord>, SwapDbError> {
+        let scan = self.swap_scan()?;
+        report_issues(&scan.issues);
+        let mut swaps = Vec::new();
+        for (peer_id, swap_id, states) in scan.values {
+            let first = states.first().ok_or_else(|| {
+                SwapDbError::InvalidData(format!("No state in database for swap: {swap_id}"))
+            })?;
+            let last = states.last().ok_or_else(|| {
+                SwapDbError::InvalidData(format!("No state in database for swap: {swap_id}"))
+            })?;
+            let first_state = parse_state(&first.blob)?;
+            let last_state = parse_state(&last.blob)?;
             if safely_aborted(&first_state) && safely_aborted(&last_state) {
                 continue;
             }
@@ -274,10 +321,14 @@ impl AutomergeDatabase {
         Ok(swaps)
     }
 
-    fn past_swaps_page(&self, limit: u32, offset: u32) -> Result<PastSwapsPage> {
+    fn past_swaps_page(&self, limit: u32, offset: u32) -> Result<PastSwapsPage, SwapDbError> {
         let (finished, next_offset) =
             paginate_finished_records(self.ordered_swap_records()?, limit, offset)?;
-        let swaps = past_swap_rows(finished, |id| self.monero_redeem_address(id));
+        let swaps = past_swap_rows(
+            finished,
+            |id| self.monero_redeem_address(id),
+            |id| self.apollo_progress(id),
+        );
 
         Ok(PastSwapsPage {
             swaps,
@@ -286,58 +337,67 @@ impl AutomergeDatabase {
         })
     }
 
-    fn write_stamp(&self) -> Result<WriteStamp> {
-        WriteStamp::new(current_micros()?, self.actor.clone())
-            .context("Could not create a document write stamp")
+    fn write_stamp(&self) -> Result<WriteStamp, SwapDbError> {
+        WriteStamp::new(current_micros(), self.actor.clone())
     }
 
-    fn allocate_state_entry(&self, now_micros: i64) -> Result<StateEntryId> {
-        anyhow::ensure!(now_micros >= 0, "The state clock is before the Unix epoch");
+    fn allocate_state_entry(&self, now_micros: i64) -> Result<StateEntryId, SwapDbError> {
+        if now_micros < 0 {
+            return Err(SwapDbError::InvalidData(
+                "The state clock is before the Unix epoch".to_owned(),
+            ));
+        }
         let clock = self
             .clock
             .lock()
-            .map_err(|_| anyhow::anyhow!("The state clock lock was poisoned"))?;
+            .map_err(|_| SwapDbError::StateClockPoisoned)?;
         let observed_next = clock
             .greatest_observed
             .map(|micros| {
-                micros
-                    .checked_add(1)
-                    .context("The observed state timestamp range is exhausted")
+                micros.checked_add(1).ok_or_else(|| {
+                    SwapDbError::InvalidData(
+                        "The observed state timestamp range is exhausted".to_owned(),
+                    )
+                })
             })
             .transpose()?;
         let local_next = clock
             .last_allocated
             .map(|micros| {
-                micros
-                    .checked_add(1)
-                    .context("The local state timestamp range is exhausted")
+                micros.checked_add(1).ok_or_else(|| {
+                    SwapDbError::InvalidData(
+                        "The local state timestamp range is exhausted".to_owned(),
+                    )
+                })
             })
             .transpose()?;
         let micros = [Some(now_micros), observed_next, local_next]
             .into_iter()
             .flatten()
             .max()
-            .context("No state timestamp candidate was available")?;
+            .ok_or_else(|| {
+                SwapDbError::InvalidData("No state timestamp candidate was available".to_owned())
+            })?;
         StateEntryId::new(micros, self.actor.clone())
     }
 
-    fn mark_state_allocated(&self, entry_id: &StateEntryId) -> Result<()> {
+    fn mark_state_allocated(&self, entry_id: &StateEntryId) -> Result<(), SwapDbError> {
         let mut clock = self
             .clock
             .lock()
-            .map_err(|_| anyhow::anyhow!("The state clock lock was poisoned"))?;
+            .map_err(|_| SwapDbError::StateClockPoisoned)?;
         clock.last_allocated = Some(entry_id.order().micros());
         Ok(())
     }
 
-    fn observe_states(&self, micros: impl Iterator<Item = i64>) -> Result<()> {
+    fn observe_states(&self, micros: impl Iterator<Item = i64>) -> Result<(), SwapDbError> {
         let Some(greatest) = micros.max() else {
             return Ok(());
         };
         let mut clock = self
             .clock
             .lock()
-            .map_err(|_| anyhow::anyhow!("The state clock lock was poisoned"))?;
+            .map_err(|_| SwapDbError::StateClockPoisoned)?;
         clock.greatest_observed = Some(
             clock
                 .greatest_observed
@@ -346,11 +406,15 @@ impl AutomergeDatabase {
         Ok(())
     }
 
-    async fn insert_state_at(&self, swap_id: Uuid, state: State, now_micros: i64) -> Result<()> {
-        let blob = serde_json::to_string(&Swap::from(state))
-            .with_context(|| format!("Failed to serialize the state of swap {swap_id}"))?;
+    async fn insert_state_at(
+        &self,
+        swap_id: Uuid,
+        state: State,
+        now_micros: i64,
+    ) -> Result<(), SwapDbError> {
+        let blob = serde_json::to_string(&Swap::from(state))?;
         self.document
-            .change(|document| {
+            .change_best_effort(|document| {
                 let entry_id = self.allocate_state_entry(now_micros)?;
                 let key = SwapDocumentKey::StateEntry {
                     swap_id,
@@ -362,36 +426,48 @@ impl AutomergeDatabase {
                     "The actor-owned state entry {encoded_key} is already occupied"
                 );
                 document.put(ROOT, encoded_key, blob)?;
-                self.mark_state_allocated(&entry_id)
+                self.mark_state_allocated(&entry_id).map_err(Into::into)
             })
-            .await
+            .await?;
+        Ok(())
     }
 }
 
 impl AutomergeDatabase {
-    pub fn resumable_swaps(&self) -> Result<Vec<ResumableSwap>> {
+    pub fn resumable_swaps(&self) -> Result<Vec<ResumableSwap>, SwapDbError> {
         let scan = resumable_swap_scan(self)?;
         report_issues(&scan.issues);
         resumable_entries(scan)
     }
 
-    pub fn past_swaps(&self, limit: u32, offset: u32) -> Result<PastSwapsPage> {
+    pub fn past_swaps(&self, limit: u32, offset: u32) -> Result<PastSwapsPage, SwapDbError> {
         self.past_swaps_page(limit, offset)
-            .context("Failed to read past swaps")
     }
 
-    pub fn swaps_by_bitcoin_txid(&self) -> Result<HashMap<String, WalletTransactionSwap>> {
-        let records = self
-            .ordered_swap_records()
-            .context("Failed to read the swaps")?;
-        wallet_transaction_swaps(records, |id| self.monero_redeem_address(id))
+    pub fn finished_swap_count(&self) -> Result<u32, SwapDbError> {
+        let records = self.ordered_swap_records()?;
+        let count = records
+            .iter()
+            .filter(|record| is_finished_taker_swap(record))
+            .count();
+        u32::try_from(count).map_err(|_| {
+            SwapDbError::InvalidData("The number of finished swaps is too large".to_owned())
+        })
     }
 
-    pub async fn auto_resumable_swap_ids(&self) -> Result<Vec<Uuid>> {
-        let swaps = self
-            .all()
-            .await
-            .context("Failed to load swaps for automatic resume")?;
+    pub fn swaps_by_bitcoin_txid(
+        &self,
+    ) -> Result<HashMap<String, WalletTransactionSwap>, SwapDbError> {
+        let records = self.ordered_swap_records()?;
+        wallet_transaction_swaps(
+            records,
+            |id| self.monero_redeem_address(id),
+            |id| self.apollo_progress(id),
+        )
+    }
+
+    pub async fn auto_resumable_swap_ids(&self) -> Result<Vec<Uuid>, SwapDbError> {
+        let swaps = self.all_swaps()?;
         let candidates = swaps.into_iter().filter_map(|(_, swap_id, state)| {
             let State::Bob(state) = state else {
                 return None;
@@ -405,7 +481,7 @@ impl AutomergeDatabase {
 
 #[async_trait]
 impl Database for AutomergeDatabase {
-    async fn insert_peer_id(&self, swap_id: Uuid, peer_id: PeerId) -> Result<()> {
+    async fn insert_peer_id(&self, swap_id: Uuid, peer_id: PeerId) -> anyhow::Result<()> {
         SendWrapper::new(async {
             insert_once(
                 &self.document,
@@ -417,12 +493,13 @@ impl Database for AutomergeDatabase {
                 "maker",
                 self.write_stamp()?,
             )
-            .await
+            .await?;
+            Ok(())
         })
         .await
     }
 
-    async fn get_peer_id(&self, swap_id: Uuid) -> Result<PeerId> {
+    async fn get_peer_id(&self, swap_id: Uuid) -> anyhow::Result<PeerId> {
         self.peer(swap_id)?
             .with_context(|| format!("No peer id in the database for swap {swap_id}"))
     }
@@ -431,7 +508,7 @@ impl Database for AutomergeDatabase {
         &self,
         swap_id: Uuid,
         address_pool: MoneroAddressPool,
-    ) -> Result<()> {
+    ) -> anyhow::Result<()> {
         SendWrapper::new(async {
             let address = single_redeem_address(address_pool, swap_id)?.to_string();
             insert_once(
@@ -444,17 +521,18 @@ impl Database for AutomergeDatabase {
                 "Monero address",
                 self.write_stamp()?,
             )
-            .await
+            .await?;
+            Ok(())
         })
         .await
     }
 
-    async fn get_monero_address_pool(&self, swap_id: Uuid) -> Result<MoneroAddressPool> {
-        single_address_pool(self.monero_redeem_address(swap_id)?)
+    async fn get_monero_address_pool(&self, swap_id: Uuid) -> anyhow::Result<MoneroAddressPool> {
+        Ok(single_address_pool(self.monero_redeem_address(swap_id)?)?)
     }
 
-    async fn get_monero_addresses(&self) -> Result<Vec<MoneroAddress>> {
-        let scan = self.document.read(monero_address_scan)?;
+    async fn get_monero_addresses(&self) -> anyhow::Result<Vec<MoneroAddress>> {
+        let scan = self.read(monero_address_scan)?;
         report_issues(&scan.issues);
         let mut unique = BTreeMap::new();
         for address in scan.values {
@@ -463,21 +541,20 @@ impl Database for AutomergeDatabase {
         Ok(unique.into_values().collect())
     }
 
-    async fn insert_address(&self, peer_id: PeerId, address: Multiaddr) -> Result<()> {
+    async fn insert_address(&self, peer_id: PeerId, address: Multiaddr) -> anyhow::Result<()> {
         SendWrapper::new(async {
             insert_set_member(
                 &self.document,
                 SwapDocumentKey::PeerAddress { peer_id, address },
             )
-            .await
+            .await?;
+            Ok(())
         })
         .await
     }
 
-    async fn get_addresses(&self, peer_id: PeerId) -> Result<Vec<Multiaddr>> {
-        let scan = self
-            .document
-            .read(|document| peer_address_scan(document, Some(&peer_id)))?;
+    async fn get_addresses(&self, peer_id: PeerId) -> anyhow::Result<Vec<Multiaddr>> {
+        let scan = self.read(|document| peer_address_scan(document, Some(&peer_id)))?;
         report_issues(&scan.issues);
         let mut addresses = scan
             .values
@@ -488,10 +565,8 @@ impl Database for AutomergeDatabase {
         Ok(addresses)
     }
 
-    async fn get_all_peer_addresses(&self) -> Result<Vec<(PeerId, Vec<Multiaddr>)>> {
-        let scan = self
-            .document
-            .read(|document| peer_address_scan(document, None))?;
+    async fn get_all_peer_addresses(&self) -> anyhow::Result<Vec<(PeerId, Vec<Multiaddr>)>> {
+        let scan = self.read(|document| peer_address_scan(document, None))?;
         report_issues(&scan.issues);
         let mut grouped: BTreeMap<String, (PeerId, BTreeMap<String, Multiaddr>)> = BTreeMap::new();
         for (peer_id, address) in scan.values {
@@ -507,7 +582,7 @@ impl Database for AutomergeDatabase {
             .collect())
     }
 
-    async fn get_swap_start_date(&self, swap_id: Uuid) -> Result<String> {
+    async fn get_swap_start_date(&self, swap_id: Uuid) -> anyhow::Result<String> {
         let records = self.state_records(swap_id)?;
         let first = records
             .first()
@@ -515,47 +590,39 @@ impl Database for AutomergeDatabase {
         Ok(format_state_time(first.order.micros()))
     }
 
-    async fn insert_latest_state(&self, swap_id: Uuid, state: State) -> Result<()> {
+    async fn insert_latest_state(&self, swap_id: Uuid, state: State) -> anyhow::Result<()> {
         SendWrapper::new(async {
-            self.insert_state_at(swap_id, state, current_micros()?)
-                .await
+            self.insert_state_at(swap_id, state, current_micros())
+                .await?;
+            Ok(())
         })
         .await
     }
 
-    async fn get_state(&self, swap_id: Uuid) -> Result<State> {
+    async fn get_state(&self, swap_id: Uuid) -> anyhow::Result<State> {
         let records = self.state_records(swap_id)?;
         let latest = records
             .last()
             .with_context(|| format!("No state in database for swap: {swap_id}"))?;
-        parse_state(&latest.blob, swap_id)
+        Ok(parse_state(&latest.blob)?)
     }
 
-    async fn get_states(&self, swap_id: Uuid) -> Result<Vec<State>> {
+    async fn get_states(&self, swap_id: Uuid) -> anyhow::Result<Vec<State>> {
         self.state_records(swap_id)?
             .iter()
-            .map(|record| parse_state(&record.blob, swap_id))
+            .map(|record| parse_state(&record.blob).map_err(Into::into))
             .collect()
     }
 
-    async fn all(&self) -> Result<Vec<(PeerId, Uuid, State)>> {
-        let scan = self.swap_scan()?;
-        report_issues(&scan.issues);
-        let mut swaps = Vec::new();
-        for (peer_id, swap_id, states) in scan.values {
-            let latest = states
-                .last()
-                .with_context(|| format!("No state in database for swap: {swap_id}"))?;
-            swaps.push((peer_id, swap_id, parse_state(&latest.blob, swap_id)?));
-        }
-        Ok(swaps)
+    async fn all(&self) -> anyhow::Result<Vec<(PeerId, Uuid, State)>> {
+        Ok(self.all_swaps()?)
     }
 
     async fn all_paginated(
         &self,
         limit: u32,
         offset: u32,
-    ) -> Result<Vec<(PeerId, Uuid, State, State)>> {
+    ) -> anyhow::Result<Vec<(PeerId, Uuid, State, State)>> {
         Ok(self
             .ordered_swap_records()?
             .into_iter()
@@ -576,7 +643,7 @@ impl Database for AutomergeDatabase {
         &self,
         swap_id: Uuid,
         proof: TransferProof,
-    ) -> Result<()> {
+    ) -> anyhow::Result<()> {
         SendWrapper::new(async {
             let proof = serde_json::to_string(&proof).with_context(|| {
                 format!("Failed to serialize the transfer proof of swap {swap_id}")
@@ -591,17 +658,21 @@ impl Database for AutomergeDatabase {
                 "transfer proof",
                 self.write_stamp()?,
             )
-            .await
+            .await?;
+            Ok(())
         })
         .await
     }
 
-    async fn get_buffered_transfer_proof(&self, swap_id: Uuid) -> Result<Option<TransferProof>> {
+    async fn get_buffered_transfer_proof(
+        &self,
+        swap_id: Uuid,
+    ) -> anyhow::Result<Option<TransferProof>> {
         let key = SwapDocumentKey::SwapField {
             swap_id,
             field: SwapField::TransferProof,
         };
-        let proof = self.document.read(|document| {
+        let proof = self.read(|document| {
             resolve_write_once(observe_stamped(document, &key)?)
                 .map_err(|error| policy_error("transfer proof", error))
         })?;
@@ -613,11 +684,11 @@ impl Database for AutomergeDatabase {
             .transpose()
     }
 
-    async fn has_swap(&self, swap_id: Uuid) -> Result<bool> {
+    async fn has_swap(&self, swap_id: Uuid) -> anyhow::Result<bool> {
         Ok(!self.state_records(swap_id)?.is_empty())
     }
 
-    async fn insert_recovered_swap(&self, recovered: RecoveredSwap) -> Result<bool> {
+    async fn insert_recovered_swap(&self, recovered: RecoveredSwap) -> anyhow::Result<bool> {
         SendWrapper::new(async {
             let RecoveredSwap {
                 swap_id,
@@ -639,9 +710,10 @@ impl Database for AutomergeDatabase {
             let blob = serde_json::to_string(&Swap::from(State::Bob(state)))
                 .with_context(|| format!("Failed to serialize the state of swap {swap_id}"))?;
             let stamp = self.write_stamp()?;
-            let now_micros = current_micros()?;
-            self.document
-                .change(|document| {
+            let now_micros = current_micros();
+            let inserted = self
+                .document
+                .change_best_effort(|document| {
                     if !state_records_in(document, swap_id)?.values.is_empty() {
                         return Ok(false);
                     }
@@ -674,69 +746,76 @@ impl Database for AutomergeDatabase {
                     put_apollo_progress(document, swap_id, stamp.clone(), &apollo)?;
                     Ok(true)
                 })
-                .await
+                .await?;
+            Ok(inserted)
         })
         .await
     }
 
-    async fn get_apollo_progress(&self, swap_id: Uuid) -> Result<Option<ApolloProgress>> {
-        self.document
-            .read(|document| apollo_progress_in(document, swap_id))
+    async fn get_apollo_progress(&self, swap_id: Uuid) -> anyhow::Result<Option<ApolloProgress>> {
+        Ok(self.apollo_progress(swap_id)?)
     }
 
     async fn insert_apollo_if_absent(
         &self,
         swap_id: Uuid,
         progress: ApolloProgress,
-    ) -> Result<bool> {
+    ) -> anyhow::Result<bool> {
         SendWrapper::new(async {
             let stamp = self.write_stamp()?;
-            self.document
-                .change(|document| {
+            let inserted = self
+                .document
+                .change_best_effort(|document| {
                     if apollo_progress_in(document, swap_id)?.is_some() {
                         return Ok(false);
                     }
                     put_apollo_progress(document, swap_id, stamp, &progress)?;
                     Ok(true)
                 })
-                .await
+                .await?;
+            Ok(inserted)
         })
         .await
     }
 
-    async fn append_apollo_progress(&self, swap_id: Uuid, progress: ApolloProgress) -> Result<()> {
+    async fn append_apollo_progress(
+        &self,
+        swap_id: Uuid,
+        progress: ApolloProgress,
+    ) -> anyhow::Result<()> {
         SendWrapper::new(async {
             let stamp = self.write_stamp()?;
             self.document
-                .change(|document| {
+                .change_best_effort(|document| {
                     let stamp = after_stored_stamp(document, swap_id, stamp, &self.actor)?;
-                    put_apollo_progress(document, swap_id, stamp, &progress)
+                    put_apollo_progress(document, swap_id, stamp, &progress).map_err(Into::into)
                 })
-                .await
+                .await?;
+            Ok(())
         })
         .await
     }
 
-    async fn pending_apollo_progress(&self) -> Result<PendingApollo> {
-        self.document.read(|document| {
+    async fn pending_apollo_progress(&self) -> anyhow::Result<PendingApollo> {
+        Ok(self.document.with_document(|document| {
             let mut pending = PendingApollo::default();
-            for swap_id in apollo_swap_ids(document)? {
+            for swap_id in apollo_swap_ids(document) {
                 match apollo_progress_in(document, swap_id) {
                     Ok(Some(progress)) if !progress.is_complete() => {
                         pending.ready.push((swap_id, progress));
                     }
                     Ok(_) => {}
-                    Err(error) => pending.corrupt.push((swap_id.to_string(), error)),
+                    Err(error) => pending.corrupt.push((swap_id.to_string(), error.into())),
                 }
             }
-            Ok(pending)
-        })
+            pending
+        })?)
     }
 
     async fn get_alice_swaps_with_pending_tx_lock(
         &self,
         _updated_since: i64,
-    ) -> Result<Vec<(Uuid, State)>> {
+    ) -> anyhow::Result<Vec<(Uuid, State)>> {
         bail!("The browser database stores no maker swaps")
     }
 
@@ -746,7 +825,7 @@ impl Database for AutomergeDatabase {
         _peer_id: PeerId,
         _state: State,
         _timeout: Duration,
-    ) -> Result<()> {
+    ) -> anyhow::Result<()> {
         bail!("The browser database stores no maker swaps")
     }
 }
@@ -757,9 +836,9 @@ async fn insert_once(
     value: String,
     field: &str,
     stamp: WriteStamp,
-) -> Result<()> {
+) -> Result<(), SwapDbError> {
     document
-        .change(|document| {
+        .change_best_effort(|document| {
             if !ensure_insertable(document, &key, &value, field)? {
                 return Ok(());
             }
@@ -768,18 +847,20 @@ async fn insert_once(
                 .put(ROOT, key.encode()?, stored)
                 .map_err(Into::into)
         })
-        .await
+        .await?;
+    Ok(())
 }
 
-async fn insert_set_member(document: &Document, key: SwapDocumentKey) -> Result<()> {
+async fn insert_set_member(document: &Document, key: SwapDocumentKey) -> Result<(), SwapDbError> {
     document
-        .change(|document| {
+        .change_best_effort(|document| {
             if address_present(document, &key)? {
                 return Ok(());
             }
             document.put(ROOT, key.encode()?, true).map_err(Into::into)
         })
-        .await
+        .await?;
+    Ok(())
 }
 
 fn ensure_insertable(
@@ -787,21 +868,22 @@ fn ensure_insertable(
     key: &SwapDocumentKey,
     value: &str,
     field: &str,
-) -> Result<bool> {
+) -> Result<bool, SwapDbError> {
     let stored = resolve_write_once(observe_stamped(document, key)?)
         .map_err(|error| policy_error(field, error))?;
     let Some(stored) = stored else {
         return Ok(true);
     };
-    anyhow::ensure!(
-        stored == value,
-        "A different {field} is already stored at {}",
-        key.encode()?
-    );
+    if stored != value {
+        return Err(SwapDbError::InvalidData(format!(
+            "A different {field} is already stored at {}",
+            key.encode()?
+        )));
+    }
     Ok(false)
 }
 
-fn address_present(document: &AutoCommit, key: &SwapDocumentKey) -> Result<bool> {
+fn address_present(document: &AutoCommit, key: &SwapDocumentKey) -> Result<bool, SwapDbError> {
     resolve_membership(observe_membership(document, key)?)
         .map_err(|error| policy_error("peer address", error))
 }
@@ -811,18 +893,17 @@ fn put_auto_resume(
     swap_id: Uuid,
     stamp: WriteStamp,
     auto_resume: bool,
-) -> Result<()> {
+) -> Result<(), SwapDbError> {
     let key = SwapDocumentKey::SwapField {
         swap_id,
         field: SwapField::AutoResume,
     };
     let stored = StampedValue::new(stamp, auto_resume.to_string()).encode()?;
-    document
-        .put(ROOT, key.encode()?, stored)
-        .map_err(Into::into)
+    document.put(ROOT, key.encode()?, stored)?;
+    Ok(())
 }
 
-fn resolve_auto_resume(scan: StorageScan<bool>, swap_id: Uuid) -> Result<bool> {
+fn resolve_auto_resume(scan: StorageScan<bool>, swap_id: Uuid) -> Result<bool, SwapDbError> {
     report_issues(&scan.issues);
 
     if let Some(preference) = scan.values.into_iter().next() {
@@ -832,14 +913,18 @@ fn resolve_auto_resume(scan: StorageScan<bool>, swap_id: Uuid) -> Result<bool> {
         return Ok(true);
     }
 
-    bail!("The auto-resume preference for swap {swap_id} is invalid")
+    Err(SwapDbError::InvalidData(format!(
+        "The auto-resume preference for swap {swap_id} is invalid"
+    )))
 }
 
-fn auto_resume_candidates_in(document: &AutoCommit, candidates: Vec<Uuid>) -> Result<Vec<Uuid>> {
+fn auto_resume_candidates_in(
+    document: &AutoCommit,
+    candidates: Vec<Uuid>,
+) -> Result<Vec<Uuid>, SwapDbError> {
     let mut selected = Vec::new();
     for swap_id in candidates {
-        let preference = resolve_auto_resume(auto_resume_scan(document, swap_id)?, swap_id)
-            .with_context(|| format!("Failed to read auto-resume preference for swap {swap_id}"))?;
+        let preference = resolve_auto_resume(auto_resume_scan(document, swap_id)?, swap_id)?;
         if preference {
             selected.push(swap_id);
         }
@@ -847,8 +932,8 @@ fn auto_resume_candidates_in(document: &AutoCommit, candidates: Vec<Uuid>) -> Re
     Ok(selected)
 }
 
-fn greatest_valid_state_micros(document: &AutoCommit) -> Result<Option<i64>> {
-    Ok(document
+fn greatest_valid_state_micros(document: &AutoCommit) -> Option<i64> {
+    document
         .keys(ROOT)
         .filter_map(|encoded_key| {
             let Ok(SwapDocumentKey::StateEntry { entry_id, .. }) =
@@ -858,36 +943,47 @@ fn greatest_valid_state_micros(document: &AutoCommit) -> Result<Option<i64>> {
             };
             Some(entry_id.order().micros())
         })
-        .max())
+        .max()
 }
 
-fn single_redeem_address(address_pool: MoneroAddressPool, swap_id: Uuid) -> Result<MoneroAddress> {
+fn single_redeem_address(
+    address_pool: MoneroAddressPool,
+    swap_id: Uuid,
+) -> Result<MoneroAddress, SwapDbError> {
     let mut addresses = address_pool.iter();
-    let first = addresses
-        .next()
-        .with_context(|| format!("The Monero address pool of swap {swap_id} is empty"))?;
+    let first = addresses.next().ok_or_else(|| {
+        SwapDbError::InvalidData(format!(
+            "The Monero address pool of swap {swap_id} is empty"
+        ))
+    })?;
     if addresses.next().is_some() {
-        bail!("The browser database cannot store multiple Monero addresses for swap {swap_id}");
+        return Err(SwapDbError::InvalidData(format!(
+            "The browser database cannot store multiple Monero addresses for swap {swap_id}"
+        )));
     }
-    first
-        .address()
-        .with_context(|| format!("The Monero address of swap {swap_id} is not concrete"))
+    first.address().ok_or_else(|| {
+        SwapDbError::InvalidData(format!(
+            "The Monero address of swap {swap_id} is not concrete"
+        ))
+    })
 }
 
-pub(crate) fn single_address_pool(address: MoneroAddress) -> Result<MoneroAddressPool> {
-    Ok(MoneroAddressPool::new(vec![
-        LabeledMoneroAddress::with_address(address, Decimal::ONE, String::new())?,
-    ]))
+pub(crate) fn single_address_pool(address: MoneroAddress) -> Result<MoneroAddressPool, SwapDbError> {
+    let labeled = LabeledMoneroAddress::with_address(address, Decimal::ONE, String::new())
+        .map_err(|error| SwapDbError::InvalidData(error.to_string()))?;
+    Ok(MoneroAddressPool::new(vec![labeled]))
 }
 
-fn parse_monero_address(address: &str, swap_id: Uuid) -> Result<MoneroAddress> {
-    MoneroAddress::from_str_with_unchecked_network(address)
-        .with_context(|| format!("Invalid Monero address stored for swap {swap_id}"))
+fn parse_monero_address(address: &str, swap_id: Uuid) -> Result<MoneroAddress, SwapDbError> {
+    MoneroAddress::from_str_with_unchecked_network(address).map_err(|error| {
+        SwapDbError::InvalidData(format!(
+            "Invalid Monero address stored for swap {swap_id}: {error}"
+        ))
+    })
 }
 
-fn parse_state(state: &str, swap_id: Uuid) -> Result<State> {
-    let swap: Swap = serde_json::from_str(state)
-        .with_context(|| format!("Failed to deserialize a state of swap {swap_id}"))?;
+fn parse_state(state: &str) -> Result<State, SwapDbError> {
+    let swap: Swap = serde_json::from_str(state)?;
     Ok(swap.into())
 }
 
@@ -895,8 +991,8 @@ fn safely_aborted(state: &State) -> bool {
     matches!(state, State::Alice(AliceState::SafelyAborted))
 }
 
-fn current_micros() -> Result<i64> {
-    Ok(moksha_time::now_micros())
+fn current_micros() -> i64 {
+    moksha_time::now_micros()
 }
 
 fn format_state_time(id: i64) -> String {

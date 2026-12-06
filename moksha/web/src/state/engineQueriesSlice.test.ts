@@ -19,11 +19,8 @@ import engineQueriesReducer, {
   type EngineQueryKey,
   selectEngineQuery,
 } from "./engineQueriesSlice";
-import {
-  extensionSnapshot,
-  extensionSnapshotReceived,
-  PRIVATE_ENGINE_ERROR,
-} from "./extensionProtocol";
+import { PRIVATE_ENGINE_ERROR } from "./extensionProtocol";
+import { widgetSnapshot, widgetSnapshotReceived } from "./widgetSnapshot";
 import { store } from "./store";
 
 const reduce = engineQueriesReducer;
@@ -36,7 +33,7 @@ const ALL_KEYS: EngineQueryKey[] = [
   "syncSummary",
   "apolloStatus",
   "memoryUsage",
-  "moneroScannerWorkload",
+  "storageDiagnostics",
 ];
 
 const QUERIES: { key: EngineQueryKey; response: EngineEvent }[] = [
@@ -66,8 +63,15 @@ const QUERIES: { key: EngineQueryKey; response: EngineEvent }[] = [
     response: { channelName: "MemoryUsage", event: { bytes: 1 } },
   },
   {
-    key: "moneroScannerWorkload",
-    response: { channelName: "MoneroScannerWorkload", event: { jobs: {} } },
+    key: "storageDiagnostics",
+    response: {
+      channelName: "StorageDiagnostics",
+      event: {
+        documents: [],
+        restore_journal: { type: "Empty" },
+        swap_issues: [],
+      },
+    },
   },
 ];
 
@@ -187,6 +191,7 @@ describe("engineQueriesSlice", () => {
       walletTransactions: idle,
       syncSummary: idle,
       apolloStatus: idle,
+      storageDiagnostics: idle,
     });
   });
 
@@ -312,7 +317,7 @@ it("keeps the driver phase when a superseded registry query fails", () => {
   );
 });
 
-it("gives a website the same query statuses as before, without the wallet's errors", () => {
+it("gives a widget the statuses of its swap queries, without the wallet's errors", () => {
   for (const key of ALL_KEYS) {
     store.dispatch(engineQueryRequested({ key, requestId: key }));
     store.dispatch(
@@ -320,22 +325,19 @@ it("gives a website the same query statuses as before, without the wallet's erro
     );
   }
 
-  const snapshot = extensionSnapshot(store.getState());
+  const snapshot = widgetSnapshot(store.getState(), {
+    makerPeer: "maker-peer",
+    ownsSwap: () => true,
+    walletToken: () => "token",
+    bitcoinRevision: () => 1,
+  });
 
   const failed = { type: "failed", error: PRIVATE_ENGINE_ERROR };
-  expect(snapshot.engineQueries).toEqual({
-    resumableSwaps: failed,
-    pastSwaps: failed,
-    swapDrivers: failed,
-    autoResume: failed,
-    syncSummary: failed,
-    memoryUsage: failed,
-    moneroScannerWorkload: failed,
-  });
+  expect(snapshot.engineQueries).toEqual({ swapDrivers: failed });
   expect(JSON.stringify(snapshot)).not.toContain("secret");
 
   store.dispatch(walletUiStateReceived({ engineQueries: initial }));
-  store.dispatch(extensionSnapshotReceived(snapshot));
+  store.dispatch(widgetSnapshotReceived(snapshot));
   for (const key of Object.keys(snapshot.engineQueries) as EngineQueryKey[])
     expect(selectEngineQuery(store.getState(), key)).toEqual(failed);
   expect(selectEngineQuery(store.getState(), "walletTransactions")).toEqual(

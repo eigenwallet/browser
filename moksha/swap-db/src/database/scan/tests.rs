@@ -1,7 +1,4 @@
-use super::{
-    auto_resume_scan, peer_address_scan, peer_scan, state_records_in, StorageIssue,
-    StorageIssueSeverity,
-};
+use super::{auto_resume_scan, peer_address_scan, peer_scan, state_records_in};
 use crate::database::tests::{
     first_state, last_state, merge_changes, put_membership_raw, put_stamped_raw, raw_change,
     raw_state_change, state_blob, test_peer,
@@ -9,7 +6,9 @@ use crate::database::tests::{
 use crate::document_keys::{SwapDocumentKey, SwapField};
 use automerge::AutoCommit;
 use libp2p::Multiaddr;
-use moksha_protocol::{StorageIssueReason, StorageKeyClass};
+use moksha_protocol::{
+    StorageIssueReason, StorageIssueSeverity, StorageKeyClass, SwapStorageIssue,
+};
 use uuid::Uuid;
 
 #[wasm_bindgen_test::wasm_bindgen_test]
@@ -40,7 +39,7 @@ fn state_union_and_current_order_converge_in_both_merge_orders() {
 
 #[wasm_bindgen_test::wasm_bindgen_test]
 fn lww_fields_converge_in_both_merge_orders_and_report_concurrent_use() {
-    type Scan = fn(&AutoCommit, Uuid) -> (Vec<String>, Vec<StorageIssue>);
+    type Scan = fn(&AutoCommit, Uuid) -> (Vec<String>, Vec<SwapStorageIssue>);
     let swap_id = Uuid::from_u128(105);
     let left_peer = test_peer(31).to_string();
     let right_peer = test_peer(32).to_string();
@@ -86,7 +85,7 @@ fn lww_fields_converge_in_both_merge_orders_and_report_concurrent_use() {
             assert_eq!(values, vec![right_value.to_owned()], "{field:?}");
             assert_eq!(
                 issues,
-                vec![StorageIssue {
+                vec![SwapStorageIssue {
                     swap_id: Some(swap_id),
                     key_class,
                     reason: StorageIssueReason::ConcurrentValues,

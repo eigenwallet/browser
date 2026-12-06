@@ -19,7 +19,7 @@ import {
 } from "./bitcoinLockSlice";
 import { extensionReconnected } from "./engineSlice";
 import { engineQueriesStopped } from "./engineQueriesSlice";
-import { extensionSnapshot } from "./extensionProtocol";
+import { widgetSnapshot } from "./widgetSnapshot";
 import { store } from "./store";
 import { walletReady } from "./walletSlice";
 
@@ -153,9 +153,14 @@ describe("bitcoinLockSlice", () => {
   });
 });
 
-it("gives a website none of the amount of the wallet", () => {
+it("gives a widget none of the amount of the wallet", () => {
   store.dispatch(setBitcoinAmountInput("0.0123"));
-  const snapshot = extensionSnapshot(store.getState());
+  const snapshot = widgetSnapshot(store.getState(), {
+    makerPeer: "maker-peer",
+    ownsSwap: () => true,
+    walletToken: () => "token",
+    bitcoinRevision: () => 1,
+  });
 
   expect(snapshot).not.toHaveProperty("bitcoinLock");
   expect(JSON.stringify(snapshot)).not.toContain("0.0123");

@@ -8,6 +8,7 @@ import {
 import { clearCrashes } from "@/engine-client/engine";
 import { useBrowserSelector } from "@/state/store";
 import { selectEngineCrashes } from "@/state/engineSlice";
+import { ToneDot } from "./diagnosticsCommonViews";
 
 const ROWS_SX = {
   borderRadius: 3,
@@ -72,15 +73,7 @@ function CrashReport({ report }: { report: EngineCrash }) {
   return (
     <Box sx={{ p: 2, minWidth: 0, display: "grid", gap: 1 }}>
       <Box sx={{ display: "flex", alignItems: "center", gap: 1.5 }}>
-        <Box
-          sx={{
-            width: 8,
-            height: 8,
-            flexShrink: 0,
-            borderRadius: "50%",
-            bgcolor: "warning.main",
-          }}
-        />
+        <ToneDot tone="warning" />
         <Box sx={{ flex: 1, minWidth: 0 }}>
           <Typography component="h3" fontWeight={500}>
             {new Date(report.occurredAt).toLocaleString()}

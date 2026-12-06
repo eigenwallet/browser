@@ -10,26 +10,73 @@ Error.stackTraceLimit = Infinity;
 let panicDetail = null;
 let dead = false;
 
-function report(text) {
-  postMessage(
-    JSON.stringify({
-      channelName: "CliLog",
-      event: { buffer: text },
-    }),
-  );
+const consoleError = console.error.bind(console);
+const consoleWarn =
+  typeof console.warn === "function" ? console.warn.bind(console) : null;
+const consoleInfo =
+  typeof console.info === "function" ? console.info.bind(console) : null;
+
+function formatArgs(args) {
+  let stack;
+  const parts = args.map((arg) => {
+    if (arg instanceof Error) {
+      if (stack === undefined && arg.stack) stack = arg.stack;
+      return arg.message || String(arg);
+    }
+    if (typeof arg === "string") return arg;
+    try {
+      return JSON.stringify(arg);
+    } catch {
+      return String(arg);
+    }
+  });
+  return { message: parts.join(" "), stack };
 }
 
-const consoleError = console.error.bind(console);
+function reportJs(level, message, stack) {
+  if (typeof globalThis.mokshaAppendLogs !== "function") {
+    return;
+  }
+  const entry = {
+    source: "js",
+    context: "worker",
+    timestamp: new Date().toISOString(),
+    level,
+    message,
+    ...(stack ? { stack } : {}),
+  };
+  void globalThis.mokshaAppendLogs([JSON.stringify(entry)]).catch((err) => {
+    consoleError("Failed to persist worker log:", err);
+  });
+}
+
+function report(text, stack) {
+  reportJs("ERROR", text, stack);
+}
+
 console.error = (...args) => {
   consoleError(...args);
-  const detail = args
-    .map((arg) =>
-      arg instanceof Error ? arg.stack || arg.message : String(arg),
-    )
-    .join(" ");
+  const { message, stack } = formatArgs(args);
+  const detail = stack || message;
   if (detail.startsWith("panicked at ")) panicDetail = detail;
-  report(detail);
+  reportJs("ERROR", message, stack);
 };
+
+if (consoleWarn !== null) {
+  console.warn = (...args) => {
+    consoleWarn(...args);
+    const { message, stack } = formatArgs(args);
+    reportJs("WARN", message, stack);
+  };
+}
+
+if (consoleInfo !== null) {
+  console.info = (...args) => {
+    consoleInfo(...args);
+    const { message, stack } = formatArgs(args);
+    reportJs("INFO", message, stack);
+  };
+}
 
 function die(reason) {
   if (dead) return;
@@ -134,6 +181,7 @@ async function engineWasmHash(bytes) {
 
 let send;
 try {
+  console.info?.("Engine worker loading WebAssembly module");
   const engine = await import(versionedAssetUrl("moksha_engine.js").href);
   send = engine.send;
   const { default: init, start } = engine;
@@ -142,6 +190,7 @@ try {
   postLoad({ phase: "starting" });
   await init({ module_or_path: compilationResponse });
   start();
+  console.info?.("Engine worker started");
 } catch (err) {
   die(err);
   throw err;

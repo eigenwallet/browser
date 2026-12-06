@@ -9,13 +9,14 @@ import { describe, expect, it } from "vitest";
 import { engineEvent } from "@/protocol/engineEvent";
 import { activeWalletMissing } from "./browserSettingsSlice";
 import { engineDeathReceived } from "./engineSlice";
-import { extensionSnapshot } from "./extensionProtocol";
+import { widgetSnapshot } from "./widgetSnapshot";
 import { store } from "./store";
 import {
   PERSISTED_WALLET_FIELDS,
   walletReady,
   walletSetupFailed,
   walletSlice,
+  type WalletState,
 } from "./walletSlice";
 
 const reduce = walletSlice.reducer;
@@ -212,6 +213,41 @@ describe("walletSlice", () => {
   });
 });
 
+describe("wallet tabs", () => {
+  const tabs = (state: WalletState) =>
+    walletSlice.selectors.selectWalletTabsEnabled({ wallet: state });
+  const setup = {
+    request_id: "setup-request",
+    answered: false,
+    step: { type: "BackupSeed", content: { first_wallet_setup: true } },
+  } satisfies WalletSetupRequest;
+
+  it("open with a wallet and no setup, also after the engine died", () => {
+    const open = reduce(undefined, walletReady(wallet));
+    expect(tabs(reduce(undefined, { type: "none" }))).toBe(false);
+    expect(tabs(open)).toBe(true);
+    expect(tabs({ ...open, walletSetup: setup })).toBe(false);
+    expect(tabs({ ...open, walletSetupInProgress: true })).toBe(false);
+    expect(
+      tabs(reduce(open, engineDeathReceived({ reason: "crashed" }))),
+    ).toBe(true);
+  });
+
+  it("give way to the setup while it has a step, a wait or a retry", () => {
+    const shown = (state: WalletState) =>
+      walletSlice.selectors.selectWalletSetupShown({ wallet: state });
+    const none = reduce(undefined, { type: "none" });
+    const open = reduce(undefined, walletReady(wallet));
+    expect(shown(none)).toBe(false);
+    expect(shown(open)).toBe(false);
+    expect(shown({ ...none, walletSetup: setup })).toBe(true);
+    expect(shown({ ...none, walletSetupInProgress: true })).toBe(true);
+    const failed = reduce(none, walletSetupFailed("The storage refused it"));
+    expect(shown(failed)).toBe(true);
+    expect(shown({ ...failed, wallet: open.wallet })).toBe(false);
+  });
+});
+
 describe("saved wallet state", () => {
   it("saves only the last known balance", async () => {
     const items = new Map<string, string>();
@@ -263,7 +299,7 @@ describe("saved wallet state", () => {
   });
 });
 
-it("gives a website the wallet without its setup, its seed or its saved balance", () => {
+it("gives a widget a token of the wallet, without its setup, its seed or its saved balance", () => {
   store.dispatch(walletReady(wallet));
   store.dispatch(
     engineEvent({
@@ -276,13 +312,24 @@ it("gives a website the wallet without its setup, its seed or its saved balance"
     }),
   );
   store.dispatch(walletSetupFailed("secret setup failure"));
-  const snapshot = extensionSnapshot(store.getState());
+  const snapshot = widgetSnapshot(store.getState(), {
+    makerPeer: "maker-peer",
+    ownsSwap: () => true,
+    walletToken: () => "token",
+    bitcoinRevision: () => 1,
+  });
   expect(Object.keys(snapshot.wallet).sort()).toEqual([
     "activeWalletOperation",
     "bitcoin",
     "wallet",
-    "walletOperations",
   ]);
-  expect(snapshot.wallet.wallet).toEqual(wallet);
-  expect(JSON.stringify(snapshot)).not.toContain("secret setup failure");
+  expect(snapshot.wallet.wallet).toBe("token");
+  const text = JSON.stringify(snapshot);
+  for (const secret of [
+    "secret setup failure",
+    wallet.fingerprint,
+    wallet.address,
+    wallet.peer_id,
+  ])
+    expect(text).not.toContain(secret);
 });

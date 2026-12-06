@@ -11,8 +11,6 @@ import {
 import { type ReactNode, useId, useState } from "react";
 import ExpandableErrorDetails from "@/shared/ui/ExpandableErrorDetails";
 
-const AMBER = "#ffc043";
-
 const pillSx = {
   height: 36,
   flex: "none",
@@ -96,7 +94,7 @@ export default function WalletSyncStatus({
         >
           <Box
             aria-hidden
-            sx={{ width: 8, height: 8, borderRadius: "50%", bgcolor: AMBER }}
+            sx={{ width: 8, height: 8, borderRadius: "50%", bgcolor: "warning.tint" }}
           />
           <Box component="span" sx={labelSx}>
             Not synced

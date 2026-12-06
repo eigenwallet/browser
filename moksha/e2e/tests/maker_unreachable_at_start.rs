@@ -25,6 +25,7 @@ async fn maker_unreachable_at_start() {
         steps::create_wallet(firefox, tabs).await?;
 
         firefox.switch_to(&tabs.site).await?;
+        firefox.enter_widget(PAGE).await?;
         firefox
             .wait_until(
                 "the site to show the inert swap form",
@@ -43,20 +44,20 @@ async fn maker_unreachable_at_start() {
         );
         firefox.screenshot("still-inert").await?;
 
+        ensure!(
+            firefox.find_tab(steps::PROMPT_PAGE).await?.is_none(),
+            "The extension asks a question although the maker is unreachable"
+        );
         firefox.switch_to(&tabs.wallet).await?;
-        let wallet_shows = firefox
+        let swaps = firefox
             .script(
-                "return {
-                     swaps: document.querySelectorAll('[data-testid^=\"swap-card-\"]').length,
-                     questions: document.querySelectorAll(
-                         '[data-testid=\"swap-addresses-monero\"], [data-testid=\"lock-bitcoin-confirm\"]').length,
-                 };",
+                "return document.querySelectorAll('[data-testid^=\"swap-card-\"]').length;",
                 json!([]),
             )
             .await?;
         ensure!(
-            wallet_shows["swaps"] == 0 && wallet_shows["questions"] == 0,
-            "The wallet shows a swap or a question although the maker is unreachable: {wallet_shows}"
+            swaps == json!(0),
+            "The wallet shows {swaps} swaps although the maker is unreachable"
         );
         firefox.screenshot("wallet-untouched").await?;
 

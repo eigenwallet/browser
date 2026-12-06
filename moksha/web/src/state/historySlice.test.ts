@@ -8,7 +8,7 @@ import {
 } from "gui-shared/models";
 import { describe, expect, it } from "vitest";
 import { engineEvent } from "@/protocol/engineEvent";
-import { extensionSnapshot } from "./extensionProtocol";
+import { widgetSnapshot } from "./widgetSnapshot";
 import { historySlice, pastSwapsReloaded } from "./historySlice";
 import { store } from "./store";
 import { walletReady } from "./walletSlice";
@@ -116,7 +116,7 @@ describe("historySlice", () => {
   });
 });
 
-it("gives a website the swap history without the wallet transactions", () => {
+it("gives a widget its resumable swaps without the history or the wallet transactions", () => {
   store.dispatch(
     engineEvent({ channelName: "WalletTransactions", event: transactions }),
   );
@@ -126,13 +126,13 @@ it("gives a website the swap history without the wallet transactions", () => {
       event: { swaps: [pastSwap("swap", 1)], offset: 0 },
     }),
   );
-  const snapshot = extensionSnapshot(store.getState());
-  expect(Object.keys(snapshot.history).sort()).toEqual([
-    "pastSwaps",
-    "pastSwapsNextOffset",
-    "resumableSwaps",
-  ]);
-  expect(snapshot.history.pastSwapsNextOffset).toBeNull();
+  const snapshot = widgetSnapshot(store.getState(), {
+    makerPeer: "maker-peer",
+    ownsSwap: () => true,
+    walletToken: () => "token",
+    bitcoinRevision: () => 1,
+  });
+  expect(Object.keys(snapshot)).not.toContain("history");
   const text = JSON.stringify(snapshot);
   for (const secret of ["secret-txid", "4receive-address"])
     expect(text).not.toContain(secret);

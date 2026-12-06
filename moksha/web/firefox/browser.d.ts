@@ -11,6 +11,8 @@ interface ExtensionTab {
   url?: string;
   title?: string;
   incognito: boolean;
+  discarded?: boolean;
+  status?: "loading" | "complete";
 }
 
 interface ExtensionContentScript {
@@ -25,6 +27,7 @@ interface ExtensionContentScript {
 interface ExtensionWindow {
   id?: number;
   focused?: boolean;
+  incognito?: boolean;
   left?: number;
   top?: number;
   width?: number;
@@ -45,11 +48,6 @@ interface ExtensionPort {
 
 interface ExtensionPortMessage {
   type?: string;
-  origin?: string;
-  network?: string;
-  session?: string;
-  buildCommit?: string;
-  data?: string;
   [field: string]: unknown;
 }
 
@@ -87,6 +85,10 @@ interface ExtensionBrowser {
       message: unknown,
       options: { frameId: number },
     ): Promise<unknown>;
+    onUpdated: ExtensionEvent<
+      (tabId: number, change: { status?: "loading" | "complete" }) => void
+    >;
+    onRemoved: ExtensionEvent<(tabId: number) => void>;
   };
   windows: {
     create(options: {
@@ -98,6 +100,8 @@ interface ExtensionBrowser {
       top?: number;
       incognito: boolean;
     }): Promise<ExtensionWindow>;
+    create(options: { url: string; incognito: boolean }): Promise<ExtensionWindow>;
+    getAll(options: { windowTypes: "normal"[] }): Promise<ExtensionWindow[]>;
     update(
       windowId: number,
       options: {
@@ -131,8 +135,12 @@ interface ExtensionBrowser {
   };
   browserAction: {
     onClicked: ExtensionEvent<() => void>;
+    setBadgeText?: (details: { text: string | null }) => Promise<void>;
+    setBadgeBackgroundColor?: (details: { color: string }) => Promise<void>;
+    setBadgeTextColor?: (details: { color: string }) => Promise<void>;
   };
   storage: {
+    local: ExtensionStorageArea;
     session: ExtensionStorageArea;
   };
 }

@@ -41,8 +41,18 @@ pub(crate) fn active_wallet() -> Result<Document> {
     crate::open_wallet::with_open(|open| open.document.clone())
 }
 
+pub(crate) fn active_wallet_file() -> Result<String> {
+    crate::open_wallet::with_open(|open| wallet_file(open.bitcoin.network()?, &open.fingerprint))?
+}
+
 pub(crate) fn swap_database() -> Result<AutomergeDatabase> {
-    AutomergeDatabase::new(active_wallet()?)
+    Ok(AutomergeDatabase::new(active_wallet()?)?)
+}
+
+pub(crate) async fn finished_swap_count(network: Network, fingerprint: &str) -> Result<u32> {
+    let actor = crate::seeds::actor_id().await?;
+    let document = open_wallet_document(network, fingerprint, actor).await?;
+    Ok(AutomergeDatabase::new(document)?.finished_swap_count()?)
 }
 
 fn wallet_file(network: Network, fingerprint: &str) -> Result<String> {

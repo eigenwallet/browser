@@ -9,6 +9,7 @@ import { BUILD_NETWORK } from "@/shared/lib/buildNetwork";
 import { deploymentMaker } from "@/shared/lib/siteMaker";
 import { extensionReconnected } from "./engineSlice";
 import { walletReady } from "./walletSlice";
+import { widgetWalletChanged } from "./widgetSnapshot";
 
 export interface MakerState {
   makerSubscription: MakerSubscription | null;
@@ -98,6 +99,7 @@ export const makerSlice = createSlice({
   extraReducers: (builder) =>
     builder
       .addCase(walletReady, () => initialState)
+      .addCase(widgetWalletChanged, () => initialState)
       .addCase(extensionReconnected, (slice) => {
         slice.makerSubscription = null;
       })

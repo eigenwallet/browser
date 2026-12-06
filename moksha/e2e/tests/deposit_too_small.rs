@@ -1,8 +1,10 @@
 #![recursion_limit = "256"]
 
 use anyhow::ensure;
+use moksha_e2e::steps::FailureShown;
 use moksha_e2e::{Run, steps};
 use rust_decimal::Decimal;
+use serde_json::json;
 use std::time::Duration;
 use swap_env::config::RefundPolicy;
 use swap_env::env;
@@ -10,6 +12,8 @@ use swap_env::env;
 const SWAP_AMOUNT: bitcoin::Amount = bitcoin::Amount::from_sat(10_000);
 
 const MAKER_PATIENCE: Duration = Duration::from_secs(15);
+
+const DETAILS: Duration = Duration::from_secs(10);
 
 #[tokio::test]
 async fn deposit_too_small() {
@@ -36,10 +40,27 @@ async fn deposit_too_small() {
             let funding = ctx.btc_amount();
             run.deposit(&ctx, SWAP_AMOUNT, funding).await?;
 
-            let shown = steps::setup_failure(firefox, &tabs.wallet).await?;
+            let shown = steps::setup_failure(firefox, tabs, FailureShown::InPrompt).await?;
             ensure!(
-                shown.contains("Anti-spam deposit") && shown.contains("minimum required"),
-                "The wallet shows {shown:?}, which is not the anti-spam deposit rejection"
+                shown.contains("The maker cannot swap this amount"),
+                "The wallet shows {shown:?}, which does not say that the maker refused the amount"
+            );
+            let details = firefox
+                .wait_until(
+                    "the details of the failure",
+                    DETAILS,
+                    "const details = document.querySelector(
+                         '[data-testid=\"swap-setup-failure-dialog\"] details');
+                     if (!details) return false;
+                     details.open = true;
+                     return details.innerText.trim() || false;",
+                    json!([]),
+                )
+                .await?;
+            ensure!(
+                details.as_str().is_some_and(|details| details.contains("Anti-spam deposit")
+                    && details.contains("minimum required")),
+                "The details of the failure say {details}, which is not the anti-spam deposit rejection"
             );
 
             ensure!(

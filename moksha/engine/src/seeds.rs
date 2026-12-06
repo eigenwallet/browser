@@ -3,7 +3,7 @@ use anyhow::{bail, Context, Result};
 use automerge::{transaction::Transactable, ActorId, ReadDoc, ScalarValue, Value, ROOT};
 use bip39::Mnemonic;
 use bitcoin::Network;
-use moksha_protocol::RememberedWallet;
+use moksha_protocol::{DocumentDiagnostics, DocumentRole};
 use moksha_store::document::Document;
 use serde::{Deserialize, Serialize};
 use std::{cell::RefCell, collections::BTreeSet};
@@ -12,6 +12,12 @@ const SEEDS_FILE: &str = "eigenwallet-seeds.automerge";
 
 thread_local! {
     static SEEDS: RefCell<Option<SeedStore>> = const { RefCell::new(None) };
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct RememberedSeed {
+    pub(crate) id: String,
+    pub(crate) created_at_ms: f64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -59,7 +65,7 @@ impl SeedStore {
         .context("Could not serialize the remembered seed")?;
 
         self.document
-            .change(|document| {
+            .change_durable(|document| {
                 if string_at_optional(document, &key)?.is_some() {
                     return Ok(());
                 }
@@ -71,7 +77,7 @@ impl SeedStore {
             .context("Could not remember this wallet's seed")
     }
 
-    fn list(&self, network: Network) -> Result<Vec<RememberedWallet>> {
+    fn list(&self, network: Network) -> Result<Vec<RememberedSeed>> {
         let mut wallets = self.document.read(|document| {
             let mut wallets = Vec::new();
             for encoded_key in document.keys(ROOT) {
@@ -94,7 +100,7 @@ impl SeedStore {
                     .parse::<Mnemonic>()
                     .context("A remembered wallet's stored seed is not a valid seed phrase")?;
                 wallets.push((
-                    RememberedWallet {
+                    RememberedSeed {
                         id: fingerprint(&mnemonic),
                         created_at_ms: stored.created_at_ms,
                     },
@@ -133,14 +139,14 @@ impl SeedStore {
         };
         let encoded_key = key.encode()?;
         self.document
-            .change(|document| document.delete(ROOT, encoded_key).map_err(Into::into))
+            .change_durable(|document| document.delete(ROOT, encoded_key).map_err(Into::into))
             .await
             .context("Could not forget this wallet")
     }
 
     async fn actor_id(&self) -> Result<ActorId> {
         self.document
-            .change(|document| {
+            .change_durable(|document| {
                 if let Some(actor) = actor_at(document)? {
                     return Ok(actor);
                 }
@@ -164,7 +170,7 @@ pub async fn remember(network: Network, mnemonic: &Mnemonic) -> Result<()> {
         .await
 }
 
-pub async fn list(network: Network) -> Result<Vec<RememberedWallet>> {
+pub async fn list(network: Network) -> Result<Vec<RememberedSeed>> {
     store().await?.list(network)
 }
 
@@ -176,17 +182,21 @@ pub async fn forget(network: Network, id: &str) -> Result<()> {
     store().await?.forget(network, id).await
 }
 
+pub(crate) async fn diagnostics() -> Result<DocumentDiagnostics> {
+    let stats = store().await?.document.diagnostics().await?;
+    Ok(crate::storage_diagnostics::document_diagnostics(
+        DocumentRole::Seeds,
+        SEEDS_FILE.to_owned(),
+        stats,
+    ))
+}
+
 pub(crate) async fn actor_id() -> Result<ActorId> {
     store().await?.actor_id().await
 }
 
 async fn store() -> Result<SeedStore> {
-    let cached = SEEDS.with(|slot| {
-        let mut slot = slot.borrow_mut();
-        slot.take_if(|store| store.document.read(|_| Ok(())).is_err());
-        slot.clone()
-    });
-    if let Some(store) = cached {
+    if let Some(store) = SEEDS.with(|slot| slot.borrow().clone()) {
         return Ok(store);
     }
     let store = SeedStore::open(SEEDS_FILE).await?;

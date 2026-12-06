@@ -111,6 +111,11 @@ a:hover {
   height: 28px;
 }
 
+.brand img.brand-mark {
+  height: 28px;
+  filter: invert(1);
+}
+
 .header-label {
   margin-left: 6px;
   padding-left: 12px;

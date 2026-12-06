@@ -22,6 +22,12 @@ fn the_first_typed_cause_in_the_chain_decides_the_kind() {
             SwapSetupErrorKind::AmountNotAccepted,
         ),
         (
+            anyhow::Error::from(StartSwapError::StorageNotDurable(anyhow::anyhow!(
+                "QuotaExceededError"
+            ))),
+            SwapSetupErrorKind::StorageNotDurable,
+        ),
+        (
             anyhow::Error::from(CaptchaError::MakerUnavailable),
             SwapSetupErrorKind::MakerUnavailable,
         ),

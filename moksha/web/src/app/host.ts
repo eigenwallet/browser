@@ -1,6 +1,7 @@
 import type { Host } from "gui-shared/host";
 import { writeClipboard } from "@/shared/lib/clipboard";
-import { logSource, resolveApproval } from "@/engine-client/engine";
+import { resolveApproval } from "@/engine-client/engine";
+import { observeLocalLogs } from "@/engine-client/logArchive";
 import { observeScrollback } from "@/engine-client/logScrollback";
 
 function notInBrowser(command: string): never {
@@ -25,7 +26,7 @@ export const browserHost: Host = {
 
   getVersion: async () => undefined,
 
-  observeLogs: (listener) => observeScrollback(listener, logSource),
+  observeLogs: (listener) => observeScrollback(listener, observeLocalLogs),
 
   swap: {
     buyXmr: () => notInBrowser("buy_xmr"),

@@ -4,6 +4,7 @@ use crate::captcha::{CaptchaChallenge, CaptchaFinished};
 use crate::command::Command;
 use crate::command::CommandName;
 use crate::endpoint::MakerMultiaddr;
+use crate::storage::StorageDiagnostics;
 use crate::swap_driver::{SwapDriverSnapshot, SwapDriverTransition};
 use crate::swap_record::{PastSwapsPage, ResumableSwap};
 use crate::swap_start::{LockBitcoinApproval, SwapSetupErrorKind, SwapStartRequest};
@@ -67,8 +68,8 @@ pub enum EngineEvent {
     SyncSummary(SyncSummary),
     SeedPhrase(SeedPhrase),
     WalletBackup(WalletBackupExport),
-    MoneroScannerWorkload(monero_wallet_ng::scanner::MoneroScannerWorkloadStatus),
     ApolloStatus(swap_bob::apollo::ApolloStatus),
+    StorageDiagnostics(StorageDiagnostics),
     ApolloRecovered {
         #[typeshare(serialized_as = "Vec<string>")]
         swap_ids: Vec<Uuid>,

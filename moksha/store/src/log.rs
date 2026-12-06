@@ -1,7 +1,21 @@
-use anyhow::{bail, Context, Result};
+use crate::extension_storage::StorageError;
 use serde_bytes::{ByteBuf, Bytes};
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashSet;
+
+#[derive(Debug, thiserror::Error)]
+pub enum LogError {
+    #[error("The extension file {name} is already open")]
+    AlreadyOpen { name: String },
+    #[error(transparent)]
+    Storage(#[from] StorageError),
+    #[error("Corrupt Automerge log record at byte {offset}: {reason}")]
+    CorruptRecord { offset: usize, reason: String },
+    #[error("An Automerge log record is too large")]
+    RecordTooLarge,
+    #[error("The Automerge log length overflowed")]
+    LengthOverflow,
+}
 
 const HEADER_LEN: usize = 8;
 const CHANGE: u8 = 1;
@@ -28,33 +42,31 @@ pub struct StoredRecord {
     pub record: Record,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Durability {
+    BestEffort,
+    Required,
+}
+
 pub(crate) struct ChangeLog {
     file: File,
     records: Vec<StoredRecord>,
-    length: usize,
-    poisoned: bool,
+    buffer: Vec<u8>,
+    flushed_len: usize,
+    last_flush_error: Option<String>,
 }
 
 impl ChangeLog {
-    pub(crate) async fn open(name: &str) -> Result<Self> {
-        let file = File::open(name).await?;
-        let bytes = file
-            .read_all()
-            .context("Failed to read the Automerge log")?;
-        let parsed = parse(&bytes).context("Failed to decode the Automerge log")?;
-        if parsed.valid_len != bytes.len() {
-            file.truncate(parsed.valid_len)
-                .context("Failed to truncate the torn Automerge log tail")?;
-            file.flush()
-                .await
-                .context("Failed to flush the repaired Automerge log")?;
-        }
+    pub(crate) async fn open(name: &str) -> Result<Self, LogError> {
+        let (file, bytes) = File::open(name).await?;
+        let records = parse(&bytes)?;
 
         Ok(Self {
             file,
-            records: parsed.records,
-            length: parsed.valid_len,
-            poisoned: false,
+            records,
+            flushed_len: bytes.len(),
+            buffer: bytes,
+            last_flush_error: None,
         })
     }
 
@@ -62,137 +74,120 @@ impl ChangeLog {
         &self.records
     }
 
-    pub(crate) async fn append(&mut self, record: Record) -> Result<i64> {
-        if self.poisoned {
-            bail!("This Automerge log handle is poisoned by an earlier failed append");
+    pub(crate) async fn append(
+        &mut self,
+        record: Record,
+        durability: Durability,
+    ) -> Result<i64, LogError> {
+        let id = i64::try_from(self.buffer.len()).map_err(|_| LogError::LengthOverflow)?;
+        let candidate = [self.buffer.as_slice(), &encode(&record)?].concat();
+        match self.file.write(&candidate).await {
+            Ok(()) => {
+                self.flushed_len = candidate.len();
+                self.last_flush_error = None;
+            }
+            Err(error) if durability == Durability::Required => {
+                self.last_flush_error = Some(error.to_string());
+                return Err(error);
+            }
+            Err(error) => {
+                tracing::warn!(
+                    error = %error,
+                    "Storage refused an Automerge log record; keeping it in memory"
+                );
+                self.last_flush_error = Some(error.to_string());
+            }
         }
-
-        let id = i64::try_from(self.length).context("The Automerge log is too large")?;
-        let frame = encode(&record)?;
-        let new_length = self
-            .length
-            .checked_add(frame.len())
-            .context("The Automerge log length overflowed")?;
-        self.poisoned = true;
-        let written = self
-            .file
-            .append(self.length, &frame)
-            .context("Failed to append an Automerge log record")?;
-        anyhow::ensure!(
-            written == frame.len(),
-            "The Automerge log wrote {written} of {} bytes",
-            frame.len()
-        );
-        self.file
-            .flush()
-            .await
-            .context("Failed to flush an Automerge log record")?;
-        self.poisoned = false;
-
-        self.length = new_length;
+        self.buffer = candidate;
         self.records.push(StoredRecord { id, record });
 
         Ok(id)
     }
 
-    #[cfg(test)]
-    fn bytes(&self) -> Vec<u8> {
-        self.file.read_all().expect("read test log")
+    pub(crate) async fn ensure_durable(&mut self) -> Result<(), LogError> {
+        if let Err(error) = self.file.write(&self.buffer).await {
+            self.last_flush_error = Some(error.to_string());
+            return Err(error);
+        }
+        self.flushed_len = self.buffer.len();
+        self.last_flush_error = None;
+        Ok(())
     }
 
-    #[cfg(test)]
-    pub(crate) fn close_for_test(&self) {
-        self.file.close();
+    pub(crate) async fn flush_if_dirty(&mut self) -> Result<(), LogError> {
+        if self.is_durable() {
+            return Ok(());
+        }
+        self.ensure_durable().await
+    }
+
+    pub(crate) fn is_durable(&self) -> bool {
+        self.flushed_len == self.buffer.len()
+    }
+
+    pub(crate) fn unflushed_bytes(&self) -> usize {
+        self.buffer.len() - self.flushed_len
+    }
+
+    pub(crate) fn last_flush_error(&self) -> Option<&str> {
+        self.last_flush_error.as_deref()
+    }
+
+    pub(crate) fn byte_len(&self) -> usize {
+        self.buffer.len()
     }
 }
 
-struct Parsed {
-    records: Vec<StoredRecord>,
-    valid_len: usize,
-}
-
-fn parse(bytes: &[u8]) -> Result<Parsed> {
+fn parse(bytes: &[u8]) -> Result<Vec<StoredRecord>, LogError> {
     let mut records = Vec::new();
     let mut offset = 0;
 
     while offset < bytes.len() {
+        let corrupt = |reason: &str| LogError::CorruptRecord {
+            offset,
+            reason: reason.to_owned(),
+        };
         if bytes.len() - offset < HEADER_LEN {
-            break;
+            return Err(corrupt("the record header is incomplete"));
         }
-        let length = u32::from_le_bytes(bytes[offset..offset + 4].try_into()?) as usize;
+        let length = u32::from_le_bytes([
+            bytes[offset],
+            bytes[offset + 1],
+            bytes[offset + 2],
+            bytes[offset + 3],
+        ]) as usize;
         let Some(frame_end) = offset
             .checked_add(HEADER_LEN)
             .and_then(|start| start.checked_add(length))
         else {
-            bail!("An Automerge log record length overflowed");
+            return Err(corrupt("the record length overflows"));
         };
         if frame_end > bytes.len() {
-            if valid_frame_exists_anywhere(bytes, offset + HEADER_LEN) {
-                bail!("An Automerge log record length is corrupt before a valid later record");
-            }
-            break;
+            return Err(corrupt("the record ends after the log"));
         }
 
-        let expected_crc = u32::from_le_bytes(bytes[offset + 4..offset + 8].try_into()?);
+        let expected_crc = u32::from_le_bytes([
+            bytes[offset + 4],
+            bytes[offset + 5],
+            bytes[offset + 6],
+            bytes[offset + 7],
+        ]);
         let body = &bytes[offset + HEADER_LEN..frame_end];
         if crc32fast::hash(body) != expected_crc {
-            if valid_frame_exists_after(bytes, frame_end) {
-                bail!("An Automerge log record is corrupt before a valid later record");
-            }
-            break;
+            return Err(corrupt("the record checksum does not match"));
         }
 
-        let id = i64::try_from(offset).context("The Automerge log is too large")?;
-        records.push(StoredRecord {
-            id,
-            record: decode(body).with_context(|| format!("Invalid log record at byte {offset}"))?,
-        });
+        let id = i64::try_from(offset).map_err(|_| LogError::LengthOverflow)?;
+        let record =
+            decode(body).map_err(|reason| LogError::CorruptRecord { offset, reason })?;
+        records.push(StoredRecord { id, record });
         offset = frame_end;
     }
 
-    Ok(Parsed {
-        records,
-        valid_len: offset,
-    })
+    Ok(records)
 }
 
-fn valid_frame_exists_after(bytes: &[u8], offset: usize) -> bool {
-    valid_frame_at(bytes, offset)
-}
-
-fn valid_frame_exists_anywhere(bytes: &[u8], start: usize) -> bool {
-    let Some(last) = bytes.len().checked_sub(HEADER_LEN) else {
-        return false;
-    };
-    (start..=last).any(|offset| valid_frame_at(bytes, offset))
-}
-
-fn valid_frame_at(bytes: &[u8], offset: usize) -> bool {
-    if bytes.len().saturating_sub(offset) < HEADER_LEN {
-        return false;
-    }
-    let Ok(length) = <[u8; 4]>::try_from(&bytes[offset..offset + 4]) else {
-        return false;
-    };
-    let length = u32::from_le_bytes(length) as usize;
-    let Some(end) = offset
-        .checked_add(HEADER_LEN)
-        .and_then(|start| start.checked_add(length))
-    else {
-        return false;
-    };
-    if end > bytes.len() {
-        return false;
-    }
-    let Ok(expected) = <[u8; 4]>::try_from(&bytes[offset + 4..offset + 8]) else {
-        return false;
-    };
-
-    let body = &bytes[offset + HEADER_LEN..end];
-    crc32fast::hash(body) == u32::from_le_bytes(expected) && decode(body).is_ok()
-}
-
-fn encode(record: &Record) -> Result<Vec<u8>> {
+fn encode(record: &Record) -> Result<Vec<u8>, LogError> {
     let mut body = Vec::new();
     match record {
         Record::Change(change) => {
@@ -209,7 +204,7 @@ fn encode(record: &Record) -> Result<Vec<u8>> {
         }
     }
 
-    let length = u32::try_from(body.len()).context("An Automerge log record is too large")?;
+    let length = u32::try_from(body.len()).map_err(|_| LogError::RecordTooLarge)?;
     let mut frame = Vec::with_capacity(HEADER_LEN + body.len());
     frame.extend_from_slice(&length.to_le_bytes());
     frame.extend_from_slice(&crc32fast::hash(&body).to_le_bytes());
@@ -218,44 +213,47 @@ fn encode(record: &Record) -> Result<Vec<u8>> {
     Ok(frame)
 }
 
-fn decode(body: &[u8]) -> Result<Record> {
+fn decode(body: &[u8]) -> Result<Record, String> {
     let Some((kind, payload)) = body.split_first() else {
-        bail!("An Automerge log record is empty");
+        return Err("An Automerge log record is empty".to_owned());
     };
 
     match *kind {
         CHANGE => decode_change(payload),
         BASELINE => {
-            anyhow::ensure!(payload.is_empty(), "A baseline record has a payload");
+            if !payload.is_empty() {
+                return Err("A baseline record has a payload".to_owned());
+            }
             Ok(Record::Baseline)
         }
         SKIPPED_BLOB => {
-            anyhow::ensure!(
-                payload.len() == 32,
-                "A skipped-blob record has the wrong length"
-            );
-            Ok(Record::SkippedBlob {
-                blob_id: payload.try_into()?,
-            })
+            let Ok(blob_id) = <[u8; 32]>::try_from(payload) else {
+                return Err("A skipped-blob record has the wrong length".to_owned());
+            };
+            Ok(Record::SkippedBlob { blob_id })
         }
-        other => bail!("Unknown Automerge log record kind {other}"),
+        other => Err(format!("Unknown Automerge log record kind {other}")),
     }
 }
 
-fn decode_change(payload: &[u8]) -> Result<Record> {
-    anyhow::ensure!(payload.len() >= 10, "A change record is too short");
-    let created_at_ms = read_i64(payload, 0)?;
+fn decode_change(payload: &[u8]) -> Result<Record, String> {
+    if payload.len() < 10 {
+        return Err("A change record is too short".to_owned());
+    }
+    let created_at_ms =
+        i64::from_le_bytes(payload[..8].try_into().expect("checked payload len >= 10"));
     let ours = match payload[8] {
         0 => false,
         1 => true,
-        other => bail!("Invalid ours flag {other}"),
+        other => return Err(format!("Invalid ours flag {other}")),
     };
-    anyhow::ensure!(payload[9] == 0, "A change record has sync cursor metadata");
+    if payload[9] != 0 {
+        return Err("A change record has sync cursor metadata".to_owned());
+    }
     let bytes_at = 10;
-    anyhow::ensure!(
-        payload.len() > bytes_at,
-        "A change record has no change bytes"
-    );
+    if payload.len() <= bytes_at {
+        return Err("A change record has no change bytes".to_owned());
+    }
 
     Ok(Record::Change(ChangeRecord {
         created_at_ms,
@@ -264,22 +262,8 @@ fn decode_change(payload: &[u8]) -> Result<Record> {
     }))
 }
 
-fn read_i64(bytes: &[u8], start: usize) -> Result<i64> {
-    let end = start
-        .checked_add(8)
-        .context("A log field offset overflowed")?;
-    Ok(i64::from_le_bytes(
-        bytes
-            .get(start..end)
-            .context("A log record ended inside an integer")?
-            .try_into()?,
-    ))
-}
-
 pub struct File {
     key: String,
-    bytes: RefCell<Vec<u8>>,
-    closed: Cell<bool>,
 }
 
 thread_local! {
@@ -287,61 +271,24 @@ thread_local! {
 }
 
 impl File {
-    pub async fn open(name: &str) -> Result<Self> {
+    pub async fn open(name: &str) -> Result<(Self, Vec<u8>), LogError> {
         let key = format!("file:{name}");
-        anyhow::ensure!(
-            OPEN_EXTENSION_FILES.with(|files| files.borrow_mut().insert(key.clone())),
-            "The extension file {name} is already open"
-        );
-        let file = Self {
-            key,
-            bytes: Default::default(),
-            closed: Cell::new(false),
-        };
-        if let Some(bytes) = crate::extension_storage::get::<ByteBuf>(&file.key).await? {
-            *file.bytes.borrow_mut() = bytes.into_vec();
+        if !OPEN_EXTENSION_FILES.with(|files| files.borrow_mut().insert(key.clone())) {
+            return Err(LogError::AlreadyOpen {
+                name: name.to_owned(),
+            });
         }
-        Ok(file)
+        let file = Self { key };
+        let bytes = crate::extension_storage::get::<ByteBuf>(&file.key)
+            .await?
+            .map(ByteBuf::into_vec)
+            .unwrap_or_default();
+        Ok((file, bytes))
     }
 
-    pub fn read_all(&self) -> Result<Vec<u8>> {
-        self.ensure_open()?;
-        Ok(self.bytes.borrow().clone())
-    }
-
-    pub fn append(&self, offset: usize, bytes: &[u8]) -> Result<usize> {
-        self.ensure_open()?;
-        let end = offset
-            .checked_add(bytes.len())
-            .context("Extension file size overflow")?;
-        let mut buffer = self.bytes.borrow_mut();
-        if end > buffer.len() {
-            buffer.resize(end, 0);
-        }
-        buffer[offset..end].copy_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    pub fn truncate(&self, length: usize) -> Result<()> {
-        self.ensure_open()?;
-        self.bytes.borrow_mut().resize(length, 0);
+    pub async fn write(&self, bytes: &[u8]) -> Result<(), LogError> {
+        crate::extension_storage::put(&self.key, Bytes::new(bytes)).await?;
         Ok(())
-    }
-
-    pub async fn flush(&self) -> Result<()> {
-        self.ensure_open()?;
-        let bytes = self.bytes.borrow().clone();
-        crate::extension_storage::put(&self.key, Bytes::new(&bytes)).await
-    }
-
-    fn ensure_open(&self) -> Result<()> {
-        anyhow::ensure!(!self.closed.get(), "The extension file is closed");
-        Ok(())
-    }
-
-    #[cfg(test)]
-    fn close(&self) {
-        self.closed.set(true);
     }
 }
 

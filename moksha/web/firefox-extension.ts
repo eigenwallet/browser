@@ -1,5 +1,4 @@
 import { extensionSettings } from "./extension-settings";
-import { sourceCommit } from "./build-commit";
 import { copyFileSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,11 +7,8 @@ import packageJson from "./package.json";
 import standardOrigins from "./firefox/default-origins.json";
 import defaultEsploraUrls from "../default-esplora-urls.json";
 import defaultMoneroNodes from "../default-monero-nodes.json";
-import {
-  hostPattern,
-  localhostNames,
-  siteAllowed,
-} from "./firefox/site-policy";
+import { localhostNames, siteAllowed } from "./firefox/site-policy";
+import { WORKER_STORAGE_TIMEOUT_MS } from "./src/background/storageTimeouts";
 
 const SITE_CONFIG = "virtual:moksha-site-config";
 const webRoot = path.dirname(fileURLToPath(import.meta.url));
@@ -22,31 +18,62 @@ export async function extensionScript(file: string): Promise<string> {
   const { code } = await transformWithEsbuild(source, file, {
     loader: "ts",
     target: "es2022",
+    define: {
+      __MOKSHA_WORKER_STORAGE_TIMEOUT_MS__: String(WORKER_STORAGE_TIMEOUT_MS),
+    },
   });
   return code;
 }
 
 function developmentSiteOrigins(
   development: boolean,
+  grantLoopback: boolean,
   siteUrl: string | undefined,
 ): string[] {
-  if (!development || siteUrl === undefined) return [];
+  if (!development || grantLoopback || siteUrl === undefined) return [];
   const { origin, hostname } = new URL(siteUrl);
   return localhostNames.includes(hostname) && !standardOrigins.includes(origin)
     ? [origin]
     : [];
 }
 
+export function captchaFrameSources(development: boolean): string[] {
+  if (!development) return ["https:"];
+  return [
+    "https:",
+    ...localhostNames.flatMap((host) => [
+      `http://${host}:*`,
+      `https://${host}:*`,
+    ]),
+  ];
+}
+
+export function extensionCsp(frameSources: readonly string[]): string {
+  return [
+    "default-src 'self'",
+    "script-src 'self' 'wasm-unsafe-eval'",
+    "style-src 'self' 'unsafe-inline'",
+    "font-src 'self' data:",
+    "img-src 'self' data: blob:",
+    "connect-src 'self' https: http: wss: ws:",
+    `frame-src ${frameSources.join(" ")}`,
+    "object-src 'none'",
+    "base-uri 'self'",
+  ].join("; ");
+}
+
 export function firefoxExtension(engineDirectory: string): Plugin {
   let outputDirectory: string;
   let siteUrl: URL;
   let development: boolean;
+  let grantLoopback: boolean;
   let siteMatches: string[];
   let siteOrigins: string[];
   let nodeMatches: string[];
   const siteConfig = () => ({
     network: process.env.VITE_NETWORK === "mainnet" ? "mainnet" : "testnet",
-    siteMatches,
+    development,
+    grantLoopback,
     standardOrigins: siteOrigins,
     defaultOrigins: [siteUrl.origin],
   });
@@ -66,8 +93,16 @@ export function firefoxExtension(engineDirectory: string): Plugin {
       if (developmentFlag !== undefined && developmentFlag !== "1")
         throw new Error("MOKSHA_EXTENSION_DEV must be unset or 1");
       development = developmentFlag === "1";
+      const grantFlag = process.env.MOKSHA_EXTENSION_DEV_GRANT_SITE;
+      if (grantFlag !== undefined && grantFlag !== "1")
+        throw new Error("MOKSHA_EXTENSION_DEV_GRANT_SITE must be unset or 1");
+      grantLoopback = grantFlag === "1";
+      if (grantLoopback && !development)
+        throw new Error(
+          "MOKSHA_EXTENSION_DEV_GRANT_SITE needs MOKSHA_EXTENSION_DEV=1",
+        );
       siteMatches = standardOrigins.map((origin) => `${origin}/*`);
-      if (development)
+      if (development && !grantLoopback)
         siteMatches.push(
           ...localhostNames.flatMap((host: string) => [
             `http://${host}/*`,
@@ -76,7 +111,11 @@ export function firefoxExtension(engineDirectory: string): Plugin {
         );
       siteOrigins = [
         ...standardOrigins,
-        ...developmentSiteOrigins(development, config.env.VITE_SITE_URL),
+        ...developmentSiteOrigins(
+          development,
+          grantLoopback,
+          config.env.VITE_SITE_URL,
+        ),
       ];
       const syncServers = release.syncServerUrls;
       nodeMatches = [
@@ -87,7 +126,10 @@ export function firefoxExtension(engineDirectory: string): Plugin {
             ...defaultMoneroNodes.mainnet,
             ...defaultMoneroNodes.stagenet,
             ...syncServers,
-          ].map((url) => hostPattern(new URL(url).origin)),
+          ].map((url) => {
+            const { protocol, hostname } = new URL(url);
+            return `${protocol}//${hostname}/*`;
+          }),
         ),
       ].filter((match) => !siteMatches.includes(match));
       outputDirectory = path.resolve(config.root, config.build.outDir);
@@ -114,9 +156,7 @@ export function firefoxExtension(engineDirectory: string): Plugin {
         type: "asset",
         fileName: "content.js",
         source: (await extensionScript("firefox/content.ts"))
-          .replace("__MOKSHA_NETWORK__", mainnet ? "mainnet" : "testnet")
-          .replace("__MOKSHA_COMMIT__", sourceCommit())
-          .replace("__MOKSHA_VERSION__", packageJson.version),
+          .replace("__MOKSHA_NETWORK__", mainnet ? "mainnet" : "testnet"),
       });
       this.emitFile({
         type: "asset",
@@ -151,7 +191,12 @@ export function firefoxExtension(engineDirectory: string): Plugin {
               ...siteMatches,
               ...nodeMatches,
             ],
-            optional_permissions: ["*://*/*"],
+            optional_permissions: [
+              "https://*/*",
+              ...(grantLoopback
+                ? localhostNames.map((host) => `http://${host}/*`)
+                : []),
+            ],
             content_scripts: [
               {
                 matches: siteMatches,
@@ -160,24 +205,35 @@ export function firefoxExtension(engineDirectory: string): Plugin {
                 all_frames: false,
               },
             ],
-            content_security_policy: `default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob:; connect-src 'self' https: http: wss: ws:; object-src 'none'; base-uri 'self'`,
+            web_accessible_resources: ["widget.html"],
+            content_security_policy: extensionCsp(
+              captchaFrameSources(development),
+            ),
           },
           null,
           2,
         ),
       });
-      this.emitFile({
-        type: "asset",
-        fileName: "extension-worker.js",
-        source: await extensionScript("firefox/extension-worker.ts"),
-      });
-      this.emitFile({
-        type: "asset",
-        fileName: "icon.png",
-        source: readFileSync(
-          path.resolve(webRoot, "src/assets/eigenwallet-icon.png"),
-        ),
-      });
+      for (const [fileName, source] of [
+        ["extension-worker.js", "firefox/extension-worker.ts"],
+        ["verify-widget.js", "firefox/verify-widget.ts"],
+      ]) {
+        this.emitFile({
+          type: "asset",
+          fileName,
+          source: await extensionScript(source),
+        });
+      }
+      for (const [fileName, source] of [
+        ["verify-widget.html", "firefox/verify-widget.html"],
+        ["icon.png", "src/assets/eigenwallet-icon.png"],
+      ]) {
+        this.emitFile({
+          type: "asset",
+          fileName,
+          source: readFileSync(path.resolve(webRoot, source)),
+        });
+      }
     },
     closeBundle() {
       for (const name of ["moksha_engine.js", "moksha_engine_bg.wasm"]) {

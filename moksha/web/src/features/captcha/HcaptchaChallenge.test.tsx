@@ -4,12 +4,14 @@ import { engineEvent } from "@/protocol/engineEvent";
 import {
   CAPTCHA_EXPIRED_ERROR,
   CAPTCHA_EXPIRY_GRACE_SECS,
+  startCaptchaExpiryBackstop,
+} from "./HcaptchaChallenge";
+import {
   hcaptchaAutoRetryDelayMs,
   loadHcaptcha,
   renderHcaptcha,
-  startCaptchaExpiryBackstop,
   type HcaptchaApi,
-} from "./HcaptchaChallenge";
+} from "./hcaptchaApi";
 
 vi.mock("@/engine-client/engine", () => ({ resolveCaptcha: vi.fn() }));
 
@@ -18,7 +20,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("hCaptcha widget", () => {
+describe("hCaptcha", () => {
   it("retries a transient hCaptcha error a few times before showing it", () => {
     expect(hcaptchaAutoRetryDelayMs("network-error", 0)).toBe(1_000);
     expect(hcaptchaAutoRetryDelayMs("internal-error", 3)).toBe(8_000);
@@ -68,7 +70,7 @@ describe("hCaptcha widget", () => {
   it("gives up on a script request that never loads and never errors", async () => {
     vi.useFakeTimers();
     vi.resetModules();
-    const module = await import("./HcaptchaChallenge");
+    const module = await import("./hcaptchaApi");
     const script = {
       addEventListener: vi.fn(),
       remove: vi.fn(),

@@ -2,7 +2,7 @@
 
 use anyhow::{Context, Result, ensure};
 use moksha_e2e::firefox::Firefox;
-use moksha_e2e::steps::Tabs;
+use moksha_e2e::steps::FailureShown;
 use moksha_e2e::{Run, steps};
 use serde_json::json;
 use std::time::Duration;
@@ -34,8 +34,8 @@ async fn lock_approval_expired() {
         let btc = ctx.btc_amount();
         let funding = btc * 10;
         let deposit = run.deposit(&ctx, btc, funding).await?;
-        steps::wait_for_offer(firefox, tabs).await?;
-        let (time_left, counted) = countdown(firefox, tabs).await?;
+        steps::wait_for_offer(firefox).await?;
+        let (time_left, counted) = countdown(firefox).await?;
         ensure!(
             (LEAST_TIME_LEFT..=OFFER_DEADLINE).contains(&time_left),
             "The offer ends in {time_left:?}, which is not between {LEAST_TIME_LEFT:?} and the \
@@ -58,7 +58,7 @@ async fn lock_approval_expired() {
              which is before its deadline"
         );
 
-        let in_wallet = steps::setup_failure(firefox, &tabs.wallet).await?;
+        let in_wallet = steps::setup_failure(firefox, tabs, FailureShown::InPrompt).await?;
         ensure!(
             in_wallet.contains("The offer ran out of time")
                 && in_wallet.contains("90 seconds to answer"),
@@ -70,7 +70,7 @@ async fn lock_approval_expired() {
             "The wallet still shows the offer, or its approval, after its deadline"
         );
 
-        let on_site = steps::setup_failure(firefox, &tabs.site).await?;
+        let on_site = steps::setup_failure(firefox, tabs, FailureShown::OnSite).await?;
         ensure!(
             on_site.contains("The offer ran out of time"),
             "The site shows {on_site:?}, which does not say that the offer ran out of time"
@@ -96,8 +96,8 @@ async fn lock_approval_expired() {
     .await;
 }
 
-async fn countdown(firefox: &Firefox, tabs: &Tabs) -> Result<(Duration, tokio::time::Instant)> {
-    firefox.switch_to(&tabs.wallet).await?;
+async fn countdown(firefox: &Firefox) -> Result<(Duration, tokio::time::Instant)> {
+    steps::switch_to_prompt(firefox).await?;
     let before = tokio::time::Instant::now();
     let shown = firefox.text("lock-bitcoin-expiry", COUNTDOWN).await?;
     let seconds = shown

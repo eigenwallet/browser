@@ -17,7 +17,6 @@ uuid = { version = "1", features = ["serde"] }
 
 swap-p2p = { path = "../../swap-p2p", default-features = false }
 swap-bob = { path = "../../swap-bob", default-features = false }
-monero-wallet-ng = { path = "../../monero-wallet-ng" }
 
 typeshare = "1"
 

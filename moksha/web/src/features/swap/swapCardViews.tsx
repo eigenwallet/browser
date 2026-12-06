@@ -39,7 +39,9 @@ import { useAppDispatch } from "gui-shared/store";
 import { selectEndpoints } from "@/state/browserSettingsSlice";
 import {
   selectStoppedSetups,
+  selectSwapCardCollapsed,
   selectSwapCardIds,
+  swapCardCollapsedChanged,
   swapTerminalCardDismissed,
 } from "@/state/swapCardsSlice";
 import {
@@ -73,10 +75,10 @@ import SwapDetailsDialog, {
 } from "@/features/past-swaps/SwapDetailsDialog";
 import SwapSetupStopped from "@/features/swap-setup/SwapSetupStopped";
 import SwapLogsDialog from "./SwapLogsDialog";
-import { usesExtension } from "@/engine-client/extensionTransport";
-import SwapSetupLabel, { swapSetupPhase } from "@/features/swap-setup/SwapSetupLabel";
+import SwapSetupLabel, {
+  swapSetupPhase,
+} from "@/features/swap-setup/SwapSetupLabel";
 import {
-  swapFlowDialogPaperSx,
   SWAP_CARD_MAX_WIDTH,
   SWAP_FLOW_MAX_WIDTH,
 } from "@/shared/ui/SwapFlowCard";
@@ -254,7 +256,11 @@ function BrowserSwapCard({
       )?.swap ?? null,
   );
   const { maker } = useBrowserSelector(selectEndpoints);
-  const [collapsed, setCollapsed] = useState(true);
+  const collapsedByPerson = useBrowserSelector((root) =>
+    selectSwapCardCollapsed(root, swapId),
+  );
+  const setCollapsed = (collapsed: boolean) =>
+    dispatch(swapCardCollapsedChanged({ swapId, collapsed }));
   const canResume = useBrowserSelector((root) =>
     selectResumableSwaps(root).some(
       (entry) => entry.type === "Ready" && entry.content.swap_id === swapId,
@@ -272,6 +278,8 @@ function BrowserSwapCard({
     state?.curr.type === "BtcWithholdPublished" ||
     state?.curr.type === "BtcWithheld";
   const result = completed ? swapResult(state) : null;
+  const collapsible = result !== "complete";
+  const collapsed = collapsible && collapsedByPerson;
   const success =
     result === "complete" &&
     state?.curr.type === "XmrRedeemed" &&
@@ -284,48 +292,48 @@ function BrowserSwapCard({
   const orphaned =
     state == null && startFlow == null && cardAction.type === "none";
 
+  const details = (
+    <SwapDetailsDialog
+      swapId={swapId}
+      details={{
+        makerAddress: maker.trim() || null,
+        btcAmount:
+          approvedDetails?.btc_lock_amount ??
+          amounts?.btc_amount ??
+          setupBtcAmount,
+        xmrAmount:
+          approvedDetails?.xmr_receive_amount ?? amounts?.xmr_amount ?? null,
+        btcLockFee:
+          approvedDetails?.btc_network_fee ??
+          durableDetails?.btc_lock_fee ??
+          null,
+        cancelTimelock:
+          approvedDetails?.cancel_timelock ??
+          durableDetails?.cancel_timelock ??
+          null,
+        punishTimelock:
+          approvedDetails?.punish_timelock ??
+          durableDetails?.punish_timelock ??
+          null,
+        ...runningSwapPrivateDetails(approvedDetails, stored),
+      }}
+    />
+  );
+
   return (
     <>
       <SwapCardFrame
         swapId={swapId}
         maxWidth={SWAP_CARD_MAX_WIDTH}
         collapsed={collapsed}
-        onCollapsedChange={setCollapsed}
-        identityAction={
-          <SwapDetailsDialog
-            swapId={swapId}
-            details={{
-              makerAddress: maker.trim() || null,
-              btcAmount:
-                approvedDetails?.btc_lock_amount ??
-                amounts?.btc_amount ??
-                setupBtcAmount,
-              xmrAmount:
-                approvedDetails?.xmr_receive_amount ??
-                amounts?.xmr_amount ??
-                null,
-              btcLockFee:
-                approvedDetails?.btc_network_fee ??
-                durableDetails?.btc_lock_fee ??
-                null,
-              cancelTimelock:
-                approvedDetails?.cancel_timelock ??
-                durableDetails?.cancel_timelock ??
-                null,
-              punishTimelock:
-                approvedDetails?.punish_timelock ??
-                durableDetails?.punish_timelock ??
-                null,
-              ...runningSwapPrivateDetails(approvedDetails, stored),
-            }}
-          />
-        }
+        onCollapsedChange={collapsible ? setCollapsed : undefined}
+        identityAction={details}
         headerStatus={
           result != null ? <SwapResultChip result={result} /> : undefined
         }
         headerAction={
           <>
-            <SwapLogsDialog swapId={swapId} />
+            <SwapLogsDialog swapId={swapId} details={details} />
             <SwapPlaybackButton
               engine={engine}
               swapId={swapId}
@@ -528,7 +536,6 @@ function SwapPlaybackButton({
   if (action.type === "none") {
     return null;
   }
-
   const pending = playPending || (action.type === "suspend" && action.stopping);
   const label = action.type === "play" ? "Resume swap" : "Suspend swap";
 
@@ -847,35 +854,6 @@ function LockBitcoinApprovalPane({
   approval: PendingLockBitcoinApprovalRequest;
   context: SwapStartContext | undefined;
 }) {
-  if (usesExtension) {
-    return (
-      <>
-        <SwapStepFrame
-          testId="lock-bitcoin-wait"
-          step={3}
-          title="Swap offer"
-          logsSwapId={approval.request.content.swap_id}
-        >
-          <SwapStepWait>Answer the offer in the extension</SwapStepWait>
-        </SwapStepFrame>
-        <Dialog
-          open
-          disableEscapeKeyDown
-          maxWidth={false}
-          fullWidth
-          aria-label="Swap offer"
-          data-testid="lock-bitcoin-popup"
-          slotProps={{ paper: { sx: swapFlowDialogPaperSx } }}
-        >
-          <LockBitcoinApprovalReceipt
-            request={approval}
-            context={context}
-            embedded
-          />
-        </Dialog>
-      </>
-    );
-  }
   return (
     <Box
       data-testid="lock-bitcoin-approval"
@@ -953,7 +931,7 @@ function SwapRunStepper({ state }: { state: SwapState | null }) {
                     fontSize: 12,
                     mr: 0.5,
                     verticalAlign: "-1px",
-                    color: reached ? color : "text.disabled",
+                    color: reached ? color : "text.secondary",
                   }}
                 />
                 {step.label}

@@ -1,19 +1,52 @@
 // @vitest-environment jsdom
 import {
   BobStateName,
+  StorageIssueReason,
+  StorageKeyClass,
+  SwapDriverKind,
+  SwapDriverPhase,
   SwapTransactionKind,
   type PastSwap,
+  type ResumableSwap,
+  type WalletTransaction,
+  type WalletTransactionSwap,
 } from "gui-shared/models";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { untilDialogGone } from "@/shared/test/testSupport";
+import { formatFinishedAt } from "@/shared/lib/formatTime";
+import type { BrowserSwapDriver } from "@/state/swapsSlice";
 import { PastSwapHistory, SwapRecordDetailsDialog } from "./pastSwapViews";
 
 vi.mock(
   "gui-shared/components",
   async () => (await import("@/shared/test/testSupport")).displayComponents,
 );
+
+const stored = vi.hoisted(() => ({
+  state: {
+    history: {
+      resumableSwaps: [] as ResumableSwap[],
+      walletTransactions: [] as WalletTransaction[],
+    },
+    swaps: { drivers: {} as Record<string, BrowserSwapDriver> },
+  },
+}));
+vi.mock("@/state/store", () => ({
+  useBrowserSelector: (selector: (state: unknown) => unknown) =>
+    selector(stored.state),
+}));
+
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  stored.state.history = { resumableSwaps: [], walletTransactions: [] };
+  stored.state.swaps = { drivers: {} };
+});
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 const finished: PastSwap = {
   swap_id: "finished-swap",
@@ -38,6 +71,37 @@ const finished: PastSwap = {
   })),
 };
 
+const refunded: PastSwap = {
+  ...finished,
+  swap_id: "refunded-swap",
+  state_name: BobStateName.BtcRefunded,
+};
+
+const unreadable = {
+  swap_id: "5236a72e-0000-4000-8000-000000000000",
+  finished_at_micros: Date.parse("2026-08-11T12:00:00Z") * 1_000,
+  error: "Completed swap has no state containing its agreed amounts",
+};
+
+async function history(swaps: Parameters<typeof PastSwapHistory>[0]["swaps"]) {
+  document.body.innerHTML = "";
+  const element = document.createElement("div");
+  document.body.append(element);
+  await act(async () =>
+    createRoot(element).render(
+      <PastSwapHistory
+        swaps={swaps}
+        status={{ type: "ready" }}
+        onRetry={() => {}}
+      />,
+    ),
+  );
+}
+
+async function click(selector: string) {
+  await act(async () => document.querySelector<HTMLElement>(selector)!.click());
+}
+
 async function details(
   swap: Parameters<typeof SwapRecordDetailsDialog>[0]["swap"],
 ) {
@@ -59,7 +123,7 @@ const steps = (dialog: HTMLElement) =>
   );
 
 describe("SwapRecordDetailsDialog", () => {
-  it("shows the milestones, opens every step, and marks the step a running swap is in", async () => {
+  it("shows every step of a running swap, marks the step it is in, and closes to the milestones", async () => {
     const { finished_at_micros: _, ...running } = finished;
     const dialog = await details(running);
     const toggle = () =>
@@ -70,16 +134,44 @@ describe("SwapRecordDetailsDialog", () => {
     expect(steps(dialog)).toEqual([
       "done Started",
       "done Setup completed",
+      "done Bitcoin lock ready to publish",
       "done Bitcoin locked",
       "current Monero redeemed",
+    ]);
+    expect(toggle().textContent).toBe("Show fewer steps");
+
+    await act(async () => toggle().click());
+    expect(steps(dialog)).toEqual([
+      "done Started",
+      "done Setup completed",
+      "done Bitcoin locked",
+      "current Monero redeemed",
+    ]);
+  });
+
+  it("shows the milestones of a swap that ended and opens every step", async () => {
+    const dialog = await details(finished);
+    const toggle = () =>
+      dialog.querySelector<HTMLElement>(
+        '[data-testid="swap-progress-toggle"]',
+      )!;
+
+    expect(steps(dialog)).toEqual([
+      "done Started",
+      "done Setup completed",
+      "done Bitcoin locked",
+      "done Monero redeemed",
     ]);
     expect(toggle().textContent).toBe("Show all 5 steps (1 more)");
 
     await act(async () => toggle().click());
-    expect(steps(dialog)[2]).toBe("done Bitcoin lock ready to publish");
-    expect(
-      (await details(finished)).querySelector('[data-step="current"]'),
-    ).toBeNull();
+    expect(steps(dialog)).toEqual([
+      "done Started",
+      "done Setup completed",
+      "done Bitcoin lock ready to publish",
+      "done Bitcoin locked",
+      "done Monero redeemed",
+    ]);
   });
 
   it("calls a refund's Bitcoin locked and shows a website no address or progress", async () => {
@@ -108,14 +200,7 @@ describe("PastSwapHistory", () => {
       <PastSwapHistory
         swaps={[
           { type: "Readable", content: finished },
-          {
-            type: "Unreadable",
-            content: {
-              swap_id: "5236a72e-0000-4000-8000-000000000000",
-              finished_at_micros: Date.parse("2026-08-11T12:00:00Z") * 1_000,
-              error: "Completed swap has no state containing its agreed amounts",
-            },
-          },
+          { type: "Unreadable", content: unreadable },
         ]}
         status={{ type: "ready" }}
         onRetry={() => {}}
@@ -129,13 +214,11 @@ describe("PastSwapHistory", () => {
       'data-testid="past-swap-unreadable-5236a72e-0000-4000-8000-000000000000"',
     );
     expect(markup).toContain("Could not read this swap");
-    expect(markup).toContain(
-      "has no state containing its agreed amounts",
-    );
+    expect(markup).toContain("has no state containing its agreed amounts");
     expect(markup).not.toContain("Could not read past swaps");
   });
 
-  it("shows skeleton rows while it loads, and nothing without history", () => {
+  it("shows skeleton rows while it loads, nothing before, and a line without swaps", () => {
     const unread = renderToStaticMarkup(
       <PastSwapHistory
         swaps={[]}
@@ -163,9 +246,297 @@ describe("PastSwapHistory", () => {
     );
 
     expect(unread).toBe("");
-    expect(pending).toContain("Past swaps");
+    expect(pending).toContain('aria-label="Past swaps"');
     expect(pending).toContain('data-testid="past-swaps-loading"');
     expect(pending).toContain("Loading past swaps");
-    expect(empty).toBe("");
+    expect(empty).toContain(
+      "No swaps yet. A swap that you start on a swap site shows here.",
+    );
+    expect(empty).toContain('aria-label="Past swaps"');
+    expect(empty.match(/data-blank/g)).toHaveLength(3);
+  });
+
+  it("shows the amounts as Bitcoin → Monero, and no Monero for a refund", async () => {
+    await history([
+      { type: "Readable", content: finished },
+      { type: "Readable", content: refunded },
+    ]);
+
+    expect(
+      [...document.querySelectorAll("th")].map((cell) => cell.textContent),
+    ).toEqual(["Date", "Result", "Bitcoin", "", "Monero", "Details"]);
+    const cells = (id: string) =>
+      [...document.querySelectorAll(`[data-testid="past-swap-${id}"] td`)].map(
+        (cell) => cell.textContent,
+      );
+    expect(cells("finished-swap").slice(1, 5)).toEqual([
+      "Swap complete",
+      "100000 sats",
+      "→",
+      "2000000000000 piconero",
+    ]);
+    expect(cells("refunded-swap").slice(1, 5)).toEqual([
+      "Bitcoin refunded",
+      "100000 sats",
+      "",
+      "",
+    ]);
+  });
+
+  it("opens a swap's details from its button and from its row", async () => {
+    await history([
+      { type: "Readable", content: finished },
+      { type: "Unreadable", content: unreadable },
+    ]);
+    const dialog = () =>
+      document.querySelector(
+        '[data-testid="past-swap-details-dialog-finished-swap"]',
+      );
+
+    expect(
+      document
+        .querySelector('[data-testid="past-swap-details-open-finished-swap"]')
+        ?.getAttribute("aria-label"),
+    ).toBe(
+      `View details: Swap complete, ${formatFinishedAt(finished.finished_at_micros)}`,
+    );
+    await click('[data-testid="past-swap-details-open-finished-swap"]');
+    expect(dialog()?.textContent).toContain("Swap complete");
+    expect(document.activeElement?.textContent).toBe("Swap details");
+    expect(dialog()?.contains(document.activeElement)).toBe(true);
+    await act(async () =>
+      [...document.querySelectorAll<HTMLElement>('[role="dialog"] button')]
+        .find((button) => button.textContent === "Done")!
+        .click(),
+    );
+    expect(dialog()).not.toBeNull();
+    await untilDialogGone();
+
+    await click('[data-testid="past-swap-finished-swap"] td');
+    expect(dialog()).not.toBeNull();
+
+    const row = document.querySelector(
+      `[data-testid="past-swap-unreadable-${unreadable.swap_id}"]`,
+    )!;
+    expect(
+      [...row.querySelectorAll("button")].map((button) =>
+        button.getAttribute("aria-label"),
+      ),
+    ).toEqual(["Copy swap ID"]);
+  });
+
+  it("shows the swap of the open details as the list has it now", async () => {
+    document.body.innerHTML = "";
+    const element = document.createElement("div");
+    document.body.append(element);
+    const root = createRoot(element);
+    const render = (swap: PastSwap) =>
+      act(async () =>
+        root.render(
+          <PastSwapHistory
+            swaps={[{ type: "Readable", content: swap }]}
+            status={{ type: "ready" }}
+            onRetry={() => {}}
+          />,
+        ),
+      );
+    await render(finished);
+    await click('[data-testid="past-swap-details-open-finished-swap"]');
+
+    await render({ ...finished, monero_receive_address: "4new-address" });
+    const dialog = document.querySelector(
+      '[data-testid="past-swap-details-dialog-finished-swap"]',
+    );
+    expect(dialog?.textContent).toContain("4new-address");
+    expect(dialog?.textContent).not.toContain("4receive-address");
+    await act(async () => root.unmount());
+  });
+});
+
+const ready = (swap_id: string, updatedAt: string): ResumableSwap => ({
+  type: "Ready",
+  content: {
+    swap_id,
+    btc_amount: 50_000,
+    xmr_amount: 1_000_000_000_000,
+    btc_lock_fee: 1_000,
+    cancel_timelock: 20,
+    punish_timelock: 40,
+    state_name: "btc is locked",
+    updated_at: `${updatedAt} +00:00:00`,
+    warnings: [],
+  },
+});
+
+const lock = (
+  swap_id: string,
+  record: Partial<WalletTransactionSwap> = {},
+): WalletTransaction => ({
+  txid: `lock-${swap_id}`,
+  received_sats: 0,
+  sent_sats: 51_000,
+  confirmation: { type: "Unconfirmed", content: {} },
+  swap: {
+    swap_id,
+    kind: SwapTransactionKind.BitcoinLock,
+    btc_amount: 50_000,
+    xmr_amount: 1_000_000_000_000,
+    state_name: BobStateName.BtcLocked,
+    transactions: [
+      { kind: SwapTransactionKind.BitcoinLock, txid: `lock-${swap_id}` },
+    ],
+    monero_receive_address: "4running-address",
+    states: [BobStateName.Started, BobStateName.BtcLocked].map(
+      (state_name, index) => ({
+        state_name,
+        entered_at_micros: Date.parse("2026-08-12T08:00:00Z") * 1_000 + index,
+      }),
+    ),
+    ...record,
+  },
+});
+
+const running = (): BrowserSwapDriver => ({
+  kind: SwapDriverKind.Resume,
+  phase: SwapDriverPhase.Running,
+  terminal: null,
+});
+
+const rowIds = () =>
+  [...document.querySelectorAll("tbody tr:not([data-blank])")].map((row) =>
+    row.getAttribute("data-testid"),
+  );
+const cells = (testId: string) =>
+  [...document.querySelectorAll(`[data-testid="${testId}"] td`)].map(
+    (cell) => cell.textContent,
+  );
+
+describe("PastSwapHistory with unfinished swaps", () => {
+  it("lists the unfinished swaps first, newest first, as In progress or Paused", async () => {
+    stored.state.history.resumableSwaps = [
+      ready("paused-swap", "2026-08-12 09:00:00.000"),
+      ready("running-swap", "2026-08-12 10:00:00.000"),
+    ];
+    stored.state.swaps.drivers = { "running-swap": running() };
+    await history([{ type: "Readable", content: finished }]);
+
+    expect(rowIds()).toEqual([
+      "past-swap-in-progress-running-swap",
+      "past-swap-in-progress-paused-swap",
+      "past-swap-finished-swap",
+    ]);
+    expect(cells("past-swap-in-progress-running-swap").slice(0, 5)).toEqual([
+      `Updated ${formatFinishedAt(Date.parse("2026-08-12T10:00:00Z") * 1_000)}`,
+      "In progress",
+      "50000 sats",
+      "→",
+      "1000000000000 piconero",
+    ]);
+    expect(cells("past-swap-in-progress-paused-swap")[1]).toBe("Paused");
+  });
+
+  it("opens the details from the wallet record, and links to the Swap tab without one", async () => {
+    stored.state.history.resumableSwaps = [
+      ready("running-swap", "2026-08-12 10:00:00.000"),
+      ready("paused-swap", "2026-08-12 09:00:00.000"),
+    ];
+    stored.state.history.walletTransactions = [lock("running-swap")];
+    stored.state.swaps.drivers = { "running-swap": running() };
+    await history([]);
+
+    const link = document.querySelector<HTMLAnchorElement>(
+      '[data-testid="past-swap-in-progress-open-paused-swap"]',
+    )!;
+    expect(link.textContent).toBe("Open on Swap tab");
+    expect(link.getAttribute("aria-label")).toBe(
+      `Open on Swap tab: Paused, Updated ${formatFinishedAt(Date.parse("2026-08-12T09:00:00Z") * 1_000)}`,
+    );
+    expect(
+      document
+        .querySelector(
+          '[data-testid="past-swap-in-progress-details-open-running-swap"]',
+        )
+        ?.getAttribute("aria-label"),
+    ).toBe(
+      `View details: In progress, Updated ${formatFinishedAt(Date.parse("2026-08-12T10:00:00Z") * 1_000)}`,
+    );
+    expect(link.getAttribute("href")).toBe("#");
+    await click('[data-testid="past-swap-in-progress-paused-swap"] td');
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+    await click(
+      '[data-testid="past-swap-in-progress-details-open-running-swap"]',
+    );
+    const dialog = document.querySelector(
+      '[data-testid="past-swap-details-dialog-running-swap"]',
+    );
+    expect(dialog?.textContent).toContain("4running-address");
+    expect(dialog?.textContent).toContain("0.00050000 BTC→ 1.000000000000 XMR");
+  });
+
+  it("lists a swap that started after the list was read, from its wallet record", async () => {
+    stored.state.history.walletTransactions = [lock("new-swap")];
+    stored.state.swaps.drivers = { "new-swap": running() };
+    await history([]);
+
+    expect(rowIds()).toEqual(["past-swap-in-progress-new-swap"]);
+    expect(cells("past-swap-in-progress-new-swap").slice(0, 2)).toEqual([
+      `Updated ${formatFinishedAt(Date.parse("2026-08-12T08:00:00Z") * 1_000 + 1)}`,
+      "In progress",
+    ]);
+  });
+
+  it("lists a swap that finishes once, as finished", async () => {
+    stored.state.history.resumableSwaps = [
+      ready("finished-swap", "2026-08-10 12:00:00.000"),
+      ready("ending-swap", "2026-08-12 10:00:00.000"),
+    ];
+    stored.state.history.walletTransactions = [
+      lock("ending-swap", { finished_at_micros: 1 }),
+    ];
+    await history([{ type: "Readable", content: finished }]);
+
+    expect(rowIds()).toEqual(["past-swap-finished-swap"]);
+  });
+
+  it("leaves out a blocked swap, which has no amounts", async () => {
+    stored.state.history.resumableSwaps = [
+      {
+        type: "Blocked",
+        content: {
+          swap_id: "blocked-swap",
+          key_class: StorageKeyClass.StateEntry,
+          reason: StorageIssueReason.InvalidValue,
+        },
+      },
+    ];
+    stored.state.history.walletTransactions = [lock("blocked-swap")];
+    await history([]);
+
+    expect(rowIds()).toEqual([]);
+    expect(document.body.textContent).toContain("No swaps yet.");
+  });
+
+  it("leaves out a wallet record without a state, which has no time", async () => {
+    stored.state.history.walletTransactions = [
+      lock("stateless-swap", { states: [] }),
+      lock("new-swap"),
+    ];
+    await history([]);
+
+    expect(rowIds()).toEqual(["past-swap-in-progress-new-swap"]);
+  });
+
+  it("lists a swap once, with its latest time, when the list names it twice", async () => {
+    stored.state.history.resumableSwaps = [
+      ready("twice-swap", "2026-08-12 09:00:00.000"),
+      ready("twice-swap", "2026-08-12 10:00:00.000"),
+    ];
+    await history([]);
+
+    expect(rowIds()).toEqual(["past-swap-in-progress-twice-swap"]);
+    expect(cells("past-swap-in-progress-twice-swap")[0]).toBe(
+      `Updated ${formatFinishedAt(Date.parse("2026-08-12T10:00:00Z") * 1_000)}`,
+    );
   });
 });

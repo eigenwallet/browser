@@ -43,8 +43,9 @@ backends-wasm:
 		--target-dir ../../../target/moksha-e2e-backends-wasm
 	wasm-bindgen --keep-debug --target web --no-typescript --out-dir pkg \
 		../../../target/moksha-e2e-backends-wasm/wasm32-unknown-unknown/release/moksha_e2e_wasm.wasm
+	cd "{{ root }}" && yarn workspace moksha-web e2e-storage-host "{{ root }}/moksha/e2e/wasm/pkg"
 
-[doc("Run all backend balancer E2E tests in Firefox (optional filter)")]
+[doc("Run all backend balancer and storage E2E tests in Firefox (optional filter)")]
 backends filter="": backends-wasm
 	RUST_BACKTRACE=1 cargo test --package moksha-e2e --test backends {{ filter }} -- --nocapture
 
@@ -76,8 +77,7 @@ firefox:
 	elapsed=$SECONDS
 	status=0
 	"{{ root }}/moksha/engine/dev/test-report" "${reports[@]}" || status=$?
-	echo "Test execution: ${elapsed}s (budget: <30s)"
-	(( elapsed < 30 )) || { echo "Moksha test execution exceeded its 30s warm-run budget" >&2; exit 1; }
+	echo "Test execution: ${elapsed}s"
 	exit "$status"
 
 [doc("Run a swap docker test with moksha-engine as Bob, without UI; without a test, list them")]

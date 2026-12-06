@@ -48,7 +48,7 @@ async fn partial_refund_amnesty() {
             let btc = ctx.btc_amount();
             let funding = btc * 10;
             run.deposit(&ctx, btc, funding).await?;
-            steps::wait_for_offer(firefox, tabs).await?;
+            steps::wait_for_offer(firefox).await?;
             let terms = firefox.text("lock-bitcoin-notes", SHOWN).await?;
             for term in [
                 format!("Refund of {}% if the swap fails", 100 - DEPOSIT_PERCENT),
@@ -169,7 +169,7 @@ impl Row {
 async fn wait_for_activity(firefox: &Firefox, tabs: &Tabs) -> Result<Activity> {
     firefox.switch_to(&tabs.wallet).await?;
     firefox
-        .script("location.hash = 'wallet';", json!([]))
+        .script("location.hash = 'transactions';", json!([]))
         .await?;
 
     let rows = firefox

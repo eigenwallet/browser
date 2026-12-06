@@ -16,7 +16,9 @@ import {
   maximumEstimate,
   parseBtcToSats,
   roundPresetSats,
+  roundUpToThreeDigits,
   scheduleDefaultAmount,
+  websiteSwapFunded,
 } from "./swapAmount";
 
 describe("minimum amount after clearing the input", () => {
@@ -221,51 +223,42 @@ describe("fee-inclusive swap amounts", () => {
 });
 
 describe("over-balance deposit amounts", () => {
-  const partialWallet: BitcoinWalletStatus = {
-    ...wallet,
-    confirmed_sats: 30_000,
-    pending_sats: 0,
-    max_giveable_sats: 30_000,
-    max_giveable_fee_sats: 1_000,
-  };
   const target = estimate(BitcoinLockEstimatePurpose.Entered, 50_000, 49_000);
+  const holding = (balance: number, giveable: number): BitcoinWalletStatus => ({
+    ...wallet,
+    confirmed_sats: balance,
+    max_giveable_sats: giveable,
+    max_giveable_fee_sats: balance - giveable,
+  });
 
   it.each([
-    ["an empty wallet needs 50000 sats", emptyWallet, target, false, 50_000],
-    [
-      "an empty wallet with a fee needs 1200 sats",
-      { ...emptyWallet, max_giveable_fee_sats: 1_200 },
-      estimate(BitcoinLockEstimatePurpose.Entered, 1_200, 600),
-      false,
-      1_200,
-    ],
-    [
-      "a partly funded wallet needs 20000 sats",
-      partialWallet,
-      target,
-      false,
-      20_000,
-    ],
-    ["a funded wallet needs no deposit", wallet, target, true, 0],
-  ] as const)(
-    "%s",
-    (_name, status, lockEstimate, covered, depositSats) => {
-      expect(lockWithinWalletBudget(lockEstimate, status)).toBe(covered);
-      expect(bitcoinDepositSats(lockEstimate.entered_sats, status)).toBe(
-        depositSats,
-      );
-    },
-  );
+    ["an empty wallet deposits the whole total", emptyWallet, 50_000],
+    ["a partly funded wallet deposits the shortfall", holding(31_000, 30_000), 19_000],
+    ["a wallet with the total deposits nothing", holding(50_000, 48_500), 0],
+    ["a wallet with more deposits nothing", wallet, 0],
+  ] as const)("%s", (_name, status, depositSats) => {
+    expect(bitcoinDepositSats(target.entered_sats, status)).toBe(depositSats);
+  });
 
-  it("is not covered while the lock is a fee short of the giveable amount", () => {
-    const shortWallet: BitcoinWalletStatus = {
-      ...wallet,
-      confirmed_sats: 50_000,
-      max_giveable_sats: 48_500,
-      max_giveable_fee_sats: 1_500,
-    };
+  it("counts pending coins as held", () => {
+    const pending = { ...emptyWallet, pending_sats: 50_000 };
+    expect(bitcoinDepositSats(50_000, pending)).toBe(0);
+  });
 
-    expect(lockWithinWalletBudget(target, shortWallet)).toBe(false);
+  it("starts a swap when the wallet holds the total, also with a higher real fee", () => {
+    const entered = estimate(BitcoinLockEstimatePurpose.Entered, 300_000, 282_105);
+
+    expect(bitcoinDepositSats(300_000, holding(300_000, 282_000))).toBe(0);
+    expect(websiteSwapFunded(entered, holding(300_000, 282_000), quote)).toBe(true);
+    expect(websiteSwapFunded(entered, holding(299_999, 281_999), quote)).toBe(false);
+  });
+
+  it("waits while the lock the wallet can give is below the maker's minimum", () => {
+    expect(websiteSwapFunded(target, holding(50_000, 9_999), quote)).toBe(false);
+  });
+
+  it("does not call a lock covered that is a fee short of the giveable amount", () => {
+    expect(lockWithinWalletBudget(target, holding(50_000, 48_500))).toBe(false);
   });
 
   it("waits for the estimate before calling the lock covered", () => {
@@ -282,25 +275,37 @@ describe("bitcoinDepositUri", () => {
   });
 });
 
+describe("roundUpToThreeDigits", () => {
+  it.each([
+    [104_187, 105_000],
+    [1_234_567, 1_240_000],
+    [100_001_000, 101_000_000],
+    [105_000, 105_000],
+    [999, 999],
+  ])("rounds %i sats up to %i sats", (sats, rounded) => {
+    expect(roundUpToThreeDigits(sats)).toBe(rounded);
+  });
+});
+
 describe("roundPresetSats", () => {
   const min = 101_000;
   const max = 100_001_000;
 
   it("drops the network fee from a round maximum", () => {
-    expect(roundPresetSats(100_001_000, "down", min, max)).toBe(100_000_000);
+    expect(roundPresetSats(100_001_000, min, max)).toBe(100_000_000);
   });
 
   it("keeps few decimals for fractions of the maximum", () => {
-    expect(roundPresetSats(500_303, "down", min, 2_001_212)).toBe(500_000);
-    expect(roundPresetSats(25_000_250, "down", min, max)).toBe(25_000_000);
+    expect(roundPresetSats(500_303, min, 2_001_212)).toBe(500_000);
+    expect(roundPresetSats(25_000_250, min, max)).toBe(25_000_000);
   });
 
-  it("rounds the minimum up only as far as a tenth of it", () => {
-    expect(roundPresetSats(101_000, "up", min, max)).toBe(110_000);
+  it("stays above the minimum", () => {
+    expect(roundPresetSats(101_500, min, max)).toBe(101_000);
   });
 
   it("stays inside the maker limits", () => {
-    expect(roundPresetSats(2_001_212, "down", min, 2_001_212)).toBe(2_000_000);
-    expect(roundPresetSats(2_001_212, "up", min, 2_001_212)).toBe(2_001_212);
+    expect(roundPresetSats(2_001_212, min, 2_001_212)).toBe(2_000_000);
+    expect(roundPresetSats(2_001_212, 2_000_500, 2_001_212)).toBe(2_001_000);
   });
 });

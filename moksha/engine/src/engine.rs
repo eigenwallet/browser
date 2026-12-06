@@ -257,13 +257,13 @@ async fn execute<E: Emitter + EventLoopEmitter + SwapProgressEmitter + Clone + '
                 .map(|_| ())
         }
         Command::ListResumableSwaps => crate::storage::swap_database()
-            .and_then(|database| database.resumable_swaps())
+            .and_then(|database| Ok(database.resumable_swaps()?))
             .map(|swaps| {
                 emitter.emit(EngineEvent::ResumableSwaps(swaps));
             }),
         Command::ListPastSwaps { limit, offset } => crate::storage::swap_database()
             .context("Failed to open the swap database for history")
-            .and_then(|database| database.past_swaps(limit, offset))
+            .and_then(|database| Ok(database.past_swaps(limit, offset)?))
             .map(|page| emitter.emit(EngineEvent::PastSwaps(page))),
         Command::ListWalletTransactions => crate::open_wallet::transactions()
             .map(|transactions| emitter.emit(EngineEvent::WalletTransactions(transactions))),
@@ -292,7 +292,7 @@ async fn execute<E: Emitter + EventLoopEmitter + SwapProgressEmitter + Clone + '
                     .collect::<HashSet<_>>();
                 let swap_ids = async {
                     let database = crate::storage::swap_database()?;
-                    database.auto_resumable_swap_ids().await
+                    Ok::<_, anyhow::Error>(database.auto_resumable_swap_ids().await?)
                 }
                 .await
                 .context("Failed to read auto-resume preferences")?;
@@ -374,16 +374,14 @@ async fn execute<E: Emitter + EventLoopEmitter + SwapProgressEmitter + Clone + '
             }
             .await
         }
-        Command::MoneroScannerWorkload => {
-            emitter.emit(EngineEvent::MoneroScannerWorkload(
-                monero_wallet_ng::scanner::workload_status(),
-            ));
-            Ok(())
-        }
         Command::ApolloStatus => {
             emitter.emit(EngineEvent::ApolloStatus(crate::apollo::status()));
             Ok(())
         }
+        Command::StorageDiagnostics => crate::storage_diagnostics::collect()
+            .await
+            .map(|diagnostics| emitter.emit(EngineEvent::StorageDiagnostics(diagnostics)))
+            .context("Failed to read the storage diagnostics"),
     };
 
     let error = outcome.err().map(|error| command_failure(&error));
@@ -433,7 +431,8 @@ where
 async fn set_auto_resume(swap_id: Uuid, auto_resume: bool) -> Result<()> {
     crate::storage::swap_database()?
         .set_auto_resume(swap_id, auto_resume)
-        .await
+        .await?;
+    Ok(())
 }
 
 async fn cancel_swap<F, Fut>(

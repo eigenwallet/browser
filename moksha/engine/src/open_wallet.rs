@@ -299,7 +299,7 @@ where
 pub(crate) fn transactions() -> Result<Vec<WalletTransaction>> {
     let swaps = crate::storage::swap_database()
         .context("Failed to open the swap database for the wallet transactions")
-        .and_then(|database| database.swaps_by_bitcoin_txid())
+        .and_then(|database| Ok(database.swaps_by_bitcoin_txid()?))
         .context("Failed to match the wallet transactions to swaps")?;
 
     bitcoin()?.transactions(swaps)

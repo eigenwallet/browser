@@ -1,5 +1,9 @@
 import type { EngineChannel } from "@/engine-client/engineConnection";
-import { extensionStorageBridge } from "./extensionStorage";
+import {
+  extensionStorageBridge,
+  type StorageBridgeTelemetry,
+} from "./extensionStorage";
+import { logStorageBridge } from "./logStorageBridge";
 
 const buildVersion = new URL(import.meta.url).pathname;
 
@@ -12,17 +16,20 @@ function versionedAssetUrl(asset: string): URL {
 export interface WorkerConnection extends EngineChannel {
   worker: Worker;
   storageSettled: () => Promise<void>;
+  storageTelemetry: () => StorageBridgeTelemetry;
 }
 
 export function createWorkerConnection(): WorkerConnection {
   const worker = new Worker(versionedAssetUrl("extension-worker.js"), {
     type: "module",
   });
-  const storageSettled = extensionStorageBridge()(worker);
+  const storage = extensionStorageBridge()(worker);
+  logStorageBridge()(worker);
   return {
     kind: "channel",
     worker,
-    storageSettled,
+    storageSettled: storage.settled,
+    storageTelemetry: storage.telemetry,
     send: (request) => worker.postMessage(request),
     onMessage(handler) {
       worker.onerror = (event) => {

@@ -17,7 +17,7 @@ const statusSx = {
   live: {
     bgcolor: (theme: { palette: { primary: { main: string } } }) =>
       alpha(theme.palette.primary.main, 0.14),
-    color: "primary.main",
+    color: "primary.tint",
   },
   good: { bgcolor: "action.hover", color: "success.main" },
 };
@@ -31,7 +31,6 @@ export default function SwapStepFrame({
   onClose,
   logsSwapId,
   footer,
-  embedded = false,
   testId,
   children,
 }: {
@@ -43,11 +42,9 @@ export default function SwapStepFrame({
   onClose?: () => void;
   logsSwapId?: string | null;
   footer?: ReactNode;
-  embedded?: boolean;
   testId?: string;
   children: ReactNode;
 }) {
-  const frameless = PROMPT_WINDOW || embedded;
   return (
     <Box
       data-testid={testId}
@@ -57,7 +54,7 @@ export default function SwapStepFrame({
         gridTemplateRows: "44px 3px 52px minmax(0, 1fr) auto",
         bgcolor: "background.paper",
         overflow: "hidden",
-        ...(frameless
+        ...(PROMPT_WINDOW
           ? { height: "100%" }
           : {
               height: SWAP_BOX_HEIGHT,
@@ -144,7 +141,7 @@ export default function SwapStepFrame({
         }}
       >
         <Typography
-          component="h1"
+          component={PROMPT_WINDOW ? "h1" : "h2"}
           fontWeight={700}
           noWrap
           sx={{ flex: 1, minWidth: 0, fontSize: "1rem" }}

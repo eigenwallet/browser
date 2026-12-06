@@ -1,7 +1,6 @@
 import type { UnknownAction } from "@reduxjs/toolkit";
 import { extensionApi, type ExtensionPort } from "@/shared/lib/extensionApi";
 import { fromWalletTab } from "@/extension/platform/walletTab";
-import type { LogUpdate } from "@/engine-client/logStore";
 import {
   WALLET_UI_PORT,
   type WalletUiClientMessage,
@@ -11,10 +10,36 @@ import {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type WalletUiCalls = Record<string, (...args: any[]) => unknown>;
 
-export function installWalletUiHost({
+export function installWalletUiPort(
+  started: Promise<{ walletUi: Pick<WalletUiHost, "serve"> }>,
+  api = extensionApi(),
+) {
+  api.runtime.onConnect.addListener((port) => {
+    if (port.name !== WALLET_UI_PORT) return;
+    if (!fromWalletTab(port.sender, api)) {
+      port.disconnect();
+      return;
+    }
+    let disconnected = false;
+    port.onDisconnect.addListener(() => {
+      disconnected = true;
+    });
+    started.then(
+      ({ walletUi }) => {
+        if (!disconnected) walletUi.serve(port);
+      },
+      () => {
+        if (!disconnected) port.disconnect();
+      },
+    );
+  });
+}
+
+export type WalletUiHost = ReturnType<typeof createWalletUiHost>;
+
+export function createWalletUiHost({
   store,
   calls,
-  observeLogs,
 }: {
   store: {
     getState(): object;
@@ -22,18 +47,8 @@ export function installWalletUiHost({
     subscribe(listener: () => void): () => void;
   };
   calls: WalletUiCalls;
-  observeLogs: (listener: (update: LogUpdate) => void) => () => void;
 }) {
-  const api = extensionApi();
   const restartNotices = new Set<() => void>();
-  api.runtime.onConnect.addListener((port) => {
-    if (port.name !== WALLET_UI_PORT) return;
-    if (!fromWalletTab(port.sender, api)) {
-      port.disconnect();
-      return;
-    }
-    serve(port);
-  });
 
   function serve(port: ExtensionPort) {
     let closed = false;
@@ -42,7 +57,6 @@ export function installWalletUiHost({
     let sent: Record<string, unknown> = {};
     let queued = false;
     let stateInFlight = false;
-    const logs = new Map<number, () => void>();
     const post = (message: WalletUiOwnerMessage) => {
       if (closed) return;
       try {
@@ -80,8 +94,6 @@ export function installWalletUiHost({
       closed = true;
       restartNotices.delete(announce);
       unsubscribeStore();
-      for (const stop of logs.values()) stop();
-      logs.clear();
     };
     port.onDisconnect.addListener(close);
     port.onMessage.addListener((raw) => {
@@ -117,28 +129,6 @@ export function installWalletUiHost({
               name: error instanceof Error ? error.name : undefined,
             }),
         );
-        return;
-      }
-      if (message.type === "observe-logs") {
-        if (logs.has(message.id)) return;
-        logs.set(
-          message.id,
-          observeLogs((update) =>
-            post({
-              type: "logs",
-              id: message.id,
-              update:
-                "failure" in update
-                  ? { failure: update.failure.message }
-                  : update,
-            }),
-          ),
-        );
-        return;
-      }
-      if (message.type === "unobserve-logs") {
-        logs.get(message.id)?.();
-        logs.delete(message.id);
       }
     });
     publish();
@@ -155,6 +145,7 @@ export function installWalletUiHost({
   }
 
   return {
+    serve,
     announceRestart() {
       for (const announce of restartNotices) announce();
     },

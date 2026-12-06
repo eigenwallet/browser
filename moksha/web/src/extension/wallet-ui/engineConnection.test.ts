@@ -1,8 +1,6 @@
 import type { UnknownAction } from "@reduxjs/toolkit";
 import { expect, it, vi } from "vitest";
 
-vi.mock("@/engine-client/extensionTransport", () => ({ usesExtension: false }));
-
 const client = vi.hoisted(() => {
   const client = {
     failed: null as string | null,

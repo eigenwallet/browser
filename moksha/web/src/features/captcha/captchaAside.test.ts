@@ -2,9 +2,14 @@ import { configureStore } from "@reduxjs/toolkit";
 import { expect, it } from "vitest";
 import { swapCardsSlice } from "@/state/swapCardsSlice";
 import { swapsSlice } from "@/state/swapsSlice";
-import { captchaSetAside, captchaSlice } from "@/state/captchaSlice";
+import {
+  captchaSetAside,
+  captchaSlice,
+  selectCaptchaAside,
+  selectCaptchaChallenges,
+} from "@/state/captchaSlice";
 import { engineEvent } from "@/protocol/engineEvent";
-import { selectCaptchaDialogOpen } from "./captchaAside";
+import { keptAside, selectStarts } from "./captchaAside";
 
 function store() {
   return configureStore({
@@ -15,8 +20,14 @@ function store() {
     },
   });
 }
-const open = (engine: ReturnType<typeof store>) =>
-  selectCaptchaDialogOpen(engine.getState());
+function open(engine: ReturnType<typeof store>) {
+  const state = engine.getState();
+  const challenge = selectCaptchaChallenges(state)[0];
+  return (
+    challenge !== undefined &&
+    !keptAside(selectCaptchaAside(state), selectStarts(state), challenge)
+  );
+}
 
 it("counts a CAPTCHA as open until the person sets it aside", () => {
   const engine = store();

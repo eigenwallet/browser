@@ -1,4 +1,4 @@
-use super::log_filter;
+use super::{log_filter, LogBuffer};
 use tracing::Level;
 
 #[wasm_bindgen_test::wasm_bindgen_test]
@@ -32,4 +32,14 @@ fn each_target_reaches_the_page_at_its_level() {
             "{target} at {level}"
         );
     }
+}
+
+#[wasm_bindgen_test::wasm_bindgen_test]
+fn log_buffer_splits_caps_and_drains() {
+    let mut buffer = LogBuffer::new(3);
+    assert!(!buffer.push_text("\n\n"));
+    assert!(buffer.push_text("one\ntwo\n"));
+    assert!(buffer.push_text("three\nfour\n"));
+    assert_eq!(buffer.drain(), vec!["two", "three", "four"]);
+    assert!(buffer.drain().is_empty());
 }

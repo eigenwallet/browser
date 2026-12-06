@@ -1,9 +1,11 @@
-use super::{bob_history, paginate_finished_records, past_swap_rows};
+use super::{bob_history, paginate_finished_records, past_swap_rows, wallet_transaction_swaps};
 use crate::database::tests::{first_state, state_blob, test_peer, ADDRESS_A};
 use crate::database::{parse_monero_address, StateRecord, SwapRecord};
+use crate::database_contract::apollo_transaction;
 use crate::document_keys::StateOrder;
 use automerge::ActorId;
-use moksha_protocol::{PastSwapRow, SwapStateEntry};
+use moksha_protocol::{PastSwapRow, SwapStateEntry, SwapTransaction, SwapTransactionKind};
+use swap_machine::bob::ApolloProgress;
 use swap_machine::common::State;
 use uuid::Uuid;
 
@@ -18,7 +20,7 @@ fn swap_history_lists_each_taker_state_with_its_stored_time() {
         record(20, first_state()),
     ];
 
-    let history = bob_history(&records, Uuid::from_u128(124)).expect("read the history");
+    let history = bob_history(&records).expect("read the history");
 
     assert_eq!(
         history.states,
@@ -81,18 +83,14 @@ fn one_unreadable_swap_keeps_the_other_rows_of_the_page() {
     let state3 = swap_machine::bob::apollo_test_support::state3();
     let btc_amount = state3.tx_lock.lock_amount().to_sat();
     let xmr_amount = state3.xmr_amount().as_pico();
-    let mut with_amounts = finished_test_record(readable, 20);
-    with_amounts.states = vec![StateRecord {
-        order: StateOrder::new(20, ActorId::from([1_u8; 16])).expect("valid order"),
-        blob: state_blob(State::Bob(swap_machine::bob::BobState::BtcLocked {
-            state3,
-            monero_wallet_restore_blockheight: swap_core::monero::BlockHeight { height: 1 },
-        })),
-    }];
 
     let rows = past_swap_rows(
-        vec![finished_test_record(unreadable, 10), with_amounts],
+        vec![
+            finished_test_record(unreadable, 10),
+            locked_test_record(readable, 20),
+        ],
         |swap_id| parse_monero_address(ADDRESS_A, swap_id),
+        |_| Ok(None),
     );
 
     let [PastSwapRow::Unreadable(failed), PastSwapRow::Readable(swap)] = rows.as_slice() else {
@@ -110,6 +108,71 @@ fn one_unreadable_swap_keeps_the_other_rows_of_the_page() {
     assert_eq!(swap.swap_id, readable.to_string());
     assert_eq!(swap.btc_amount, btc_amount);
     assert_eq!(swap.xmr_amount, xmr_amount);
+}
+
+#[wasm_bindgen_test::wasm_bindgen_test]
+fn only_a_sent_apollo_transaction_belongs_to_its_swap() {
+    use SwapTransactionKind::{BitcoinApollo, BitcoinLock};
+
+    let swap_id = Uuid::from_u128(122);
+    let tx = apollo_transaction(122);
+    let lock = SwapTransaction {
+        kind: BitcoinLock,
+        txid: swap_machine::bob::apollo_test_support::state3()
+            .tx_lock
+            .txid()
+            .to_string(),
+    };
+    let apollo = SwapTransaction {
+        kind: BitcoinApollo,
+        txid: tx.compute_txid().to_string(),
+    };
+    let cases = [
+        (ApolloProgress::Constructed(tx.clone()), vec![lock.clone()]),
+        (
+            ApolloProgress::Published(tx.clone()),
+            vec![lock.clone(), apollo.clone()],
+        ),
+        (
+            ApolloProgress::Confirmed(tx.clone()),
+            vec![lock.clone(), apollo.clone()],
+        ),
+        (ApolloProgress::Abandoned(tx.clone()), vec![lock.clone()]),
+    ];
+
+    for (progress, expected) in cases {
+        let swaps = wallet_transaction_swaps(
+            vec![locked_test_record(swap_id, 10)],
+            |swap_id| parse_monero_address(ADDRESS_A, swap_id),
+            |_| Ok(Some(progress.clone())),
+        )
+        .expect("read the wallet transaction swaps");
+
+        let mut found = swaps
+            .iter()
+            .map(|(txid, swap)| {
+                assert_eq!(swap.transactions, expected, "{progress:?}");
+                SwapTransaction {
+                    kind: swap.kind,
+                    txid: txid.clone(),
+                }
+            })
+            .collect::<Vec<_>>();
+        found.sort_by_key(|transaction| transaction.kind != BitcoinLock);
+        assert_eq!(found, expected, "{progress:?}");
+    }
+}
+
+fn locked_test_record(swap_id: Uuid, micros: i64) -> SwapRecord {
+    let mut record = finished_test_record(swap_id, micros);
+    record.states = vec![StateRecord {
+        order: StateOrder::new(micros, ActorId::from([1_u8; 16])).expect("valid order"),
+        blob: state_blob(State::Bob(swap_machine::bob::BobState::BtcLocked {
+            state3: swap_machine::bob::apollo_test_support::state3(),
+            monero_wallet_restore_blockheight: swap_core::monero::BlockHeight { height: 1 },
+        })),
+    }];
+    record
 }
 
 fn finished_test_record(swap_id: Uuid, micros: i64) -> SwapRecord {

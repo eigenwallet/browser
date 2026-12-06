@@ -21,7 +21,7 @@ pub(crate) async fn assert_database_contract(database: &(impl Database + Sync + 
     recovered_swaps(database).await;
 }
 
-fn apollo_transaction(seed: u8) -> bitcoin::Transaction {
+pub(crate) fn apollo_transaction(seed: u8) -> bitcoin::Transaction {
     bitcoin::Transaction {
         version: bitcoin::transaction::Version::TWO,
         lock_time: bitcoin::absolute::LockTime::ZERO,

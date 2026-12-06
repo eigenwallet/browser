@@ -1,8 +1,8 @@
 use super::resumable_entries;
-use crate::database::scan::{StorageIssue, StorageIssueSeverity, StorageScan};
+use crate::database::scan::StorageScan;
 use moksha_protocol::{
-    BlockedResumableSwap, ReadyResumableSwap, ResumableSwap, StorageIssueReason, StorageKeyClass,
-    StorageWarning,
+    BlockedResumableSwap, ReadyResumableSwap, ResumableSwap, StorageIssueReason,
+    StorageIssueSeverity, StorageKeyClass, StorageWarning, SwapStorageIssue,
 };
 use uuid::Uuid;
 
@@ -10,13 +10,13 @@ use uuid::Uuid;
 fn resumable_protocol_keeps_warnings_ready_and_blocked_issues_redacted() {
     let ready_id = Uuid::from_u128(120);
     let blocked_id = Uuid::from_u128(121);
-    let warning = StorageIssue {
+    let warning = SwapStorageIssue {
         swap_id: Some(ready_id),
         key_class: StorageKeyClass::MakerPeer,
         reason: StorageIssueReason::ConcurrentValues,
         severity: StorageIssueSeverity::Warning,
     };
-    let blocked = StorageIssue {
+    let blocked = SwapStorageIssue {
         swap_id: Some(blocked_id),
         key_class: StorageKeyClass::StateEntry,
         reason: StorageIssueReason::ConcurrentValues,
@@ -39,7 +39,7 @@ fn resumable_protocol_keeps_warnings_ready_and_blocked_issues_redacted() {
             warning,
             blocked.clone(),
             blocked,
-            StorageIssue {
+            SwapStorageIssue {
                 swap_id: None,
                 key_class: StorageKeyClass::DocumentKey,
                 reason: StorageIssueReason::MalformedKey,

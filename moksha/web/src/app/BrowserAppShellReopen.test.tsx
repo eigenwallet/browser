@@ -11,18 +11,34 @@ it("keeps the page during automatic reopen and leaves setup after a manual open"
   const root = createRoot(container);
   const scrollTo = HTMLElement.prototype.scrollTo;
   HTMLElement.prototype.scrollTo = vi.fn();
-  window.history.replaceState(null, "", "#settings");
+  window.history.replaceState(null, "", "#history");
   const render = (walletReady: boolean, reopeningWallet: boolean) =>
     act(async () => {
       root.render(
         <BrowserAppShell
           walletReady={walletReady}
           reopeningWallet={reopeningWallet}
-          balance="0 BTC"
+          walletTabsEnabled={walletReady}
           notices={null}
-          walletPanel={null}
-          settingsPanel={null}
-          diagnosticsPanel={null}
+          setup={null}
+          history={null}
+          transactions={null}
+          wallet={null}
+          recovery={null}
+          settings={{
+            appearance: null,
+            bitcoin: null,
+            monero: null,
+            sync: null,
+            swap: null,
+            sites: null,
+            wallet: null,
+            engine: null,
+          }}
+          engineState={{ tone: "success", word: "Running" }}
+          setupTipsOpen={false}
+          diagnostics={() => null}
+          statusBar={null}
         >
           Home
         </BrowserAppShell>,
@@ -30,14 +46,23 @@ it("keeps the page during automatic reopen and leaves setup after a manual open"
     });
   try {
     await render(false, true);
+    expect(window.location.hash).toBe("");
+    expect(
+      container.querySelector('[data-testid="browser-primary-surface"]'),
+    ).not.toBeNull();
+
     await render(true, true);
-    expect(window.location.hash).toBe("#settings");
-    expect(container.querySelector('[data-testid="app-page-settings"]')).not.toBeNull();
+    expect(window.location.hash).toBe("#history");
+    expect(
+      container.querySelector('[data-testid="app-page-history"]'),
+    ).not.toBeNull();
 
     await render(false, false);
     await render(true, true);
     expect(window.location.hash).toBe("");
-    expect(container.querySelector('[data-testid="browser-primary-surface"]')).not.toBeNull();
+    expect(
+      container.querySelector('[data-testid="browser-primary-surface"]'),
+    ).not.toBeNull();
   } finally {
     await act(async () => root.unmount());
     container.remove();

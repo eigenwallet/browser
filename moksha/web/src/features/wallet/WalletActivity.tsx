@@ -1,12 +1,5 @@
-import {
-  Box,
-  ButtonBase,
-  IconButton,
-  Skeleton,
-  Tooltip,
-  Typography,
-} from "@mui/material";
-import { ArrowOutward } from "@mui/icons-material";
+import { Box, Button, IconButton, Tooltip, Typography } from "@mui/material";
+import { ArrowOutward, InfoOutlined } from "@mui/icons-material";
 import { alpha, type Theme } from "@mui/material/styles";
 import { PiconeroAmount } from "gui-shared/components";
 import {
@@ -18,30 +11,31 @@ import {
   getBitcoinTxExplorerUrl,
   getMoneroTxExplorerUrl,
 } from "gui-shared/utils";
-import { useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { ActivityTile } from "@/shared/ui/activityTiles";
+import { DataTable, dateColumn, type DataColumn } from "@/shared/ui/DataTable";
+import {
+  DetailsDialogFrame,
+  DetailsRow,
+  MonospaceCopy,
+} from "@/features/past-swaps/SwapDetailsDialog";
 import type { EngineQueryStatus } from "@/protocol/engineQuery";
 import {
   exactAmount,
   SwapRecordDetailsDialog,
-  VISUALLY_HIDDEN_SX,
 } from "@/features/past-swaps/pastSwapViews";
-import SectionHeading from "@/shared/ui/SectionHeading";
-import { EngineQueryFailureAlert } from "@/features/storage-sync/storageSyncViews";
-
-type ActivityFilter = "all" | "deposits" | "swaps";
-
-const FILTERS: { value: ActivityFilter; label: string }[] = [
-  { value: "all", label: "All" },
-  { value: "deposits", label: "Deposits" },
-  { value: "swaps", label: "Swaps" },
-];
+import { EngineQueryFailureAlert } from "@/shared/ui/EngineQueryFailureAlert";
+import { useRowDetails } from "@/shared/ui/useRowDetails";
 
 type Tile = "in" | "out" | "swap" | "refund";
 
 const SWAP_ROW: Record<SwapTransactionKind, { title: string; tile: Tile }> = {
   [SwapTransactionKind.BitcoinLock]: {
     title: "Bitcoin locked for a swap",
+    tile: "swap",
+  },
+  [SwapTransactionKind.BitcoinApollo]: {
+    title: "Swap data backed up on-chain",
     tile: "swap",
   },
   [SwapTransactionKind.BitcoinRefund]: {
@@ -82,27 +76,25 @@ const SWAP_ROW: Record<SwapTransactionKind, { title: string; tile: Tile }> = {
   },
 };
 
-const AMBER = "#ffc043";
-
 function tileSx(tile: Tile) {
   return (theme: Theme) => {
     switch (tile) {
       case "in":
         return {
           bgcolor: alpha(theme.palette.success.main, 0.14),
-          color: "success.main",
+          color: "success.tint",
         };
       case "out":
         return { bgcolor: "action.selected", color: "text.primary" };
       case "swap":
         return {
           bgcolor: alpha(theme.palette.primary.main, 0.16),
-          color: "primary.main",
+          color: "primary.tint",
         };
       case "refund":
         return {
-          bgcolor: alpha(AMBER, 0.16),
-          color: theme.palette.mode === "dark" ? AMBER : "#8a5a00",
+          bgcolor: alpha(theme.palette.warning.tint!, 0.16),
+          color: "warning.tint",
         };
     }
   };
@@ -143,6 +135,9 @@ type ActivityEntry = {
   pending: boolean;
   seconds: number | undefined;
   swap: WalletTransactionSwap | undefined;
+  details:
+    | { type: "swap"; swap: WalletTransactionSwap }
+    | { type: "transaction"; transaction: WalletTransaction };
   explorerUrl: string;
 };
 
@@ -176,6 +171,10 @@ function bitcoinEntry(transaction: WalletTransaction): ActivityEntry {
     pending: transaction.confirmation.type === "Unconfirmed",
     seconds: seenAt(transaction),
     swap,
+    details:
+      swap === undefined
+        ? { type: "transaction", transaction }
+        : { type: "swap", swap },
     explorerUrl: getBitcoinTxExplorerUrl(txid, TESTNET),
   };
 }
@@ -199,6 +198,7 @@ function moneroRedeemEntry(
     seconds:
       finished === undefined ? undefined : Math.floor(finished / 1_000_000),
     swap,
+    details: { type: "swap", swap },
     explorerUrl: getMoneroTxExplorerUrl(txid, TESTNET),
   };
 }
@@ -232,17 +232,6 @@ function activityEntries(transactions: WalletTransaction[]): ActivityEntry[] {
   return entries;
 }
 
-function matchesFilter(entry: ActivityEntry, filter: ActivityFilter): boolean {
-  switch (filter) {
-    case "all":
-      return true;
-    case "deposits":
-      return entry.tile === "in";
-    case "swaps":
-      return entry.swap !== undefined;
-  }
-}
-
 const dayFormat = new Intl.DateTimeFormat(undefined, {
   day: "numeric",
   month: "long",
@@ -274,19 +263,12 @@ function dayLabel(date: Date, now: Date): string {
     : dayWithYearFormat.format(date);
 }
 
-function groupByDay(
-  entries: ActivityEntry[],
-  now: Date,
-): { label: string; entries: ActivityEntry[] }[] {
-  const groups: { label: string; entries: ActivityEntry[] }[] = [];
-  for (const entry of entries) {
-    const date = dateOf(entry.seconds);
-    const label = date !== undefined ? dayLabel(date, now) : entry.pending ? "Pending" : "Date unknown";
-    const last = groups.at(-1);
-    if (last?.label === label) last.entries.push(entry);
-    else groups.push({ label, entries: [entry] });
+function dateText(entry: ActivityEntry, now: Date): string | null {
+  const date = dateOf(entry.seconds);
+  if (date !== undefined) {
+    return `${dayLabel(date, now)}, ${timeFormat.format(date)}`;
   }
-  return groups;
+  return entry.pending ? null : "Date unknown";
 }
 
 function Tag({ children, tone }: { children: ReactNode; tone: Tile }) {
@@ -313,26 +295,17 @@ function Tag({ children, tone }: { children: ReactNode; tone: Tile }) {
   );
 }
 
-function ActivityRow({
-  entry,
-  onOpenSwap,
-}: {
-  entry: ActivityEntry;
-  onOpenSwap: (swap: WalletTransactionSwap) => void;
-}) {
-  const { amount, credit, detail, pending, seconds, swap, tile, title, txid } =
-    entry;
-  const date = dateOf(seconds);
-
-  const content = (
-    <>
+function EntryCell({ entry }: { entry: ActivityEntry }) {
+  const { detail, pending, swap, tile, title } = entry;
+  return (
+    <Box sx={{ display: "flex", alignItems: "center", gap: 1.5 }}>
       <Box
         aria-hidden
         sx={[
           tileSx(tile),
           {
-            width: 38,
-            height: 38,
+            width: 36,
+            height: 36,
             flex: "none",
             display: "grid",
             placeItems: "center",
@@ -355,7 +328,9 @@ function ActivityRow({
           }}
         >
           {title}
-          {swap !== undefined && <Tag tone="swap">Swap</Tag>}
+          {swap !== undefined && (
+            <Tag tone="swap">Swap {swap.swap_id.slice(0, 5)}</Tag>
+          )}
         </Typography>
         <Typography
           component="div"
@@ -373,161 +348,184 @@ function ActivityRow({
           {pending && <Tag tone="refund">Pending</Tag>}
         </Typography>
       </Box>
-      <Box
-        sx={{
-          display: "grid",
-          justifyItems: "end",
-          gap: 0.25,
-          textAlign: "right",
-          whiteSpace: "nowrap",
-        }}
+    </Box>
+  );
+}
+
+function ExplorerButton({ url, row }: { url: string; row: string }) {
+  return (
+    <Tooltip title="Open in block explorer">
+      <IconButton
+        component="a"
+        href={url}
+        target="_blank"
+        rel="noopener noreferrer"
+        size="small"
+        aria-label={`Open in block explorer: ${row}`}
+        data-testid="wallet-activity-explorer"
+        sx={{ color: "text.secondary" }}
       >
+        <ArrowOutward fontSize="small" />
+      </IconButton>
+    </Tooltip>
+  );
+}
+
+function TransactionDetailsDialog({
+  entry,
+  transaction,
+  date,
+  open,
+  onClose,
+}: {
+  entry: ActivityEntry;
+  transaction: WalletTransaction;
+  date: string | null;
+  open: boolean;
+  onClose: () => void;
+}) {
+  const { address, fee_sats: fee, txid } = transaction;
+  const spends = transaction.sent_sats > 0;
+  return (
+    <DetailsDialogFrame
+      title="Transaction details"
+      titleId="wallet-transaction-details-title"
+      testId={`wallet-transaction-details-dialog-${txid}`}
+      open={open}
+      onClose={onClose}
+      actions={
+        <Button
+          component="a"
+          href={entry.explorerUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          variant="outlined"
+          startIcon={<ArrowOutward />}
+        >
+          Open in block explorer
+        </Button>
+      }
+    >
+      <ActivityTile label="Transaction" component="div">
+        <DetailsRow label="Type">{entry.title}</DetailsRow>
+        <DetailsRow label={spends ? "Amount, fee included" : "Amount"}>
+          {entry.amount}
+        </DetailsRow>
+        {spends && fee !== undefined && (
+          <DetailsRow label="Of which network fee">
+            {exactAmount(fee, 8)} BTC
+          </DetailsRow>
+        )}
+        <DetailsRow label="Status">
+          {entry.pending ? "Pending" : "Confirmed"}
+        </DetailsRow>
+        {date !== null && <DetailsRow label="Date">{date}</DetailsRow>}
+        {address !== undefined && (
+          <DetailsRow label={spends ? "First address paid" : "Received at"}>
+            <MonospaceCopy value={address} copyLabel="Copy address" />
+          </DetailsRow>
+        )}
+        <DetailsRow label="Transaction ID">
+          <MonospaceCopy value={txid} copyLabel="Copy transaction ID" />
+        </DetailsRow>
+      </ActivityTile>
+    </DetailsDialogFrame>
+  );
+}
+
+function EntryDetailsDialog({
+  entry,
+  now,
+  open,
+  onClose,
+}: {
+  entry: ActivityEntry;
+  now: Date;
+  open: boolean;
+  onClose: () => void;
+}) {
+  const { details } = entry;
+  if (details.type === "swap") {
+    return (
+      <SwapRecordDetailsDialog
+        swap={details.swap}
+        open={open}
+        onClose={onClose}
+      />
+    );
+  }
+  return (
+    <TransactionDetailsDialog
+      entry={entry}
+      transaction={details.transaction}
+      date={dateText(entry, now)}
+      open={open}
+      onClose={onClose}
+    />
+  );
+}
+
+function activityColumns(
+  now: Date,
+  onOpen: (entry: ActivityEntry) => void,
+): DataColumn<ActivityEntry>[] {
+  return [
+    dateColumn((entry) => dateText(entry, now)),
+    {
+      key: "transaction",
+      title: "Transaction",
+      render: (entry) => <EntryCell entry={entry} />,
+      narrow: { gridColumn: 1, gridRow: 1 },
+    },
+    {
+      key: "amount",
+      title: "Amount",
+      align: "right",
+      render: ({ amount, credit }) => (
         <Typography
           component="span"
           fontWeight={600}
           data-testid="wallet-activity-amount"
           sx={{
+            whiteSpace: "nowrap",
             fontVariantNumeric: "tabular-nums",
             color: credit ? "success.main" : "text.primary",
           }}
         >
           {amount}
         </Typography>
-        {date !== undefined && (
-          <Typography variant="body2" color="text.secondary">
-            {timeFormat.format(date)}
-            {swap !== undefined && " ›"}
-          </Typography>
-        )}
-      </Box>
-    </>
-  );
-
-  const rowSx = {
-    flex: 1,
-    minWidth: 0,
-    display: "flex",
-    alignItems: "center",
-    gap: 1.5,
-    px: 1.75,
-    py: 1.5,
-    textAlign: "left",
-  } as const;
-
-  return (
-    <Box component="li" sx={{ display: "flex", alignItems: "center" }}>
-      {swap === undefined ? (
-        <Box data-testid={`wallet-activity-${txid}`} sx={rowSx}>
-          {content}
-        </Box>
-      ) : (
-        <ButtonBase
-          component="div"
-          data-testid={`wallet-activity-${txid}`}
-          aria-label={`${title}: show swap details`}
-          onClick={() => onOpenSwap(swap)}
-          sx={[rowSx, { "&:hover": { bgcolor: "action.selected" } }]}
-        >
-          {content}
-        </ButtonBase>
-      )}
-      <Tooltip title="Open in block explorer">
-        <IconButton
-          component="a"
-          href={entry.explorerUrl}
-          target="_blank"
-          rel="noopener noreferrer"
-          size="small"
-          aria-label="Open in block explorer"
-          data-testid="wallet-activity-explorer"
-          sx={{ mr: 1, color: "text.secondary" }}
-        >
-          <ArrowOutward fontSize="small" />
-        </IconButton>
-      </Tooltip>
-    </Box>
-  );
-}
-
-function ActivityFilterControl({
-  value,
-  onChange,
-}: {
-  value: ActivityFilter;
-  onChange: (filter: ActivityFilter) => void;
-}) {
-  return (
-    <Box
-      role="group"
-      aria-label="Show"
-      sx={{
-        display: "inline-flex",
-        gap: "2px",
-        p: "3px",
-        borderRadius: "10px",
-        bgcolor: "action.hover",
-      }}
-    >
-      {FILTERS.map((filter) => {
-        const selected = filter.value === value;
+      ),
+      narrow: { gridColumn: 2, gridRow: 1, textAlign: "right" },
+    },
+    {
+      key: "actions",
+      title: "Actions",
+      hideTitle: true,
+      fit: true,
+      render: (entry) => {
+        const date = dateText(entry, now);
+        const row = date === null ? entry.title : `${entry.title}, ${date}`;
         return (
-          <ButtonBase
-            key={filter.value}
-            aria-pressed={selected}
-            data-testid={`wallet-activity-filter-${filter.value}`}
-            onClick={() => onChange(filter.value)}
-            sx={{
-              px: 1.5,
-              py: 0.625,
-              borderRadius: "8px",
-              fontSize: 13,
-              fontWeight: 500,
-              color: selected ? "#000000" : "text.secondary",
-              bgcolor: selected ? "#ffffff" : "transparent",
-              boxShadow: selected ? "0 1px 3px rgba(0, 0, 0, 0.12)" : "none",
-            }}
-          >
-            {filter.label}
-          </ButtonBase>
-        );
-      })}
-    </Box>
-  );
-}
-
-function ActivitySkeleton() {
-  return (
-    <Box role="status" data-testid="wallet-activity-loading">
-      <Typography component="span" sx={VISUALLY_HIDDEN_SX}>
-        Loading transactions
-      </Typography>
-      <Box
-        aria-hidden
-        sx={{ borderRadius: 3.5, bgcolor: "action.hover", px: 1.75, py: 0.5 }}
-      >
-        {[0, 1, 2].map((index) => (
-          <Box
-            key={index}
-            sx={{ display: "flex", alignItems: "center", gap: 1.5, py: 1 }}
-          >
-            <Skeleton variant="rounded" width={38} height={38} />
-            <Box sx={{ flex: 1 }}>
-              <Skeleton variant="text" sx={{ width: "8rem" }} />
-              <Skeleton variant="text" sx={{ width: "10rem" }} />
-            </Box>
-            <Skeleton variant="text" sx={{ width: 110 }} />
+          <Box sx={{ display: "flex", alignItems: "center", gap: 0.5 }}>
+            <Tooltip title="View details">
+              <IconButton
+                size="small"
+                aria-label={`View details: ${row}`}
+                data-testid={`wallet-activity-details-${entry.txid}`}
+                onClick={() => onOpen(entry)}
+                sx={{ color: "text.secondary" }}
+              >
+                <InfoOutlined fontSize="small" />
+              </IconButton>
+            </Tooltip>
+            <ExplorerButton url={entry.explorerUrl} row={row} />
           </Box>
-        ))}
-      </Box>
-    </Box>
-  );
+        );
+      },
+      narrow: { gridColumn: 3, gridRow: 1 },
+    },
+  ];
 }
-
-const EMPTY_TEXT: Record<ActivityFilter, string> = {
-  all: "No transactions yet. Bitcoin sent to the address above shows here.",
-  deposits: "No deposits yet.",
-  swaps: "No swap transactions yet.",
-};
 
 export function WalletActivity({
   transactions,
@@ -542,60 +540,50 @@ export function WalletActivity({
   engineDied?: boolean;
   now?: Date;
 }) {
-  const [filter, setFilter] = useState<ActivityFilter>("all");
-  const [openSwap, setOpenSwap] = useState<WalletTransactionSwap | null>(null);
-  const shown = activityEntries(transactions).filter((entry) =>
-    matchesFilter(entry, filter),
-  );
+  const shown = activityEntries(transactions);
+  const { show, details } = useRowDetails(shown, (entry) => entry.txid);
   const loading = status.type === "pending" && transactions.length === 0;
+  const empty = !loading && status.type !== "failed" && shown.length === 0;
 
   return (
     <Box
       data-testid="wallet-activity"
       sx={{ display: "flex", flexDirection: "column", gap: 1 }}
     >
-      <Box
-        sx={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          flexWrap: "wrap",
-          gap: 1,
-        }}
-      >
-        <SectionHeading>Activity</SectionHeading>
-        <ActivityFilterControl value={filter} onChange={setFilter} />
-      </Box>
       <EngineQueryFailureAlert
         status={status}
         title="Could not read the wallet transactions"
         onRetry={onRetry}
         engineDied={engineDied}
       />
-      {loading && <ActivitySkeleton />}
-      {!loading && status.type !== "failed" && shown.length === 0 && (
+      {empty && (
         <Typography variant="body2" color="text.secondary">
-          {EMPTY_TEXT[filter]}
+          No transactions yet. Bitcoin sent to your wallet address shows here.
         </Typography>
       )}
-      {groupByDay(shown, now).map((group, index) => (
-        <Box key={`${index}-${group.label}`} component="section">
-          <ActivityTile label={group.label}>
-            {group.entries.map((entry) => (
-              <ActivityRow
-                key={entry.txid}
-                entry={entry}
-                onOpenSwap={setOpenSwap}
-              />
-            ))}
-          </ActivityTile>
-        </Box>
-      ))}
-      {openSwap !== null && (
-        <SwapRecordDetailsDialog
-          swap={openSwap}
-          open
-          onClose={() => setOpenSwap(null)}
+      {(loading || shown.length > 0 || empty) && (
+        <DataTable
+          label="Transactions"
+          columns={activityColumns(now, show)}
+          rows={shown}
+          rowKey={(entry) => entry.txid}
+          rowTestId={(entry) => `wallet-activity-${entry.txid}`}
+          rowAction={(entry) => () => show(entry)}
+          loading={{
+            rows: loading ? 3 : 0,
+            label: "Loading transactions",
+            testId: "wallet-activity-loading",
+          }}
+          emptyRows={3}
+          narrowColumns="minmax(0, 1fr) auto auto"
+        />
+      )}
+      {details && (
+        <EntryDetailsDialog
+          entry={details.row}
+          now={now}
+          open={details.open}
+          onClose={details.onClose}
         />
       )}
     </Box>

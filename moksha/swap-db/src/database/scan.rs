@@ -5,10 +5,12 @@ use super::conflict_policy::{
 };
 use super::StateRecord;
 use crate::document_keys::{StateEntryId, SwapDocumentKey, SwapField};
-use anyhow::{bail, Result};
+use crate::SwapDbError;
 use automerge::{AutoCommit, ReadDoc, ROOT};
 use libp2p::{Multiaddr, PeerId};
-use moksha_protocol::{StorageIssueReason, StorageKeyClass};
+use moksha_protocol::{
+    StorageIssueReason, StorageIssueSeverity, StorageKeyClass, SwapStorageIssue,
+};
 use monero_address::MoneroAddress;
 use std::collections::BTreeMap;
 use std::str::FromStr;
@@ -20,21 +22,7 @@ use uuid::Uuid;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct StorageScan<T> {
     pub(crate) values: Vec<T>,
-    pub(crate) issues: Vec<StorageIssue>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct StorageIssue {
-    pub(crate) swap_id: Option<Uuid>,
-    pub(crate) key_class: StorageKeyClass,
-    pub(crate) reason: StorageIssueReason,
-    pub(crate) severity: StorageIssueSeverity,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum StorageIssueSeverity {
-    Warning,
-    Blocked,
+    pub(crate) issues: Vec<SwapStorageIssue>,
 }
 
 impl<T> StorageScan<T> {
@@ -46,17 +34,17 @@ impl<T> StorageScan<T> {
     }
 }
 
-impl StorageIssue {
-    pub(super) fn blocks(&self, swap_id: Uuid) -> bool {
-        self.severity == StorageIssueSeverity::Blocked && self.swap_id == Some(swap_id)
-    }
+pub(super) fn blocks(issue: &SwapStorageIssue, swap_id: Uuid) -> bool {
+    issue.severity == StorageIssueSeverity::Blocked && issue.swap_id == Some(swap_id)
 }
 
-pub(super) fn monero_address_scan(document: &AutoCommit) -> Result<StorageScan<MoneroAddress>> {
+pub(super) fn monero_address_scan(
+    document: &AutoCommit,
+) -> Result<StorageScan<MoneroAddress>, SwapDbError> {
     let mut scan = StorageScan::new();
     for encoded_key in document.keys(ROOT) {
         let Ok(key) = SwapDocumentKey::decode(&encoded_key) else {
-            scan.issues.push(StorageIssue {
+            scan.issues.push(SwapStorageIssue {
                 swap_id: None,
                 key_class: StorageKeyClass::DocumentKey,
                 reason: StorageIssueReason::MalformedKey,
@@ -74,7 +62,7 @@ pub(super) fn monero_address_scan(document: &AutoCommit) -> Result<StorageScan<M
         let address = match resolve_write_once(observe_stamped(document, &key)?) {
             Ok(Some(address)) => address,
             Ok(None) => {
-                scan.issues.push(StorageIssue {
+                scan.issues.push(SwapStorageIssue {
                     swap_id: Some(*swap_id),
                     key_class: StorageKeyClass::MoneroAddress,
                     reason: StorageIssueReason::InvalidValue,
@@ -93,7 +81,7 @@ pub(super) fn monero_address_scan(document: &AutoCommit) -> Result<StorageScan<M
             }
         };
         let Ok(address) = MoneroAddress::from_str_with_unchecked_network(&address) else {
-            scan.issues.push(StorageIssue {
+            scan.issues.push(SwapStorageIssue {
                 swap_id: Some(*swap_id),
                 key_class: StorageKeyClass::MoneroAddress,
                 reason: StorageIssueReason::InvalidValue,
@@ -109,11 +97,11 @@ pub(super) fn monero_address_scan(document: &AutoCommit) -> Result<StorageScan<M
 pub(super) fn peer_address_scan(
     document: &AutoCommit,
     peer_filter: Option<&PeerId>,
-) -> Result<StorageScan<(PeerId, Multiaddr)>> {
+) -> Result<StorageScan<(PeerId, Multiaddr)>, SwapDbError> {
     let mut scan = StorageScan::new();
     for encoded_key in document.keys(ROOT) {
         let Ok(key) = SwapDocumentKey::decode(&encoded_key) else {
-            scan.issues.push(StorageIssue {
+            scan.issues.push(SwapStorageIssue {
                 swap_id: None,
                 key_class: StorageKeyClass::DocumentKey,
                 reason: StorageIssueReason::MalformedKey,
@@ -129,7 +117,7 @@ pub(super) fn peer_address_scan(
         }
         match resolve_membership(observe_membership(document, &key)?) {
             Ok(true) => scan.values.push((*peer_id, address.clone())),
-            Ok(false) => scan.issues.push(StorageIssue {
+            Ok(false) => scan.issues.push(SwapStorageIssue {
                 swap_id: None,
                 key_class: StorageKeyClass::PeerAddress,
                 reason: StorageIssueReason::InvalidValue,
@@ -146,7 +134,10 @@ pub(super) fn peer_address_scan(
     Ok(scan)
 }
 
-pub(super) fn peer_scan(document: &AutoCommit, swap_id: Uuid) -> Result<StorageScan<PeerId>> {
+pub(super) fn peer_scan(
+    document: &AutoCommit,
+    swap_id: Uuid,
+) -> Result<StorageScan<PeerId>, SwapDbError> {
     let key = SwapDocumentKey::SwapField {
         swap_id,
         field: SwapField::MakerPeer,
@@ -167,7 +158,7 @@ pub(super) fn peer_scan(document: &AutoCommit, swap_id: Uuid) -> Result<StorageS
     };
     let mut scan = StorageScan::new();
     if resolution.used_concurrent_rule {
-        scan.issues.push(StorageIssue {
+        scan.issues.push(SwapStorageIssue {
             swap_id: Some(swap_id),
             key_class: StorageKeyClass::MakerPeer,
             reason: StorageIssueReason::ConcurrentValues,
@@ -178,7 +169,7 @@ pub(super) fn peer_scan(document: &AutoCommit, swap_id: Uuid) -> Result<StorageS
         return Ok(scan);
     };
     let Ok(peer) = PeerId::from_str(&peer) else {
-        scan.issues.push(StorageIssue {
+        scan.issues.push(SwapStorageIssue {
             swap_id: Some(swap_id),
             key_class: StorageKeyClass::MakerPeer,
             reason: StorageIssueReason::InvalidValue,
@@ -190,7 +181,10 @@ pub(super) fn peer_scan(document: &AutoCommit, swap_id: Uuid) -> Result<StorageS
     Ok(scan)
 }
 
-pub(super) fn auto_resume_scan(document: &AutoCommit, swap_id: Uuid) -> Result<StorageScan<bool>> {
+pub(super) fn auto_resume_scan(
+    document: &AutoCommit,
+    swap_id: Uuid,
+) -> Result<StorageScan<bool>, SwapDbError> {
     let key = SwapDocumentKey::SwapField {
         swap_id,
         field: SwapField::AutoResume,
@@ -211,7 +205,7 @@ pub(super) fn auto_resume_scan(document: &AutoCommit, swap_id: Uuid) -> Result<S
     };
     let mut scan = StorageScan::new();
     if resolution.used_concurrent_rule {
-        scan.issues.push(StorageIssue {
+        scan.issues.push(SwapStorageIssue {
             swap_id: Some(swap_id),
             key_class: StorageKeyClass::AutoResume,
             reason: StorageIssueReason::ConcurrentValues,
@@ -222,7 +216,7 @@ pub(super) fn auto_resume_scan(document: &AutoCommit, swap_id: Uuid) -> Result<S
         return Ok(scan);
     };
     let Ok(preference) = preference.parse() else {
-        scan.issues.push(StorageIssue {
+        scan.issues.push(SwapStorageIssue {
             swap_id: Some(swap_id),
             key_class: StorageKeyClass::AutoResume,
             reason: StorageIssueReason::InvalidValue,
@@ -237,7 +231,7 @@ pub(super) fn auto_resume_scan(document: &AutoCommit, swap_id: Uuid) -> Result<S
 pub(super) fn swap_safety_issues(
     document: &AutoCommit,
     swap_id: Uuid,
-) -> Result<Vec<StorageIssue>> {
+) -> Result<Vec<SwapStorageIssue>, SwapDbError> {
     let mut issues = Vec::new();
     let address_key = SwapDocumentKey::SwapField {
         swap_id,
@@ -246,7 +240,7 @@ pub(super) fn swap_safety_issues(
     match resolve_write_once(observe_stamped(document, &address_key)?) {
         Ok(Some(address)) => {
             if MoneroAddress::from_str_with_unchecked_network(&address).is_err() {
-                issues.push(StorageIssue {
+                issues.push(SwapStorageIssue {
                     swap_id: Some(swap_id),
                     key_class: StorageKeyClass::MoneroAddress,
                     reason: StorageIssueReason::InvalidValue,
@@ -270,7 +264,7 @@ pub(super) fn swap_safety_issues(
     match resolve_write_once(observe_stamped(document, &proof_key)?) {
         Ok(Some(proof)) => {
             if serde_json::from_str::<TransferProof>(&proof).is_err() {
-                issues.push(StorageIssue {
+                issues.push(SwapStorageIssue {
                     swap_id: Some(swap_id),
                     key_class: StorageKeyClass::TransferProof,
                     reason: StorageIssueReason::InvalidValue,
@@ -294,7 +288,7 @@ pub(super) fn swap_safety_issues(
                 .value
                 .is_some_and(|value| serde_json::from_str::<ApolloProgress>(&value).is_err())
             {
-                issues.push(StorageIssue {
+                issues.push(SwapStorageIssue {
                     swap_id: Some(swap_id),
                     key_class: StorageKeyClass::ApolloProgress,
                     reason: StorageIssueReason::InvalidValue,
@@ -316,12 +310,12 @@ pub(super) fn swap_safety_issues(
 pub(super) fn state_records_in(
     document: &AutoCommit,
     swap_id: Uuid,
-) -> Result<StorageScan<StateRecord>> {
+) -> Result<StorageScan<StateRecord>, SwapDbError> {
     let mut scan = StorageScan::new();
     for entry in document.map_range(ROOT, SwapDocumentKey::state_range(swap_id)?) {
         let encoded_key = entry.key.into_owned();
         let Ok(key) = SwapDocumentKey::decode(&encoded_key) else {
-            scan.issues.push(StorageIssue {
+            scan.issues.push(SwapStorageIssue {
                 swap_id: Some(swap_id),
                 key_class: StorageKeyClass::DocumentKey,
                 reason: StorageIssueReason::MalformedKey,
@@ -334,7 +328,7 @@ pub(super) fn state_records_in(
             entry_id,
         } = &key
         else {
-            scan.issues.push(StorageIssue {
+            scan.issues.push(SwapStorageIssue {
                 swap_id: Some(swap_id),
                 key_class: StorageKeyClass::DocumentKey,
                 reason: StorageIssueReason::MalformedKey,
@@ -343,7 +337,7 @@ pub(super) fn state_records_in(
             continue;
         };
         if *candidate != swap_id {
-            scan.issues.push(StorageIssue {
+            scan.issues.push(SwapStorageIssue {
                 swap_id: Some(swap_id),
                 key_class: StorageKeyClass::DocumentKey,
                 reason: StorageIssueReason::MalformedKey,
@@ -360,12 +354,12 @@ pub(super) fn state_records_in(
 
 pub(super) fn states_by_swap_in(
     document: &AutoCommit,
-) -> Result<StorageScan<(Uuid, Vec<StateRecord>)>> {
+) -> Result<StorageScan<(Uuid, Vec<StateRecord>)>, SwapDbError> {
     let mut grouped: BTreeMap<Uuid, Vec<StateRecord>> = BTreeMap::new();
     let mut issues = Vec::new();
     for encoded_key in document.keys(ROOT) {
         let Ok(key) = SwapDocumentKey::decode(&encoded_key) else {
-            issues.push(StorageIssue {
+            issues.push(SwapStorageIssue {
                 swap_id: None,
                 key_class: StorageKeyClass::DocumentKey,
                 reason: StorageIssueReason::MalformedKey,
@@ -396,11 +390,11 @@ fn scan_state_entry(
     swap_id: Uuid,
     entry_id: &StateEntryId,
     scan: &mut StorageScan<StateRecord>,
-) -> Result<()> {
+) -> Result<(), SwapDbError> {
     let blob = match resolve_state_entry(observe_string(document, key)?) {
         Ok(Some(blob)) => blob,
         Ok(None) => {
-            scan.issues.push(StorageIssue {
+            scan.issues.push(SwapStorageIssue {
                 swap_id: Some(swap_id),
                 key_class: StorageKeyClass::StateEntry,
                 reason: StorageIssueReason::InvalidValue,
@@ -419,7 +413,7 @@ fn scan_state_entry(
         }
     };
     if serde_json::from_str::<Swap>(&blob).is_err() {
-        scan.issues.push(StorageIssue {
+        scan.issues.push(SwapStorageIssue {
             swap_id: Some(swap_id),
             key_class: StorageKeyClass::StateEntry,
             reason: StorageIssueReason::InvalidState,
@@ -434,8 +428,11 @@ fn scan_state_entry(
     Ok(())
 }
 
-pub(super) fn policy_error(field: &str, error: PolicyError) -> anyhow::Error {
-    anyhow::anyhow!("The stored {field} violates {:?}", policy_reason(error))
+pub(super) fn policy_error(field: &str, error: PolicyError) -> SwapDbError {
+    SwapDbError::InvalidData(format!(
+        "The stored {field} violates {:?}",
+        policy_reason(error)
+    ))
 }
 
 fn policy_issue(
@@ -443,8 +440,8 @@ fn policy_issue(
     key_class: StorageKeyClass,
     severity: StorageIssueSeverity,
     error: PolicyError,
-) -> StorageIssue {
-    StorageIssue {
+) -> SwapStorageIssue {
+    SwapStorageIssue {
         swap_id,
         key_class,
         reason: policy_reason(error),
@@ -461,21 +458,19 @@ fn policy_reason(error: PolicyError) -> StorageIssueReason {
 }
 
 pub(super) fn fail_blocked_swap(
-    issues: &[StorageIssue],
+    issues: &[SwapStorageIssue],
     swap_id: Uuid,
-    context: &str,
-) -> Result<()> {
-    let Some(issue) = issues.iter().find(|issue| issue.blocks(swap_id)) else {
+) -> Result<(), SwapDbError> {
+    let Some(issue) = issues.iter().find(|issue| blocks(issue, swap_id)) else {
         return Ok(());
     };
-    bail!(
-        "{context} for {swap_id}: {:?} has {:?}",
-        issue.key_class,
-        issue.reason
-    )
+    Err(SwapDbError::BlockedSwap {
+        swap_id,
+        reason: issue.reason,
+    })
 }
 
-pub(super) fn report_issues(issues: &[StorageIssue]) {
+pub(super) fn report_issues(issues: &[SwapStorageIssue]) {
     for issue in issues {
         tracing::warn!(
             swap_id = ?issue.swap_id,

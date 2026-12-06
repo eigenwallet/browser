@@ -27,7 +27,6 @@ import {
   type BitcoinLockAmountEstimate,
   type BitcoinLockAmountInput,
   BitcoinLockEstimatePurpose,
-  type BitcoinWalletStatus,
   Command,
   type SwapSetupErrorKind,
 } from "gui-shared/models";
@@ -70,16 +69,20 @@ import {
 import ExpandableErrorDetails from "@/shared/ui/ExpandableErrorDetails";
 import { endpointUrls } from "@/shared/lib/endpoints";
 import { swapTutorialAnchor, type SwapTutorialTarget } from "@/state/swapTutorial";
-import { openExtensionWallet, usesExtension } from "@/engine-client/extensionTransport";
+import { isWidget } from "@/extension/platform/extensionRole";
+import { openWallet } from "@/widgetTransport";
 import { swapFlowActionSx } from "@/shared/ui/SwapFlowCard";
 import { EngineButton } from "@/shared/ui/takerCommonViews";
-import { selectBitcoinStatus } from "@/state/walletSlice";
+import {
+  selectSpendableBitcoin,
+  type SpendableBitcoin,
+} from "@/state/walletSlice";
 import { BUILD_NETWORK } from "@/shared/lib/buildNetwork";
 
-const START_LABEL = usesExtension ? "Continue in extension" : "Swap BTC for XMR";
+const START_LABEL = isWidget ? "Continue in extension" : "Swap BTC for XMR";
 
 function useSwapSetupModel(quote: BidQuote): SwapSetupModel {
-  const walletStatus = useBrowserSelector(selectBitcoinStatus);
+  const walletStatus = useBrowserSelector(selectSpendableBitcoin);
   const bitcoinAmountInput = useBrowserSelector(selectBitcoinAmountInput);
   const selectedAmount = useBrowserSelector(selectSelectedBitcoinLockAmount);
   const estimates = useBrowserSelector(selectBitcoinLockEstimates);
@@ -95,7 +98,7 @@ function useSwapSetupModel(quote: BidQuote): SwapSetupModel {
     estimates,
     enteredEstimateStatus,
     moneroAddress,
-    usesExtension,
+    isWidget,
   });
 }
 
@@ -121,13 +124,13 @@ export function SwapSetupWidget({
   const moneroValidation = useAddressValidation(
     engine.run,
     "validate_monero_address",
-    usesExtension ? "" : moneroAddress,
+    isWidget ? "" : moneroAddress,
     BUILD_NETWORK,
   );
   const refundValidation = useAddressValidation(
     engine.run,
     "validate_bitcoin_address",
-    usesExtension ? "" : bitcoinRefundAddress,
+    isWidget ? "" : bitcoinRefundAddress,
     BUILD_NETWORK,
   );
 
@@ -136,7 +139,7 @@ export function SwapSetupWidget({
       <SwapSetupHeader />
       <Box sx={{ display: "flex", flexDirection: "column", gap: 1 }}>
         <AmountSection quote={quote} highlightMissing={highlightMissing} />
-        {!usesExtension && (
+        {!isWidget && (
           <AddressSection
             highlightMissing={highlightMissing}
             moneroValidation={moneroValidation}
@@ -170,7 +173,7 @@ export function SwapSetupSkeleton() {
           <BitcoinAmountField value="0.00" tooltip="" error={false} />
         </AssetPanel>
         <ReceivePanel piconero={null} />
-        {!usesExtension && (
+        {!isWidget && (
           <AddressFields
             moneroAddress=""
             moneroError={false}
@@ -211,8 +214,10 @@ function AmountSection({
     amountIsValid,
     fractionEstimates,
     defaultEstimate,
+    minEstimate,
+    minimumSats,
   } = model;
-  const walletStatus = useBrowserSelector(selectBitcoinStatus);
+  const walletStatus = useBrowserSelector(selectSpendableBitcoin);
   const bitcoinAmountInput = useBrowserSelector(selectBitcoinAmountInput);
   const selectedAmount = useBrowserSelector(selectSelectedBitcoinLockAmount);
   const estimateInputs = useBrowserSelector(selectBitcoinLockEstimateInputs);
@@ -280,12 +285,16 @@ function AmountSection({
       defaultEstimate != null
     ) {
       const selectDefault = () =>
-        dispatch(
-          bitcoinQuickAmountSelected({
-            input: formatSatsForBtcInput(defaultEstimate.entered_sats),
-            estimate: defaultEstimate,
-          }),
-        );
+        defaultEstimate === minEstimate &&
+        minimumSats != null &&
+        minimumSats !== minEstimate.entered_sats
+          ? dispatch(setBitcoinAmountInput(formatSatsForBtcInput(minimumSats)))
+          : dispatch(
+              bitcoinQuickAmountSelected({
+                input: formatSatsForBtcInput(defaultEstimate.entered_sats),
+                estimate: defaultEstimate,
+              }),
+            );
       return scheduleDefaultAmount(amountClearedAt, selectDefault);
     }
   }, [
@@ -293,6 +302,8 @@ function AmountSection({
     bitcoinAmountInput,
     dispatch,
     defaultEstimate,
+    minEstimate,
+    minimumSats,
     selectedAmount,
   ]);
 
@@ -408,7 +419,7 @@ function StartButton({
 }) {
   const dispatch = useAppDispatch();
   const model = useSwapSetupModel(quote);
-  const walletStatus = useBrowserSelector(selectBitcoinStatus);
+  const walletStatus = useBrowserSelector(selectSpendableBitcoin);
   const bitcoinAmountInput = useBrowserSelector(selectBitcoinAmountInput);
   const startPending = useBrowserSelector(selectWebsiteStartHeld);
   const {
@@ -427,7 +438,7 @@ function StartButton({
     bitcoinRefundAddress.trim() === "" || refundValidation.valid === true;
   const validating = moneroValidation.pending || refundValidation.pending;
   const addressesAreValid =
-    usesExtension ||
+    isWidget ||
     (moneroValidation.valid === true &&
       bitcoinRefundAddressValid &&
       !validating);
@@ -435,7 +446,7 @@ function StartButton({
   const validationMessage =
     bitcoinAmountInput.trim() === ""
       ? "Enter the Bitcoin amount you want to swap."
-      : !usesExtension && moneroAddress.trim() === ""
+      : !isWidget && moneroAddress.trim() === ""
         ? "Enter the Monero address you want to receive your XMR at."
         : moneroInvalid
           ? moneroValidation.error
@@ -448,7 +459,8 @@ function StartButton({
                 : walletStatus == null
                   ? "Waiting for the Bitcoin wallet balance…"
                   : "Estimating the Bitcoin network fee…"));
-  const endpointsMissing = maker.trim() === "" || moneroNode.trim() === "";
+  const endpointsMissing =
+    maker.trim() === "" || (!isWidget && moneroNode.trim() === "");
 
   return (
     <>
@@ -466,7 +478,7 @@ function StartButton({
           >
             {START_LABEL}
           </Button>
-        ) : usesExtension ? (
+        ) : isWidget ? (
           startPending ? (
             <HeldStartButton />
           ) : (
@@ -476,6 +488,7 @@ function StartButton({
               data-testid="swap-start"
               disabled={endpointsMissing || engine.lifecycle.phase === "dead"}
               onClick={async () => {
+                if (navigator.userActivation?.isActive !== true) return;
                 dispatch(websiteStartHeld(true));
                 setStartError(null);
                 try {
@@ -564,10 +577,7 @@ function websiteStartCommand(
 
   return {
     cmd: "start_swap",
-    args: {
-      maker: makerDialAddresses(BUILD_NETWORK),
-      btc_sats: amountEstimate.lock_sats,
-    },
+    args: { entered_sats: amountEstimate.entered_sats },
   };
 }
 
@@ -961,7 +971,7 @@ function QuickAmountButtons({
   onEnter,
 }: {
   quote: BidQuote;
-  walletStatus: BitcoinWalletStatus;
+  walletStatus: SpendableBitcoin;
   model: SwapSetupModel;
   onSelect: (estimate: BitcoinLockAmountEstimate) => void;
   onEnter: (sats: number) => void;
@@ -971,21 +981,20 @@ function QuickAmountButtons({
       ? model.minEstimate
       : null;
   const maximum = model.makerMaximum;
-  const rounded = (
-    estimate: BitcoinLockAmountEstimate | null,
-    direction: "down" | "up",
-  ) => {
-    if (estimate == null) return null;
-    const sats = roundPresetSats(
-      estimate.entered_sats,
-      direction,
-      minimum?.entered_sats ?? estimate.entered_sats,
-      maximum?.entered_sats ?? estimate.entered_sats,
-    );
-    return { sats, estimate: sats === estimate.entered_sats ? estimate : null };
-  };
+  const maximumSats =
+    maximum == null
+      ? null
+      : roundPresetSats(
+          maximum.entered_sats,
+          minimum?.entered_sats ?? maximum.entered_sats,
+          maximum.entered_sats,
+        );
   const presets = [
-    { testId: "swap-amount-min", ...rounded(minimum, "up") },
+    {
+      testId: "swap-amount-min",
+      sats: model.minimumSats,
+      estimate: model.minimumSats === minimum?.entered_sats ? minimum : null,
+    },
     ...model.fractionEstimates.map((button) => ({
       testId: button.testId,
       sats: button.expectedEntered,
@@ -994,7 +1003,11 @@ function QuickAmountButtons({
           ? button.estimate
           : null,
     })),
-    { testId: "swap-amount-max", ...rounded(maximum, "down") },
+    {
+      testId: "swap-amount-max",
+      sats: maximumSats,
+      estimate: maximumSats === maximum?.entered_sats ? maximum : null,
+    },
   ];
   const walletMaximumSats =
     walletStatus.max_giveable_sats + walletStatus.max_giveable_fee_sats;
@@ -1002,11 +1015,11 @@ function QuickAmountButtons({
   return (
     <Box sx={{ display: "flex", flexWrap: "wrap", gap: 0.75 }}>
       {presets.map(({ testId, sats, estimate }) => {
-        const isFraction =
-          testId !== "swap-amount-min" && testId !== "swap-amount-max";
         if (
           sats == null ||
-          (estimate == null && isFraction) ||
+          (estimate == null &&
+            testId !== "swap-amount-min" &&
+            testId !== "swap-amount-max") ||
           (estimate != null &&
             !amountEstimateIsValid(estimate, quote, walletStatus)) ||
           seen.has(sats)
@@ -1060,7 +1073,7 @@ function HeldStartButton() {
       fullWidth
       data-testid="swap-open-approval"
       startIcon={<CircularProgress size={16} color="inherit" />}
-      onClick={openExtensionWallet}
+      onClick={openWallet}
     >
       Finish in extension
     </Button>

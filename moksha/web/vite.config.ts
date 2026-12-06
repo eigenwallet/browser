@@ -4,9 +4,11 @@ import react from "@vitejs/plugin-react";
 import fs from "fs";
 import path from "path";
 import { defineConfig, Plugin } from "vite";
+import { configDefaults } from "vitest/config";
 import topLevelAwait from "vite-plugin-top-level-await";
 import tsconfigPaths from "vite-tsconfig-paths";
 import { firefoxExtension } from "./firefox-extension";
+import { configuredMaker } from "./src/makerConfig";
 
 const BUILD_SUFFIX =
   process.env.VITE_NETWORK === "mainnet"
@@ -51,6 +53,8 @@ function e2eBuildDir(): string {
   return path.resolve(directory);
 }
 const ASSETS_DIR = "assets";
+const SITE_ROOT = path.resolve(__dirname, "site");
+const ROOT = isFirefox || process.env.VITEST ? __dirname : SITE_ROOT;
 
 const MOKSHA_VERSION: string = JSON.parse(
   fs.readFileSync(path.resolve(__dirname, "package.json"), "utf8"),
@@ -66,20 +70,71 @@ function coreVersion(): string {
   return version;
 }
 
-function requireSyncServerUrls(): Plugin {
+const escapeAttribute = (value: string) =>
+  value
+    .replaceAll("&", "&amp;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;");
+
+function swapSitePage(): Plugin {
+  const network = process.env.VITE_NETWORK === "mainnet" ? "mainnet" : "testnet";
+  const unsigned = unsignedSetting === "1";
+  const values: Record<string, string> = {
+    MOKSHA_NETWORK: network,
+    MOKSHA_XPI: unsigned
+      ? `moksha-${network}-${MOKSHA_VERSION}-unsigned.xpi`
+      : `eigenwallet-${network}-${MOKSHA_VERSION}.xpi`,
+    MOKSHA_XPI_DOWNLOAD: unsigned ? "download" : "",
+    MOKSHA_INSTALL_LABEL: unsigned ? "Download extension" : "Install extension",
+    MOKSHA_INSTALL_STEPS: unsigned
+      ? "<li>Use Firefox Developer Edition. Open <code>about:config</code> and set <code>xpinstall.signatures.required</code> to <code>false</code>.</li>" +
+        "<li>Open <code>about:addons</code>. In the gear menu, select <strong>Install Add-on From File…</strong> and choose the downloaded file.</li>"
+      : "<li>In Firefox’s installation prompt, select <strong>Continue to Installation</strong>.</li>" +
+        "<li>Check the permissions, then select <strong>Add</strong>.</li>",
+  };
   return {
-    name: "require-sync-server-urls",
-    apply: "build",
-    buildStart() {
-      const name =
-        process.env.VITE_NETWORK === "mainnet"
-          ? "VITE_MAINNET_SYNC_SERVER_URLS"
-          : "VITE_TESTNET_SYNC_SERVER_URLS";
-      if ((process.env[name] ?? "").trim() === "") {
-        throw new Error(
-          `${name} is not set. The page bakes its sync-server URLs in at build time; set it to the newline-separated https:// URLs of the sync servers.`,
+    name: "swap-site-page",
+    configureServer(server) {
+      const assetsRoot = path.resolve(__dirname, "src/assets");
+      server.middlewares.use("/src/assets", (req, res, next) => {
+        const name = path.basename((req.url ?? "").split("?")[0]);
+        const file = path.join(assetsRoot, name);
+        if (!name || !fs.existsSync(file)) return next();
+        res.setHeader(
+          "Content-Type",
+          name.endsWith(".svg") ? "image/svg+xml" : "image/png",
         );
-      }
+        fs.createReadStream(file).pipe(res);
+      });
+      const devXpi = path.resolve(
+        __dirname,
+        `../../target/moksha-firefox-dev/${network}/moksha-${network}-${MOKSHA_VERSION}-unsigned.xpi`,
+      );
+      server.middlewares.use(`/${values.MOKSHA_XPI}`, (_req, res, next) => {
+        if (!fs.existsSync(devXpi)) return next();
+        res.setHeader("Content-Type", "application/x-xpinstall");
+        fs.createReadStream(devXpi).pipe(res);
+      });
+    },
+    transformIndexHtml: {
+      order: "pre",
+      handler(html, { filename }) {
+        if (path.basename(filename) !== "index.html") return html;
+        const maker = JSON.stringify(
+          configuredMaker(
+            network,
+            process.env.VITE_SITE_MAKER,
+            process.env.VITE_MAKER_ADDRESS,
+          ),
+        );
+        return html.replace(/%(MOKSHA_[A-Z_]+)%/g, (_, name: string) => {
+          if (name === "MOKSHA_MAKER") return escapeAttribute(maker);
+          if (!Object.hasOwn(values, name))
+            throw new Error(`The swap site page names an unknown value ${name}`);
+          return values[name];
+        });
+      },
     },
   };
 }
@@ -108,7 +163,9 @@ function pruneExpiredAssets(): Plugin {
 }
 
 export default defineConfig({
-  root: __dirname,
+  appType: isFirefox ? "spa" : "mpa",
+  root: ROOT,
+  publicDir: path.resolve(__dirname, "public"),
   base: isFirefox ? "./" : (process.env.VITE_BASE ?? "./"),
   define: {
     ...(isFirefox ? walletDefines : {}),
@@ -165,9 +222,14 @@ export default defineConfig({
     }),
     tsconfigPaths({ root: __dirname }),
     topLevelAwait(),
-    ...(!isFirefox ? [requireSyncServerUrls()] : []),
-    ...(isFirefox ? [firefoxExtension(ENGINE_DIR)] : [pruneExpiredAssets()]),
+    ...(isFirefox
+      ? [firefoxExtension(ENGINE_DIR)]
+      : [swapSitePage(), pruneExpiredAssets()]),
   ],
+  test: {
+    exclude: [...configDefaults.exclude, "**/.*"],
+    poolOptions: { forks: { execArgv: ["--no-experimental-webstorage"] } },
+  },
   server: {
     port: 1423,
     strictPort: true,
@@ -182,8 +244,12 @@ export default defineConfig({
         ? {
             index: path.resolve(__dirname, "index.html"),
             background: path.resolve(__dirname, "background.html"),
+            widget: path.resolve(__dirname, "widget.html"),
           }
-        : path.resolve(__dirname, "index.html"),
+        : {
+            index: path.resolve(SITE_ROOT, "index.html"),
+            captcha: path.resolve(SITE_ROOT, "captcha.html"),
+          },
     },
     outDir: OUT_DIR,
     emptyOutDir: isFirefox,

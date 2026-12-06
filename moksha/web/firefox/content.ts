@@ -1,201 +1,302 @@
 (() => {
-  const buildCommit = "__MOKSHA_COMMIT__";
-  const buildVersion = "__MOKSHA_VERSION__";
-  let compatible = false;
   const network = "__MOKSHA_NETWORK__";
   const marker = `moksha-content-${network}`;
   const scope = globalThis as unknown as Record<string, unknown>;
   if (scope[marker]) return;
   scope[marker] = true;
-  let port: ExtensionPort | null = null;
-  let session: string | null = null;
-  const clickCommands = ["start_swap", "resume_swap", "cancel_swap"];
-  const reply = (message: Record<string, unknown>) =>
-    window.postMessage(
-      {
-        channel: "moksha-extension",
-        network,
-        session,
-        ...message,
-        buildCommit,
-        buildVersion,
-      },
-      location.origin,
-    );
 
-  let connectingSession: string | null = null;
-  let connectRequested = false;
-  let status = "connecting";
-  const connect = async (probe = false): Promise<void> => {
-    if (port !== null) {
-      reply({ type: "status", state: status });
-      return;
-    }
-    if (connectingSession === session) {
-      if (!probe) connectRequested = true;
-      reply({ type: "status", state: status });
-      return;
-    }
-    const expectedSession = session;
-    connectingSession = expectedSession;
-    try {
-      const result = (await browser.runtime.sendMessage({
-        type: "moksha-site-connect",
-        network,
-        session: expectedSession,
-        probe,
-      })) as { state?: string } | undefined;
-      if (session !== expectedSession) return;
-      if (result?.state) status = result.state;
-      reply({ type: "status", state: status });
-    } catch (error) {
-      if (session !== expectedSession) return;
-      status = "error";
-      reply({ type: "status", state: status, error: String(error) });
-    } finally {
-      if (connectingSession === expectedSession) {
-        connectingSession = null;
-        if (connectRequested) {
-          connectRequested = false;
-          void connect();
-        }
-      }
-    }
-  };
-  browser.runtime.onConnect.addListener((connection) => {
-    if (
-      connection.name !== "moksha-wallet" ||
-      connection.sender?.id !== browser.runtime.id ||
-      connection.sender.tab !== undefined ||
-      connection.sender.url !== browser.runtime.getURL("background.html")
-    )
-      return;
-    let attached = false;
-    connection.onMessage.addListener((message) => {
-      if (!attached) {
-        if (
-          message?.type !== "attach" ||
-          message.origin !== location.origin ||
-          message.network !== network ||
-          message.session !== session ||
-          port !== null
-        ) {
-          connection.disconnect();
-          return;
-        }
-        if (!compatible || message.buildCommit !== buildCommit) {
-          reply({
-            type: "status",
-            state: "update_required",
-            error: "Update the extension, then reload this page.",
-          });
-          connection.disconnect();
-          return;
-        }
-        attached = true;
-        port = connection;
-        status = "connecting";
-        connection.postMessage({ type: "ready" });
-        return;
-      }
-      if (port !== connection) return;
-      if (message.type === "event") {
-        const snapshot = JSON.parse(message.data!).extensionSnapshot;
-        if (snapshot)
-          status =
-            snapshot.engine.lifecycle.phase === "dead"
-              ? "engine_stopped"
-              : "connected";
-      }
-      reply(message);
+  const SELECTOR = `eigenwallet-swap[v="1"][network="${network}"]`;
+  const INITIAL_HEIGHT = 480;
+  const MIN_HEIGHT = 120;
+  const MAX_HEIGHT = 4_000;
+  const READY_DEADLINE_MS = 30_000;
+  const MOUNT_DELAYS_MS = [0, 1_000, 2_000, 4_000];
+  const STABLE_MS = 20_000;
+  const CLOSE_WINDOW_MS = 5 * 60_000;
+  const REGISTRATION_WAIT_LIMIT_MS = 120_000;
+  const GAVE_UP = "Eigenwallet did not show its swap widget here.";
+
+  type State =
+    "registering" | "waiting" | "loading" | "live" | "lost" | "stopped";
+
+  interface Mount {
+    readonly tag: Element;
+    readonly root: ShadowRoot;
+    readonly maker: string | null;
+    state: State;
+    nonce: string | null;
+    frame: HTMLIFrameElement | null;
+    session: string | null;
+    attempts: number;
+    closes: number[];
+    waited: number;
+    timer: ReturnType<typeof setTimeout> | undefined;
+    generation: number;
+  }
+
+  const upgraded = new WeakSet<Element>();
+  const mounts = new WeakMap<Element, Mount>();
+  const placed = new Set<Mount>();
+  const owned = new Map<string, Mount>();
+
+  function show(mount: Mount, node: Node): void {
+    const style = document.createElement("style");
+    style.textContent = ":host{display:block}";
+    mount.root.replaceChildren(style, node);
+  }
+
+  function release(mount: Mount): void {
+    clearTimeout(mount.timer);
+    mount.timer = undefined;
+    mount.generation += 1;
+    if (mount.nonce !== null) owned.delete(mount.nonce);
+    mount.nonce = null;
+  }
+
+  function stop(mount: Mount, reason: unknown): void {
+    release(mount);
+    mount.state = "stopped";
+    mount.frame = null;
+    show(mount, document.createElement("slot"));
+    console.warn(GAVE_UP, reason);
+  }
+
+  function widgetFrame(mount: Mount, nonce: string): HTMLIFrameElement {
+    const frame = document.createElement("iframe");
+    frame.src = `${browser.runtime.getURL("widget.html")}#${nonce}`;
+    frame.title = "Eigenwallet swap";
+    frame.style.cssText = `display:block;width:100%;height:${INITIAL_HEIGHT}px;border:0;color-scheme:dark`;
+    let loads = 0;
+    frame.addEventListener("load", () => {
+      loads += 1;
+      if (loads > 1 && mount.nonce === nonce)
+        remount(mount, "The page loaded the swap widget again.");
     });
-    connection.onDisconnect.addListener(() => {
-      if (port !== connection) return;
-      port = null;
-      status = "wallet_closed";
-      reply({
-        type: "disconnected",
-        error: "The wallet connection closed. Reconnect to continue.",
+    return frame;
+  }
+
+  function mountFrame(mount: Mount): void {
+    release(mount);
+    mount.state = "registering";
+    const generation = mount.generation;
+    const current = () => generation === mount.generation;
+    browser.runtime
+      .sendMessage({
+        type: "moksha-widget-register",
+        network,
+        maker: mount.maker,
+      })
+      .then((reply) => {
+        if (!current()) return;
+        const { session, nonce, wait } = (reply ?? {}) as Record<
+          string,
+          unknown
+        >;
+        if (typeof session !== "string")
+          throw new Error("The extension did not register this swap widget");
+        if (typeof wait === "number") {
+          mount.waited += wait;
+          if (mount.waited > REGISTRATION_WAIT_LIMIT_MS)
+            throw new Error(
+              "The tab has no free registration for the swap widget",
+            );
+          mount.state = "waiting";
+          mount.timer = setTimeout(() => mountFrame(mount), wait);
+          return;
+        }
+        if (typeof nonce !== "string")
+          throw new Error("The extension did not register this swap widget");
+        const frame = widgetFrame(mount, nonce);
+        mount.state = "loading";
+        mount.attempts += 1;
+        mount.waited = 0;
+        mount.session = session;
+        mount.nonce = nonce;
+        mount.frame = frame;
+        owned.set(nonce, mount);
+        show(mount, frame);
+        mount.timer = setTimeout(() => overdue(mount), READY_DEADLINE_MS);
+      })
+      .catch((error: unknown) => {
+        if (current()) stop(mount, error);
       });
-    });
+  }
+
+  function restart(mount: Mount): void {
+    mount.attempts = 0;
+    mount.closes = [];
+    mount.waited = 0;
+    mountFrame(mount);
+  }
+
+  function remount(mount: Mount, reason: string): void {
+    release(mount);
+    const delay = MOUNT_DELAYS_MS[mount.attempts];
+    if (delay === undefined) {
+      stop(mount, reason);
+      return;
+    }
+    mount.state = "waiting";
+    mount.timer = setTimeout(() => mountFrame(mount), delay);
+  }
+
+  function reopen(mount: Mount): void {
+    const now = Date.now();
+    const recent = mount.closes.filter((at) => now - at < CLOSE_WINDOW_MS);
+    mount.attempts = Math.max(mount.attempts, recent.length);
+    mount.closes = [...recent, now];
+    remount(mount, "The swap widget lost its connection.");
+  }
+
+  function overdue(mount: Mount): void {
+    mount.timer = undefined;
+    remount(mount, "The swap widget did not connect in time.");
+  }
+
+  function upgrade(tag: Element): void {
+    const root = tag.attachShadow({ mode: "closed" });
+    const created: Mount = {
+      tag,
+      root,
+      maker: tag.getAttribute("maker"),
+      state: "registering",
+      nonce: null,
+      frame: null,
+      session: null,
+      attempts: 0,
+      closes: [],
+      waited: 0,
+      timer: undefined,
+      generation: 0,
+    };
+    mounts.set(tag, created);
+    placed.add(created);
+    show(created, document.createElement("slot"));
+    mountFrame(created);
+  }
+
+  function upgradeNewTags(): void {
+    for (const tag of document.querySelectorAll(SELECTOR)) {
+      if (upgraded.has(tag)) continue;
+      upgraded.add(tag);
+      try {
+        upgrade(tag);
+      } catch (error) {
+        console.warn(GAVE_UP, error);
+      }
+    }
+  }
+
+  function detach(mount: Mount): void {
+    placed.delete(mount);
+    if (mount.state === "stopped") return;
+    release(mount);
+    mount.state = "lost";
+  }
+
+  function reinsert(mount: Mount): void {
+    placed.add(mount);
+    if (mount.state === "lost")
+      remount(mount, "The page put the swap tag back.");
+    else if (mount.state === "stopped") restart(mount);
+  }
+
+  const tagsIn = (node: Node): Element[] =>
+    node instanceof Element
+      ? [
+          ...(node.matches(SELECTOR) ? [node] : []),
+          ...node.querySelectorAll(SELECTOR),
+        ]
+      : [];
+
+  function pageChanged(records: MutationRecord[]): void {
+    for (const mount of placed) if (!mount.tag.isConnected) detach(mount);
+    for (const record of records)
+      for (const node of record.addedNodes)
+        for (const tag of tagsIn(node)) {
+          const mount = mounts.get(tag);
+          if (mount !== undefined && tag.isConnected) reinsert(mount);
+        }
+    upgradeNewTags();
+  }
+
+  function retry(session: string): void {
+    for (const mount of placed) {
+      if (
+        (mount.state === "live" || mount.state === "loading") &&
+        mount.session === session
+      )
+        continue;
+      restart(mount);
+    }
+    upgradeNewTags();
+  }
+
+  const fromBackground = (sender: ExtensionSender) =>
+    sender.id === browser.runtime.id && sender.tab === undefined;
+
+  browser.runtime.onMessage.addListener((message, sender) => {
+    if (message === undefined || !fromBackground(sender)) return undefined;
+    if (
+      message.type === "moksha-widget-retry" &&
+      typeof message.session === "string"
+    ) {
+      retry(message.session);
+      return Promise.resolve(true);
+    }
+    const target =
+      typeof message.widget === "string"
+        ? owned.get(message.widget)
+        : undefined;
+    if (target === undefined) return undefined;
+    if (message.type === "moksha-widget-ready") {
+      clearTimeout(target.timer);
+      target.state = "live";
+      target.timer = setTimeout(() => {
+        target.timer = undefined;
+        target.attempts = 0;
+      }, STABLE_MS);
+    } else if (
+      message.type === "moksha-widget-refused" &&
+      typeof message.retry === "boolean"
+    ) {
+      if (message.retry)
+        remount(target, "The extension refused the swap widget's nonce.");
+      else stop(target, "The extension refused this swap widget.");
+    } else if (
+      message.type === "moksha-widget-closed" &&
+      typeof message.retry === "boolean"
+    ) {
+      if (message.retry) reopen(target);
+      else {
+        release(target);
+        target.state = "stopped";
+      }
+    } else if (
+      message.type === "moksha-widget-height" &&
+      typeof message.height === "number" &&
+      Number.isFinite(message.height) &&
+      target.frame !== null
+    ) {
+      const height = Math.min(
+        MAX_HEIGHT,
+        Math.max(MIN_HEIGHT, Math.ceil(message.height)),
+      );
+      target.frame.style.height = `${height}px`;
+    }
+    return undefined;
   });
 
-  window.addEventListener("message", (event: MessageEvent) => {
-    const data = event.data;
-    if (
-      event.source !== window ||
-      event.origin !== location.origin ||
-      data?.channel !== "moksha-page" ||
-      data.network !== network
-    )
-      return;
-    if (data.type === "connect" || data.type === "probe") {
-      if (typeof data.session !== "string" || data.session.length > 100) return;
-      if (session !== data.session) {
-        const previous = port;
-        port = null;
-        previous?.disconnect();
-        session = data.session;
-        connectRequested = false;
-        status = "connecting";
-      }
-      compatible = data.buildCommit === buildCommit;
-      reply({ type: "available" });
-      if (!compatible) {
-        const previous = port;
-        port = null;
-        previous?.disconnect();
-        reply({ type: "status", state: "update_required" });
-        return;
-      }
-      void connect(data.type === "probe");
-      return;
-    }
-    if (
-      data.session !== session ||
-      !compatible ||
-      data.buildCommit !== buildCommit
-    )
-      return;
-    if (data.type === "open") {
-      if (navigator.userActivation?.isActive !== true) {
-        reply({ type: "open-failed" });
-        return;
-      }
-      browser.runtime
-        .sendMessage({ type: "moksha-open-wallet" })
-        .catch((error: unknown) => {
-          console.error("Could not open the wallet extension", error);
-          reply({ type: "open-failed" });
-        });
-    } else if (data.type === "disconnect") {
-      const connection = port;
-      port = null;
-      connection?.disconnect();
-    } else if (data.type === "captcha-result" && port !== null) {
-      port.postMessage({ type: "captcha-result", result: data.result });
-    } else if (data.type === "command") {
-      if (port === null) {
-        reply({
-          type: "rejected",
-          id: data.id,
-          error:
-            "The wallet connection is not ready. Your request was not sent.",
-        });
-        return;
-      }
-      if (
-        clickCommands.includes(data.command?.cmd) &&
-        navigator.userActivation?.isActive !== true
-      ) {
-        reply({
-          type: "rejected",
-          id: data.id,
-          error: "This needs a click on the page. Your request was not sent.",
-        });
-        return;
-      }
-      port.postMessage({ type: "command", id: data.id, command: data.command });
-    }
+  window.addEventListener("pageshow", (event) => {
+    if (!event.isTrusted || !event.persisted) return;
+    for (const mount of placed)
+      if (mount.state === "live" || mount.state === "loading")
+        remount(mount, "The page came back from the back-forward cache.");
   });
+
+  new MutationObserver(pageChanged).observe(document, {
+    childList: true,
+    subtree: true,
+  });
+  upgradeNewTags();
 })();

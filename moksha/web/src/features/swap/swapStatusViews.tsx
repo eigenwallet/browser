@@ -14,7 +14,8 @@ import {
 import { selectVisibleResumableSwaps } from "@/features/swap-setup/makerOffer";
 import { useBrowserSelector } from "@/state/store";
 import { selectEngineQuery } from "@/state/engineQueriesSlice";
-import { EngineQueryFailureAlert, ResumableSwapRows } from "@/features/storage-sync/storageSyncViews";
+import { EngineQueryFailureAlert } from "@/shared/ui/EngineQueryFailureAlert";
+import { ResumableSwapRows } from "./ResumableSwapRows";
 import { EngineState } from "@/engine-client/useEngine";
 import { endpointUrls } from "@/shared/lib/endpoints";
 import {
@@ -22,10 +23,10 @@ import {
   type SwapTutorialTarget,
 } from "@/state/swapTutorial";
 import SwapSetupFailureDialog from "@/features/swap-setup/SwapSetupFailureDialog";
-import { openExtensionWallet, usesExtension } from "@/engine-client/extensionTransport";
 import { Waiting, Empty, EngineButton } from "@/shared/ui/takerCommonViews";
 import { selectEngineLifecycle } from "@/state/engineSlice";
-import { useNow } from "@/shared/lib/useNow";
+import { isWidget } from "@/extension/platform/extensionRole";
+import { openWallet } from "@/widgetTransport";
 
 export function ResumableSwaps({ engine }: { engine: EngineState }) {
   const entries = useBrowserSelector(selectVisibleResumableSwaps);
@@ -36,9 +37,8 @@ export function ResumableSwaps({ engine }: { engine: EngineState }) {
     selectEngineQuery(state, "resumableSwaps"),
   );
   const { moneroNode } = useBrowserSelector(selectEndpoints);
-  const now = useNow(1_000);
 
-  if (engine.wallet == null) {
+  if (!engine.walletOpen) {
     return null;
   }
 
@@ -76,7 +76,6 @@ export function ResumableSwaps({ engine }: { engine: EngineState }) {
   return (
     <ResumableSwapRows
       entries={entries}
-      now={now}
       renderResume={(swap) => (
         <EngineButton
           engine={engine}
@@ -135,11 +134,9 @@ export function AutoResumeFailure() {
 export function SwapSetupErrors({
   startError = null,
   onStartErrorClosed,
-  onShowSetup,
 }: {
   startError?: SwapSetupErrorKind | null;
   onStartErrorClosed?: () => void;
-  onShowSetup?: () => void;
 }) {
   const dispatch = useAppDispatch();
   const swapError = useBrowserSelector(selectFirstSwapSetupError);
@@ -158,7 +155,7 @@ export function SwapSetupErrors({
       : swapError !== null && terminal != null
         ? {
             key: swapError.swapId,
-            error: usesExtension
+            error: isWidget
               ? { ...swapError.error, details: null }
               : swapError.error,
             close: () =>
@@ -173,10 +170,9 @@ export function SwapSetupErrors({
       error={shown.error}
       onDone={shown.close}
       onAction={
-        usesExtension
+        isWidget
           ? (action) => {
-              if (action === "open-extension") return openExtensionWallet();
-              onShowSetup?.();
+              if (action === "open-extension") return openWallet();
               focusSwapTutorialTarget(action);
             }
           : undefined

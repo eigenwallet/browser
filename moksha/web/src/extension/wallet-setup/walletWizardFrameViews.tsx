@@ -33,7 +33,7 @@ export const ROUTES: Record<
     testId: "setup-new-seed",
   },
   [WalletSetupRoute.Existing]: {
-    title: "Restore from recovery phrase",
+    title: "Restore from seed phrase",
     step: { label: "Enter phrase", Icon: KeyOutlined },
     action: "Restore wallet",
     testId: "setup-existing-seed",
@@ -79,7 +79,7 @@ export const LIST_SX = {
 
 export function StepHeading({ children }: { children: ReactNode }) {
   return (
-    <Typography component="h1" id="wallet-setup-title" variant="h6">
+    <Typography component="h2" id="wallet-setup-title" variant="h6">
       {children}
     </Typography>
   );
@@ -174,7 +174,7 @@ export function OptionRow({
       }
       sx={{
         m: 0,
-        py: 1.25,
+        py: 0.75,
         pl: 0.5,
         justifyContent: "space-between",
         gap: 1,
@@ -191,8 +191,6 @@ export function OptionRow({
     />
   );
 }
-
-const STEP_MIN_HEIGHT = { sm: 535, md: 481 };
 
 export function WizardFrame({
   screenTestId,
@@ -225,8 +223,16 @@ export function WizardFrame({
 
   const px = { xs: 2.5, sm: 3.5 };
   return (
-    <Box data-testid={screenTestId}>
-      <Box sx={{ px, py: 2 }}>
+    <Box
+      data-testid={screenTestId}
+      sx={{
+        flex: "1 1 auto",
+        minHeight: 0,
+        display: "flex",
+        flexDirection: "column",
+      }}
+    >
+      <Box sx={{ flexShrink: 0, px, py: 1.5 }}>
         <SegmentedStepper steps={wizardSteps(route)} step={step} />
       </Box>
       <Divider />
@@ -236,9 +242,11 @@ export function WizardFrame({
         tabIndex={-1}
         aria-labelledby="wallet-setup-title"
         sx={{
+          flex: "1 1 auto",
+          minHeight: 0,
+          overflowY: "auto",
           px,
-          py: 2.5,
-          minHeight: STEP_MIN_HEIGHT,
+          py: 1.5,
           display: "flex",
           flexDirection: "column",
           gap: 1.5,
@@ -268,8 +276,9 @@ export function WizardFrame({
       <Box
         component="footer"
         sx={{
+          flexShrink: 0,
           px,
-          py: 1.5,
+          py: 1,
           display: "flex",
           alignItems: "center",
           flexWrap: "wrap",
@@ -305,6 +314,7 @@ export function WizardFrame({
           disableFocusListener
           disableTouchListener
           slotProps={{
+            popper: { disablePortal: true },
             tooltip: {
               sx: {
                 bgcolor: "error.main",

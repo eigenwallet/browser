@@ -70,7 +70,7 @@ export default function SwapBackupPrompt({
         color="text.secondary"
         sx={{ display: "block", mt: 1.5 }}
       >
-        Includes your seed. Keep this ZIP private.
+        Includes your seed phrase. Keep this ZIP private.
       </Typography>
     </Paper>
   );

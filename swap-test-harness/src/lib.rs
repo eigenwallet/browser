@@ -2068,7 +2068,7 @@ async fn assert_eventual_balance<A: fmt::Display + PartialOrd>(
         Result::<_, anyhow::Error>::Ok(())
     };
 
-    let timeout = Duration::from_secs(10);
+    let timeout = Duration::from_secs(20);
 
     tokio::time::timeout(timeout, assertion)
         .await

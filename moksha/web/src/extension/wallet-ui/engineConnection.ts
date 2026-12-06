@@ -26,6 +26,5 @@ export function connectWalletTab(): EngineDelegate {
       }
       await client.reloadOwner("reloadEngine");
     },
-    observeLogs: client.observeLogs,
   };
 }

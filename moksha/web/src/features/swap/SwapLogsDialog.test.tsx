@@ -1,14 +1,7 @@
 // @vitest-environment jsdom
-import { act } from "react";
-import { createRoot } from "react-dom/client";
-import { describe, expect, it, vi } from "vitest";
-import { openExtensionWallet } from "@/engine-client/extensionTransport";
-import SwapLogsDialog, { isRelatedToSwap } from "./SwapLogsDialog";
-
-vi.mock("@/engine-client/extensionTransport", () => ({
-  usesExtension: true,
-  openExtensionWallet: vi.fn(),
-}));
+import { describe, expect, it } from "vitest";
+import { toLogLine } from "@/shared/ui/logViewer/logLines";
+import { isRelatedToSwap } from "./SwapLogsDialog";
 
 describe("swap log diagnostics", () => {
   it("finds the swap UUID in structured and plain persisted logs", () => {
@@ -19,33 +12,10 @@ describe("swap log diagnostics", () => {
       fields: { message: "swap progressed", swap_id: swapId },
     };
 
-    expect(isRelatedToSwap(structured, swapId)).toBe(true);
-    expect(isRelatedToSwap(`failed swap ${swapId}`, swapId)).toBe(true);
-    expect(isRelatedToSwap(structured, "another-swap")).toBe(false);
+    const line = (log: typeof structured | string) =>
+      toLogLine({ log, hash: String(log) });
+    expect(isRelatedToSwap(line(structured), swapId)).toBe(true);
+    expect(isRelatedToSwap(line(`failed swap ${swapId}`), swapId)).toBe(true);
+    expect(isRelatedToSwap(line(structured), "another-swap")).toBe(false);
   });
-});
-
-it("leads a website to the extension for logs, for a swap and for the deposit", async () => {
-  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  const container = document.createElement("div");
-  const root = createRoot(container);
-  await act(async () =>
-    root.render(
-      <>
-        <SwapLogsDialog swapId="swap" />
-        <SwapLogsDialog swapId={null} />
-      </>,
-    ),
-  );
-  for (const testId of ["swap-logs-swap", "swap-logs"]) {
-    const button = container.querySelector<HTMLButtonElement>(
-      `[data-testid="${testId}"]`,
-    )!;
-    vi.mocked(openExtensionWallet).mockClear();
-    await act(async () => button.click());
-    expect(openExtensionWallet).toHaveBeenCalled();
-  }
-  expect(document.querySelector('[role="dialog"]')).toBeNull();
-  await act(async () => root.unmount());
-  vi.unstubAllGlobals();
 });

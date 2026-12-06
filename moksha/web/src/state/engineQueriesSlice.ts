@@ -21,7 +21,7 @@ export type EngineQueryKey =
   | "syncSummary"
   | "apolloStatus"
   | "memoryUsage"
-  | "moneroScannerWorkload";
+  | "storageDiagnostics";
 
 export type EngineQueriesState = Record<EngineQueryKey, EngineQueryStatus>;
 
@@ -32,7 +32,7 @@ const STOPPED_QUERIES: readonly EngineQueryKey[] = [
   "syncSummary",
   "apolloStatus",
   "memoryUsage",
-  "moneroScannerWorkload",
+  "storageDiagnostics",
 ];
 
 const initialState: EngineQueriesState = {
@@ -44,7 +44,7 @@ const initialState: EngineQueriesState = {
   syncSummary: idleEngineQuery(),
   apolloStatus: idleEngineQuery(),
   memoryUsage: idleEngineQuery(),
-  moneroScannerWorkload: idleEngineQuery(),
+  storageDiagnostics: idleEngineQuery(),
 };
 
 const engineQueriesSlice = createSlice({
@@ -107,6 +107,7 @@ const engineQueriesSlice = createSlice({
         slice.walletTransactions = idleEngineQuery();
         slice.syncSummary = idleEngineQuery();
         slice.apolloStatus = idleEngineQuery();
+        slice.storageDiagnostics = idleEngineQuery();
       })
       .addCase(pastSwapsReloaded, (slice) => {
         slice.pastSwaps = idleEngineQuery();
@@ -139,8 +140,8 @@ const engineQueriesSlice = createSlice({
       .addMatcher(onEngine("MemoryUsage"), (slice) =>
         responseReceived(slice, "memoryUsage"),
       )
-      .addMatcher(onEngine("MoneroScannerWorkload"), (slice) =>
-        responseReceived(slice, "moneroScannerWorkload"),
+      .addMatcher(onEngine("StorageDiagnostics"), (slice) =>
+        responseReceived(slice, "storageDiagnostics"),
       );
   },
 });

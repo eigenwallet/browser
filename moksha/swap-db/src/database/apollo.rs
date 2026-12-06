@@ -1,7 +1,7 @@
 use super::conflict_policy::{latest_stamp, observe_stamped, resolve_lww, StampedValue};
 use super::scan::policy_error;
 use crate::document_keys::{SwapDocumentKey, SwapField, WriteStamp};
-use anyhow::{Context, Result};
+use crate::SwapDbError;
 use automerge::transaction::Transactable;
 use automerge::{ActorId, AutoCommit, ReadDoc, ROOT};
 use swap_machine::bob::ApolloProgress;
@@ -17,7 +17,7 @@ pub(super) fn apollo_progress_key(swap_id: Uuid) -> SwapDocumentKey {
 pub(super) fn apollo_progress_in(
     document: &AutoCommit,
     swap_id: Uuid,
-) -> Result<Option<ApolloProgress>> {
+) -> Result<Option<ApolloProgress>, SwapDbError> {
     let key = apollo_progress_key(swap_id);
     let resolution = resolve_lww(observe_stamped(document, &key)?)
         .map_err(|error| policy_error("Apollo progress", error))?;
@@ -29,10 +29,7 @@ pub(super) fn apollo_progress_in(
     }
     resolution
         .value
-        .map(|value| {
-            serde_json::from_str::<ApolloProgress>(&value)
-                .with_context(|| format!("Failed to decode the Apollo progress of swap {swap_id}"))
-        })
+        .map(|value| serde_json::from_str::<ApolloProgress>(&value).map_err(SwapDbError::from))
         .transpose()
 }
 
@@ -41,13 +38,11 @@ pub(super) fn put_apollo_progress(
     swap_id: Uuid,
     stamp: WriteStamp,
     progress: &ApolloProgress,
-) -> Result<()> {
-    let value = serde_json::to_string(progress)
-        .with_context(|| format!("Failed to encode the Apollo progress of swap {swap_id}"))?;
+) -> Result<(), SwapDbError> {
+    let value = serde_json::to_string(progress)?;
     let stored = StampedValue::new(stamp, value).encode()?;
-    document
-        .put(ROOT, apollo_progress_key(swap_id).encode()?, stored)
-        .map_err(Into::into)
+    document.put(ROOT, apollo_progress_key(swap_id).encode()?, stored)?;
+    Ok(())
 }
 
 pub(super) fn after_stored_stamp(
@@ -55,7 +50,7 @@ pub(super) fn after_stored_stamp(
     swap_id: Uuid,
     stamp: WriteStamp,
     actor: &ActorId,
-) -> Result<WriteStamp> {
+) -> Result<WriteStamp, SwapDbError> {
     let key = apollo_progress_key(swap_id);
     let Some(stored) = latest_stamp(observe_stamped(document, &key)?)
         .map_err(|error| policy_error("Apollo progress", error))?
@@ -65,15 +60,13 @@ pub(super) fn after_stored_stamp(
     if stored.order() < stamp.order() {
         return Ok(stamp);
     }
-    let micros = stored
-        .order()
-        .micros()
-        .checked_add(1)
-        .context("The Apollo progress timestamp range is exhausted")?;
-    WriteStamp::new(micros, actor.clone()).context("Could not create a document write stamp")
+    let micros = stored.order().micros().checked_add(1).ok_or_else(|| {
+        SwapDbError::InvalidData("The Apollo progress timestamp range is exhausted".to_owned())
+    })?;
+    WriteStamp::new(micros, actor.clone())
 }
 
-pub(super) fn apollo_swap_ids(document: &AutoCommit) -> Result<Vec<Uuid>> {
+pub(super) fn apollo_swap_ids(document: &AutoCommit) -> Vec<Uuid> {
     let mut swap_ids = Vec::new();
     for encoded_key in document.keys(ROOT) {
         let Ok(SwapDocumentKey::SwapField {
@@ -85,5 +78,5 @@ pub(super) fn apollo_swap_ids(document: &AutoCommit) -> Result<Vec<Uuid>> {
         };
         swap_ids.push(swap_id);
     }
-    Ok(swap_ids)
+    swap_ids
 }

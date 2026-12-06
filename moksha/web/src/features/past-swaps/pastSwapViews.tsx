@@ -1,5 +1,8 @@
+import ArrowForwardRoundedIcon from "@mui/icons-material/ArrowForwardRounded";
 import CheckRoundedIcon from "@mui/icons-material/CheckRounded";
 import ErrorOutlineRoundedIcon from "@mui/icons-material/ErrorOutlineRounded";
+import InfoOutlined from "@mui/icons-material/InfoOutlined";
+import PauseRoundedIcon from "@mui/icons-material/PauseRounded";
 import SwapHorizIcon from "@mui/icons-material/SwapHoriz";
 import UndoRoundedIcon from "@mui/icons-material/UndoRounded";
 import {
@@ -7,109 +10,54 @@ import {
   Button,
   CircularProgress,
   IconButton,
-  Skeleton,
   Tooltip,
   Typography,
 } from "@mui/material";
-import { PiconeroAmount, SatsAmount } from "gui-shared/components";
+import {
+  BitcoinIcon,
+  MoneroIcon,
+  PiconeroAmount,
+  SatsAmount,
+} from "gui-shared/components";
 import {
   BobStateName,
   bobStateNameToHumanReadable,
   SwapTransactionKind,
   type UnreadablePastSwap,
 } from "gui-shared/models";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { ActivityTile } from "@/shared/ui/activityTiles";
+import {
+  DataTable,
+  dateColumn,
+  NARROW_INDENT,
+  type DataColumn,
+} from "@/shared/ui/DataTable";
 import ExpandableErrorDetails from "@/shared/ui/ExpandableErrorDetails";
 import type { PagePastSwap, PagePastSwapRow } from "@/state/historySlice";
 import type { EngineQueryStatus } from "@/protocol/engineQuery";
-import SectionHeading from "@/shared/ui/SectionHeading";
 import {
+  DetailsDialogFrame,
   DetailsRow,
   InformationIcon,
   MonospaceCopy,
   ReceiveAddressTile,
-  SwapDetailsFrame,
   SwapProgressTile,
 } from "./SwapDetailsDialog";
-import { EngineQueryFailureAlert } from "@/features/storage-sync/storageSyncViews";
-
-const finishedDate = new Intl.DateTimeFormat(undefined, {
-  dateStyle: "medium",
-  timeStyle: "short",
-});
-
-export function formatFinishedAt(micros: number): string {
-  const date = new Date(micros / 1_000);
-  if (Number.isNaN(date.getTime())) {
-    throw new Error(`Invalid finished swap timestamp: ${micros}`);
-  }
-  return finishedDate.format(date);
-}
-
-export const VISUALLY_HIDDEN_SX = {
-  position: "absolute",
-  width: "1px",
-  height: "1px",
-  overflow: "hidden",
-  clip: "rect(0 0 0 0)",
-  whiteSpace: "nowrap",
-} as const;
-
-function PastSwapSkeletonRows({ count }: { count: number }) {
-  return (
-    <Box role="status" data-testid="past-swaps-loading">
-      <Typography component="span" sx={VISUALLY_HIDDEN_SX}>
-        Loading past swaps
-      </Typography>
-      {Array.from({ length: count }, (_, index) => (
-        <Box
-          key={index}
-          aria-hidden
-          sx={{
-            display: "grid",
-            gridTemplateColumns: "40px minmax(0, 1fr) auto",
-            alignItems: "center",
-            columnGap: 2,
-            py: 1.5,
-          }}
-        >
-          <Skeleton variant="circular" width={40} height={40} />
-          <Box>
-            <Typography fontWeight={500}>
-              <Skeleton
-                variant="text"
-                sx={{ width: "9rem", maxWidth: "100%" }}
-              />
-            </Typography>
-            <Typography variant="body2">
-              <Skeleton
-                variant="text"
-                sx={{ width: "10rem", maxWidth: "100%" }}
-              />
-            </Typography>
-          </Box>
-          <Box
-            sx={{
-              display: "flex",
-              flexDirection: "column",
-              alignItems: "flex-end",
-            }}
-          >
-            <Typography component="div" fontWeight={500}>
-              <Skeleton variant="text" sx={{ width: 96 }} />
-            </Typography>
-            <Typography component="div" variant="body2">
-              <Skeleton variant="text" sx={{ width: 120 }} />
-            </Typography>
-          </Box>
-        </Box>
-      ))}
-    </Box>
-  );
-}
+import { EngineQueryFailureAlert } from "@/shared/ui/EngineQueryFailureAlert";
+import { useRowDetails } from "@/shared/ui/useRowDetails";
+import { formatFinishedAt } from "@/shared/lib/formatTime";
+import { HOME, routeHref } from "@/app/routes";
+import { useInProgressSwaps, type InProgressSwap } from "./inProgressSwaps";
 
 type PastSwapResult = "complete" | "refunded" | "other";
+
+function resultTitle(stateName: string): string {
+  const result = pastSwapResult(stateName);
+  return result === "other"
+    ? bobStateNameToHumanReadable(stateName as BobStateName)
+    : RESULT_TITLE[result];
+}
 
 function pastSwapResult(stateName: string): PastSwapResult {
   switch (stateName) {
@@ -148,6 +96,7 @@ export function exactAmount(base: number, decimals: number): string {
 
 export const SWAP_TRANSACTION_LABEL: Record<SwapTransactionKind, string> = {
   [SwapTransactionKind.BitcoinLock]: "Bitcoin lock",
+  [SwapTransactionKind.BitcoinApollo]: "Bitcoin backup",
   [SwapTransactionKind.MoneroLock]: "Monero lock",
   [SwapTransactionKind.MoneroRedeem]: "Monero redeem",
   [SwapTransactionKind.BitcoinCancel]: "Bitcoin cancel",
@@ -208,7 +157,8 @@ export function SwapRecordDetailsDialog({
         : [btc, "locked"];
 
   return (
-    <SwapDetailsFrame
+    <DetailsDialogFrame
+      title="Swap details"
       titleId={`past-swap-details-title-${swap.swap_id}`}
       testId={`past-swap-details-dialog-${swap.swap_id}`}
       open={open}
@@ -219,9 +169,7 @@ export function SwapRecordDetailsDialog({
           <ResultIcon result={result} />
           <Box sx={{ flex: 1, minWidth: 0 }}>
             <Typography fontWeight={500}>
-              {result === "other"
-                ? bobStateNameToHumanReadable(swap.state_name as BobStateName)
-                : RESULT_TITLE[result]}
+              {resultTitle(swap.state_name)}
             </Typography>
             {swap.finished_at_micros !== undefined && (
               <Typography variant="body2" color="text.secondary">
@@ -246,161 +194,379 @@ export function SwapRecordDetailsDialog({
               key={`${transaction.kind}-${transaction.txid}`}
               label={SWAP_TRANSACTION_LABEL[transaction.kind]}
             >
-              <MonospaceCopy value={transaction.txid} short />
+              <MonospaceCopy
+                value={transaction.txid}
+                copyLabel={`Copy ${SWAP_TRANSACTION_LABEL[transaction.kind]} transaction ID`}
+                short
+              />
             </DetailsRow>
           ))}
         </ActivityTile>
       )}
       <ActivityTile label="Swap" component="div">
         <DetailsRow label="Swap ID">
-          <MonospaceCopy value={swap.swap_id} />
+          <MonospaceCopy value={swap.swap_id} copyLabel="Copy swap ID" />
         </DetailsRow>
       </ActivityTile>
-    </SwapDetailsFrame>
+    </DetailsDialogFrame>
   );
 }
 
-const PAST_SWAP_ROW_SX = {
-  position: "relative",
-  display: "grid",
-  gridTemplateColumns: "40px minmax(0, 1fr) auto",
-  alignItems: "center",
-  columnGap: 2,
-  py: 1.5,
-  "@media (max-width: 359.95px)": {
-    gridTemplateColumns: "40px minmax(0, 1fr)",
-    "& > :nth-of-type(3)": {
-      gridColumn: 2,
-      textAlign: "left",
-      mt: 0.5,
-    },
-  },
-  "&:not(:last-of-type)::after": {
-    content: '""',
-    position: "absolute",
-    left: 56,
-    right: 0,
-    bottom: 0,
-    borderBottom: 1,
-    borderColor: "divider",
-  },
-} as const;
-
 const ROW_ICON_SX = {
-  width: 40,
-  height: 40,
+  width: 36,
+  height: 36,
+  flex: "none",
   display: "grid",
   placeItems: "center",
   borderRadius: "50%",
   bgcolor: "action.hover",
 } as const;
 
-function UnreadablePastSwapRow({ swap }: { swap: UnreadablePastSwap }) {
+function ResultCell({
+  icon,
+  children,
+}: {
+  icon: ReactNode;
+  children: ReactNode;
+}) {
   return (
-    <Box
-      component="li"
-      data-testid={`past-swap-unreadable-${swap.swap_id}`}
-      sx={PAST_SWAP_ROW_SX}
-    >
+    <Box sx={{ display: "flex", alignItems: "center", gap: 1.5 }}>
       <Box aria-hidden sx={ROW_ICON_SX}>
-        <ErrorOutlineRoundedIcon color="error" />
+        {icon}
       </Box>
-      <Box sx={{ minWidth: 0 }}>
-        <Typography fontWeight={500}>Could not read this swap</Typography>
-        <Typography variant="body2" color="text.secondary">
-          {formatFinishedAt(swap.finished_at_micros)}
-        </Typography>
-        <MonospaceCopy value={swap.swap_id} short />
-        <ExpandableErrorDetails error={swap.error} />
-      </Box>
+      <Box sx={{ minWidth: 0 }}>{children}</Box>
     </Box>
   );
 }
 
-function PastSwapRows({ swaps }: { swaps: PagePastSwapRow[] }) {
+function UnreadableResult({ swap }: { swap: UnreadablePastSwap }) {
   return (
-    <Box
-      component="ul"
-      aria-label="Past swaps"
-      sx={{ listStyle: "none", m: 0, p: 0 }}
+    <ResultCell icon={<ErrorOutlineRoundedIcon color="error" />}>
+      <Typography fontWeight={500}>Could not read this swap</Typography>
+      <MonospaceCopy value={swap.swap_id} copyLabel="Copy swap ID" short />
+      <ExpandableErrorDetails error={swap.error} />
+    </ResultCell>
+  );
+}
+
+function PastSwapResult({ swap }: { swap: PagePastSwap }) {
+  const result = pastSwapResult(swap.state_name);
+  return (
+    <ResultCell icon={<ResultIcon result={result} />}>
+      <Typography fontWeight={500}>{resultTitle(swap.state_name)}</Typography>
+    </ResultCell>
+  );
+}
+
+function AmountCell({
+  icon,
+  lead,
+  children,
+}: {
+  icon: ReactNode;
+  lead: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <Typography
+      component="div"
+      variant="body2"
+      fontWeight={lead ? 500 : undefined}
+      color={lead ? "text.primary" : "text.secondary"}
+      sx={{
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "space-between",
+        gap: 0.75,
+        whiteSpace: "nowrap",
+      }}
     >
-      {swaps.map((row) => {
-        if (row.type === "Unreadable") {
-          return (
-            <UnreadablePastSwapRow
-              key={row.content.swap_id}
-              swap={row.content}
-            />
-          );
-        }
-        const swap = row.content;
-        const result = pastSwapResult(swap.state_name);
+      {icon}
+      {children}
+    </Typography>
+  );
+}
+
+function BitcoinCell({ amount, lead }: { amount: number; lead: boolean }) {
+  return (
+    <AmountCell
+      icon={<BitcoinIcon fontSize="small" sx={{ color: "#f7931a" }} />}
+      lead={lead}
+    >
+      <SatsAmount amount={amount} />
+    </AmountCell>
+  );
+}
+
+function MoneroCell({ amount, lead }: { amount: number; lead: boolean }) {
+  return (
+    <AmountCell
+      icon={<MoneroIcon fontSize="small" sx={{ color: "primary.main" }} />}
+      lead={lead}
+    >
+      <PiconeroAmount amount={amount} />
+    </AmountCell>
+  );
+}
+
+function ViewDetailsButton({
+  testId,
+  row,
+  onClick,
+}: {
+  testId: string;
+  row: string;
+  onClick: () => void;
+}) {
+  return (
+    <Button
+      size="small"
+      variant="outlined"
+      startIcon={<InfoOutlined />}
+      aria-label={`View details: ${row}`}
+      data-testid={testId}
+      onClick={onClick}
+      sx={{ whiteSpace: "nowrap" }}
+    >
+      View details
+    </Button>
+  );
+}
+
+function InProgressResult({ swap }: { swap: InProgressSwap }) {
+  return (
+    <ResultCell
+      icon={
+        swap.running ? (
+          <SwapHorizIcon fontSize="small" />
+        ) : (
+          <PauseRoundedIcon fontSize="small" />
+        )
+      }
+    >
+      <Typography fontWeight={500}>{inProgressTitle(swap)}</Typography>
+    </ResultCell>
+  );
+}
+
+function inProgressTitle(swap: InProgressSwap): string {
+  return swap.running ? "In progress" : "Paused";
+}
+
+function inProgressDate(swap: InProgressSwap): string {
+  return `Updated ${formatFinishedAt(swap.updated_at_micros)}`;
+}
+
+function InProgressDetails({
+  swap,
+  onShow,
+}: {
+  swap: InProgressSwap;
+  onShow: (record: SwapRecordDetails) => void;
+}) {
+  const { record } = swap;
+  const row = `${inProgressTitle(swap)}, ${inProgressDate(swap)}`;
+  if (record !== null) {
+    return (
+      <ViewDetailsButton
+        testId={`past-swap-in-progress-details-open-${swap.swap_id}`}
+        row={row}
+        onClick={() => onShow(record)}
+      />
+    );
+  }
+  return (
+    <Button
+      size="small"
+      variant="outlined"
+      href={routeHref(HOME)}
+      aria-label={`Open on Swap tab: ${row}`}
+      endIcon={<ArrowForwardRoundedIcon />}
+      data-testid={`past-swap-in-progress-open-${swap.swap_id}`}
+      sx={{ whiteSpace: "nowrap" }}
+    >
+      Open on Swap tab
+    </Button>
+  );
+}
+
+type HistoryRow =
+  PagePastSwapRow | { type: "InProgress"; content: InProgressSwap };
+
+const ROW_TEST_ID_PREFIX: Record<HistoryRow["type"], string> = {
+  Readable: "past-swap-",
+  Unreadable: "past-swap-unreadable-",
+  InProgress: "past-swap-in-progress-",
+};
+
+type RowAmounts = {
+  bitcoin: number;
+  monero: number | null;
+  lead: "bitcoin" | "monero";
+};
+
+function rowAmounts(row: HistoryRow): RowAmounts | null {
+  if (row.type === "Unreadable") return null;
+  if (row.type === "InProgress")
+    return {
+      bitcoin: row.content.btc_amount,
+      monero: row.content.xmr_amount,
+      lead: "bitcoin",
+    };
+  const result = pastSwapResult(row.content.state_name);
+  return {
+    bitcoin: row.content.btc_amount,
+    monero: result === "refunded" ? null : row.content.xmr_amount,
+    lead: result === "complete" ? "monero" : "bitcoin",
+  };
+}
+
+function rowRecord(row: HistoryRow): SwapRecordDetails | null {
+  if (row.type === "Readable") return row.content;
+  if (row.type === "InProgress") return row.content.record;
+  return null;
+}
+
+function PastSwapTable({
+  rows,
+  loadingRows,
+}: {
+  rows: HistoryRow[];
+  loadingRows: number;
+}) {
+  const { show, details } = useRowDetails(
+    rows.flatMap((row) => rowRecord(row) ?? []),
+    (swap) => swap.swap_id,
+  );
+  const columns: DataColumn<HistoryRow>[] = [
+    dateColumn((row) =>
+      row.type === "InProgress"
+        ? inProgressDate(row.content)
+        : formatFinishedAt(row.content.finished_at_micros),
+    ),
+    {
+      key: "result",
+      title: "Result",
+      render: (row) =>
+        row.type === "Unreadable" ? (
+          <UnreadableResult swap={row.content} />
+        ) : row.type === "InProgress" ? (
+          <InProgressResult swap={row.content} />
+        ) : (
+          <PastSwapResult swap={row.content} />
+        ),
+      narrow: { gridColumn: 1, gridRow: 1 },
+    },
+    {
+      key: "bitcoin",
+      title: "Bitcoin",
+      align: "right",
+      render: (row) => {
+        const amounts = rowAmounts(row);
         return (
-          <Box
-            component="li"
-            key={swap.swap_id}
-            data-testid={`past-swap-${swap.swap_id}`}
-            sx={PAST_SWAP_ROW_SX}
-          >
-            <Box aria-hidden sx={ROW_ICON_SX}>
-              <ResultIcon result={result} />
-            </Box>
-            <Box sx={{ minWidth: 0 }}>
-              <Typography fontWeight={500}>
-                {result === "other"
-                  ? bobStateNameToHumanReadable(swap.state_name as BobStateName)
-                  : RESULT_TITLE[result]}
-              </Typography>
-              <Typography variant="body2" color="text.secondary">
-                {formatFinishedAt(swap.finished_at_micros)}
-              </Typography>
-            </Box>
-            <Box
-              sx={{
-                display: "flex",
-                alignItems: "center",
-                gap: 0.5,
-                textAlign: "right",
-                whiteSpace: "nowrap",
-              }}
-            >
-              <Box>
-                {result === "complete" ? (
-                  <>
-                    <Typography component="div" fontWeight={500}>
-                      <PiconeroAmount amount={swap.xmr_amount} />
-                    </Typography>
-                    <Typography
-                      component="div"
-                      variant="body2"
-                      color="text.secondary"
-                    >
-                      for <SatsAmount amount={swap.btc_amount} />
-                    </Typography>
-                  </>
-                ) : (
-                  <>
-                    <Typography component="div" fontWeight={500}>
-                      <SatsAmount amount={swap.btc_amount} />
-                    </Typography>
-                    {result === "other" && (
-                      <Typography
-                        component="div"
-                        variant="body2"
-                        color="text.secondary"
-                      >
-                        → <PiconeroAmount amount={swap.xmr_amount} />
-                      </Typography>
-                    )}
-                  </>
-                )}
-              </Box>
-              <PastSwapDetailsDialog swap={swap} />
-            </Box>
-          </Box>
+          amounts && (
+            <BitcoinCell
+              amount={amounts.bitcoin}
+              lead={amounts.lead === "bitcoin"}
+            />
+          )
         );
-      })}
-    </Box>
+      },
+      narrow: { gridColumn: 3, gridRow: 1 },
+    },
+    {
+      key: "arrow",
+      title: "",
+      hideTitle: true,
+      fit: true,
+      render: (row) =>
+        rowAmounts(row)?.monero != null && (
+          <Typography
+            component="span"
+            variant="body2"
+            color="text.secondary"
+            aria-hidden
+          >
+            →
+          </Typography>
+        ),
+      narrow: { gridColumn: 2, gridRow: 2 },
+    },
+    {
+      key: "monero",
+      title: "Monero",
+      align: "right",
+      render: (row) => {
+        const amounts = rowAmounts(row);
+        return (
+          amounts?.monero != null && (
+            <MoneroCell
+              amount={amounts.monero}
+              lead={amounts.lead === "monero"}
+            />
+          )
+        );
+      },
+      narrow: { gridColumn: 3, gridRow: 2 },
+    },
+    {
+      key: "details",
+      title: "Details",
+      hideTitle: true,
+      fit: true,
+      render: (row) => {
+        if (row.type === "InProgress")
+          return <InProgressDetails swap={row.content} onShow={show} />;
+        if (row.type === "Unreadable") return null;
+        const swap = row.content;
+        return (
+          <ViewDetailsButton
+            testId={`past-swap-details-open-${swap.swap_id}`}
+            row={`${resultTitle(swap.state_name)}, ${formatFinishedAt(swap.finished_at_micros)}`}
+            onClick={() => show(swap)}
+          />
+        );
+      },
+      narrow: {
+        gridColumn: "1 / -1",
+        gridRow: 3,
+        marginTop: "8px",
+        paddingLeft: NARROW_INDENT,
+        textAlign: "left",
+      },
+    },
+  ];
+
+  return (
+    <>
+      <DataTable
+        label="Past swaps"
+        columns={columns}
+        rows={rows}
+        rowKey={(row) => row.content.swap_id}
+        rowTestId={(row) =>
+          `${ROW_TEST_ID_PREFIX[row.type]}${row.content.swap_id}`
+        }
+        rowAction={(row) => {
+          const record = rowRecord(row);
+          return record === null ? undefined : () => show(record);
+        }}
+        loading={{
+          rows: loadingRows,
+          label: "Loading past swaps",
+          testId: "past-swaps-loading",
+        }}
+        emptyRows={3}
+        narrowColumns="minmax(0, 1fr) auto auto"
+      />
+      {details && (
+        <SwapRecordDetailsDialog
+          swap={details.row}
+          open={details.open}
+          onClose={details.onClose}
+        />
+      )}
+    </>
   );
 }
 
@@ -418,16 +584,22 @@ export function PastSwapHistory({
   syncing?: boolean;
 }) {
   const loading = status.type === "pending";
-  if (swaps.length === 0 && status.type !== "failed" && !loading && !syncing) {
-    return null;
-  }
+  const unfinished = useInProgressSwaps(swaps);
+  const rows: HistoryRow[] = [
+    ...unfinished.map((swap) => ({
+      type: "InProgress" as const,
+      content: swap,
+    })),
+    ...swaps,
+  ];
+  if (rows.length === 0 && status.type === "idle" && !syncing) return null;
+  const empty = rows.length === 0 && status.type === "ready" && !syncing;
 
   return (
     <Box
       data-testid="past-swaps"
       sx={{ display: "flex", flexDirection: "column", gap: 1 }}
     >
-      <SectionHeading>Past swaps</SectionHeading>
       {syncing ? (
         <Box
           role="status"
@@ -447,8 +619,17 @@ export function PastSwapHistory({
         </Box>
       ) : null}
 
-      {swaps.length > 0 && <PastSwapRows swaps={swaps} />}
-      {loading && <PastSwapSkeletonRows count={swaps.length === 0 ? 3 : 1} />}
+      {empty && (
+        <Typography variant="body2" color="text.secondary">
+          No swaps yet. A swap that you start on a swap site shows here.
+        </Typography>
+      )}
+      {(rows.length > 0 || loading || empty) && (
+        <PastSwapTable
+          rows={rows}
+          loadingRows={loading ? (rows.length === 0 ? 3 : 1) : 0}
+        />
+      )}
       <EngineQueryFailureAlert
         status={status}
         title="Could not read past swaps"

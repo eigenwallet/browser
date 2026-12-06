@@ -1,42 +1,47 @@
 import ActionButton from "@/shared/ui/ActionButton";
-import { walletName } from "./walletNames";
 import InfoOutlinedIcon from "@mui/icons-material/InfoOutlined";
-import SyncIcon from "@mui/icons-material/Sync";
 import DownloadOutlined from "@mui/icons-material/DownloadOutlined";
 import KeyOutlined from "@mui/icons-material/KeyOutlined";
-import MonitorHeartOutlined from "@mui/icons-material/MonitorHeartOutlined";
+import RefreshIcon from "@mui/icons-material/Refresh";
 import AddIcon from "@mui/icons-material/Add";
-import ChevronRightIcon from "@mui/icons-material/ChevronRight";
 import HelpOutlineIcon from "@mui/icons-material/HelpOutline";
 import {
   Box,
   Button,
   CircularProgress,
+  Paper,
   Tooltip,
   Typography,
 } from "@mui/material";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
+import { routeHash } from "@/app/routes";
 import { useSnackbar } from "notistack";
+import { SatsAmount } from "gui-shared/components";
 import {
-  ActionableMonospaceTextBox,
-  SatsAmount,
-} from "gui-shared/components";
-import { loadOlderPastSwaps, refreshWalletTransactions } from "@/engine-client/engine";
+  loadOlderPastSwaps,
+  refreshWalletTransactions,
+} from "@/engine-client/engine";
 import { PastSwapHistory } from "@/features/past-swaps/pastSwapViews";
 import { WalletActivity } from "./WalletActivity";
-import SectionHeading from "@/shared/ui/SectionHeading";
+import { ReceiveAddressCard } from "./ReceiveAddressCard";
+import {
+  SettingBadge,
+  SettingRow,
+  SettingsList,
+} from "@/features/settings/SettingRow";
 import { useBrowserSelector } from "@/state/store";
 import { selectEngineQuery } from "@/state/engineQueriesSlice";
 import { selectSyncSummary } from "@/state/walletSyncSlice";
 import { EngineState } from "@/engine-client/useEngine";
-import { walletIsSyncing } from "./walletOperationViews";
+import { walletIsSyncing, walletSyncFailures } from "./walletOperationViews";
+import LiveStatus from "@/shared/ui/LiveStatus";
 import { downloadWalletBackup } from "@/extension/backup/walletBackup";
-import { usesExtension } from "@/engine-client/extensionTransport";
 import { Empty, EngineButton } from "@/shared/ui/takerCommonViews";
-import { WalletRecoveryView } from "./walletRecoveryViews";
 import {
   selectBitcoinStatus,
   selectLastKnownBalance,
+  selectWallet,
+  selectWalletOperations,
 } from "@/state/walletSlice";
 import {
   selectPastSwaps,
@@ -46,215 +51,141 @@ import { BUILD_NETWORK } from "@/shared/lib/buildNetwork";
 
 const FAUCET_URL = "https://testnet-services.invalid/faucet";
 
-type WalletPageView = "overview" | "recovery";
+export function WalletTab({ engine }: { engine: EngineState }) {
+  const wallet = useBrowserSelector(selectWallet);
 
-export function WalletPage({ engine }: { engine: EngineState }) {
-  const chainHeight = useBrowserSelector(
-    (state) => selectBitcoinStatus(state)?.chain_height,
+  return (
+    <Box sx={{ width: "100%", display: "grid", gap: { xs: 2, md: 3 } }}>
+      {wallet === null ? (
+        <Empty>no wallet yet</Empty>
+      ) : (
+        <>
+          <WalletBalanceCard engine={engine} />
+          <ReceiveAddressCard address={wallet.address} />
+          <RecoveryPhraseCard />
+        </>
+      )}
+    </Box>
   );
-  const [view, setView] = useState<WalletPageView>("overview");
+}
+
+function RecoveryPhraseCard() {
+  return (
+    <Paper
+      variant="outlined"
+      sx={{
+        p: 2.5,
+        display: "flex",
+        alignItems: "center",
+        gap: 2,
+        flexWrap: "wrap",
+      }}
+    >
+      <Box sx={{ flex: 1, minWidth: 220 }}>
+        <Typography component="h2" fontWeight={700}>
+          Seed phrase
+        </Typography>
+        <Typography color="text.secondary">
+          The words that restore this wallet. Keep a copy offline.
+        </Typography>
+      </Box>
+      <Button
+        variant="outlined"
+        startIcon={<KeyOutlined />}
+        href={routeHash({ page: "recovery" })}
+        data-testid="wallet-recovery-open"
+      >
+        View seed phrase
+      </Button>
+    </Paper>
+  );
+}
+
+export function WalletSettings({
+  engine,
+  actions,
+}: {
+  engine: EngineState;
+  actions: ReactNode;
+}) {
+  const wallet = useBrowserSelector(selectWallet);
   const walletSyncing = walletIsSyncing(
-    engine.wallet != null,
+    wallet !== null,
     engine.activeWalletOperation,
   );
 
-  if (view === "recovery") {
-    return (
-      <WalletRecoveryView engine={engine} onDone={() => setView("overview")} />
-    );
-  }
-
-  const fullScan = (
-    <EngineButton
-      engine={engine}
-      testId="wallet-sync"
-      variant="text"
-      disabled={engine.wallet == null}
-      loading={walletSyncing}
-      sx={{ minWidth: 0, px: 1, mr: -1, color: "text.primary" }}
-      command={() => ({ cmd: "full_scan_wallet" })}
-    >
-      {walletSyncing ? "Scanning…" : "Full scan"}
-    </EngineButton>
-  );
-  const fastSync = (
-    <EngineButton
-      engine={engine}
-      testId="wallet-fast-sync"
-      variant="text"
-      disabled={engine.wallet == null}
-      loading={walletSyncing}
-      startIcon={<SyncIcon />}
-      sx={{
-        minWidth: 0,
-        px: 1,
-        ml: -1,
-        color: "text.secondary",
-        fontWeight: 400,
-        "& .MuiButton-startIcon": { ml: 0 },
-      }}
-      command={() => ({ cmd: "sync_wallet" })}
-    >
-      {chainHeight == null ? "Sync" : `Chain height: ${chainHeight}`}
-    </EngineButton>
-  );
-  const secrets = (
-    <>
-      <Button
-        variant="text"
-        disabled={engine.wallet == null}
-        onClick={() => setView("recovery")}
-        data-testid="wallet-recovery-open"
-        startIcon={<SecretChip icon={<KeyOutlined fontSize="small" />} />}
-        endIcon={<ChevronRightIcon />}
-        sx={SECRET_ROW_SX}
-      >
-        <SecretRowText
-          title="View recovery phrase"
-          detail="BIP39 recovery phrase of your Bitcoin wallet"
-        />
-      </Button>
-      <ActionButton
-        variant="text"
-        disabled={engine.wallet == null}
-        onInvoke={async () => {
-          if (engine.wallet == null) throw new Error("Open a wallet first");
-          await downloadWalletBackup(BUILD_NETWORK, engine.wallet.fingerprint);
-        }}
-        startIcon={<SecretChip icon={<DownloadOutlined fontSize="small" />} />}
-        endIcon={<ChevronRightIcon />}
-        data-testid="wallet-backup-download"
-        sx={SECRET_ROW_SX}
-      >
-        <SecretRowText
-          title="Download backup file"
-          detail="Unencrypted .zip file with your recovery phrase and swap data. Keep it as safe as the recovery phrase."
-        />
-      </ActionButton>
-    </>
-  );
-
   return (
-    <Box sx={WALLET_LAYOUT_SX}>
-      <Box data-testid="wallet-pane" sx={{ display: "contents" }}>
-        <WalletPane
-          engine={engine}
-          fullScan={fullScan}
-          fastSync={fastSync}
-          secrets={secrets}
+    <SettingsList>
+      {wallet !== null && (
+        <SettingRow
+          title="Bitcoin wallet"
+          control={
+            <>
+              <EngineButton
+                engine={engine}
+                testId="wallet-fast-sync"
+                variant="outlined"
+                loading={walletSyncing}
+                command={() => ({ cmd: "sync_wallet" })}
+              >
+                Fast sync
+              </EngineButton>
+              <EngineButton
+                engine={engine}
+                testId="wallet-sync"
+                variant="outlined"
+                loading={walletSyncing}
+                command={() => ({ cmd: "full_scan_wallet" })}
+              >
+                {walletSyncing ? "Scanning…" : "Full scan"}
+              </EngineButton>
+            </>
+          }
         />
-      </Box>
-      <Box
-        sx={{
-          gridArea: "history",
-          minWidth: 0,
-          display: "flex",
-          flexDirection: "column",
-          gap: { xs: 3, md: 4 },
-        }}
-      >
-        <WalletActivityPane engine={engine} />
-        <PastSwaps engine={engine} />
-      </Box>
-    </Box>
+      )}
+      <SettingRow
+        title={
+          <Box
+            component="span"
+            sx={{ display: "inline-flex", alignItems: "center", gap: 1 }}
+          >
+            Download backup file
+            <Tooltip title={BACKUP_FILE_DETAIL}>
+              <HelpOutlineIcon
+                aria-label={BACKUP_FILE_DETAIL}
+                fontSize="small"
+                sx={{ color: "text.secondary" }}
+              />
+            </Tooltip>
+          </Box>
+        }
+        badges={<SettingBadge tone="warning">Secret</SettingBadge>}
+        help="Holds the seed phrase. Keep it as safe as the phrase itself."
+        control={
+          <ActionButton
+            variant="outlined"
+            disabled={wallet === null}
+            onInvoke={async () => {
+              if (wallet === null) throw new Error("Open a wallet first");
+              await downloadWalletBackup(BUILD_NETWORK, wallet.fingerprint);
+            }}
+            startIcon={<DownloadOutlined />}
+            data-testid="wallet-backup-download"
+            sx={{ whiteSpace: "nowrap" }}
+          >
+            Download
+          </ActionButton>
+        }
+      />
+      {actions}
+    </SettingsList>
   );
 }
 
-const WALLET_LAYOUT_SX = {
-  width: "100%",
-  display: "grid",
-  alignItems: "stretch",
-  gap: { xs: 2, md: 3 },
-  gridTemplateColumns: {
-    xs: "minmax(0, 1fr)",
-    md: "minmax(0, 3fr) minmax(0, 2fr)",
-  },
-  gridTemplateAreas: {
-    xs: '"balance" "receive" "secrets" "history"',
-    md: '"balance secrets" "receive secrets" "history history"',
-  },
-} as const;
+const BACKUP_FILE_DETAIL =
+  "Unencrypted .zip file with your seed phrase and swap data. Keep it as safe as the phrase itself.";
 
-const SECRET_ROW_SX = {
-  width: "100%",
-  justifyContent: "flex-start",
-  gap: 1.5,
-  px: 2,
-  py: 1.5,
-  borderRadius: 0,
-  color: "text.primary",
-  textAlign: "left",
-  "& .MuiButton-startIcon": { m: 0 },
-  "& .MuiButton-endIcon": { ml: "auto", color: "text.secondary" },
-  "&.Mui-disabled": { opacity: 0.55 },
-} as const;
-
-function SecretChip({ icon }: { icon: React.ReactNode }) {
-  return (
-    <Box
-      component="span"
-      aria-hidden
-      sx={(theme) => ({
-        width: 40,
-        height: 40,
-        flexShrink: 0,
-        display: "grid",
-        placeItems: "center",
-        borderRadius: "50%",
-        color: theme.palette.mode === "dark" ? "#ffc043" : "#8a5a00",
-        bgcolor:
-          theme.palette.mode === "dark"
-            ? "rgba(255, 192, 67, 0.14)"
-            : "#fff4dc",
-      })}
-    >
-      {icon}
-    </Box>
-  );
-}
-
-function DiagnosticsChip() {
-  return (
-    <Box
-      component="span"
-      aria-hidden
-      sx={{
-        width: 40,
-        height: 40,
-        flexShrink: 0,
-        display: "grid",
-        placeItems: "center",
-        borderRadius: "50%",
-        color: "text.primary",
-        bgcolor: "action.selected",
-      }}
-    >
-      <MonitorHeartOutlined fontSize="small" />
-    </Box>
-  );
-}
-
-function SecretRowText({ title, detail }: { title: string; detail: string }) {
-  return (
-    <Box
-      component="span"
-      sx={{ display: "flex", alignItems: "center", gap: 0.75, minWidth: 0 }}
-    >
-      <Typography component="span" fontWeight={700}>
-        {title}
-      </Typography>
-      <Tooltip title={detail}>
-        <HelpOutlineIcon
-          aria-label={detail}
-          fontSize="small"
-          sx={{ color: "text.secondary" }}
-        />
-      </Tooltip>
-    </Box>
-  );
-}
-
-function PastSwaps({ engine }: { engine: EngineState }) {
+export function PastSwaps({ engine }: { engine: EngineState }) {
   const swaps = useBrowserSelector(selectPastSwaps);
   const status = useBrowserSelector((state) =>
     selectEngineQuery(state, "pastSwaps"),
@@ -267,10 +198,6 @@ function PastSwaps({ engine }: { engine: EngineState }) {
     );
   });
 
-  if (engine.wallet == null) {
-    return null;
-  }
-
   return (
     <PastSwapHistory
       swaps={swaps}
@@ -282,15 +209,11 @@ function PastSwaps({ engine }: { engine: EngineState }) {
   );
 }
 
-function WalletActivityPane({ engine }: { engine: EngineState }) {
+export function WalletActivityPane({ engine }: { engine: EngineState }) {
   const transactions = useBrowserSelector(selectWalletTransactions);
   const status = useBrowserSelector((state) =>
     selectEngineQuery(state, "walletTransactions"),
   );
-
-  if (engine.wallet == null) {
-    return null;
-  }
 
   return (
     <WalletActivity
@@ -302,11 +225,11 @@ function WalletActivityPane({ engine }: { engine: EngineState }) {
   );
 }
 
-export function GetBitcoinButton({ engine }: { engine: EngineState }) {
+export function GetBitcoinButton() {
   const [pending, setPending] = useState(false);
   const { enqueueSnackbar } = useSnackbar();
 
-  const address = engine.wallet?.address;
+  const address = useBrowserSelector(selectWallet)?.address;
 
   async function askFaucet(walletAddress: string) {
     setPending(true);
@@ -368,90 +291,6 @@ export function GetBitcoinButton({ engine }: { engine: EngineState }) {
   );
 }
 
-function WalletPane({
-  engine,
-  fullScan,
-  fastSync,
-  secrets,
-}: {
-  engine: EngineState;
-  fullScan: React.ReactNode;
-  fastSync: React.ReactNode;
-  secrets: React.ReactNode;
-}) {
-  const secretsList = (
-    <Box sx={{ gridArea: "secrets", minWidth: 0, alignSelf: "start" }}>
-      <Box sx={{ display: { xs: "block", md: "none" }, mb: 1 }}>
-        <SectionHeading>Backup and recovery</SectionHeading>
-      </Box>
-      <Box
-        sx={{
-          borderRadius: 4,
-          border: 1,
-          borderColor: "divider",
-          overflow: "hidden",
-          display: "flex",
-          flexDirection: "column",
-          "& > span": { display: "flex" },
-          "& > * + *": { borderTop: 1, borderColor: "divider" },
-        }}
-      >
-        {secrets}
-        {!usesExtension && (
-          <Button
-            variant="text"
-            href="#diagnostics"
-            data-testid="wallet-diagnostics-open"
-            startIcon={<DiagnosticsChip />}
-            endIcon={<ChevronRightIcon />}
-            sx={{
-              ...SECRET_ROW_SX,
-              borderTop: 1,
-              borderColor: "divider",
-            }}
-          >
-            <Typography component="span" fontWeight={700}>
-              Diagnostics
-            </Typography>
-          </Button>
-        )}
-      </Box>
-    </Box>
-  );
-
-  if (engine.wallet == null) {
-    return (
-      <>
-        <Box sx={{ gridArea: "balance" }}>
-          <Empty>no wallet yet</Empty>
-        </Box>
-        {secretsList}
-      </>
-    );
-  }
-
-  return (
-    <>
-      <Box sx={{ gridArea: "balance", minWidth: 0, display: "grid", gap: 2 }}>
-        <WalletBalanceCard
-          engine={engine}
-          name={walletName(engine.wallet.fingerprint)}
-          fullScan={fullScan}
-          fastSync={fastSync}
-        />
-      </Box>
-      <Box sx={{ gridArea: "receive", minWidth: 0 }}>
-        <WalletAddressCard address={engine.wallet.address} />
-      </Box>
-      {secretsList}
-    </>
-  );
-}
-
-function WalletAddressCard({ address }: { address: string }) {
-  return <ActionableMonospaceTextBox content={address} />;
-}
-
 export function BitcoinBalance({
   engine,
   variant,
@@ -463,13 +302,14 @@ export function BitcoinBalance({
 }) {
   const bitcoin = useBrowserSelector(selectBitcoinStatus);
   const lastKnown = useBrowserSelector(selectLastKnownBalance);
+  const address = useBrowserSelector(selectWallet)?.address;
   const reloading =
     bitcoin == null ||
-    walletIsSyncing(engine.wallet != null, engine.activeWalletOperation);
+    walletIsSyncing(engine.walletOpen, engine.activeWalletOperation);
   const sats =
     bitcoin != null
       ? bitcoin.confirmed_sats + bitcoin.pending_sats
-      : lastKnown != null && lastKnown.address === engine.wallet?.address
+      : lastKnown != null && lastKnown.address === address
         ? lastKnown.sats
         : null;
 
@@ -486,63 +326,62 @@ export function BitcoinBalance({
       }}
     >
       {reloading && !spinnerAfter && (
-        <CircularProgress size="0.8em" color="inherit" />
+        <CircularProgress size="0.8em" color="inherit" aria-label="Syncing" />
       )}
       {sats == null ? "—" : <SatsAmount amount={sats} />}
       {reloading && spinnerAfter && (
-        <CircularProgress size="0.6em" color="inherit" />
+        <CircularProgress
+          size="0.6em"
+          color="inherit"
+          aria-label="Syncing"
+          sx={{ color: "text.secondary" }}
+        />
       )}
     </Typography>
   );
 }
 
-function WalletBalanceCard({
-  engine,
-  name,
-  fullScan,
-  fastSync,
-}: {
-  engine: EngineState;
-  name: string;
-  fullScan: React.ReactNode;
-  fastSync: React.ReactNode;
-}) {
+function WalletSyncAnnouncement({ engine }: { engine: EngineState }) {
+  const syncing = walletIsSyncing(
+    engine.walletOpen,
+    engine.activeWalletOperation,
+  );
+  const failed = useBrowserSelector(
+    (state) =>
+      walletSyncFailures(selectWalletOperations(state), true).length > 0,
+  );
+  const [text, setText] = useState<string | null>(null);
+  const [sawSyncing, setSawSyncing] = useState(false);
+  if (syncing !== sawSyncing) {
+    setSawSyncing(syncing);
+    if (syncing) setText("Syncing the wallet");
+    else setText(engine.walletOpen && !failed ? "Wallet synced" : null);
+  }
+  return <LiveStatus>{engine.walletOpen ? text : null}</LiveStatus>;
+}
+
+function WalletBalanceCard({ engine }: { engine: EngineState }) {
   const bitcoin = useBrowserSelector(selectBitcoinStatus);
-  const gutter = { xs: 2.5, sm: 3 };
   return (
-    <Box
+    <Paper
+      variant="outlined"
       sx={{
-        height: "100%",
-        boxSizing: "border-box",
         display: "flex",
-        flexDirection: "column",
+        alignItems: "center",
+        gap: 2,
+        p: 2.5,
         overflow: "hidden",
-        borderRadius: 4,
-        border: 1,
-        borderColor: "divider",
-        bgcolor: "background.paper",
       }}
     >
-      <Box sx={{ flex: 1, p: gutter }}>
-        <Box
-          sx={{
-            display: "flex",
-            alignItems: "baseline",
-            justifyContent: "space-between",
-            gap: 2,
-          }}
+      <Box sx={{ flex: 1, minWidth: 0 }}>
+        <Typography
+          component="h2"
+          variant="body2"
+          fontWeight={500}
+          color="text.secondary"
         >
-          <Typography variant="body2" fontWeight={500} color="text.secondary">
-            Bitcoin balance
-          </Typography>
-          <Typography
-            variant="body2"
-            color="text.secondary"
-            data-testid="wallet-name"
-          >
-            {name}
-          </Typography>
-        </Box>
+          Bitcoin balance
+        </Typography>
         <Typography
           component="div"
           sx={{
@@ -568,23 +407,24 @@ function WalletBalanceCard({
           </Box>
         )}
       </Box>
-      <Box
-        sx={{
-          px: gutter,
-          py: 1,
-          borderTop: 1,
-          borderColor: "divider",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          flexWrap: "wrap",
-          columnGap: 1,
-        }}
+      <EngineButton
+        engine={engine}
+        testId="wallet-refresh"
+        variant="text"
+        ariaLabel="Refresh the wallet"
+        tooltipTitle="Refresh the wallet"
+        loading={walletIsSyncing(
+          engine.walletOpen,
+          engine.activeWalletOperation,
+        )}
+        showProgress={false}
+        sx={{ minWidth: 0, p: 1, borderRadius: 2, color: "text.secondary" }}
+        command={() => ({ cmd: "sync_wallet" })}
       >
-        {fastSync}
-        {fullScan}
-      </Box>
-    </Box>
+        <RefreshIcon />
+      </EngineButton>
+      <WalletSyncAnnouncement engine={engine} />
+    </Paper>
   );
 }
 

@@ -10,6 +10,7 @@ import {
   type WalletSetupResponse,
   WalletSetupRoute,
 } from "gui-shared/models";
+import { isWidget } from "@/extension/platform/extensionRole";
 import { onEngine } from "@/protocol/engineEvent";
 import { endpointUrls } from "@/shared/lib/endpoints";
 import {
@@ -17,6 +18,12 @@ import {
   type MoneroLockConfirmations,
 } from "./browserSettingsSlice";
 import { engineDeathReceived } from "./engineSlice";
+import type { WidgetState } from "./widgetSlice";
+
+export type SpendableBitcoin = Pick<
+  BitcoinWalletStatus,
+  "max_giveable_sats" | "max_giveable_fee_sats"
+>;
 
 export interface WalletState {
   wallet: WalletReady | null;
@@ -166,7 +173,15 @@ export const walletSlice = createSlice({
     selectLastKnownBalance: (slice) => slice.lastKnownBalance,
     selectWalletSetup: (slice) => slice.walletSetup,
     selectWalletSetupInProgress: (slice) => slice.walletSetupInProgress,
+    selectWalletTabsEnabled: (slice) =>
+      slice.wallet !== null &&
+      slice.walletSetup === null &&
+      !slice.walletSetupInProgress,
     selectWalletSetupError: (slice) => slice.walletSetupError,
+    selectWalletSetupShown: (slice) =>
+      slice.walletSetup !== null ||
+      slice.walletSetupInProgress ||
+      (slice.wallet === null && slice.walletSetupError !== null),
     selectWalletOperations: (slice) => slice.walletOperations,
     selectActiveWalletOperation: (slice) => slice.activeWalletOperation,
   },
@@ -192,7 +207,33 @@ export const {
   selectLastKnownBalance,
   selectWalletSetup,
   selectWalletSetupInProgress,
+  selectWalletTabsEnabled,
   selectWalletSetupError,
+  selectWalletSetupShown,
   selectWalletOperations,
   selectActiveWalletOperation,
 } = walletSlice.selectors;
+
+interface OpenWalletSource {
+  wallet: WalletState;
+  widget: WidgetState;
+}
+
+export function selectOpenWalletId({
+  wallet,
+  widget,
+}: OpenWalletSource): string | null {
+  if (isWidget) return widget.wallet;
+  return wallet.wallet === null ? null : wallet.wallet.fingerprint;
+}
+
+export function selectWalletOpen(state: OpenWalletSource): boolean {
+  return selectOpenWalletId(state) !== null;
+}
+
+export function selectSpendableBitcoin({
+  wallet,
+  widget,
+}: OpenWalletSource): SpendableBitcoin | null {
+  return isWidget ? widget.bitcoin : wallet.bitcoin;
+}

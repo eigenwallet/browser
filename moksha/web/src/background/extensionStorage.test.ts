@@ -1,4 +1,4 @@
-import { expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { extensionStorageBridge } from "./extensionStorage";
 
 function fixture() {
@@ -15,13 +15,14 @@ function fixture() {
     }),
   };
   const worker = new EventTarget() as Worker;
-  const responses: { id: number; response: Record<string, unknown> }[] = [];
+  const responses = new Map<number, Record<string, unknown>>();
   worker.postMessage = (message: {
-    storageResponse: (typeof responses)[number];
-  }) => responses.push(message.storageResponse);
-  const settled = extensionStorageBridge(area)(worker);
+    storageResponse: { id: number; response: Record<string, unknown> };
+  }) =>
+    responses.set(message.storageResponse.id, message.storageResponse.response);
+  const { settled, telemetry } = extensionStorageBridge(area)(worker);
   let nextId = 0;
-  const send = (operation: string, extra: Record<string, unknown> = {}) => {
+  const dispatch = (operation: string, extra: Record<string, unknown> = {}) => {
     const id = ++nextId;
     worker.dispatchEvent(
       new MessageEvent("message", {
@@ -30,17 +31,24 @@ function fixture() {
         },
       }),
     );
+    return id;
+  };
+  const send = (operation: string, extra: Record<string, unknown> = {}) => {
+    const id = dispatch(operation, extra);
     return vi.waitFor(() => {
-      const found = responses.find((response) => response.id === id);
+      const found = responses.get(id);
       if (found === undefined) throw new Error("no response yet");
-      return found.response;
+      return found;
     });
   };
-  return { area, data, send, settled };
+  return { area, data, worker, responses, dispatch, send, settled, telemetry };
 }
 
+const ok = { ok: true, value: null };
+const tick = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
 it("keeps wallet entries under their own prefix and rejects other keys", async () => {
-  const { data, send } = fixture();
+  const { data, send, telemetry } = fixture();
   await send("set", { value: [42] });
   expect(data).toEqual({ "moksha:file:wallet": [42] });
   expect(await send("get")).toEqual({ ok: true, value: [42] });
@@ -54,9 +62,25 @@ it("keeps wallet entries under their own prefix and rejects other keys", async (
   });
   await send("remove");
   expect(await send("get")).toEqual({ ok: true, value: null });
+  expect(telemetry().recentErrors).toEqual([
+    {
+      kind: "validation",
+      timestampMs: expect.any(Number),
+      operation: "get",
+      key: "settings:persist:x",
+      message: "Error: Invalid wallet storage key",
+    },
+    {
+      kind: "validation",
+      timestampMs: expect.any(Number),
+      operation: "rename",
+      key: "file:wallet",
+      message: "Error: Unknown wallet storage operation",
+    },
+  ]);
 });
 
-it("acknowledges requests only after local storage resolves, propagates failures, and reports when all have finished", async () => {
+it("acknowledges requests only after local storage resolves and reports when all have finished", async () => {
   const { area, data, send, settled } = fixture();
   await settled();
   let finish!: () => void;
@@ -81,13 +105,208 @@ it("acknowledges requests only after local storage resolves, propagates failures
   await waiting;
   expect(await write).toEqual({ ok: true, value: null });
   expect(await read).toEqual({ ok: true, value: [1, 2] });
-  area.set.mockRejectedValueOnce(new Error("disk full"));
-  expect(await send("set", { value: [3] })).toEqual({
-    ok: false,
-    error: "Error: disk full",
+});
+
+it("does not hold up a wallet file behind a stalled cache write", async () => {
+  const { area, dispatch, send } = fixture();
+  area.set.mockImplementationOnce(() => new Promise<void>(() => {}));
+  dispatch("set", { key: "cache:rates", value: [1] });
+  await vi.waitFor(() => expect(area.set).toHaveBeenCalledOnce());
+  expect(await send("set", { value: [2] })).toEqual(ok);
+});
+
+it("keeps the requests on one key in the order they arrived", async () => {
+  const { area, data, send } = fixture();
+  let finish!: () => void;
+  area.set.mockImplementationOnce(
+    (values) =>
+      new Promise<void>((resolve) => {
+        finish = () => {
+          Object.assign(data, values);
+          resolve();
+        };
+      }),
+  );
+  const first = send("set", { value: [1] });
+  await vi.waitFor(() => expect(area.set).toHaveBeenCalledOnce());
+  const second = send("set", { value: [2] });
+  await tick(10);
+  expect(area.set).toHaveBeenCalledOnce();
+  finish();
+  expect(await first).toEqual(ok);
+  expect(await second).toEqual(ok);
+  expect(area.set.mock.calls.map(([values]) => values)).toEqual([
+    { "moksha:file:wallet": [1] },
+    { "moksha:file:wallet": [2] },
+  ]);
+  expect(data).toEqual({ "moksha:file:wallet": [2] });
+});
+
+it("opens the connection with one read for the first writes on several keys", async () => {
+  const { area, send } = fixture();
+  let open!: () => void;
+  area.get.mockImplementationOnce(
+    () =>
+      new Promise<Record<string, unknown>>((resolve) => {
+        open = () => resolve({});
+      }),
+  );
+  const file = send("set", { value: [1] });
+  const cache = send("set", { key: "cache:rates", value: [2] });
+  await vi.waitFor(() => expect(area.get).toHaveBeenCalledOnce());
+  await tick(10);
+  expect(area.set).not.toHaveBeenCalled();
+  open();
+  expect(await file).toEqual(ok);
+  expect(await cache).toEqual(ok);
+  expect(area.get).toHaveBeenCalledOnce();
+});
+
+it("keeps the last known size of each key", async () => {
+  const { send, telemetry } = fixture();
+  await send("set", { value: new Uint8Array(5) });
+  await send("set", { key: "cache:rates", value: "abc" });
+  expect(telemetry().keySizes).toEqual({ "file:wallet": 5, "cache:rates": 3 });
+  await send("remove");
+  expect(telemetry().keySizes).toEqual({ "cache:rates": 3 });
+});
+
+it("records a request that the worker stopped waiting for", async () => {
+  const { worker, telemetry } = fixture();
+  const engine = vi.fn();
+  worker.addEventListener("message", engine);
+  worker.dispatchEvent(
+    new MessageEvent("message", {
+      data: {
+        storageTimeout: { operation: "set", key: "cache:rates" },
+      },
+    }),
+  );
+  expect(engine).not.toHaveBeenCalled();
+  const { cache, file, recentErrors } = telemetry();
+  expect(cache).toMatchObject({ timeouts: 1, lastWrite: "failed" });
+  expect(file).toMatchObject({ timeouts: 0, lastWrite: "none" });
+  expect(recentErrors).toEqual([
+    {
+      kind: "timeout",
+      timestampMs: expect.any(Number),
+      operation: "set",
+      key: "cache:rates",
+      message: "The worker stopped waiting after 30 s",
+    },
+  ]);
+});
+
+describe("with fake timers", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
   });
-  await settled();
-  expect(await send("set", { value: [4] })).toEqual({ ok: true, value: null });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("retries a failed write within the budget", async () => {
+    const { area, responses, dispatch, telemetry } = fixture();
+    const busy = new Error("busy");
+    area.set
+      .mockRejectedValueOnce(busy)
+      .mockRejectedValueOnce(busy)
+      .mockRejectedValueOnce(busy);
+    const id = dispatch("set", { value: [1] });
+    await vi.advanceTimersByTimeAsync(99);
+    expect(area.set).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(area.set).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(area.set).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(area.set).toHaveBeenCalledTimes(4);
+    expect(responses.get(id)).toEqual(ok);
+    expect(telemetry().file).toMatchObject({
+      completed: 1,
+      failed: 0,
+      retries: 3,
+      lastWrite: "succeeded",
+    });
+    expect(telemetry().recentErrors).toEqual([]);
+  });
+
+  it("answers with the error once the budget ends, and starts no attempt after it", async () => {
+    const { area, responses, dispatch, settled, telemetry } = fixture();
+    const start = Date.now();
+    const attempts: number[] = [];
+    area.set.mockImplementation(async () => {
+      attempts.push(Date.now() - start);
+      throw new Error("QuotaExceededError");
+    });
+    const id = dispatch("set", { value: [1] });
+    await vi.advanceTimersByTimeAsync(3_100);
+    expect(responses.get(id)).toEqual({
+      ok: false,
+      error: "Error: QuotaExceededError",
+    });
+    await settled();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(attempts).toEqual([0, 100, 300, 700, 1_500, 3_100]);
+    expect(telemetry().file).toMatchObject({
+      completed: 0,
+      failed: 1,
+      retries: 5,
+      inFlight: 0,
+      queueDepth: 0,
+      lastLatencyMs: 3_100,
+      lastWrite: "failed",
+    });
+    expect(telemetry().recentErrors).toEqual([
+      {
+        kind: "browser",
+        timestampMs: start + 3_100,
+        operation: "set",
+        key: "file:wallet",
+        message: "Error: QuotaExceededError",
+      },
+    ]);
+
+    area.set.mockResolvedValue(undefined);
+    const next = dispatch("set", { value: [2] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(responses.get(next)).toEqual(ok);
+    expect(telemetry().file.lastWrite).toBe("succeeded");
+  });
+
+  it("settles only when every lane is done, including a request that waits to retry", async () => {
+    const { area, dispatch, settled, telemetry } = fixture();
+    let releaseCache!: () => void;
+    const cacheStall = new Promise<void>((resolve) => (releaseCache = resolve));
+    let failFile = true;
+    area.set.mockImplementation(async (values) => {
+      if (Object.hasOwn(values, "moksha:cache:rates")) return cacheStall;
+      if (!failFile) return;
+      failFile = false;
+      throw new Error("busy");
+    });
+    dispatch("set", { value: [1] });
+    dispatch("set", { key: "cache:rates", value: [2] });
+    await vi.advanceTimersByTimeAsync(0);
+    let done = false;
+    void settled().then(() => (done = true));
+
+    await vi.advanceTimersByTimeAsync(50);
+    expect(telemetry().file).toMatchObject({ inFlight: 1, retries: 0 });
+    expect(done).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(50);
+    expect(telemetry().file).toMatchObject({
+      inFlight: 0,
+      completed: 1,
+      retries: 1,
+    });
+    expect(done).toBe(false);
+
+    releaseCache();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(done).toBe(true);
+  });
 });
 
 it("opens the connection with a read before the first write of the page", async () => {
@@ -164,7 +383,7 @@ function attach(area: Parameters<typeof extensionStorageBridge>[0]) {
     storageResponse: { id: number; response: unknown };
   }) =>
     responses.set(message.storageResponse.id, message.storageResponse.response);
-  const settled = extensionStorageBridge(area)(worker);
+  const { settled } = extensionStorageBridge(area)(worker);
   let nextId = 0;
   const send = (operation: string, value?: unknown) => {
     const id = ++nextId;

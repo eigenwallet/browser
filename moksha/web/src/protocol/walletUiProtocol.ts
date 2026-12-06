@@ -10,18 +10,12 @@ export type WalletUiOwnerMessage =
     }
   | { type: "result"; id: number; value: unknown }
   | { type: "error"; id: number; error: string; name?: string }
-  | { type: "logs"; id: number; update: WalletUiLogUpdate }
   | { type: "restarting" };
 
 export type WalletUiClientMessage =
   | { type: "state-received" }
   | { type: "action"; seq: number; action: UnknownAction }
-  | { type: "call"; id: number; name: string; args: unknown[] }
-  | { type: "observe-logs"; id: number }
-  | { type: "unobserve-logs"; id: number };
-
-export type WalletUiLogUpdate =
-  { retained: string[] } | { appended: string[] } | { failure: string };
+  | { type: "call"; id: number; name: string; args: unknown[] };
 
 export const walletUiStateReceived =
   createAction<Record<string, unknown>>("walletUi/state");

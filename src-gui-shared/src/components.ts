@@ -16,6 +16,7 @@ export { Theme, themes } from "./renderer/components/theme";
 export { default as PromiseInvokeButton } from "./renderer/components/PromiseInvokeButton";
 export { default as ActionableMonospaceTextBox } from "./renderer/components/other/ActionableMonospaceTextBox";
 export { default as ClickToCopy } from "./renderer/components/other/ClickToCopy";
+export { default as useCopyWithFeedback } from "./renderer/components/other/useCopyWithFeedback";
 export { default as MonospaceTextBox } from "./renderer/components/other/MonospaceTextBox";
 export { default as TruncatedText } from "./renderer/components/other/TruncatedText";
 export { default as ExternalLink } from "./renderer/components/other/ExternalLink";

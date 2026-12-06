@@ -1,10 +1,9 @@
 import { closeIdlePrompt, reportShownSteps } from "./promptWindow";
 import { visibleQuestionIds } from "@/extension/website-control/promptQuestions";
-import WebsiteControlDialog from "@/extension/website-control/WebsiteControlDialog";
 import type { WebsiteStartRequest } from "@/protocol/websiteRequests";
-import { selectWebsiteReview, selectWebsiteStart } from "@/state/websitesSlice";
+import { selectWebsiteStart } from "@/state/websitesSlice";
 import { Box, CircularProgress, Typography } from "@mui/material";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { selectFirstSwapSetupError } from "@/state/swapCardsSlice";
 import {
   selectStartBeforeLock,
@@ -20,6 +19,7 @@ import { PromptEngineStopped } from "@/features/engine-status/engineDeathViews";
 import { WebsiteStartPane } from "@/extension/website-control/websiteStartViews";
 import { PreRunSwaps } from "@/features/swap/swapCardViews";
 import { SwapSetupErrors } from "@/features/swap/swapStatusViews";
+import PageBackground from "@/shared/ui/PageBackground";
 
 const PROMPT_CLOSE_DELAY_MS = 1_500;
 
@@ -29,13 +29,12 @@ function heldStartStep(start: WebsiteStartRequest | null): 1 | 2 | 3 {
 }
 
 export function PromptWindow({ engine }: { engine: EngineState }) {
-  const review = useBrowserSelector(selectWebsiteReview);
   const deposit = useBrowserSelector(selectWebsiteStart);
   const setup = useBrowserSelector(selectStartBeforeLock);
   const setupError = useBrowserSelector(
     (state) => selectFirstSwapSetupError(state) !== null,
   );
-  const pending = review !== null || deposit !== null || setup || setupError;
+  const pending = deposit !== null || setup || setupError;
   const confirming = useBrowserSelector(selectStartConfirming);
   const stopped = engine.lifecycle.phase === "dead";
   const [opened, setOpened] = useState(false);
@@ -49,7 +48,6 @@ export function PromptWindow({ engine }: { engine: EngineState }) {
   const visible = stopped
     ? ""
     : visibleQuestionIds({
-        review,
         start: deposit,
         swaps: { startFlows, drivers },
       }).join(" ");
@@ -78,17 +76,7 @@ export function PromptWindow({ engine }: { engine: EngineState }) {
   }, [pending, stopped]);
 
   return (
-    <Box
-      data-testid="prompt-window"
-      sx={{
-        height: "100dvh",
-        overflow: "hidden",
-        bgcolor: "background.default",
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-      }}
-    >
+    <PromptWindowFrame>
       <Box
         sx={{ ...promptContentSx, display: "flex", flexDirection: "column" }}
       >
@@ -101,7 +89,6 @@ export function PromptWindow({ engine }: { engine: EngineState }) {
           <>
             <CaptchaDialogs onlyRequired />
             <SwapSetupErrors />
-            {review !== null && <WebsiteControlDialog />}
             <WebsiteStartPane engine={engine} />
             <PreRunSwaps engine={engine} />
             {(!pending || (confirming && !setupError)) && (
@@ -129,6 +116,25 @@ export function PromptWindow({ engine }: { engine: EngineState }) {
           </>
         )}
       </Box>
+    </PromptWindowFrame>
+  );
+}
+
+export function PromptWindowFrame({ children }: { children?: ReactNode }) {
+  return (
+    <Box
+      data-testid="prompt-window"
+      sx={{
+        height: "100dvh",
+        overflow: "hidden",
+        bgcolor: "background.default",
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+      }}
+    >
+      <PageBackground color={(theme) => theme.palette.background.default} />
+      {children}
     </Box>
   );
 }

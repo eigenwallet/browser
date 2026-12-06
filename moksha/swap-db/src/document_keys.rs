@@ -1,4 +1,4 @@
-use anyhow::{Context, Result};
+use crate::SwapDbError;
 use automerge::ActorId;
 use libp2p::{Multiaddr, PeerId};
 use serde::{Deserialize, Serialize};
@@ -55,15 +55,16 @@ pub(crate) struct StateOrder {
 }
 
 impl SwapDocumentKey {
-    pub(crate) fn encode(&self) -> Result<String> {
-        serde_json::to_string(self).context("Could not encode a swap-document key")
+    pub(crate) fn encode(&self) -> Result<String, SwapDbError> {
+        serde_json::to_string(self).map_err(|error| SwapDbError::InvalidDocumentKey(error.to_string()))
     }
 
-    pub(crate) fn decode(encoded: &str) -> Result<Self> {
-        serde_json::from_str(encoded).context("Could not decode a swap-document key")
+    pub(crate) fn decode(encoded: &str) -> Result<Self, SwapDbError> {
+        serde_json::from_str(encoded)
+            .map_err(|error| SwapDbError::InvalidDocumentKey(error.to_string()))
     }
 
-    pub(crate) fn state_range(swap_id: Uuid) -> Result<RangeInclusive<String>> {
+    pub(crate) fn state_range(swap_id: Uuid) -> Result<RangeInclusive<String>, SwapDbError> {
         let first = Self::StateEntry {
             swap_id,
             entry_id: StateEntryId::new(0, ActorId::from([0_u8; 16]))?,
@@ -79,7 +80,7 @@ impl SwapDocumentKey {
 }
 
 impl WriteStamp {
-    pub(crate) fn new(micros: i64, actor: ActorId) -> Result<Self> {
+    pub(crate) fn new(micros: i64, actor: ActorId) -> Result<Self, SwapDbError> {
         validate_stamp(micros, &actor)?;
         Ok(Self { micros, actor })
     }
@@ -93,7 +94,7 @@ impl WriteStamp {
 }
 
 impl StateEntryId {
-    pub(crate) fn new(micros: i64, actor: ActorId) -> Result<Self> {
+    pub(crate) fn new(micros: i64, actor: ActorId) -> Result<Self, SwapDbError> {
         validate_stamp(micros, &actor)?;
         Ok(Self { micros, actor })
     }
@@ -108,7 +109,7 @@ impl StateEntryId {
 
 impl StateOrder {
     #[cfg(test)]
-    pub(crate) fn new(micros: i64, actor: ActorId) -> Result<Self> {
+    pub(crate) fn new(micros: i64, actor: ActorId) -> Result<Self, SwapDbError> {
         validate_stamp(micros, &actor)?;
         Ok(Self { micros, actor })
     }
@@ -118,12 +119,17 @@ impl StateOrder {
     }
 }
 
-fn validate_stamp(micros: i64, actor: &ActorId) -> Result<()> {
-    anyhow::ensure!(micros >= 0, "A document timestamp must not be negative");
-    anyhow::ensure!(
-        actor.to_bytes().len() == 16,
-        "A document actor must contain exactly 16 bytes"
-    );
+fn validate_stamp(micros: i64, actor: &ActorId) -> Result<(), SwapDbError> {
+    if micros < 0 {
+        return Err(SwapDbError::InvalidDocumentKey(
+            "A document timestamp must not be negative".to_owned(),
+        ));
+    }
+    if actor.to_bytes().len() != 16 {
+        return Err(SwapDbError::InvalidDocumentKey(
+            "A document actor must contain exactly 16 bytes".to_owned(),
+        ));
+    }
     Ok(())
 }
 

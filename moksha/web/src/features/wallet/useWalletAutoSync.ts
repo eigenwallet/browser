@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { EngineState } from "@/engine-client/useEngine";
+import { useBrowserSelector } from "@/state/store";
+import { selectOpenWalletId } from "@/state/walletSlice";
 
 export const DEPOSIT_AUTO_SYNC_INTERVAL_MS = 90_000;
 export const FORM_AUTO_SYNC_INTERVAL_MS = 3 * 60_000;
@@ -43,11 +45,12 @@ export function useWalletAutoSync({
   depositOpen: boolean;
   swapRunning: boolean;
 }): void {
+  const walletId = useBrowserSelector(selectOpenWalletId);
   const lastSyncAtRef = useRef<number | null>(null);
   const previousOperationRef = useRef(engine.activeWalletOperation);
   const requestPendingRef = useRef(false);
   const [failedAttempts, setFailedAttempts] = useState(0);
-  const { activeWalletOperation, wallet, run } = engine;
+  const { activeWalletOperation, run } = engine;
   const engineDied = engine.lifecycle.phase === "dead";
 
   useEffect(() => {
@@ -58,7 +61,7 @@ export function useWalletAutoSync({
 
     const delay = nextAutoSyncDelay({
       depositOpen,
-      walletReady: wallet != null,
+      walletReady: walletId !== null,
       engineDied,
       operationInFlight: activeWalletOperation != null,
       swapRunning,
@@ -94,7 +97,7 @@ export function useWalletAutoSync({
     failedAttempts,
     run,
     swapRunning,
-    wallet,
+    walletId,
   ]);
 }
 
@@ -144,7 +147,8 @@ export function useWalletSyncRecovery({
 }): void {
   const attemptsRef = useRef(0);
   const [rejectedRequests, setRejectedRequests] = useState(0);
-  const { activeWalletOperation, wallet, run } = engine;
+  const walletId = useBrowserSelector(selectOpenWalletId);
+  const { activeWalletOperation, run } = engine;
   const engineDied = engine.lifecycle.phase === "dead";
 
   useEffect(() => {
@@ -155,7 +159,7 @@ export function useWalletSyncRecovery({
 
     const delay = syncRecoveryDelay({
       failed,
-      walletReady: wallet != null,
+      walletReady: walletId !== null,
       engineDied,
       operationInFlight,
       swapRunning,
@@ -180,6 +184,6 @@ export function useWalletSyncRecovery({
     rejectedRequests,
     run,
     swapRunning,
-    wallet,
+    walletId,
   ]);
 }

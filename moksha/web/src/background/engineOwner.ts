@@ -9,10 +9,14 @@ import {
 import { loadExtensionSettingsStorage } from "@/extension/platform/extensionSettingsStorage";
 import { extensionRole } from "@/extension/platform/extensionRole";
 import { extensionApi } from "@/shared/lib/extensionApi";
-import * as heldControl from "@/extension/website-control/websiteControl";
 import * as heldStart from "@/extension/website-control/websiteStart";
 import { extensionCaptchas } from "@/extension/captcha/connectedCaptcha";
-import { cancelQuestions, waitingQuestionIds } from "@/extension/website-control/promptQuestions";
+import {
+  cancelQuestions,
+  siteQuestions,
+  waitingQuestionIds,
+  type PromptQuestion,
+} from "@/extension/website-control/promptQuestions";
 import { RECOVERY_STARTUP_KEY } from "@/extension/home/recoveryMode";
 import defaultMoneroNodes from "../../../default-monero-nodes.json";
 import {
@@ -24,23 +28,13 @@ import {
   getSeedPhrase,
   getSetupSeed,
   installEngineConnection,
-  loadOlderPastSwaps,
-  refreshPastSwaps,
-  refreshResumableSwaps,
-  refreshWalletTransactions,
-  requestMemoryUsage,
-  requestMoneroScannerWorkload,
   requestSwapDrivers,
-  requestSyncSummary,
   resolveApproval,
   sendCommand,
 } from "@/engine-client/engine";
-import { browserLogs } from "@/engine-client/logStore";
-import { extensionSnapshot } from "@/state/extensionProtocol";
-import {
-  selectStartBeforeLock,
-  selectStartFlows,
-} from "@/state/swapsSlice";
+import { formatJsLog, makeJsLog } from "@/engine-client/jsLog";
+import { appendLogs, readLogStorageStats } from "@/engine-client/logArchive";
+import { selectStartBeforeLock, selectStartFlows } from "@/state/swapsSlice";
 import { selectFirstSwapSetupError } from "@/state/swapCardsSlice";
 import {
   recoveryModeStarted,
@@ -48,7 +42,6 @@ import {
 } from "@/state/engineSlice";
 import {
   selectConnectedWebsites,
-  selectWebsiteReview,
   selectWebsiteStart,
 } from "@/state/websitesSlice";
 import { BUILD_NETWORK } from "@/shared/lib/buildNetwork";
@@ -79,10 +72,18 @@ import {
   selectCaptchaChallenges,
   selectCaptchaOtherMethodsRunning,
 } from "@/state/captchaSlice";
-import { selectPastSwapsNextOffset } from "@/state/historySlice";
-import { createWorkerConnection, type WorkerConnection } from "./engineConnection";
-import { createExtensionEngineHost } from "./extensionEngineHost";
-import { installWalletUiHost } from "./walletUiHost";
+import {
+  createWorkerConnection,
+  type WorkerConnection,
+} from "./engineConnection";
+import {
+  createWidgetHost,
+  type VerifyPopup,
+  type WidgetVerification,
+} from "@/widgetHost";
+import { loadSwapOrigins } from "@/swapOrigins";
+import { createWalletUiHost } from "./walletUiHost";
+import type { BrowserStorageDiagnostics } from "@/protocol/storageDiagnostics";
 
 let owner: WorkerConnection | null = null;
 
@@ -93,7 +94,6 @@ function errorMessage(error: unknown): string {
 function promptQuestionState() {
   const state = store.getState();
   return {
-    review: selectWebsiteReview(state),
     start: selectWebsiteStart(state),
     swaps: state.swaps,
     engineRunning: selectEngineLifecycle(state).phase !== "dead",
@@ -104,20 +104,25 @@ export function promptQuestionsWaiting(): string[] {
   return waitingQuestionIds(promptQuestionState(), { sent: answerSent });
 }
 
-export function cancelPromptQuestions(
-  shown: ReadonlySet<string>,
+function cancelQuestionsWhere(
+  include: (question: PromptQuestion) => boolean,
 ): Promise<void> {
   return cancelQuestions(
     promptQuestionState(),
     {
       sent: answerSent,
-      declineReview: async (id) => heldControl.answerWebsiteControl(id, false),
       closeStart: async (id) => heldStart.closeWebsiteStart(id),
       declineOffer: (requestId) => resolveApproval(requestId, false),
       cancelSetup: (swapId) => cancelSwap(swapId, true),
     },
-    shown,
+    include,
   );
+}
+
+export function cancelPromptQuestions(
+  shown: ReadonlySet<string>,
+): Promise<void> {
+  return cancelQuestionsWhere((question) => shown.has(question.id));
 }
 
 function sharedWebsiteQuery(
@@ -155,52 +160,39 @@ function sharedWebsiteQuery(
 
 async function executeWebsiteCommand(command: Command): Promise<void> {
   switch (command.cmd) {
-    case "memory_usage":
-      return sharedWebsiteQuery(requestMemoryUsage, "memoryUsage");
-    case "monero_scanner_workload":
-      return sharedWebsiteQuery(
-        requestMoneroScannerWorkload,
-        "moneroScannerWorkload",
-      );
-    case "sync_summary":
-      return sharedWebsiteQuery(requestSyncSummary, "syncSummary");
     case "list_swap_drivers":
       return sharedWebsiteQuery(requestSwapDrivers, "swapDrivers");
-    case "list_resumable_swaps":
-      return sharedWebsiteQuery(refreshResumableSwaps, "resumableSwaps");
-    case "list_past_swaps":
-      if (command.args.offset === 0)
-        return sharedWebsiteQuery(refreshPastSwaps, "pastSwaps");
-      if (
-        command.args.offset !== selectPastSwapsNextOffset(store.getState())
-      ) {
-        throw new Error(
-          "The swap history changed; reload it before requesting another page",
-        );
-      }
-      return sharedWebsiteQuery(loadOlderPastSwaps, "pastSwaps");
-    case "list_wallet_transactions":
-      return sharedWebsiteQuery(
-        refreshWalletTransactions,
-        "walletTransactions",
-      );
     default:
       return sendCommand(command);
   }
 }
 
-function reportWebsiteFailure(origin: string | null, error: unknown): void {
-  browserLogs.record({
-    buffer: JSON.stringify({
-      timestamp: new Date().toISOString(),
-      level: "WARN",
-      target: "website_request",
-      fields: {
-        message: "Website request failed",
-        ...(origin === null ? {} : { origin }),
-        error: errorMessage(error),
-      },
-    }),
+async function storageDiagnostics(): Promise<BrowserStorageDiagnostics> {
+  const manager = navigator.storage as Partial<StorageManager> | undefined;
+  const [estimate, logs] = await Promise.all([
+    manager?.estimate?.().catch(() => undefined),
+    readLogStorageStats().catch(() => null),
+  ]);
+  return {
+    telemetry: owner === null ? null : owner.storageTelemetry(),
+    estimate:
+      estimate === undefined
+        ? null
+        : { usage: estimate.usage ?? null, quota: estimate.quota ?? null },
+    logs,
+  };
+}
+
+export function reportWebsiteFailure(
+  _origin: string | null,
+  error: unknown,
+): void {
+  const message = `Website request failed: ${errorMessage(error)}`;
+  const stack = error instanceof Error ? error.stack : undefined;
+  void appendLogs([
+    formatJsLog(makeJsLog("background", "WARN", message, stack)),
+  ]).catch((writeError: unknown) => {
+    console.error("The website failure log line could not be stored", writeError);
   });
 }
 
@@ -267,6 +259,16 @@ async function reloadOwnerPage(): Promise<void> {
     !(await settlesWithin(owner.storageSettled(), RESTART_STORAGE_DEADLINE_MS))
   )
     await reportUnfinishedStorageWrite();
+  const restartLog = appendLogs([
+    formatJsLog(
+      makeJsLog(
+        "background",
+        "INFO",
+        "Terminating engine worker and reloading background page",
+      ),
+    ),
+  ]).catch(() => undefined);
+  await settlesWithin(restartLog, RESTART_LOG_DEADLINE_MS);
   announceRestart();
   setTimeout(() => location.reload(), 0);
 }
@@ -274,15 +276,9 @@ async function reloadOwnerPage(): Promise<void> {
 async function reportUnfinishedStorageWrite(): Promise<void> {
   const message = `A wallet storage write did not finish within ${RESTART_STORAGE_DEADLINE_MS / 1000} s, so the engine restarted without it. The engine did not act on this write. The browser runs it before any storage request of the restarted engine.`;
   console.error(message);
-  browserLogs.record({
-    buffer: JSON.stringify({
-      timestamp: new Date().toISOString(),
-      level: "WARN",
-      target: "engine_restart",
-      fields: { message },
-    }),
-  });
-  const stored = browserLogs.flush().catch((error: unknown) => {
+  const stored = appendLogs([
+    formatJsLog(makeJsLog("background", "WARN", message)),
+  ]).catch((error: unknown) => {
     console.error("The restart log line could not be stored", error);
   });
   if (!(await settlesWithin(stored, RESTART_LOG_DEADLINE_MS)))
@@ -395,7 +391,6 @@ function announceQuestions(
 export function promptPending(): boolean {
   const state = store.getState();
   return (
-    selectWebsiteReview(state) !== null ||
     selectWebsiteStart(state) !== null ||
     selectStartBeforeLock(state) ||
     selectFirstSwapSetupError(state) !== null
@@ -405,9 +400,14 @@ export function promptPending(): boolean {
 export async function startExtensionOwner({
   focusWallet,
   focusPrompt,
+  verifyWidget,
 }: {
   focusWallet: () => Promise<unknown>;
   focusPrompt: () => Promise<unknown>;
+  verifyWidget: (
+    info: WidgetVerification & { wallet: string | null },
+    popup: VerifyPopup,
+  ) => Promise<unknown>;
 }) {
   if (extensionRole !== "owner")
     throw new Error("Only the extension's background page owns the engine");
@@ -420,7 +420,6 @@ export async function startExtensionOwner({
     ...worker,
     close: () => {
       worker.close();
-      heldControl.endWebsiteControl();
       heldStart.endWebsiteStart();
     },
   });
@@ -431,15 +430,33 @@ export async function startExtensionOwner({
     await session.remove(RECOVERY_STARTUP_KEY);
     store.dispatch(recoveryModeStarted());
   }
-  const websites = createExtensionEngineHost({
+  const origins = await loadSwapOrigins(extensionApi().storage.local);
+  const openWallet = () => (promptPending() ? focusPrompt() : focusWallet());
+  const widgets = createWidgetHost({
     worker: worker.worker,
-    snapshot: () => extensionSnapshot(store.getState()),
+    state: store.getState,
     subscribe: store.subscribe,
     dispatch: store.dispatch,
     execute: executeWebsiteCommand,
     moneroNodes: () => selectMoneroNodes(store.getState()),
     reportFailure: reportWebsiteFailure,
     focusPrompt,
+    openWallet,
+    cancelSetup: (origin, privateWindow) =>
+      cancelQuestionsWhere(
+        siteQuestions(origin, privateWindow, (swapId) =>
+          origins.startedOn(swapId, origin, privateWindow),
+        ),
+      ),
+    verifyWidget: (widget, popup) => {
+      const wallet = selectWallet(store.getState());
+      const label =
+        wallet === null
+          ? null
+          : `${wallet.fingerprint.slice(0, 8)} (${wallet.network})`;
+      return verifyWidget({ ...widget, wallet: label }, popup);
+    },
+    origins,
     swapAddresses: () => {
       const { moneroAddress, bitcoinRefundAddress } = selectEndpoints(
         store.getState(),
@@ -451,45 +468,35 @@ export async function startExtensionOwner({
     },
   });
   announceQuestions(focusWallet, focusPrompt);
-  ({ announceRestart } = installWalletUiHost({
+  const walletUi = createWalletUiHost({
     store,
     calls: {
       sendCommand,
       getSeedPhrase,
       getSetupSeed,
       exportWalletBackup,
-      answerWebsiteControl: heldControl.answerWebsiteControl,
       confirmWebsiteStart: heldStart.confirmWebsiteStart,
       backWebsiteStart: heldStart.backWebsiteStart,
       closeWebsiteStart: heldStart.closeWebsiteStart,
+      openWallet,
       cancelCaptcha: (requestId: string) => extensionCaptchas.submit(requestId),
+      storageDiagnostics,
       closeWallet,
       restartInRecovery,
       reloadEngine,
     },
-    observeLogs: browserLogs.observe,
-  }));
+  });
+  announceRestart = walletUi.announceRestart;
 
+  console.info(
+    recovering
+      ? "Starting engine owner in recovery mode"
+      : "Starting engine owner",
+  );
   if (!recovering)
     void startWalletSetup(hydrated).catch((error: unknown) => {
       store.dispatch(walletSetupFailed(errorMessage(error)));
     });
   else store.dispatch(moneroNodeSuggestionsLoaded(defaultMoneroNodes));
-  return {
-    ...websites,
-    attach: async (message: Parameters<typeof websites.attach>[0]) => {
-      const attached = await websites.attach(message);
-      const state = store.getState();
-      if (
-        selectWallet(state) === null &&
-        selectActiveWallet(state) === null &&
-        selectWalletSetup(state) === null &&
-        selectActiveWalletOperation(state) !== WalletOperationKind.Setup
-      )
-        focusWallet().catch((error: unknown) => {
-          console.error("Could not open the wallet for setup", error);
-        });
-      return attached;
-    },
-  };
+  return { widgets, walletUi };
 }

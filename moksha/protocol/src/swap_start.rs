@@ -65,5 +65,7 @@ pub enum SwapSetupErrorKind {
     OfferExpired,
     SetupInterrupted,
     ExtensionDisconnected,
+    NoMoneroNode,
+    StorageNotDurable,
     Other,
 }

@@ -78,7 +78,8 @@ jobs:
       - run: just check_gui_eslint
       - run: just bindings && just check_gui_tsc
       - run: yarn workspace moksha-web test
-      - run: python3 -m unittest discover -s moksha/deploy -p "test_*.py"
+      - run: sudo apt-get install -y -o DPkg::Lock::Timeout=300 python3.11
+      - run: python3.11 -m unittest discover -s moksha/deploy -p "test_*.py"
       - run: cargo test --locked -p moksha-orchestrator -p moksha-sync-server
 
   moksha_build:
@@ -95,6 +96,7 @@ jobs:
       - name: Build release website and extension
         env:
           VITE_SITE_URL: https://moksha.ci.invalid/
+          MOKSHA_MAINNET_SYNC_SERVER_URLS: https://sync.ci.invalid
           MOKSHA_TESTNET_SYNC_SERVER_URLS: https://sync.ci.invalid
         run: just moksha engine
       - name: Build regtest engine for UI E2E

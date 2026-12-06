@@ -1,5 +1,5 @@
 use super::{parse_state, StateRecord, SwapRecord};
-use anyhow::{bail, Context, Result};
+use crate::SwapDbError;
 use moksha_protocol::{
     PastSwap, PastSwapRow, SwapStateEntry, SwapTransaction, SwapTransactionKind,
     UnreadablePastSwap, WalletTransactionSwap,
@@ -8,11 +8,11 @@ use monero_address::MoneroAddress;
 use std::collections::HashMap;
 use swap_core::bitcoin::{CancelTimelock, PunishTimelock, TxLock};
 use swap_core::monero::TxHash;
-use swap_machine::bob::{BobState, State6};
+use swap_machine::bob::{ApolloProgress, BobState, State6};
 use swap_machine::common::State;
 use uuid::Uuid;
 
-fn is_finished_taker_swap(record: &SwapRecord) -> bool {
+pub(super) fn is_finished_taker_swap(record: &SwapRecord) -> bool {
     let State::Bob(state) = &record.last_state else {
         return false;
     };
@@ -24,11 +24,15 @@ pub(super) fn paginate_finished_records(
     mut records: Vec<SwapRecord>,
     limit: u32,
     offset: u32,
-) -> Result<(Vec<SwapRecord>, Option<u32>)> {
-    anyhow::ensure!(limit > 0, "A past-swap page limit must be positive");
-    let take = limit
-        .checked_add(1)
-        .context("The past-swap page limit is too large")?;
+) -> Result<(Vec<SwapRecord>, Option<u32>), SwapDbError> {
+    if limit == 0 {
+        return Err(SwapDbError::InvalidData(
+            "A past-swap page limit must be positive".to_owned(),
+        ));
+    }
+    let take = limit.checked_add(1).ok_or_else(|| {
+        SwapDbError::InvalidData("The past-swap page limit is too large".to_owned())
+    })?;
     records.sort_by(|left, right| left.last_order.cmp(&right.last_order));
     let mut finished = records
         .into_iter()
@@ -43,9 +47,9 @@ pub(super) fn paginate_finished_records(
     }
     let next_offset = has_more
         .then(|| {
-            offset
-                .checked_add(limit)
-                .context("The past-swap page offset is exhausted")
+            offset.checked_add(limit).ok_or_else(|| {
+                SwapDbError::InvalidData("The past-swap page offset is exhausted".to_owned())
+            })
         })
         .transpose()?;
 
@@ -54,16 +58,17 @@ pub(super) fn paginate_finished_records(
 
 pub(super) fn past_swap_rows(
     records: Vec<SwapRecord>,
-    address_of: impl Fn(Uuid) -> Result<MoneroAddress>,
+    address_of: impl Fn(Uuid) -> Result<MoneroAddress, SwapDbError>,
+    apollo_of: impl Fn(Uuid) -> Result<Option<ApolloProgress>, SwapDbError>,
 ) -> Vec<PastSwapRow> {
     let mut rows = Vec::new();
     for record in records {
         let swap_id = record.swap_id;
         let finished_at_micros = record.last_order.micros();
-        match past_swap_row(record, &address_of) {
+        match past_swap_row(record, &address_of, &apollo_of) {
             Ok(swap) => rows.push(PastSwapRow::Readable(swap)),
             Err(error) => {
-                let error = format!("{error:#}");
+                let error = error.to_string();
                 tracing::warn!(
                     %swap_id,
                     error = %error,
@@ -82,23 +87,24 @@ pub(super) fn past_swap_rows(
 
 fn past_swap_row(
     record: SwapRecord,
-    address_of: impl Fn(Uuid) -> Result<MoneroAddress>,
-) -> Result<PastSwap> {
+    address_of: impl Fn(Uuid) -> Result<MoneroAddress, SwapDbError>,
+    apollo_of: impl Fn(Uuid) -> Result<Option<ApolloProgress>, SwapDbError>,
+) -> Result<PastSwap, SwapDbError> {
     let State::Bob(last_state) = &record.last_state else {
-        bail!(
+        return Err(SwapDbError::InvalidData(format!(
             "Past swap {} does not contain a taker state",
             record.swap_id
-        );
+        )));
     };
-    let BobHistory { states, entries } = bob_history(&record.states, record.swap_id)?;
-    let (btc_amount, xmr_amount) = agreed_amounts(&states).with_context(|| {
-        format!(
+    let BobHistory { states, entries } = bob_history(&record.states)?;
+    let (btc_amount, xmr_amount) = agreed_amounts(&states).ok_or_else(|| {
+        SwapDbError::InvalidData(format!(
             "Completed swap {} has no state containing its agreed amounts",
             record.swap_id
-        )
+        ))
     })?;
-    let transactions = swap_transactions(&states, last_state)
-        .with_context(|| format!("Failed to read the transactions of swap {}", record.swap_id))?;
+    let apollo = apollo_of(record.swap_id)?;
+    let transactions = swap_transactions(&states, last_state, apollo.as_ref())?;
 
     Ok(PastSwap {
         swap_id: record.swap_id.to_string(),
@@ -117,13 +123,13 @@ pub(super) struct BobHistory {
     entries: Vec<SwapStateEntry>,
 }
 
-pub(super) fn bob_history(records: &[StateRecord], swap_id: Uuid) -> Result<BobHistory> {
+pub(super) fn bob_history(records: &[StateRecord]) -> Result<BobHistory, SwapDbError> {
     let mut history = BobHistory {
         states: Vec::new(),
         entries: Vec::new(),
     };
     for record in records {
-        let State::Bob(state) = parse_state(&record.blob, swap_id)? else {
+        let State::Bob(state) = parse_state(&record.blob)? else {
             continue;
         };
         history.entries.push(SwapStateEntry {
@@ -168,20 +174,20 @@ fn agreed_amounts(states: &[BobState]) -> Option<(u64, u64)> {
 
 pub(super) fn wallet_transaction_swaps(
     records: Vec<SwapRecord>,
-    address_of: impl Fn(Uuid) -> Result<MoneroAddress>,
-) -> Result<HashMap<String, WalletTransactionSwap>> {
+    address_of: impl Fn(Uuid) -> Result<MoneroAddress, SwapDbError>,
+    apollo_of: impl Fn(Uuid) -> Result<Option<ApolloProgress>, SwapDbError>,
+) -> Result<HashMap<String, WalletTransactionSwap>, SwapDbError> {
     let mut swaps = HashMap::new();
     for record in records {
         let State::Bob(last_state) = &record.last_state else {
             continue;
         };
-        let BobHistory { states, entries } = bob_history(&record.states, record.swap_id)?;
+        let BobHistory { states, entries } = bob_history(&record.states)?;
         let Some((btc_amount, xmr_amount)) = agreed_amounts(&states) else {
             continue;
         };
-        let transactions = swap_transactions(&states, last_state).with_context(|| {
-            format!("Failed to read the transactions of swap {}", record.swap_id)
-        })?;
+        let apollo = apollo_of(record.swap_id)?;
+        let transactions = swap_transactions(&states, last_state, apollo.as_ref())?;
         let monero_receive_address = address_of(record.swap_id)?.to_string();
         let finished_at_micros =
             swap_machine::bob::is_swap_complete(last_state).then(|| record.last_order.micros());
@@ -198,12 +204,10 @@ pub(super) fn wallet_transaction_swaps(
                 states: entries.clone(),
             };
             if let Some(other) = swaps.insert(transaction.txid.clone(), swap) {
-                bail!(
+                return Err(SwapDbError::InvalidData(format!(
                     "Bitcoin transaction {} belongs to swap {} and to swap {}",
-                    transaction.txid,
-                    other.swap_id,
-                    record.swap_id
-                );
+                    transaction.txid, other.swap_id, record.swap_id
+                )));
             }
         }
     }
@@ -217,12 +221,19 @@ fn swap_transaction(kind: SwapTransactionKind, txid: impl ToString) -> SwapTrans
     }
 }
 
-fn swap_transactions(states: &[BobState], last_state: &BobState) -> Result<Vec<SwapTransaction>> {
+fn swap_transactions(
+    states: &[BobState],
+    last_state: &BobState,
+    apollo: Option<&ApolloProgress>,
+) -> Result<Vec<SwapTransaction>, SwapDbError> {
     use SwapTransactionKind as Kind;
 
     let mut transactions = Vec::new();
     if let Some(terms) = agreed_terms(states) {
         transactions.push(swap_transaction(Kind::BitcoinLock, terms.tx_lock.txid()));
+    }
+    if let Some(ApolloProgress::Published(tx) | ApolloProgress::Confirmed(tx)) = apollo {
+        transactions.push(swap_transaction(Kind::BitcoinApollo, tx.compute_txid()));
     }
     if let Some(proof) = states.iter().find_map(|state| match state {
         BobState::XmrLockTransactionSeen {
@@ -253,31 +264,57 @@ fn swap_transactions(states: &[BobState], last_state: &BobState) -> Result<Vec<S
         let txid = match kind {
             Kind::BitcoinCancel => state
                 .construct_tx_cancel()
-                .context("Failed to rebuild the cancel transaction")?
+                .map_err(|error| {
+                    SwapDbError::InvalidData(format!(
+                        "Failed to rebuild the cancel transaction: {error:#}"
+                    ))
+                })?
                 .txid(),
             Kind::BitcoinRefund => state
                 .construct_tx_refund()
-                .context("Failed to rebuild the refund transaction")?
+                .map_err(|error| {
+                    SwapDbError::InvalidData(format!(
+                        "Failed to rebuild the refund transaction: {error:#}"
+                    ))
+                })?
                 .txid(),
             Kind::BitcoinPartialRefund => state
                 .construct_tx_partial_refund()
-                .context("Failed to rebuild the partial refund transaction")?
+                .map_err(|error| {
+                    SwapDbError::InvalidData(format!(
+                        "Failed to rebuild the partial refund transaction: {error:#}"
+                    ))
+                })?
                 .txid(),
             Kind::BitcoinEarlyRefund => state.construct_tx_early_refund().txid(),
             Kind::BitcoinAmnesty => state
                 .construct_tx_amnesty()
-                .context("Failed to rebuild the amnesty transaction")?
+                .map_err(|error| {
+                    SwapDbError::InvalidData(format!(
+                        "Failed to rebuild the amnesty transaction: {error:#}"
+                    ))
+                })?
                 .txid(),
             Kind::BitcoinWithhold => state
                 .construct_tx_withhold()
-                .context("Failed to rebuild the withhold transaction")?
+                .map_err(|error| {
+                    SwapDbError::InvalidData(format!(
+                        "Failed to rebuild the withhold transaction: {error:#}"
+                    ))
+                })?
                 .txid(),
             Kind::BitcoinMercy => state
                 .construct_tx_mercy()
-                .context("Failed to rebuild the mercy transaction")?
+                .map_err(|error| {
+                    SwapDbError::InvalidData(format!(
+                        "Failed to rebuild the mercy transaction: {error:#}"
+                    ))
+                })?
                 .txid(),
-            Kind::BitcoinLock | Kind::MoneroLock | Kind::MoneroRedeem => {
-                bail!("A {kind:?} transaction is not rebuilt from the cancel state")
+            Kind::BitcoinLock | Kind::BitcoinApollo | Kind::MoneroLock | Kind::MoneroRedeem => {
+                return Err(SwapDbError::InvalidData(format!(
+                    "A {kind:?} transaction is not rebuilt from the cancel state"
+                )));
             }
         };
         transactions.push(swap_transaction(kind, txid));

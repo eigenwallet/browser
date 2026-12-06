@@ -4,7 +4,7 @@ use moksha_store::document::Document;
 use moksha_sync::WalletSync;
 
 pub(crate) async fn open(name: &str, actor: ActorId) -> Result<Document> {
-    Document::open(name, actor, wake_sync).await
+    Ok(Document::open(name, actor, wake_sync).await?)
 }
 
 fn wake_sync() -> Result<()> {

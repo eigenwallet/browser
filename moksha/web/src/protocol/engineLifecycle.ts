@@ -3,11 +3,7 @@ export interface EngineDeath {
 }
 
 export type EngineLoad =
-  | {
-      phase: "downloading";
-      loaded: number;
-      total: number | null;
-    }
+  | { phase: "downloading" }
   | { phase: "starting" }
   | { phase: "ready" };
 
@@ -18,7 +14,3 @@ export type EngineLifecycle =
       death: EngineDeath;
       wasReady: boolean;
     };
-
-export function engineDeath(lifecycle: EngineLifecycle): EngineDeath | null {
-  return lifecycle.phase === "dead" ? lifecycle.death : null;
-}

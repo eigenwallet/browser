@@ -17,9 +17,16 @@
         margin: 0;
       }
 
+      :where(html) {
+        color-scheme: light;
+        background: var(--moksha-desk, light-dark(#cfd3d8, #0b0b0c));
+      }
+
+      :where(html[data-theme="dark"]) {
+        color-scheme: dark;
+      }
+
       body {
-        background: #000000;
-        color: #ffffff;
         font-family:
           Roboto,
           system-ui,
@@ -31,6 +38,10 @@
       }
 
       .bootstrap-shell {
+        --bootstrap-text: light-dark(#000000, #ffffff);
+        --bootstrap-detail: light-dark(#404040, #a6a6a6);
+        --bootstrap-inverse: light-dark(#ffffff, #000000);
+        color: var(--bootstrap-text);
         box-sizing: border-box;
         display: grid;
         min-height: 100dvh;
@@ -45,12 +56,6 @@
         width: 100%;
         max-width: 360px;
         text-align: center;
-      }
-
-      .bootstrap-logo {
-        display: block;
-        width: 120px;
-        height: auto;
       }
 
       .bootstrap-card h1 {
@@ -72,38 +77,11 @@
       }
 
       .bootstrap-card p {
-        color: #a6a6a6;
+        color: var(--bootstrap-detail);
         font-size: 0.8125rem;
         line-height: 1.5;
         margin: 0;
         overflow-wrap: anywhere;
-      }
-
-      .bootstrap-hint {
-        min-height: 20px;
-        opacity: 0;
-        animation: bootstrap-reveal 0s 4s forwards;
-      }
-
-      .bootstrap-bar {
-        background: #2e2e2e;
-        border-radius: 2px;
-        height: 4px;
-        width: 160px;
-        overflow: hidden;
-        position: relative;
-      }
-
-      .bootstrap-bar::after {
-        animation: bootstrap-slide 1.6s ease-in-out infinite;
-        background: #f4511e;
-        border-radius: 2px;
-        content: "";
-        height: 100%;
-        left: -40%;
-        position: absolute;
-        top: 0;
-        width: 40%;
       }
 
       .bootstrap-card button {
@@ -112,56 +90,21 @@
         padding: 10px 18px;
         font: inherit;
         font-weight: 500;
-        color: #000000;
-        background: #ffffff;
+        color: var(--bootstrap-inverse);
+        background: var(--bootstrap-text);
         cursor: pointer;
-      }
-
-      @keyframes bootstrap-slide {
-        to {
-          left: 100%;
-        }
-      }
-
-      @keyframes bootstrap-reveal {
-        to {
-          opacity: 1;
-        }
-      }
-
-      @media (prefers-reduced-motion: reduce) {
-        .bootstrap-bar::after {
-          animation: none;
-          left: 0;
-          width: 100%;
-        }
       }
     </style>
     <script src="./canonical-url.js"></script>
+    <script src="./theme-hint.js"></script>
   </head>
 
   <body>
     <div id="root">
       <main class="bootstrap-shell" role="status" aria-live="polite">
         <div class="bootstrap-card">
-          <img
-            class="bootstrap-logo"
-            src="./src/assets/orangefren-face.png"
-            alt="eigenwallet"
-            width="128"
-            height="128"
-          />
           <h1>Starting eigenwallet</h1>
-          <div class="bootstrap-loading bootstrap-bar" aria-hidden="true"></div>
-          <p class="bootstrap-loading bootstrap-hint">
-            The first visit can take longer over Tor.
-          </p>
           <noscript>
-            <style>
-              .bootstrap-loading {
-                display: none;
-              }
-            </style>
             <p>
               <strong>JavaScript is disabled.</strong> Enable JavaScript for
               this site and reload the page; it is required to run the wallet.

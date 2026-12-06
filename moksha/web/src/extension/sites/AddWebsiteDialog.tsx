@@ -12,6 +12,7 @@ import {
 } from "@mui/material";
 import { useEffect, useState } from "react";
 import { extensionApi } from "@/shared/lib/extensionApi";
+import { focusOnMount } from "@/shared/lib/focusOnMount";
 import { setWebsiteAccess } from "./websiteAccess";
 
 interface OpenSite {
@@ -68,12 +69,13 @@ export default function AddWebsiteDialog({
   const enable = (site: OpenSite) => {
     setPending(true);
     setError(null);
-    setWebsiteAccess({ ...site, privateWindow }, true).then(onClose, (
-      failure: unknown,
-    ) => {
-      setError(String(failure));
-      setPending(false);
-    });
+    setWebsiteAccess({ ...site, privateWindow }, true).then(
+      onClose,
+      (failure: unknown) => {
+        setError(String(failure));
+        setPending(false);
+      },
+    );
   };
   return (
     <Dialog
@@ -83,8 +85,15 @@ export default function AddWebsiteDialog({
       onClose={pending ? undefined : onClose}
       data-testid="add-website-dialog"
     >
-      <DialogTitle>
-        {chosen === null ? "Add a website from an open tab" : "Enable this website?"}
+      <DialogTitle
+        key={chosen === null ? "list" : "confirm"}
+        tabIndex={-1}
+        ref={focusOnMount}
+        sx={{ outline: "none" }}
+      >
+        {chosen === null
+          ? "Add a website from an open tab"
+          : "Enable this website?"}
       </DialogTitle>
       {chosen === null ? (
         <DialogContent sx={{ display: "grid", gap: 1.5 }}>
@@ -130,20 +139,22 @@ export default function AddWebsiteDialog({
         <DialogContent sx={{ display: "grid", gap: 1.5 }}>
           <Box
             data-testid="add-website-origin"
-            sx={{ ...ORIGIN_SX, p: 1.5, borderRadius: 2, bgcolor: "action.hover" }}
+            sx={{
+              ...ORIGIN_SX,
+              p: 1.5,
+              borderRadius: 2,
+              bgcolor: "action.hover",
+            }}
           >
             {chosen.origin}
           </Box>
           <Typography>
-            This site can view your balance, addresses and swap history, and
-            request swaps.
+            The extension shows its swap form on this site until you close the
+            browser. The site chooses the maker of its swaps.
           </Typography>
           <Typography>
-            Check each offer and receiving address in the extension. A
-            dishonest site can show false terms or an attacker’s address.
-          </Typography>
-          <Typography>
-            Your recovery phrase and backups stay in the extension.
+            The site cannot read your wallet. You confirm each swap in the
+            extension’s own window.
           </Typography>
           {error !== null && <Alert severity="error">{error}</Alert>}
         </DialogContent>
@@ -168,7 +179,11 @@ export default function AddWebsiteDialog({
             data-testid="add-website-enable"
             disabled={pending}
             onClick={() => enable(chosen)}
-            sx={{ maxWidth: "100%", overflowWrap: "anywhere", textAlign: "center" }}
+            sx={{
+              maxWidth: "100%",
+              overflowWrap: "anywhere",
+              textAlign: "center",
+            }}
           >
             Enable {chosen.origin}
           </Button>

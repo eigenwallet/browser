@@ -6,10 +6,7 @@ import { walletUiStateReceived } from "@/protocol/walletUiProtocol";
 import { BUILD_NETWORK } from "@/shared/lib/buildNetwork";
 import { deploymentMaker } from "@/shared/lib/siteMaker";
 import { extensionReconnected } from "./engineSlice";
-import {
-  extensionSnapshot,
-  extensionSnapshotReceived,
-} from "./extensionProtocol";
+import { widgetSnapshot, widgetSnapshotReceived } from "./widgetSnapshot";
 import {
   makerSlice,
   makerSubscriptionCommandCompleted,
@@ -134,24 +131,32 @@ describe("makerSlice", () => {
   });
 });
 
-it("gives a website the quotes and the redial timers, and keeps its own subscription", () => {
+it("gives a widget its maker's quote and redial timer, and keeps its own subscription", () => {
   store.dispatch(newWallet);
   store.dispatch(makerSubscriptionRequested({ maker, request_id: "site" }));
-  const snapshot = extensionSnapshot({
-    ...store.getState(),
-    maker: {
-      makerSubscription: { type: "subscribed", maker, peer_id: "maker-peer" },
-      nextRedialAttemptAtMs: { "maker-peer": 9_000 },
-      lastDialErrors: { "maker-peer": { error: "/ip4/1.2.3.4", at_ms: 1 } },
-      quotes: { "maker-peer": quote },
+  const snapshot = widgetSnapshot(
+    {
+      ...store.getState(),
+      maker: {
+        makerSubscription: { type: "subscribed", maker, peer_id: "maker-peer" },
+        nextRedialAttemptAtMs: { "maker-peer": 9_000, "other-peer": 1 },
+        lastDialErrors: { "maker-peer": { error: "/ip4/1.2.3.4", at_ms: 1 } },
+        quotes: { "maker-peer": quote, "other-peer": quote },
+      },
     },
-  });
+    {
+      makerPeer: "maker-peer",
+      ownsSwap: () => true,
+      walletToken: () => "token",
+      bitcoinRevision: () => 1,
+    },
+  );
   expect(snapshot.maker).toEqual({
     quotes: { "maker-peer": quote },
     nextRedialAttemptAtMs: { "maker-peer": 9_000 },
   });
 
-  store.dispatch(extensionSnapshotReceived(snapshot));
+  store.dispatch(widgetSnapshotReceived(snapshot));
   expect(store.getState().maker).toEqual({
     makerSubscription: { type: "requested", maker, request_id: "site" },
     nextRedialAttemptAtMs: { "maker-peer": 9_000 },

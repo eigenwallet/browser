@@ -9,6 +9,7 @@ macro_rules! run {
 
 mod esplora;
 mod monero;
+mod storage;
 
 use anyhow::{Context, Result, bail, ensure};
 use moksha_e2e::{BrowserPeer, Command, CommandResult, ErrorInfo, HttpProxy};

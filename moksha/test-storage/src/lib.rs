@@ -6,6 +6,10 @@ use wasm_bindgen::prelude::*;
 #[wasm_bindgen(inline_js = r#"
 const memory = new Map();
 let database;
+// Count-based failure injection for `set`. See `fail_writes` and
+// `land_then_fail_writes`.
+let failingWrites = 0;
+let landingFailingWrites = 0;
 const databaseName = `moksha-extension-test-storage-${crypto.randomUUID()}`;
 async function browserDatabase() {
   if (!database) {
@@ -19,6 +23,18 @@ async function browserDatabase() {
   return database;
 }
 async function storage(operation, key, value) {
+  if (operation === 'set' && failingWrites > 0) {
+    failingWrites--;
+    throw new Error('Injected storage write failure');
+  }
+  if (operation === 'set' && landingFailingWrites > 0) {
+    landingFailingWrites--;
+    await persist(operation, key, value);
+    throw new Error('Injected storage write failure after the write landed');
+  }
+  return persist(operation, key, value);
+}
+async function persist(operation, key, value) {
   if (!['get', 'set', 'remove'].includes(operation)) throw new Error('Unknown storage operation');
   if (key.startsWith('file:') && operation === 'set' && !(value instanceof Uint8Array))
     throw new Error('File writes require typed bytes');
@@ -38,14 +54,25 @@ async function storage(operation, key, value) {
     transaction.onerror = () => reject(transaction.error);
   });
 }
+function resetFailures() { failingWrites = 0; landingFailingWrites = 0; }
 export function installStorage() {
+  resetFailures();
   if (typeof globalThis.mokshaExtensionStorage !== 'function') restoreStorage();
 }
-export function restoreStorage() { globalThis.mokshaExtensionStorage = storage; }
+export function restoreStorage() {
+  resetFailures();
+  globalThis.mokshaExtensionStorage = storage;
+}
+export function failWrites(count) { failingWrites = count; }
+export function landThenFailWrites(count) { landingFailingWrites = count; }
 "#)]
 extern "C" {
     #[wasm_bindgen(js_name = installStorage)]
     pub fn install();
     #[wasm_bindgen(js_name = restoreStorage)]
     pub fn restore();
+    #[wasm_bindgen(js_name = failWrites)]
+    pub fn fail_writes(count: u32);
+    #[wasm_bindgen(js_name = landThenFailWrites)]
+    pub fn land_then_fail_writes(count: u32);
 }

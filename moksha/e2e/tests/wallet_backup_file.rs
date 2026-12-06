@@ -94,7 +94,7 @@ async fn past_swaps(
 ) -> Result<Vec<(String, String)>> {
     firefox.switch_to(&tabs.wallet).await?;
     firefox
-        .script("location.hash = 'wallet';", json!([]))
+        .script("location.hash = 'history';", json!([]))
         .await?;
 
     let rows = firefox

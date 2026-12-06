@@ -18,7 +18,7 @@ import { createRoot } from "react-dom/client";
 import { Provider } from "react-redux";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { SwapPage } from "@/features/swap/swapPageViews";
-import { WebsiteStartSync } from "./websiteStartViews";
+import { WebsiteStartSync } from "./WebsiteStartSync";
 import {
   swapCardsSlice,
   websiteStartHeld,
@@ -33,7 +33,8 @@ import {
 } from "@/state/bitcoinLockSlice";
 import { makerSlice } from "@/state/makerSlice";
 import { captchaSetAside, captchaSlice } from "@/state/captchaSlice";
-import { walletReady, walletSlice } from "@/state/walletSlice";
+import { walletSlice } from "@/state/walletSlice";
+import { widgetSlice } from "@/state/widgetSlice";
 import {
   browserSettingsSlice,
   swapTutorialFinished,
@@ -57,10 +58,13 @@ vi.mock("@/engine-client/engine", () => ({
   requestBitcoinLockEstimate: vi.fn(),
   subscribeMakerConnection: () => () => {},
 }));
-vi.mock("@/engine-client/extensionTransport", () => ({
-  usesExtension: true,
-  openExtensionWallet: vi.fn(),
-  subscribeExtensionOpenFailure: () => () => {},
+vi.mock("@/extension/platform/extensionRole", async (original) => ({
+  ...(await original<typeof import("@/extension/platform/extensionRole")>()),
+  isWidget: true,
+}));
+vi.mock("@/widgetTransport", async (original) => ({
+  ...(await original<typeof import("@/widgetTransport")>()),
+  openWallet: vi.fn(),
 }));
 
 vi.mock("@/features/swap-setup/SwapTutorial.tsx", () => ({ default: () => null }));
@@ -94,30 +98,20 @@ function shop() {
       rates: ratesReducer,
       settings: settingsReducer,
       p2p: p2pReducer,
+      widget: widgetSlice.reducer,
+    },
+    preloadedState: {
+      widget: {
+        wallet: "wallet",
+        bitcoin: {
+          revision: 1,
+          max_giveable_sats: 1_900_000,
+          max_giveable_fee_sats: 1_000,
+        },
+      },
     },
   });
   store.dispatch(engineLoadChanged({ phase: "ready" } as never));
-  store.dispatch(
-    walletReady({
-      fingerprint: "wallet",
-      network: "testnet",
-      address: "tb1qwallet",
-      peer_id: PEER,
-    } as never),
-  );
-  store.dispatch(
-    engineEvent({
-      channelName: "BitcoinWalletStatus",
-      event: {
-        confirmed_sats: 2_000_000,
-        pending_sats: 0,
-        max_giveable_sats: 1_900_000,
-        max_giveable_fee_sats: 1_000,
-        address: "tb1qwallet",
-        chain_height: 100,
-      } as never,
-    }),
-  );
   store.dispatch(
     engineEvent({
       channelName: "MakerSubscribed",
@@ -180,6 +174,7 @@ const heldButton = (element: HTMLElement) =>
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("navigator", { ...navigator, userActivation: { isActive: true } });
   vi.stubEnv("VITE_MAKER_ADDRESS", MAKER);
   vi.stubEnv("VITE_SITE_URL", "https://demo-mainnet.eigenwallet.org/");
   HTMLElement.prototype.scrollIntoView = vi.fn();
@@ -213,7 +208,7 @@ it("keeps a held start through a page change and shows how it ended", async () =
 
     expect(sendCommand).toHaveBeenCalledWith({
       cmd: "start_swap",
-      args: { maker: expect.any(Array), btc_sats: 809_000 },
+      args: { entered_sats: 810_000 },
     });
     expect(heldButton(view.element)?.textContent).toBe("Finish in extension");
 

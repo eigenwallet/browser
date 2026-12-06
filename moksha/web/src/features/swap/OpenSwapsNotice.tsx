@@ -1,4 +1,4 @@
-import { Close } from "@mui/icons-material";
+import { Close, SwapHoriz } from "@mui/icons-material";
 import {
   Box,
   Button,
@@ -11,23 +11,24 @@ import {
   List,
   ListItem,
   ListItemText,
-  Typography,
 } from "@mui/material";
 import { swapIdColor } from "gui-shared/utils";
+import type { SxProps, Theme } from "@mui/material/styles";
 import { useSnackbar } from "notistack";
 import { useState } from "react";
 import { resumeSwap } from "@/engine-client/engine";
-import { openSwapsLabel, selectOpenSwaps } from "./openSwaps";
-import { useBrowserSelector } from "@/state/store";
-import { usesExtension } from "@/engine-client/extensionTransport";
-import { selectResumableSwaps } from "@/state/historySlice";
-import { selectSwapDrivers, selectSwapProgresses } from "@/state/swapsSlice";
+import { INSET_FOCUS } from "@/shared/ui/lines";
+import { type OpenSwap, openSwapsLabel } from "./openSwaps";
 
-export default function OpenSwapsNotice() {
-  const drivers = useBrowserSelector(selectSwapDrivers);
-  const progress = useBrowserSelector(selectSwapProgresses);
-  const resumableSwaps = useBrowserSelector(selectResumableSwaps);
-  const openSwaps = selectOpenSwaps({ drivers, progress, resumableSwaps });
+export default function OpenSwapsNotice({
+  openSwaps,
+  sx,
+  compact,
+}: {
+  openSwaps: OpenSwap[];
+  sx: SxProps<Theme>;
+  compact: string;
+}) {
   const [open, setOpen] = useState(false);
   const [resuming, setResuming] = useState(false);
   const { enqueueSnackbar } = useSnackbar();
@@ -52,39 +53,28 @@ export default function OpenSwapsNotice() {
 
   return (
     <>
-      <Button
-        aria-label="View unfinished swaps"
+      <ButtonBase
+        aria-label={`Open swaps: ${openSwapsLabel(openSwaps)}`}
+        title={openSwapsLabel(openSwaps)}
         data-testid="open-swaps-notice"
+        className={INSET_FOCUS}
         onClick={() => setOpen(true)}
-        sx={{
-          minWidth: 0,
-          minHeight: 40,
-          px: 1.5,
-          borderRadius: 999,
-          bgcolor: "action.hover",
-          color: "text.primary",
-          whiteSpace: "nowrap",
-          "& .MuiButton-startIcon": { color: "primary.main" },
-          "&:hover": { bgcolor: "action.selected" },
-        }}
+        sx={sx}
       >
-        <Typography
+        <SwapHoriz aria-hidden sx={{ fontSize: 18 }} />
+        <Box
           component="span"
-          variant="body2"
-          fontWeight={700}
-          sx={{ display: { xs: "none", sm: "inline" } }}
+          sx={{ fontWeight: 700, [compact]: { display: "none" } }}
         >
           {openSwapsLabel(openSwaps)}
-        </Typography>
-        <Typography
+        </Box>
+        <Box
           component="span"
-          variant="body2"
-          fontWeight={700}
-          sx={{ display: { sm: "none" } }}
+          sx={{ fontWeight: 700, display: "none", [compact]: { display: "inline" } }}
         >
-          {openSwaps.length} {openSwaps.length === 1 ? "swap" : "swaps"}
-        </Typography>
-      </Button>
+          {openSwaps.length}
+        </Box>
+      </ButtonBase>
       <Dialog
         open={open}
         onClose={() => setOpen(false)}
@@ -106,9 +96,8 @@ export default function OpenSwapsNotice() {
         </DialogTitle>
         <DialogContent dividers sx={{ borderBottom: "none", pb: 2.5 }}>
           <DialogContentText>
-            {usesExtension
-              ? "Swaps run in the extension. You can close the Orange Fren website."
-              : "These swaps run in the extension's background. Keep Firefox running until they finish."}
+            These swaps run in the extension&apos;s background. Keep Firefox
+            running until they finish.
           </DialogContentText>
           <List disablePadding>
             {openSwaps.map((swap, index) => (

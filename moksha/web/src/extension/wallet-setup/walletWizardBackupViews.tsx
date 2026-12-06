@@ -82,7 +82,8 @@ export function BackupSeedPage({
   const confirmationRef = useRef<HTMLInputElement>(null);
   const seedLoaded = seed !== null;
   useEffect(() => {
-    if (revealed && seedLoaded) confirmationRef.current?.focus();
+    if (revealed && seedLoaded)
+      confirmationRef.current?.focus({ preventScroll: true });
   }, [revealed, seedLoaded]);
   return (
     <WizardFrame
@@ -104,10 +105,10 @@ export function BackupSeedPage({
         </Button>
       }
     >
-      <StepHeading>Save your recovery phrase</StepHeading>
+      <StepHeading>Save your seed phrase</StepHeading>
       {seed === null ? (
         <Typography color="text.secondary" data-testid="setup-seed-loading">
-          Reading the recovery phrase from the engine
+          Reading the seed phrase from the engine
         </Typography>
       ) : (
         <BackupSeedStep

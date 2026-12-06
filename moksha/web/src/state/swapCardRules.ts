@@ -6,7 +6,6 @@ import {
   swapCardsShown,
   type SwapCardsState,
   swapTerminalCardDismissed,
-  swapTerminalCardRecorded,
 } from "./swapCardsSlice";
 import {
   endsWithNothingToShow,
@@ -26,10 +25,9 @@ export function cardActionOfSwaps(
 ): UnknownAction | null {
   if (swapTerminalCardDismissed.match(action)) {
     const swapId = action.payload;
-    const terminal = next.swaps.drivers[swapId]?.terminal;
-    return terminal == null
+    return next.swaps.drivers[swapId]?.terminal == null
       ? null
-      : swapTerminalCardRecorded({ swapId, terminal });
+      : swapCardHidden(swapId);
   }
   if (onEngine("SwapProgress")(action)) {
     const { swap_id, event } = action.payload.event;

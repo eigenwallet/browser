@@ -1,19 +1,29 @@
-import { fromWalletTab, PROMPT_PAGE } from "../src/extension/platform/walletTab";
-import { hostPattern } from "./site-policy";
+import { parseWidgetMaker } from "../src/makerConfig";
+import {
+  fromWalletTab,
+  PROMPT_PAGE,
+} from "../src/extension/platform/walletTab";
+import type { SiteFilter, WidgetRegistration } from "../src/widgetHost";
+import {
+  WIDGET_NONCE,
+  WIDGET_PAGE,
+  WIDGET_PORT,
+  WIDGET_REFUSED,
+  WIDGET_REGISTER,
+  WIDGET_RETRY,
+} from "../src/widgetProtocol";
+import {
+  DISABLED_SITES_KEY,
+  hostPattern,
+  siteAllowed,
+  siteGrantable,
+  SITES_PORT,
+} from "./site-policy";
 
-export interface SiteFilter {
-  origin?: string;
-  privateWindow?: boolean;
-}
+export type { SiteFilter };
 
-export interface WebsiteHost {
-  attach(message: {
-    origin: string;
-    network: string;
-    session: string;
-    tabId: number;
-    privateWindow: boolean;
-  }): Promise<unknown>;
+export interface WidgetHost {
+  serve(port: ExtensionPort, registration: WidgetRegistration): void;
   closeSites(filter?: SiteFilter): void;
 }
 
@@ -21,8 +31,10 @@ export interface SiteAccessConfig {
   standardOrigins: string[];
   defaultOrigins?: string[];
   network: string;
-  openWallet: (site: { granted: boolean }) => Promise<unknown>;
-  websites: Promise<WebsiteHost>;
+  development: boolean;
+  grantLoopback: boolean;
+  widgets: Promise<WidgetHost>;
+  reportFailure(origin: string | null, error: unknown): Promise<void>;
 }
 
 interface Site {
@@ -66,18 +78,150 @@ function websiteOrigin(tab: ExtensionTab): string | null {
   }
 }
 
+export const REGISTRATION_LIFETIME_MS = 10_000;
+const WAITING_PER_TAB = 64;
+
+function randomId(): string {
+  return [...crypto.getRandomValues(new Uint8Array(16))]
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+class WidgetRefused extends Error {
+  readonly retry: boolean;
+  constructor(message: string, retry: boolean) {
+    super(message);
+    this.retry = retry;
+  }
+}
+
+export function createWidgetRegistry(now: () => number = Date.now) {
+  const waiting = new Map<
+    string,
+    { registration: WidgetRegistration; expires: number }
+  >();
+  const dropExpired = () => {
+    for (const [nonce, { expires }] of waiting)
+      if (expires <= now()) waiting.delete(nonce);
+  };
+  return {
+    register(
+      site: Omit<WidgetRegistration, "nonce">,
+    ): { nonce: string } | { wait: number } {
+      dropExpired();
+      const tabExpiries = [...waiting.values()]
+        .filter(({ registration }) => registration.tabId === site.tabId)
+        .map(({ expires }) => expires);
+      if (tabExpiries.length >= WAITING_PER_TAB)
+        return { wait: Math.min(...tabExpiries) - now() };
+      const nonce = randomId();
+      waiting.set(nonce, {
+        registration: { ...site, nonce },
+        expires: now() + REGISTRATION_LIFETIME_MS,
+      });
+      return { nonce };
+    },
+    claim(nonce: unknown, tabId: number): WidgetRegistration {
+      dropExpired();
+      if (typeof nonce !== "string" || !WIDGET_NONCE.test(nonce))
+        throw new Error("The widget frame presented no nonce");
+      const entry = waiting.get(nonce);
+      if (entry === undefined)
+        throw new WidgetRefused(
+          "The widget's nonce is unknown, used or expired",
+          true,
+        );
+      if (entry.registration.tabId !== tabId)
+        throw new WidgetRefused(
+          "The widget's nonce belongs to another tab",
+          false,
+        );
+      waiting.delete(nonce);
+      return entry.registration;
+    },
+  };
+}
+
+function widgetFrameTab(
+  sender: ExtensionSender | undefined,
+  api: ExtensionBrowser,
+): number {
+  if (
+    sender?.id !== api.runtime.id ||
+    sender.url?.split("#")[0] !== api.runtime.getURL(WIDGET_PAGE) ||
+    sender.tab?.id === undefined ||
+    sender.frameId === undefined ||
+    sender.frameId === 0
+  )
+    throw new Error("Only a framed swap widget can use the widget port");
+  return sender.tab.id;
+}
+
 export function installSiteAccess(
   {
     standardOrigins,
     defaultOrigins = [],
     network,
-    openWallet,
-    websites,
+    development,
+    grantLoopback,
+    widgets,
+    reportFailure,
   }: SiteAccessConfig,
   api: ExtensionBrowser = browser,
 ) {
+  const registry = createWidgetRegistry();
+  const unreached = new Map<number, Site>();
+  const settingsPorts = new Set<ExtensionPort>();
+  let changes = 0;
+  const tabChanged = new Map<number, number>();
+  const siteChanged = new Map<string, number>();
+  let attaching = 0;
+  const backgroundSession = randomId();
+  const promptPage = api.runtime.getURL(PROMPT_PAGE);
+  const scope = (privateWindow: boolean) =>
+    privateWindow ? "private" : "normal";
+  const seenKey = (origin: string, privateWindow: boolean) =>
+    `moksha-site-seen:${scope(privateWindow)}:${origin}`;
+  const disabledKey = (origin: string, privateWindow: boolean) =>
+    `${scope(privateWindow)}:${origin}`;
+  const grantKey = (origin: string, privateWindow: boolean) =>
+    `moksha-site:${scope(privateWindow)}:${origin}`;
+  const sameSite = (a: Site, b: Site) =>
+    a.origin === b.origin && a.privateWindow === b.privateWindow;
+  const keySite = (key: string) => {
+    const parts = /^moksha-site:(normal|private):(.+)$/.exec(key);
+    return parts === null
+      ? null
+      : { origin: parts[2], privateWindow: parts[1] === "private" };
+  };
+  const builtIn = (origin: string) =>
+    siteAllowed(origin, standardOrigins, development && !grantLoopback);
+  const grantable = (origin: string) => siteGrantable(origin, grantLoopback);
+  const enabledSites = (session: Record<string, unknown>) =>
+    Object.entries(session).flatMap(([key, value]) => {
+      const site = keySite(key);
+      return site !== null && value === true && !builtIn(site.origin)
+        ? [site]
+        : [];
+    });
+  const enabled = (
+    session: Record<string, unknown>,
+    disabled: ReadonlySet<string>,
+    origin: string,
+    privateWindow: boolean,
+  ) =>
+    builtIn(origin)
+      ? !disabled.has(disabledKey(origin, privateWindow))
+      : grantable(origin) && session[grantKey(origin, privateWindow)] === true;
+  const hasAccess = async (origin: string, privateWindow: boolean) =>
+    enabled(
+      await api.storage.session.get(null),
+      await disabledSites(),
+      origin,
+      privateWindow,
+    );
   let updating = Promise.resolve();
-  const updatePermissions = <T>(operation: () => Promise<T>): Promise<T> => {
+  const updateAccess = <T>(operation: () => Promise<T>): Promise<T> => {
     const result = updating.then(operation);
     updating = result.then(
       () => {},
@@ -85,74 +229,118 @@ export function installSiteAccess(
     );
     return result;
   };
-  const promptPage = api.runtime.getURL(PROMPT_PAGE);
-  const scope = (privateWindow: boolean) =>
-    privateWindow ? "private" : "normal";
-  const grantKey = (origin: string, privateWindow: boolean) =>
-    `moksha-site:${scope(privateWindow)}:${origin}`;
   const fromWallet = (sender: ExtensionSender) => fromWalletTab(sender, api);
-  const keySite = (key: string) => {
-    const parts = /^moksha-site:(normal|private):(.+)$/.exec(key);
-    return parts === null
-      ? null
-      : { origin: parts[2], privateWindow: parts[1] === "private" };
+  const siteIs =
+    (origin: string, privateWindow: boolean) =>
+    (tabOrigin: string, tabPrivate: boolean) =>
+      tabOrigin === origin && tabPrivate === privateWindow;
+  const disabledSites = async () => {
+    const stored =
+      (await api.storage.local.get(DISABLED_SITES_KEY))[DISABLED_SITES_KEY] ??
+      [];
+    if (
+      !Array.isArray(stored) ||
+      !stored.every((key) => typeof key === "string")
+    )
+      throw new Error("The stored website settings are not readable");
+    return new Set<string>(stored);
   };
-  const enabledSites = (all: Record<string, unknown>) =>
-    Object.entries(all).flatMap(([key, value]) => {
-      const site = keySite(key);
-      return site !== null &&
-        value === true &&
-        !standardOrigins.includes(site.origin)
-        ? [site]
-        : [];
-    });
-  const granted = (
-    all: Record<string, unknown>,
-    origin: string,
-    privateWindow: boolean,
-  ) =>
-    standardOrigins.includes(origin)
-      ? all[grantKey(origin, privateWindow)] !== false
-      : all[grantKey(origin, privateWindow)] === true;
+
+  function tellSettings() {
+    for (const port of settingsPorts)
+      try {
+        port.postMessage({ type: "moksha-sites-changed" });
+      } catch (error) {
+        console.error(
+          "Could not tell the Settings about a tab to reload",
+          error,
+        );
+      }
+  }
+
+  function tabChange(tabId: number) {
+    if (attaching > 0) tabChanged.set(tabId, ++changes);
+    if (unreached.delete(tabId)) tellSettings();
+  }
+
+  function siteChange(site: Site) {
+    if (attaching > 0)
+      siteChanged.set(disabledKey(site.origin, site.privateWindow), ++changes);
+    const tabs = [...unreached].filter(([, tabSite]) =>
+      sameSite(tabSite, site),
+    );
+    for (const [tabId] of tabs) unreached.delete(tabId);
+    if (tabs.length > 0) tellSettings();
+  }
+
+  function attachEnded() {
+    attaching -= 1;
+    if (attaching > 0) return;
+    tabChanged.clear();
+    siteChanged.clear();
+  }
+
   async function listSites() {
-    const all = await api.storage.session.get(null);
+    const seen = await api.storage.session.get(null);
+    const disabled = await disabledSites();
     const sites = new Map<string, Site>(
       standardOrigins.map((origin) => [
-        grantKey(origin, false),
+        seenKey(origin, false),
         { origin, privateWindow: false },
       ]),
     );
     for (const origin of defaultOrigins)
-      sites.set(grantKey(origin, false), { origin, privateWindow: false });
-    for (const key of Object.keys(all)) {
+      sites.set(seenKey(origin, false), { origin, privateWindow: false });
+    for (const key of Object.keys(seen)) {
       const site = keySite(key);
-      if (site !== null && !sites.has(key)) sites.set(key, site);
+      if (site !== null && !builtIn(site.origin))
+        sites.set(seenKey(site.origin, site.privateWindow), site);
     }
+    const shown = Object.entries(seen).flatMap(([key, value]) =>
+      key.startsWith("moksha-site-seen:") ? [value as Site] : [],
+    );
+    for (const site of [...shown, ...unreached.values()]) {
+      const row = seenKey(site.origin, site.privateWindow);
+      if (builtIn(site.origin) || sites.has(row)) sites.set(row, site);
+    }
+    const tabSites = [...unreached.values()];
     return [...sites.values()]
-      .map((site) => ({
-        ...site,
-        enabled: granted(all, site.origin, site.privateWindow),
-        standard: standardOrigins.includes(site.origin),
-      }))
+      .map((site) => {
+        const on = enabled(seen, disabled, site.origin, site.privateWindow);
+        return {
+          ...site,
+          enabled: on,
+          standard: builtIn(site.origin),
+          unreachedTabs: on
+            ? tabSites.filter((tabSite) => sameSite(tabSite, site)).length
+            : 0,
+        };
+      })
       .sort(
         (a, b) =>
           a.origin.localeCompare(b.origin) ||
           Number(a.privateWindow) - Number(b.privateWindow),
       );
   }
-  async function openSite(origin: unknown, sender: ExtensionSender) {
-    if (typeof origin !== "string")
-      throw new Error("This website is not in the extension's site list");
-    if (!(await listSites()).some((site) => site.origin === origin))
-      throw new Error("This website is not in the extension's site list");
-    const all = await api.storage.session.get(null);
+
+  async function openSite(
+    origin: unknown,
+    windowKind: unknown,
+    sender: ExtensionSender,
+  ) {
+    if (typeof origin !== "string") throw new Error("Invalid website to open");
+    if (windowKind !== undefined && typeof windowKind !== "boolean")
+      throw new Error("Invalid window kind to open");
+    const session = await api.storage.session.get(null);
+    const disabled = await disabledSites();
     const openable = (privateWindow: boolean) =>
-      all[grantKey(origin, privateWindow)] !== false;
+      enabled(session, disabled, origin, privateWindow);
     const tabs = await api.tabs.query({});
     const tab = tabs.find(
       (tab) =>
         tab.url &&
         new URL(tab.url).origin === origin &&
+        (windowKind === undefined || (tab.incognito === true) === windowKind) &&
         openable(tab.incognito === true),
     );
     if (tab) {
@@ -160,9 +348,22 @@ export function installSiteAccess(
       await api.windows.update(tab.windowId, { focused: true });
       return { ok: true };
     }
-    const { incognito: privateWindow, windowId } = senderTab(sender);
+    const { incognito, windowId } = senderTab(sender);
+    const privateWindow = windowKind ?? incognito === true;
     if (!openable(privateWindow))
       throw new Error("Enable this website in the extension Settings first");
+    if (privateWindow !== (incognito === true)) {
+      const window = (
+        await api.windows.getAll({ windowTypes: ["normal"] })
+      ).find((window) => window.incognito === privateWindow);
+      if (window?.id === undefined) {
+        await api.windows.create({ url: origin, incognito: privateWindow });
+        return { ok: true };
+      }
+      await api.tabs.create({ url: origin, windowId: window.id, active: true });
+      await api.windows.update(window.id, { focused: true });
+      return { ok: true };
+    }
     const opened = await api.tabs.create(
       sender.url?.split("#")[0] === promptPage
         ? { url: origin, active: true }
@@ -171,17 +372,11 @@ export function installSiteAccess(
     await api.windows.update(opened.windowId, { focused: true });
     return { ok: true };
   }
-  async function closeConnections(filter: SiteFilter = {}) {
-    (await websites).closeSites(filter);
-  }
 
   async function syncContentScripts() {
     const sites = enabledSites(await api.storage.session.get(null));
     const wanted = new Map(
-      sites.map(({ origin }) => [
-        `moksha-site:${origin}`,
-        hostPattern(origin),
-      ]),
+      sites.map(({ origin }) => [`moksha-site:${origin}`, hostPattern(origin)]),
     );
     const registered = await api.scripting.getRegisteredContentScripts();
     const stale = registered
@@ -217,70 +412,118 @@ export function installSiteAccess(
     if (unused.length > 0) await api.permissions.remove({ origins: unused });
   }
 
-  async function attachOpenPages(origin: string, privateWindow: boolean) {
-    const tabs = await api.tabs.query({});
-    for (const tab of tabs) {
-      if (
-        websiteOrigin(tab) !== origin ||
-        (tab.incognito === true) !== privateWindow
-      )
-        continue;
-      try {
-        await api.scripting.executeScript({
-          target: { tabId: tab.id, frameIds: [0] },
-          files: ["content.js"],
+  async function attachOpenPages(
+    wanted: (origin: string, privateWindow: boolean) => boolean,
+  ) {
+    const listed = changes;
+    const changedSince = (mark: number | undefined) =>
+      mark !== undefined && mark > listed;
+    attaching += 1;
+    try {
+      for (const tab of await api.tabs.query({})) {
+        const origin = websiteOrigin(tab);
+        const privateWindow = tab.incognito === true;
+        if (
+          origin === null ||
+          tab.discarded === true ||
+          !wanted(origin, privateWindow)
+        )
+          continue;
+        const site = { origin, privateWindow };
+        const loading = tab.status === "loading";
+        attaching += 1;
+        void attachPage(tab).then(attachEnded, (error: unknown) => {
+          if (
+            !loading &&
+            !changedSince(tabChanged.get(tab.id)) &&
+            !changedSince(siteChanged.get(disabledKey(origin, privateWindow)))
+          ) {
+            unreached.set(tab.id, site);
+            tellSettings();
+          }
+          attachEnded();
+          const failure = new Error(
+            `The swap widget did not reach the open page in tab ${tab.id}. ${String(error)}`,
+          );
+          return reportFailure(privateWindow ? null : origin, failure).catch(
+            (reportError: unknown) => console.error(failure, reportError),
+          );
         });
-      } catch (error) {
-        console.warn(
-          "Could not attach the wallet bridge to an existing page",
-          error,
-        );
       }
+    } finally {
+      attachEnded();
     }
   }
 
-  async function setSite(message: Record<string, unknown>) {
-    const { origin, privateWindow, enabled } = message;
+  async function attachPage(tab: ExtensionTab) {
+    const retried = await api.tabs
+      .sendMessage(
+        tab.id,
+        { type: WIDGET_RETRY, session: backgroundSession },
+        { frameId: 0 },
+      )
+      .then(
+        (answer) => answer === true,
+        () => false,
+      );
+    if (retried) return;
+    await api.scripting.executeScript({
+      target: { tabId: tab.id, frameIds: [0] },
+      files: ["content.js"],
+    });
+  }
+
+  async function setSwitch(
+    origin: string,
+    privateWindow: boolean,
+    enabled: boolean,
+  ) {
+    const sites = await disabledSites();
+    if (enabled) sites.delete(disabledKey(origin, privateWindow));
+    else sites.add(disabledKey(origin, privateWindow));
+    await api.storage.local.set({ [DISABLED_SITES_KEY]: [...sites] });
+    if (!enabled) (await widgets).closeSites({ origin, privateWindow });
+  }
+
+  async function setGrant(
+    origin: string,
+    privateWindow: boolean,
+    granted: boolean,
+  ) {
+    if (!grantable(origin))
+      throw new Error("Only an HTTPS website can be enabled");
     if (
-      typeof origin !== "string" ||
-      typeof privateWindow !== "boolean" ||
-      typeof enabled !== "boolean" ||
-      new URL(origin).origin !== origin ||
-      !["https:", "http:"].includes(new URL(origin).protocol)
-    )
-      throw new Error("Invalid website permission");
-    const standard = standardOrigins.includes(origin);
-    if (
-      enabled &&
-      !standard &&
+      granted &&
       !(await api.permissions.contains({ origins: [hostPattern(origin)] }))
     )
       throw new Error(
         "Firefox has not given the extension access to this website",
       );
-    await api.storage.session.set({ [grantKey(origin, privateWindow)]: enabled });
-    if (!enabled) {
-      await closeConnections({ origin, privateWindow });
+    await api.storage.session.set({
+      [grantKey(origin, privateWindow)]: granted,
+    });
+    if (!granted) {
+      (await widgets).closeSites({ origin, privateWindow });
       await dropUnusedHostPermissions();
     }
     await syncContentScripts();
-    if (enabled && !standard) await attachOpenPages(origin, privateWindow);
-    return { ok: true };
   }
-  const isGranted = async (origin: string, sender: ExtensionSender) =>
-    granted(
-      await api.storage.session.get(null),
-      origin,
-      senderTab(sender).incognito === true,
-    );
 
   async function listOpenTabs(sender: ExtensionSender) {
     const privateWindow = senderTab(sender).incognito === true;
-    const all = await api.storage.session.get(null);
-    const sites = new Map<string, { origin: string; title: string; tabs: number }>();
+    const session = await api.storage.session.get(null);
+    const disabled = await disabledSites();
+    const sites = new Map<
+      string,
+      { origin: string; title: string; tabs: number }
+    >();
     for (const tab of await api.tabs.query({})) {
       const origin = websiteOrigin(tab);
-      if (origin === null || (tab.incognito === true) !== privateWindow)
+      if (
+        origin === null ||
+        (tab.incognito === true) !== privateWindow ||
+        !(builtIn(origin) || grantable(origin))
+      )
         continue;
       const site = sites.get(origin);
       if (site === undefined)
@@ -294,49 +537,162 @@ export function installSiteAccess(
     return [...sites.values()]
       .map((site) => ({
         ...site,
-        enabled: granted(all, site.origin, privateWindow),
-        standard: standardOrigins.includes(site.origin),
+        enabled: enabled(session, disabled, site.origin, privateWindow),
+        standard: builtIn(site.origin),
       }))
       .sort((a, b) => a.origin.localeCompare(b.origin));
   }
 
-  async function connect(
+  async function setSite(message: Record<string, unknown>) {
+    const { origin, privateWindow, enabled } = message;
+    if (
+      typeof origin !== "string" ||
+      typeof privateWindow !== "boolean" ||
+      typeof enabled !== "boolean" ||
+      new URL(origin).origin !== origin ||
+      !["https:", "http:"].includes(new URL(origin).protocol)
+    )
+      throw new Error("Invalid website permission");
+    await updateAccess(async () => {
+      siteChange({ origin, privateWindow });
+      if (builtIn(origin)) return setSwitch(origin, privateWindow, enabled);
+      try {
+        await setGrant(origin, privateWindow, enabled);
+      } catch (error) {
+        await dropUnusedHostPermissions().catch((cleanup: unknown) => {
+          throw new AggregateError(
+            [error, cleanup],
+            `${String(error)}. The host permission was not given back.`,
+          );
+        });
+        throw error;
+      }
+    });
+    if (enabled)
+      attachOpenPages(siteIs(origin, privateWindow)).catch(console.error);
+    return { ok: true };
+  }
+
+  async function registerWidget(
     message: Record<string, unknown>,
     sender: ExtensionSender,
   ) {
     const origin = siteOrigin(sender, api.runtime.id);
-    if (
-      message.network !== network ||
-      typeof message.session !== "string" ||
-      message.session.length > 100
-    )
-      throw new Error("Invalid website connection request");
-    if (!(await isGranted(origin, sender)))
-      return { state: "permission_required" };
-    const host = await websites;
-    const { attached } = await updatePermissions(async () => {
-      const all = await api.storage.session.get(null);
-      const privateWindow = senderTab(sender).incognito === true;
-      if (!granted(all, origin, privateWindow))
-        throw new Error("Website access was revoked");
-      const key = grantKey(origin, privateWindow);
-      if (standardOrigins.includes(origin) && all[key] === undefined)
-        await api.storage.session.set({ [key]: true });
-      return {
-        attached: host.attach({
-          origin,
-          network,
-          session: message.session as string,
-          tabId: senderTab(sender).id,
-          privateWindow,
-        }),
-      };
+    if (message.network !== network)
+      throw new Error("This swap tag is for another network");
+    const tab = senderTab(sender);
+    const privateWindow = tab.incognito === true;
+    const page = new URL(sender.url!);
+    const access = await hasAccess(origin, privateWindow);
+    if (!access && !builtIn(origin))
+      throw new Error(
+        "Website access is not enabled. Enable it in the extension Settings.",
+      );
+    await api.storage.session.set({
+      [seenKey(origin, privateWindow)]: { origin, privateWindow },
     });
-    return attached;
+    if (!access)
+      throw new Error(
+        "Website access is disabled. Enable it in the extension Settings.",
+      );
+    const registered = registry.register({
+      origin,
+      privateWindow,
+      tabId: tab.id,
+      network,
+      maker: parseWidgetMaker(message.maker, development),
+      captchaUrl: new URL("captcha.html", origin + page.pathname).href,
+    });
+    return { session: backgroundSession, ...registered };
   }
 
+  async function admitWidget(
+    port: ExtensionPort,
+    hello: ExtensionPortMessage,
+    disconnected: () => boolean,
+  ) {
+    const tabId = widgetFrameTab(port.sender, api);
+    const nonce = hello.type === "hello" ? hello.nonce : undefined;
+    try {
+      await serveWidget(port, tabId, nonce, disconnected);
+    } catch (error) {
+      if (error instanceof WidgetRefused && typeof nonce === "string")
+        void api.tabs
+          .sendMessage(
+            tabId,
+            { type: WIDGET_REFUSED, widget: nonce, retry: error.retry },
+            { frameId: 0 },
+          )
+          .catch((notice: unknown) =>
+            console.warn(
+              "Could not tell the page that its swap widget was refused",
+              notice,
+            ),
+          );
+      throw error;
+    }
+  }
+
+  async function serveWidget(
+    port: ExtensionPort,
+    tabId: number,
+    nonce: unknown,
+    disconnected: () => boolean,
+  ) {
+    const registration = registry.claim(nonce, tabId);
+    if (
+      port.sender?.tab?.url !== undefined &&
+      new URL(port.sender.tab.url).origin !== registration.origin
+    )
+      throw new WidgetRefused(
+        "The widget's tab navigated to another website",
+        false,
+      );
+    const host = await widgets;
+    await updateAccess(async () => {
+      if (!(await hasAccess(registration.origin, registration.privateWindow)))
+        throw new WidgetRefused("Website access is disabled", false);
+      if (disconnected()) return;
+      host.serve(port, registration);
+      tabChange(tabId);
+    });
+  }
+
+  function watchSites(port: ExtensionPort) {
+    if (!fromWalletTab(port.sender, api)) {
+      port.disconnect();
+      return;
+    }
+    settingsPorts.add(port);
+    port.onDisconnect.addListener(() => settingsPorts.delete(port));
+    port.postMessage({ type: "moksha-sites-changed" });
+  }
+
+  api.runtime.onConnect.addListener((port) => {
+    if (port.name === SITES_PORT) return watchSites(port);
+    if (port.name !== WIDGET_PORT) return;
+    let disconnected = false;
+    port.onDisconnect.addListener(() => {
+      disconnected = true;
+    });
+    let greeted = false;
+    port.onMessage.addListener((message) => {
+      if (greeted) return;
+      greeted = true;
+      admitWidget(port, message, () => disconnected).catch((error: unknown) => {
+        console.warn("Refused a swap widget", error);
+        port.disconnect();
+      });
+    });
+  });
+
+  api.tabs.onUpdated.addListener((tabId, change) => {
+    if (change.status === "loading") tabChange(tabId);
+  });
+  api.tabs.onRemoved.addListener(tabChange);
+
   api.permissions.onRemoved.addListener(() => {
-    void updatePermissions(async () => {
+    void updateAccess(async () => {
       const sites = enabledSites(await api.storage.session.get(null));
       const revoked = [];
       for (const site of sites)
@@ -355,62 +711,42 @@ export function installSiteAccess(
           ]),
         ),
       );
-      for (const site of revoked) await closeConnections(site);
+      const host = await widgets;
+      for (const site of revoked) host.closeSites(site);
       await syncContentScripts();
     }).catch(console.error);
   });
 
-  void updatePermissions(async () => {
+  void updateAccess(async () => {
     await dropUnusedHostPermissions();
     await syncContentScripts();
-  }).catch(console.error);
+  })
+    .catch(console.error)
+    .then(async () => {
+      const session = await api.storage.session.get(null);
+      const disabled = await disabledSites();
+      await attachOpenPages((origin, privateWindow) =>
+        enabled(session, disabled, origin, privateWindow),
+      );
+    })
+    .catch(console.error);
 
   api.runtime.onMessage.addListener((message: SiteMessage, sender) => {
+    if (message?.type === WIDGET_REGISTER)
+      return registerWidget(message, sender);
     if (message?.type === "moksha-open-site") {
       if (!fromWallet(sender))
         return Promise.reject(
           new Error("Only the extension's wallet can open a website"),
         );
-      return openSite(message.origin, sender);
+      return openSite(message.origin, message.privateWindow, sender);
     }
     if (message?.type === "moksha-list-sites" && fromWallet(sender))
       return listSites();
     if (message?.type === "moksha-list-open-tabs" && fromWallet(sender))
       return listOpenTabs(sender);
     if (message?.type === "moksha-set-site" && fromWallet(sender))
-      return updatePermissions(() => setSite(message));
-    if (message?.type === "moksha-site-connect")
-      return connect(message, sender);
-    if (message?.type === "moksha-open-wallet") {
-      return (async () => {
-        const origin = siteOrigin(sender, api.runtime.id);
-        const accessible =
-          standardOrigins.includes(origin) || (await isGranted(origin, sender));
-        if (!accessible)
-          throw new Error(
-            "Enable this website in the extension Settings first",
-          );
-        await openWallet({ granted: await isGranted(origin, sender) });
-      })();
-    }
-    if (message?.type === "moksha-disconnect-sites" && fromWallet(sender)) {
-      return updatePermissions(async () => {
-        const sites = await listSites();
-        await api.storage.session.set(
-          Object.fromEntries(
-            sites.flatMap((site) =>
-              (site.standard ? [false, true] : [site.privateWindow]).map(
-                (privateWindow) => [grantKey(site.origin, privateWindow), false],
-              ),
-            ),
-          ),
-        );
-        await closeConnections();
-        await dropUnusedHostPermissions();
-        await syncContentScripts();
-        return { ok: true };
-      });
-    }
+      return setSite(message);
     return undefined;
   });
 }

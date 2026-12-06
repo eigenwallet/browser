@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from "react";
+import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { Provider } from "react-redux";
 import { ApolloSwapState, type SyncSummary } from "gui-shared/models";
@@ -17,6 +17,7 @@ import { swapsSlice } from "@/state/swapsSlice";
 import engineQueriesReducer from "@/state/engineQueriesSlice";
 import { ratesReducer, settingsReducer } from "gui-shared/store";
 import BrowserDiagnosticsPanel from "./BrowserDiagnosticsPanel";
+import type { DiagnosticsSection } from "./diagnosticsCommonViews";
 import { deploymentMaker } from "@/shared/lib/siteMaker";
 import { browserSettingsSlice } from "@/state/browserSettingsSlice";
 import { historySlice } from "@/state/historySlice";
@@ -27,8 +28,9 @@ vi.mock("@/state/store", async () => ({
 vi.mock("@/engine-client/engine", () => ({
   requestApolloStatus: vi.fn(),
   requestMemoryUsage: vi.fn(),
-  requestMoneroScannerWorkload: vi.fn(),
   requestSyncSummary: vi.fn(),
+  requestStorageDiagnostics: vi.fn(),
+  readBrowserStorageDiagnostics: vi.fn(() => new Promise(() => {})),
 }));
 
 let container: HTMLDivElement;
@@ -75,22 +77,87 @@ async function render() {
   await act(async () =>
     root.render(
       <Provider store={store}>
-        <BrowserDiagnosticsPanel maker={offline} faucet={null} />
+        <Diagnostics />
       </Provider>,
     ),
   );
   return store;
 }
 
+function Diagnostics() {
+  const [section, setSection] = useState<DiagnosticsSection>("Overview");
+  return (
+    <BrowserDiagnosticsPanel
+      maker={offline}
+      faucet={null}
+      section={section}
+      onSectionChange={setSection}
+      layout={({ tabs, content }) => (
+        <>
+          {tabs}
+          {content}
+        </>
+      )}
+    />
+  );
+}
+
+const overviewRow = (title: string) =>
+  [
+    ...container.querySelector('[data-testid="diagnostics-overview"]')!
+      .children,
+  ].find((row) => row.textContent?.startsWith(title))!.textContent;
+
+const relative = (value: number, unit: Intl.RelativeTimeFormatUnit) =>
+  new Intl.RelativeTimeFormat(undefined, { numeric: "always" }).format(
+    value,
+    unit,
+  );
+
 const section = (id: string) =>
   container.querySelector<HTMLElement>(
     `[data-testid="diagnostics-section-${id}"]`,
   )!;
 
+it("shows the sections as a row of tabs with a status dot, and mounts only the selected one", async () => {
+  await render();
+  const tabs = container.querySelectorAll(
+    '[role="tablist"][aria-label="Diagnostics sections"] [role="tab"]',
+  );
+  expect([...tabs].map((tab) => tab.getAttribute("data-testid"))).toEqual(
+    [
+      "overview",
+      "maker",
+      "sync",
+      "backups",
+      "storage",
+      "log",
+      "crashes",
+      "build",
+    ].map((id) => `diagnostics-section-${id}`),
+  );
+  expect(section("overview").getAttribute("aria-selected")).toBe("true");
+  expect(
+    container.querySelector('[data-testid="diagnostics-overview"]'),
+  ).not.toBeNull();
+
+  await act(async () => section("crashes").click());
+  expect(section("crashes").getAttribute("aria-selected")).toBe("true");
+  expect(section("overview").getAttribute("aria-selected")).toBe("false");
+  expect(section("crashes").textContent).toBe("Crashes");
+  expect(section("crashes").getAttribute("data-tone")).toBe("success");
+  expect(
+    container.querySelector('[data-testid="diagnostics-overview"]'),
+  ).toBeNull();
+  expect(
+    container.querySelector('[data-testid="engine-crashes"]'),
+  ).not.toBeNull();
+});
+
 it("lists each on-chain backup with its state", async () => {
   const store = await render();
 
-  expect(section("backups").textContent).toContain("Not read yet");
+  expect(overviewRow("Backups")).toBe("BackupsNot read yet");
 
   await act(async () => section("backups").click());
   expect(container.textContent).toContain("Reading the on-chain backups");
@@ -115,7 +182,7 @@ it("lists each on-chain backup with its state", async () => {
     );
   });
 
-  const rows = container.querySelectorAll('[data-testid="backup-row"]');
+  let rows = container.querySelectorAll('[data-testid="backup-row"]');
   expect(rows).toHaveLength(2);
   expect(rows[0].getAttribute("data-backup-state")).toBe("Published");
   expect(rows[0].getAttribute("data-swap-id")).toBe(
@@ -124,7 +191,10 @@ it("lists each on-chain backup with its state", async () => {
   expect(rows[0].textContent).toContain("Swap: 11111");
   expect(rows[0].textContent).toContain("Published, not confirmed");
   expect(rows[1].textContent).toContain("Confirmed");
-  expect(section("backups").textContent).toContain("1 in progress");
+  await act(async () => section("overview").click());
+  expect(overviewRow("Backups")).toBe("Backups1 in progress");
+  await act(async () => section("backups").click());
+  rows = container.querySelectorAll('[data-testid="backup-row"]');
   expect(rows[0].textContent).not.toContain("sats");
   expect(
     rows[0].querySelector('[data-testid^="swap-details-open-"]'),
@@ -180,7 +250,8 @@ it("lists each on-chain backup with its state", async () => {
       }),
     );
   });
-  expect(section("backups").textContent).toContain("2 confirmed");
+  await act(async () => section("overview").click());
+  expect(overviewRow("Backups")).toBe("Backups2 confirmed");
 });
 
 it("shows the last dial error of the subscribed maker", async () => {
@@ -214,7 +285,7 @@ it("shows the last dial error of the subscribed maker", async () => {
   expect(lastError()).toContain(
     "Could not read the CAPTCHA control length: broken pipe",
   );
-  expect(lastError()).toContain("5 minutes ago");
+  expect(lastError()).toContain(relative(-5, "minute"));
   expect(lastError()).not.toContain("not the maker");
 });
 
@@ -243,10 +314,40 @@ it("never shows a dial error that arrives between two ticks as in the future", a
       store.dispatch(dialError("maker-peer", "connection refused", Date.now()));
     });
     expect(lastError()).toContain("just now");
-    expect(lastError()).not.toContain("in ");
+    expect(lastError()).not.toContain(relative(1, "second"));
 
     await act(async () => vi.advanceTimersByTime(2_000));
-    expect(lastError()).toContain("2 seconds ago");
+    expect(lastError()).toContain(relative(-2, "second"));
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("starts the Maker clock only for a shown dial error age", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  try {
+    const store = await render();
+    await act(async () => section("maker").click());
+    await act(async () => {
+      store.dispatch(
+        engineEvent({
+          channelName: "MakerSubscribed",
+          event: {
+            maker: deploymentMaker(BUILD_NETWORK).address,
+            peer_id: "maker-peer",
+          },
+        }),
+      );
+    });
+    expect(vi.getTimerCount()).toBe(0);
+
+    await act(async () => {
+      store.dispatch(dialError("maker-peer", "connection refused", Date.now()));
+    });
+    expect(vi.getTimerCount()).toBe(1);
+
+    await act(async () => section("overview").click());
+    expect(vi.getTimerCount()).toBe(0);
   } finally {
     vi.useRealTimers();
   }
@@ -293,7 +394,7 @@ it("shows Synced only when the wallet and the server have each change", async ()
         }),
       );
     });
-    expect(section("sync").textContent).toContain(expected);
+    expect(overviewRow("Sync")).toBe(`Sync${expected}`);
   }
 });
 

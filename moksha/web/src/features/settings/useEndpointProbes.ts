@@ -15,27 +15,34 @@ const answeredAt = new Map<string, number>();
 const asking = new Set<string>();
 const listeners = new Set<() => void>();
 
+interface Watch {
+  kind: EndpointKind;
+  url: string;
+  count: number;
+  timer?: ReturnType<typeof setTimeout>;
+}
+const watched = new Map<string, Watch>();
+
 function subscribe(listener: () => void) {
   listeners.add(listener);
   return () => listeners.delete(listener);
 }
 
-function record(key: string, probe: EndpointProbe) {
-  answers = { ...answers, [key]: probe };
-  answeredAt.set(key, Date.now());
-  asking.delete(key);
-  listeners.forEach((listener) => listener());
-}
-
-function due(key: string): boolean {
-  if (asking.has(key)) return false;
+function schedule(key: string) {
+  const watch = watched.get(key);
+  if (watch === undefined || asking.has(key)) return;
+  clearTimeout(watch.timer);
+  if (document.visibilityState === "hidden") return;
   const at = answeredAt.get(key);
-  return at == null || Date.now() - at > ENDPOINT_PROBE_MAX_AGE_MS;
+  const wait = at == null ? 0 : at + ENDPOINT_PROBE_MAX_AGE_MS - Date.now();
+  if (wait > 0) {
+    watch.timer = setTimeout(() => schedule(key), wait);
+    return;
+  }
+  ask(key, watch.kind, watch.url);
 }
 
-function ask(kind: EndpointKind, url: string) {
-  const key = endpointProbeKey(kind, url);
-  if (!due(key)) return;
+function ask(key: string, kind: EndpointKind, url: string) {
   asking.add(key);
   probeEndpoint(kind, url).then(
     () => record(key, { type: "reachable" }),
@@ -47,6 +54,68 @@ function ask(kind: EndpointKind, url: string) {
   );
 }
 
+function record(key: string, probe: EndpointProbe) {
+  answeredAt.set(key, Date.now());
+  asking.delete(key);
+  if (!sameProbe(answers[key], probe)) {
+    answers = { ...answers, [key]: probe };
+    listeners.forEach((listener) => listener());
+  }
+  schedule(key);
+}
+
+function sameProbe(known: EndpointProbe | undefined, probe: EndpointProbe) {
+  if (known?.type === "unreachable" && probe.type === "unreachable")
+    return known.error === probe.error;
+  return known?.type === probe.type;
+}
+
+function scheduleAll() {
+  for (const key of watched.keys()) schedule(key);
+}
+
+function watch(kind: EndpointKind, url: string) {
+  const key = endpointProbeKey(kind, url);
+  const known = watched.get(key);
+  if (known !== undefined) {
+    known.count += 1;
+    return;
+  }
+  if (watched.size === 0)
+    document.addEventListener("visibilitychange", scheduleAll);
+  watched.set(key, { kind, url, count: 1 });
+  schedule(key);
+}
+
+function unwatch(kind: EndpointKind, url: string) {
+  const key = endpointProbeKey(kind, url);
+  const known = watched.get(key);
+  if (known === undefined) throw new Error(`${key} is not watched`);
+  known.count -= 1;
+  if (known.count > 0) return;
+  clearTimeout(known.timer);
+  watched.delete(key);
+  if (watched.size === 0)
+    document.removeEventListener("visibilitychange", scheduleAll);
+}
+
+export function askNow(kind: EndpointKind, value: string) {
+  const urls = [...new Set(endpointUrls(value))].filter(
+    (url) => !asking.has(endpointProbeKey(kind, url)),
+  );
+  if (urls.length === 0) return;
+  const rest = { ...answers };
+  for (const url of urls) {
+    const key = endpointProbeKey(kind, url);
+    delete rest[key];
+    answeredAt.delete(key);
+    clearTimeout(watched.get(key)?.timer);
+  }
+  answers = rest;
+  listeners.forEach((listener) => listener());
+  for (const url of urls) ask(endpointProbeKey(kind, url), kind, url);
+}
+
 export function useEndpointProbes(
   kind: EndpointKind,
   value: string,
@@ -56,17 +125,22 @@ export function useEndpointProbes(
     () => answers,
     () => answers,
   );
-  const unasked = endpointUrls(value)
-    .filter((url) => due(endpointProbeKey(kind, url)))
-    .join("\n");
+  const urls = endpointUrls(value).join("\n");
 
   useEffect(() => {
-    if (unasked === "") return;
+    if (urls === "") return;
+    const watching: string[] = [];
     const timer = setTimeout(() => {
-      for (const url of unasked.split("\n")) ask(kind, url);
+      for (const url of urls.split("\n")) {
+        watch(kind, url);
+        watching.push(url);
+      }
     }, ENDPOINT_PROBE_DEBOUNCE_MS);
-    return () => clearTimeout(timer);
-  }, [kind, unasked]);
+    return () => {
+      clearTimeout(timer);
+      for (const url of watching) unwatch(kind, url);
+    };
+  }, [kind, urls]);
 
   return probes;
 }

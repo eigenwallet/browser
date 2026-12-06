@@ -10,11 +10,8 @@ import {
 import { describe, expect, it } from "vitest";
 import { engineEvent } from "@/protocol/engineEvent";
 import { walletUiStateReceived } from "@/protocol/walletUiProtocol";
-import {
-  extensionSnapshot,
-  extensionSnapshotReceived,
-  PRIVATE_ENGINE_ERROR,
-} from "./extensionProtocol";
+import { PRIVATE_ENGINE_ERROR } from "./extensionProtocol";
+import { widgetSnapshot, widgetSnapshotReceived } from "./widgetSnapshot";
 import { store } from "./store";
 import {
   browserWalletChanged,
@@ -419,7 +416,7 @@ describe("selectSwapStopsBeforeLock", () => {
   });
 });
 
-it("gives a website the run data of each swap without its private details", () => {
+it("gives a widget the run data of each swap without its private details", () => {
   store.dispatch(browserWalletChanged());
   store.dispatch(
     startStep({
@@ -448,24 +445,30 @@ it("gives a website the run data of each swap without its private details", () =
     }),
   );
 
-  const snapshot = extensionSnapshot(store.getState());
+  const snapshot = widgetSnapshot(store.getState(), {
+    makerPeer: "maker-peer",
+    ownsSwap: () => true,
+    walletToken: () => "token",
+    bitcoinRevision: () => 1,
+  });
   expect(Object.keys(snapshot.swaps).sort()).toEqual([
-    "approvedAmounts",
-    "approvedDetails",
     "drivers",
     "progress",
     "startFlows",
   ]);
   expect(JSON.stringify(snapshot)).not.toContain("https://site.test");
-  expect(snapshot.swaps.startFlows["flow-1"].request.step.type).toBe("Approve");
+  expect(snapshot.swaps.startFlows["flow-1"]).toEqual({
+    swap_id: details.swap_id,
+    request: { step: { type: "Approve", content: { answer: undefined } } },
+  });
   expect(snapshot.swaps.drivers["swap-2"].terminal).toEqual({
     type: "Failed",
     content: { error: PRIVATE_ENGINE_ERROR, kind: SwapSetupErrorKind.Other },
   });
 
   store.dispatch(browserWalletChanged());
-  store.dispatch(extensionSnapshotReceived(snapshot));
-  expect(store.getState().swaps).toEqual(snapshot.swaps);
+  store.dispatch(widgetSnapshotReceived(snapshot));
+  expect(store.getState().swaps).toMatchObject(snapshot.swaps);
 });
 
 it("gives a wallet tab the background page's swaps", () => {

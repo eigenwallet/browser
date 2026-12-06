@@ -1,0 +1,478 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" type="image/png" href="../src/assets/orangefren-face.png" />
+    <title>Eigenwallet - Atomic Swaps</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+      }
+
+      body {
+        min-height: 100dvh;
+        display: flex;
+        flex-direction: column;
+        background: #000000;
+        color: #ffffff;
+        font-family:
+          Roboto,
+          system-ui,
+          -apple-system,
+          BlinkMacSystemFont,
+          "Segoe UI",
+          sans-serif;
+        line-height: 1.5;
+        -webkit-font-smoothing: antialiased;
+      }
+
+      header {
+        box-sizing: border-box;
+        min-height: 64px;
+        padding: 0 12px;
+        display: flex;
+        align-items: center;
+        background: rgba(255, 255, 255, 0.055);
+        border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+      }
+
+      .header-inner {
+        width: 100%;
+        max-width: 60rem;
+        margin: 0 auto;
+        padding: 8px 0;
+        display: flex;
+        justify-content: center;
+        align-items: center;
+      }
+
+      .site-logo {
+        display: block;
+        height: 22px;
+        width: auto;
+      }
+
+      main {
+        box-sizing: border-box;
+        width: 100%;
+        max-width: 820px;
+        margin: 0 auto;
+        padding: 12px;
+      }
+
+      @media (min-width: 600px) {
+        header {
+          padding: 0 24px;
+        }
+
+        .site-logo {
+          height: 32px;
+        }
+
+        main {
+          padding: 24px;
+        }
+      }
+
+      @media (min-width: 1200px) {
+        header {
+          padding: 0 32px;
+        }
+      }
+
+      eigenwallet-swap {
+        display: block;
+      }
+
+      .install {
+        display: grid;
+        gap: 20px;
+        max-width: 640px;
+        margin: 24px auto 0;
+        padding: 24px;
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        border-radius: 16px;
+        background: #0d0d0d;
+      }
+
+      .install-head {
+        display: flex;
+        align-items: center;
+        gap: 16px;
+      }
+
+      .install-head h1 {
+        margin: 0;
+        flex: 1;
+        min-width: 0;
+        font-size: 1.5rem;
+        font-weight: 500;
+        line-height: 1.3;
+      }
+
+      .install-head img {
+        width: 76px;
+        height: 76px;
+        flex: none;
+      }
+
+      .stepper {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        column-gap: 6px;
+        height: 38px;
+      }
+
+      .stepper-item {
+        display: grid;
+        grid-template-rows: 20px 4px;
+        row-gap: 10px;
+        min-width: 0;
+      }
+
+      .stepper-head {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        min-width: 0;
+        font-size: 13px;
+        line-height: 20px;
+        color: #a6a6a6;
+      }
+
+      .stepper-item.active .stepper-head {
+        color: #ffffff;
+      }
+
+      .stepper-icon {
+        width: 18px;
+        height: 18px;
+        flex: none;
+        fill: currentColor;
+      }
+
+      .stepper-item.reached .stepper-icon {
+        color: #f4511e;
+      }
+
+      .stepper-bar {
+        border-radius: 2px;
+        background: rgba(255, 255, 255, 0.12);
+      }
+
+      .stepper-item.reached .stepper-bar {
+        background: #f4511e;
+      }
+
+      .wizard-divider {
+        border: 0;
+        border-top: 1px solid rgba(255, 255, 255, 0.12);
+        margin: 0;
+      }
+
+      .wizard-panels {
+        display: grid;
+        gap: 24px;
+      }
+
+      .wizard-step {
+        display: grid;
+        grid-template-rows: 1fr auto;
+        gap: 20px;
+      }
+
+      .wizard-step-body {
+        display: grid;
+        gap: 14px;
+        align-content: start;
+      }
+
+      .wizard-step-foot {
+        display: grid;
+        gap: 16px;
+      }
+
+      .install[data-step] .wizard-panels {
+        gap: 0;
+      }
+
+      .install[data-step] .wizard-step {
+        grid-area: 1 / 1;
+      }
+
+      .install[data-step="0"] .wizard-step:not([data-panel="0"]),
+      .install[data-step="1"] .wizard-step:not([data-panel="1"]),
+      .install[data-step="2"] .wizard-step:not([data-panel="2"]) {
+        visibility: hidden;
+        pointer-events: none;
+      }
+
+      .install h2 {
+        margin: 0;
+        font-size: 1.25rem;
+        font-weight: 500;
+      }
+
+      .install ul,
+      .install ol {
+        display: grid;
+        gap: 8px;
+        margin: 0;
+        padding-left: 20px;
+        color: #a6a6a6;
+        overflow-wrap: anywhere;
+      }
+
+      .install p {
+        margin: 0;
+        color: #a6a6a6;
+        font-size: 13px;
+      }
+
+      .install a {
+        color: inherit;
+      }
+
+      .wizard-waiting {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        color: #a6a6a6;
+        font-size: 0.875rem;
+      }
+
+      .wizard-spinner {
+        width: 16px;
+        height: 16px;
+        border: 2px solid rgba(255, 255, 255, 0.2);
+        border-top-color: #f4511e;
+        border-radius: 50%;
+        animation: wizard-spin 0.9s linear infinite;
+        flex: none;
+      }
+
+      @keyframes wizard-spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+
+      .wizard-footer {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 12px;
+      }
+
+      .wizard-actions {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-left: auto;
+      }
+
+      .install-button,
+      .secondary-button {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        padding: 9px 18px;
+        border-radius: 8px;
+        font: inherit;
+        font-size: 0.875rem;
+        font-weight: 500;
+        text-decoration: none;
+        cursor: pointer;
+        border: 0;
+      }
+
+      .install-button {
+        background: #f4511e;
+        color: #ffffff;
+      }
+
+      .secondary-button {
+        background: transparent;
+        color: #d4d4d4;
+        border: 1px solid rgba(255, 255, 255, 0.2);
+      }
+
+      .install:not([data-step]) .js-only {
+        display: none;
+      }
+    </style>
+    <script src="./canonical-url.js"></script>
+  </head>
+
+  <body>
+    <header>
+      <div class="header-inner">
+        <img
+          class="site-logo"
+          src="../src/assets/orangefren-eigenwallet-logo.png"
+          alt="Orange Fren and eigenwallet"
+        />
+      </div>
+    </header>
+    <main>
+      <eigenwallet-swap v="1" network="%MOKSHA_NETWORK%" maker="%MOKSHA_MAKER%">
+        <section class="install" id="install-wizard">
+          <div class="install-head">
+            <h1>Install Eigenwallet extension</h1>
+            <img
+              src="../src/assets/eigenwallet-icon.png"
+              alt="Eigenwallet"
+              width="76"
+              height="76"
+            />
+          </div>
+          <div class="stepper js-only" aria-label="Step 1 of 3: Get extension">
+            <div class="stepper-item active reached" data-step-indicator="0">
+              <div class="stepper-head">
+                <svg class="stepper-icon" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z" />
+                </svg>
+                <span>Get extension</span>
+              </div>
+              <div class="stepper-bar"></div>
+            </div>
+            <div class="stepper-item" data-step-indicator="1">
+              <div class="stepper-head">
+                <svg class="stepper-icon" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M20.5 11H19V7c0-1.1-.9-2-2-2h-4V3.5a2.5 2.5 0 0 0-5 0V5H4c-1.1 0-2 .9-2 2v3.8h1.5a2.7 2.7 0 0 1 0 5.4H2V20c0 1.1.9 2 2 2h3.8v-1.5a2.7 2.7 0 0 1 5.4 0V22H17c1.1 0 2-.9 2-2v-4h1.5a2.5 2.5 0 0 0 0-5z" />
+                </svg>
+                <span>Install</span>
+              </div>
+              <div class="stepper-bar"></div>
+            </div>
+            <div class="stepper-item" data-step-indicator="2">
+              <div class="stepper-head">
+                <svg class="stepper-icon" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 17.93c-3.95-.49-7-3.85-7-7.93 0-.62.08-1.21.21-1.79L9 15v1c0 1.1.9 2 2 2v1.93zm6.9-2.54c-.26-.81-1-1.39-1.9-1.39h-1v-3c0-.55-.45-1-1-1H8v-2h2c.55 0 1-.45 1-1V7h2c1.1 0 2-.9 2-2v-.41c2.93 1.19 5 4.06 5 7.41 0 2.08-.8 3.97-2.1 5.39z" />
+                </svg>
+                <span>Connect</span>
+              </div>
+              <div class="stepper-bar"></div>
+            </div>
+          </div>
+
+          <div class="wizard-panels">
+            <div class="wizard-step" data-panel="0">
+              <div class="wizard-step-body">
+                <h2>Add Eigenwallet to Firefox</h2>
+                <ul>
+                  <li>Your wallet and swaps run in the Eigenwallet extension</li>
+                  <li>You start new swaps on this site</li>
+                  <li>This site never gets access to your wallet or your keys</li>
+                </ul>
+              </div>
+              <div class="wizard-step-foot">
+                <hr class="wizard-divider" />
+                <div class="wizard-footer">
+                  <p>
+                    Need help installing?
+                    <a href="https://firefox.docs.eigenwallet.org/install" target="_blank" rel="noopener">See the installation guide</a>
+                  </p>
+                  <div class="wizard-actions">
+                    <a class="install-button" id="install-action" href="./%MOKSHA_XPI%" %MOKSHA_XPI_DOWNLOAD%>%MOKSHA_INSTALL_LABEL%</a>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="wizard-step" data-panel="1">
+              <div class="wizard-step-body">
+                <h2>Install permanently</h2>
+                <ol>
+                  %MOKSHA_INSTALL_STEPS%
+                </ol>
+              </div>
+              <div class="wizard-step-foot">
+                <hr class="wizard-divider" />
+                <div class="wizard-footer">
+                  <p>
+                    Need help installing?
+                    <a href="https://firefox.docs.eigenwallet.org/install" target="_blank" rel="noopener">See the installation guide</a>
+                  </p>
+                  <div class="wizard-actions js-only">
+                    <button type="button" class="secondary-button" data-goto="0">Back</button>
+                    <button type="button" class="install-button" data-goto="2">Continue</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="wizard-step" data-panel="2">
+              <div class="wizard-step-body">
+                <h2>Connect to this site</h2>
+                <p>
+                  Once Eigenwallet is installed, the swap form appears here automatically.
+                  In a private window or Tor Browser, allow Eigenwallet to run in private
+                  windows, then reload this page.
+                </p>
+                <div class="wizard-waiting js-only">
+                  <span class="wizard-spinner" aria-hidden="true"></span>
+                  <span>Waiting for the extension…</span>
+                </div>
+              </div>
+              <div class="wizard-step-foot">
+                <hr class="wizard-divider" />
+                <div class="wizard-footer">
+                  <p>
+                    Using Tor Browser or a private window?
+                    <a href="https://firefox.docs.eigenwallet.org/private-windows" target="_blank" rel="noopener">See the documentation</a>
+                  </p>
+                  <div class="wizard-actions js-only">
+                    <button type="button" class="secondary-button" data-goto="1">Back</button>
+                    <button type="button" class="install-button" id="install-reload">Reload page</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </eigenwallet-swap>
+    </main>
+    <script>
+      (() => {
+        const wizard = document.getElementById("install-wizard");
+        if (!wizard) return;
+        const stepper = wizard.querySelector(".stepper");
+        const indicators = wizard.querySelectorAll("[data-step-indicator]");
+        const panels = wizard.querySelectorAll("[data-panel]");
+        const labels = ["Get extension", "Install", "Connect"];
+        const setStep = (step) => {
+          wizard.dataset.step = String(step);
+          stepper?.setAttribute(
+            "aria-label",
+            `Step ${step + 1} of ${labels.length}: ${labels[step]}`,
+          );
+          indicators.forEach((el, index) => {
+            el.classList.toggle("active", index === step);
+            el.classList.toggle("reached", index <= step);
+          });
+          panels.forEach((panel, index) => {
+            const hidden = index !== step;
+            panel.inert = hidden;
+            panel.setAttribute("aria-hidden", String(hidden));
+          });
+        };
+        setStep(0);
+        document
+          .getElementById("install-action")
+          ?.addEventListener("click", () => setStep(1));
+        wizard.querySelectorAll("[data-goto]").forEach((button) => {
+          button.addEventListener("click", () =>
+            setStep(Number(button.getAttribute("data-goto"))),
+          );
+        });
+        document
+          .getElementById("install-reload")
+          ?.addEventListener("click", () => location.reload());
+      })();
+    </script>
+  </body>
+</html>

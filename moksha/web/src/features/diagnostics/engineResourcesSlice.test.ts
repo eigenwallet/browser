@@ -1,5 +1,4 @@
 // @vitest-environment jsdom
-import { type MoneroScannerWorkloadStatus } from "gui-shared/models";
 import { describe, expect, it } from "vitest";
 import { engineEvent } from "@/protocol/engineEvent";
 import { walletUiStateReceived } from "@/protocol/walletUiProtocol";
@@ -8,18 +7,6 @@ import { walletReady } from "@/state/walletSlice";
 import { engineResourcesSlice, MEMORY_SAMPLES } from "./engineResourcesSlice";
 
 const reduce = engineResourcesSlice.reducer;
-
-const workload: MoneroScannerWorkloadStatus = {
-  jobs: {
-    "1": {
-      name: "Swap lock",
-      description: "swap",
-      start_height: 10,
-      workload: { type: "Continuous" },
-      progress: { type: "Starting" },
-    },
-  },
-};
 
 describe("engineResourcesSlice", () => {
   it("keeps each memory sample with the time the page received it", () => {
@@ -46,17 +33,6 @@ describe("engineResourcesSlice", () => {
     expect(state.memory).toHaveLength(MEMORY_SAMPLES);
     expect(state.memory[0].bytes).toBe(5);
     expect(state.memory.at(-1)?.bytes).toBe(MEMORY_SAMPLES + 4);
-  });
-
-  it("takes the scanner workload from its channel", () => {
-    let state = reduce(undefined, { type: "init" });
-    state = reduce(
-      state,
-      engineEvent({ channelName: "MoneroScannerWorkload", event: workload }),
-    );
-
-    expect(state.moneroScannerWorkload).toEqual(workload);
-    expect(state.memory).toEqual([]);
   });
 
   it("ignores events of other channels", () => {
@@ -92,12 +68,10 @@ describe("engineResourcesSlice", () => {
 
 it("updates the store's engine resources from an engine event", () => {
   store.dispatch(
-    engineEvent({ channelName: "MoneroScannerWorkload", event: workload }),
+    engineEvent({ channelName: "MemoryUsage", event: { bytes: 4096 } }),
   );
 
-  expect(store.getState().engineResources.moneroScannerWorkload).toEqual(
-    workload,
-  );
+  expect(store.getState().engineResources.memory.at(-1)?.bytes).toBe(4096);
 });
 
 it("gives a wallet tab the background page's engine resources", () => {

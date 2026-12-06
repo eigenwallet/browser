@@ -1,5 +1,6 @@
-import type { ReactNode } from "react";
+import { act, type ReactNode } from "react";
 import type { Reducer, UnknownAction } from "@reduxjs/toolkit";
+import { expect } from "vitest";
 import { swapCardsSlice, type SwapCardsState } from "@/state/swapCardsSlice";
 import type { SwapsState } from "@/state/swapsSlice";
 import { withCardsOfSwaps } from "@/state/swapCardRules";
@@ -13,6 +14,16 @@ export const displayComponents = {
   MoneroIcon: () => null,
   ClickToCopy: ({ children }: { children: ReactNode }) => <>{children}</>,
 };
+
+export async function untilDialogGone() {
+  for (
+    let wait = 0;
+    wait < 20 && document.querySelector('[role="dialog"]') !== null;
+    wait += 1
+  )
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+}
 
 export function withCardRules<
   State extends { swaps: SwapsState; swapCards: SwapCardsState },

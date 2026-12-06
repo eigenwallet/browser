@@ -2,9 +2,9 @@ import {
   type BidQuote,
   type BitcoinLockAmountEstimate,
   BitcoinLockEstimatePurpose,
-  type BitcoinWalletStatus,
 } from "gui-shared/models";
 import type { EngineQueryStatus } from "@/protocol/engineQuery";
+import type { SpendableBitcoin } from "@/state/walletSlice";
 import {
   amountEstimateIsValid,
   amountEstimateValidationError,
@@ -13,11 +13,12 @@ import {
   maximumEstimate,
   parseBtcToSats,
   roundPresetSats,
+  roundUpToThreeDigits,
 } from "./swapAmount";
 
 export interface SwapSetupInputs {
   quote: BidQuote;
-  walletStatus: BitcoinWalletStatus | null;
+  walletStatus: SpendableBitcoin | null;
   bitcoinAmountInput: string;
   selectedAmount: BitcoinLockAmountEstimate | null;
   estimates: Partial<
@@ -25,7 +26,7 @@ export interface SwapSetupInputs {
   >;
   enteredEstimateStatus: EngineQueryStatus;
   moneroAddress: string;
-  usesExtension: boolean;
+  isWidget: boolean;
 }
 
 export type FractionEstimate = {
@@ -45,6 +46,7 @@ export interface SwapSetupModel {
   swapIsValid: boolean;
   estimatedReceivePiconero: number | null;
   minEstimate: BitcoinLockAmountEstimate | null;
+  minimumSats: number | null;
   makerMaximum: BitcoinLockAmountEstimate | null;
   fractionEstimates: FractionEstimate[];
   defaultEstimate: BitcoinLockAmountEstimate | null;
@@ -76,7 +78,7 @@ export function swapSetupModel({
   estimates,
   enteredEstimateStatus,
   moneroAddress,
-  usesExtension,
+  isWidget,
 }: SwapSetupInputs): SwapSetupModel {
   const enteredSats = parseBtcToSats(bitcoinAmountInput);
   const enteredEstimate = estimates[BitcoinLockEstimatePurpose.Entered];
@@ -115,7 +117,7 @@ export function swapSetupModel({
     amountEstimate == null &&
     enteredEstimateStatus.type === "pending";
   const swapIsValid =
-    amountIsValid && (usesExtension || moneroAddress.trim() !== "");
+    amountIsValid && (isWidget || moneroAddress.trim() !== "");
   const estimatedReceivePiconero =
     amountEstimate != null && quote.price > 0
       ? Math.floor((amountEstimate.lock_sats / quote.price) * 1_000_000_000_000)
@@ -126,6 +128,18 @@ export function swapSetupModel({
     makerMaximumEstimate?.lock_sats === quote.max_quantity
       ? makerMaximumEstimate
       : null;
+  const exactMinimumSats =
+    minEstimate?.lock_sats === quote.min_quantity
+      ? minEstimate.entered_sats
+      : null;
+  const roundMinimumSats =
+    exactMinimumSats == null ? null : roundUpToThreeDigits(exactMinimumSats);
+  const minimumSats =
+    roundMinimumSats != null &&
+    makerMaximum != null &&
+    roundMinimumSats <= makerMaximum.entered_sats
+      ? roundMinimumSats
+      : exactMinimumSats;
   const maxEstimate =
     walletStatus == null
       ? null
@@ -139,7 +153,6 @@ export function swapSetupModel({
           ? null
           : roundPresetSats(
               fractionOfMaximum(makerMaximum.entered_sats, percentage),
-              "down",
               minEstimate?.lock_sats === quote.min_quantity
                 ? minEstimate.entered_sats
                 : quote.min_quantity,
@@ -167,6 +180,7 @@ export function swapSetupModel({
     swapIsValid,
     estimatedReceivePiconero,
     minEstimate,
+    minimumSats,
     makerMaximum,
     fractionEstimates,
     defaultEstimate,

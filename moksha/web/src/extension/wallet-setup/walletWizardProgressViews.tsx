@@ -80,8 +80,8 @@ export function WalletSetupProgress({ route }: { route: WalletSetupRoute }) {
         <Typography
           sx={{
             position: "absolute",
-            width: 1,
-            height: 1,
+            width: "1px",
+            height: "1px",
             overflow: "hidden",
             clipPath: "inset(50%)",
           }}

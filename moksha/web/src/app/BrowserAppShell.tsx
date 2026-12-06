@@ -3,490 +3,565 @@ import {
   Button,
   IconButton,
   Paper,
-  Table,
-  TableBody,
-  TableCell,
-  TableRow,
+  Tab,
+  Tabs,
   Tooltip,
   Typography,
 } from "@mui/material";
-import { ChevronRight, SettingsOutlined } from "@mui/icons-material";
+import {
+  AccountBalanceWalletOutlined,
+  ArrowBack,
+  History,
+  ReceiptLong,
+  SettingsOutlined,
+  SwapHoriz,
+} from "@mui/icons-material";
 import {
   useEffect,
   useRef,
-  useState,
+  type ComponentType,
   type MouseEvent,
+  type ReactElement,
   type ReactNode,
 } from "react";
-import { alpha } from "@mui/material/styles";
-import ContentFrame, { ContentFrameBackdrop } from "./ContentFrame";
-import orangefrenLogo from "@/assets/orangefren-eigenwallet-logo.png";
-import eigenwalletWordmark from "@/assets/eigenwallet-wordmark.svg";
-import { swapTutorialAnchor } from "@/state/swapTutorial";
+import { BitcoinIcon, MoneroIcon } from "gui-shared/components";
+import ContentFrame, {
+  ContentFrameBackdrop,
+  GUTTER,
+  PAGE_PANEL_ID,
+} from "./ContentFrame";
+import type { DiagnosticsPageProps } from "@/features/diagnostics/BrowserDiagnosticsPanel";
+import {
+  ToneDot,
+  type Tone,
+} from "@/features/diagnostics/diagnosticsCommonViews";
+import { INSET_FOCUS } from "@/shared/ui/lines";
+import { VISUALLY_HIDDEN } from "@/shared/ui/visuallyHidden";
+import AppWindow, { WINDOW_BAR_SX } from "./AppWindow";
+import { STATUS_BAR_SX } from "./BrowserStatusBar";
+import {
+  FIRST_SETTINGS_TAB,
+  HOME,
+  PAGES,
+  routeHref,
+  routeTabId,
+  SETTINGS_TABS,
+  type AppPage,
+  type PlainPage,
+  type Route,
+  type SettingsTab,
+} from "./routes";
+import { useHashRoute } from "./useHashRoute";
+import { SetupTipDot } from "@/extension/setup/SetupTips";
 
-export type AppPage = "swap" | "wallet" | "settings" | "diagnostics";
+const MAIN_TABS: {
+  page: PlainPage;
+  Icon: ComponentType<{ fontSize: "small" }>;
+}[] = [
+  { page: "swap", Icon: SwapHoriz },
+  { page: "history", Icon: History },
+  { page: "transactions", Icon: ReceiptLong },
+  { page: "wallet", Icon: AccountBalanceWalletOutlined },
+];
 
-export function appPageFromHash(hash: string, walletControls = true): AppPage {
-  switch (hash) {
-    case "#wallet":
-      return walletControls ? "wallet" : "swap";
-    case "#settings":
-      return walletControls ? "settings" : "swap";
-    case "#diagnostics":
-      return walletControls ? "diagnostics" : "swap";
-    default:
-      return "swap";
-  }
-}
+const NODE_TABS: Partial<
+  Record<SettingsTab, { icon: ReactElement; name: string }>
+> = {
+  bitcoin: {
+    icon: <BitcoinIcon fontSize="small" sx={{ color: "#f7931a" }} />,
+    name: "Bitcoin nodes",
+  },
+  monero: {
+    icon: <MoneroIcon fontSize="small" sx={{ color: "primary.main" }} />,
+    name: "Monero nodes",
+  },
+};
 
 interface BrowserAppShellProps {
-  walletControls?: boolean;
   walletReady: boolean;
   reopeningWallet?: boolean;
-  balance: ReactNode;
+  walletTabsEnabled: boolean;
   headerNotice?: ReactNode;
-  walletConnection?: ReactNode;
-  belowHeader?: ReactNode;
   notices: ReactNode;
-  walletPanel: ReactNode;
-  onOpenWallet?: () => void;
-  settingsPanel: ReactNode;
-  diagnosticsPanel: ReactNode;
+  setup: ((shown: boolean) => ReactNode) | null;
+  history: ReactNode;
+  transactions: ReactNode;
+  wallet: ReactNode;
+  recovery: ReactNode;
+  settings: Record<SettingsTab, ReactNode>;
+  engineState: { tone: Tone; word: string };
+  setupTipsOpen: boolean;
+  diagnostics: (page: DiagnosticsPageProps) => ReactNode;
+  statusBar: ReactNode;
   children: ReactNode;
 }
 
-export const PAGE_MAX_WIDTH = 820;
+const PAGE_MAX_WIDTH = 820;
 
-const WALLET_CHIP_FULL_WIDTH = 254.8;
+const TAB_ROW_HEIGHT = 48;
 
-export default function BrowserAppShell({
-  walletControls = true,
-  walletReady,
-  reopeningWallet = false,
-  balance,
-  headerNotice = null,
-  walletConnection = null,
-  belowHeader = null,
-  notices,
-  walletPanel,
-  onOpenWallet,
-  settingsPanel,
-  diagnosticsPanel,
-  children,
-}: BrowserAppShellProps) {
-  const mainScrollRef = useRef<HTMLElement>(null);
-  const [scrolled, setScrolled] = useState(false);
-  const [page, setPage] = useState<AppPage>(() =>
-    typeof window === "undefined"
-      ? "swap"
-      : appPageFromHash(window.location.hash, walletControls),
-  );
-  const previousPageRef = useRef(page);
-  const walletIsReadyOrReopening = walletReady || reopeningWallet;
-  const [walletWasReady, setWalletWasReady] = useState(
-    walletIsReadyOrReopening,
-  );
-  if (walletIsReadyOrReopening !== walletWasReady) {
-    setWalletWasReady(walletIsReadyOrReopening);
-    if (walletReady) setPage("swap");
-  }
+const SETUP_MAX_WIDTH = 680;
 
-  useEffect(() => {
-    if (page !== "swap" || window.location.hash === "") return;
+const PAGE_AREA_SX = {
+  position: "relative",
+  flex: 1,
+  minHeight: 0,
+  display: "flex",
+  flexDirection: "column",
+} as const;
 
-    window.history.replaceState(
-      null,
-      "",
-      `${window.location.pathname}${window.location.search}`,
-    );
-  }, [page]);
+const MAIN_SX = {
+  position: "relative",
+  flex: 1,
+  minHeight: 0,
+  minWidth: 0,
+  overflowX: "hidden",
+  outline: "none",
+} as const;
 
-  useEffect(() => {
-    const handleHashChange = () => {
-      setPage(appPageFromHash(window.location.hash, walletControls));
-    };
-    handleHashChange();
-    window.addEventListener("hashchange", handleHashChange);
-    return () => window.removeEventListener("hashchange", handleHashChange);
-  }, [walletControls]);
-
-  useEffect(() => {
-    if (previousPageRef.current === page) return;
-
-    previousPageRef.current = page;
-    mainScrollRef.current?.scrollTo({ top: 0 });
-    mainScrollRef.current?.focus();
-  }, [page]);
-
-  const navigate = (event: MouseEvent, nextPage: AppPage) => {
-    event.preventDefault();
-    const hash = nextPage === "swap" ? "" : `#${nextPage}`;
-    if (window.location.hash !== hash) window.location.hash = hash;
-  };
-
-  const pages: Record<
-    Exclude<AppPage, "swap">,
-    { title: string; content: ReactNode }
-  > = {
-    wallet: { title: "Wallet", content: walletPanel },
-    settings: {
-      title: "Settings",
-      content: (
-        <>
-          {settingsPanel}
-          <Button
-            color="inherit"
-            data-testid="app-diagnostics-open"
-            href="#diagnostics"
-            onClick={(event) => navigate(event, "diagnostics")}
-            startIcon={<DiagnosticsIcon />}
-            endIcon={<ChevronRight />}
-            sx={{
-              minHeight: 48,
-              px: 2,
-              justifyContent: "flex-start",
-              textTransform: "none",
-              fontWeight: 700,
-              borderRadius: 3,
-              bgcolor: "action.hover",
-              "&:hover": { bgcolor: "action.selected" },
-              "& .MuiButton-endIcon": { ml: "auto" },
-            }}
-          >
-            Diagnostics, sync and logs
-          </Button>
-        </>
-      ),
-    },
-    diagnostics: {
-      title: "Diagnostics",
-      content: diagnosticsPanel,
-    },
-  };
-  const activePage = page === "swap" ? null : pages[page];
-  const headerMaxWidth =
-    import.meta.env.VITE_FIREFOX_EXTENSION === true ? 1080 : "60rem";
-  const backTo: AppPage = page === "diagnostics" ? "settings" : "swap";
-  const walletButton = (
-    <Button
-      {...swapTutorialAnchor("wallet")}
-      color="inherit"
-      data-testid="app-wallet-open"
-      aria-label="Open wallet"
-      href={onOpenWallet == null ? "#wallet" : undefined}
-      onClick={(event) =>
-        onOpenWallet == null ? navigate(event, "wallet") : onOpenWallet()
-      }
-      disabled={!walletReady && onOpenWallet == null}
-      startIcon={<WalletIcon />}
-      sx={{
-        minWidth: 0,
-        maxWidth: { xs: 152, sm: 220 },
-        px: { xs: 1, sm: 1.5 },
-        "@media (max-width: 419px)": {
-          "& .MuiButton-startIcon": { display: "none" },
-        },
-        minHeight: 40,
-        bgcolor: "action.hover",
-        borderRadius: 999,
-        textTransform: "none",
-        "&:hover": { bgcolor: "action.selected" },
-      }}
-    >
-      <Box sx={{ minWidth: 0, textAlign: "left" }}>
-        <Typography variant="caption" component="div" fontWeight={700} noWrap>
-          {walletReady ? balance : "No wallet"}
-        </Typography>
-      </Box>
-    </Button>
-  );
-  const backLabel =
-    backTo === "settings"
-      ? "Back to settings"
-      : import.meta.env.VITE_FIREFOX_EXTENSION === true
-        ? "Back to home"
-        : "Back to swap";
-
+export function StartingAppShell() {
   return (
-    <Box
-      data-testid="browser-app"
-      sx={{
-        width: "100%",
-        height: "100dvh",
-        minWidth: 0,
-        overflow: "hidden",
-        display: "flex",
-        flexDirection: "column",
-        bgcolor: "background.default",
-      }}
-    >
+    <AppWindow>
       <Paper
-        component="header"
         square
         elevation={0}
-        sx={{
-          flexShrink: 0,
-          minWidth: 0,
-          minHeight: 64,
-          px: { xs: 1.5, sm: 3, lg: 4 },
-          display: "flex",
-          alignItems: "center",
-          borderBottom: "1px solid",
-          ...(walletControls
-            ? { borderColor: "divider" }
-            : {
-                bgcolor: (theme) => alpha(theme.palette.text.primary, 0.055),
-                borderColor: (theme) => alpha(theme.palette.text.primary, 0.12),
-                backgroundImage: "none",
-              }),
-          zIndex: 2,
-        }}
+        data-testid="app-starting-tab-row"
+        sx={WINDOW_BAR_SX}
       >
-        <Box
-          sx={{
-            width: "100%",
-            maxWidth: headerMaxWidth,
-            mx: "auto",
-            display: "grid",
-            gridTemplateColumns: "minmax(0, 1fr) auto minmax(0, 1fr)",
-            alignItems: "center",
-            py: 1,
-            columnGap: { xs: 0.75, sm: 1 },
-            minWidth: 0,
-            "& .MuiIconButton-root": {
-              width: 40,
-              height: 40,
-              bgcolor: "action.hover",
-              "&:hover": { bgcolor: "action.selected" },
-            },
-          }}
-        >
-          <Box
-            sx={{ display: "flex", alignItems: "center", gap: 1, minWidth: 0 }}
-          >
-            {headerNotice}
-          </Box>
-          {walletControls ? (
+        <Box sx={{ height: TAB_ROW_HEIGHT }} />
+      </Paper>
+      <Box data-testid="app-starting-page" sx={PAGE_AREA_SX}>
+        <ContentFrameBackdrop maxWidth={PAGE_MAX_WIDTH} />
+      </Box>
+      <Box data-testid="app-starting-status-bar" sx={STATUS_BAR_SX} />
+    </AppWindow>
+  );
+}
+
+export default function BrowserAppShell({
+  walletReady,
+  reopeningWallet = false,
+  walletTabsEnabled,
+  headerNotice = null,
+  notices,
+  setup,
+  history,
+  transactions,
+  wallet,
+  recovery,
+  settings,
+  engineState,
+  setupTipsOpen,
+  diagnostics,
+  statusBar,
+  children,
+}: BrowserAppShellProps) {
+  const { shown, shownHash, back, open, navigate } = useHashRoute({
+    walletReady,
+    reopeningWallet,
+    walletTabsEnabled,
+    setupOpen: setup !== null,
+  });
+  const mainScrollRef = useRef<HTMLElement>(null);
+  const previousHashRef = useRef(shownHash);
+
+  useEffect(() => {
+    if (previousHashRef.current === shownHash) return;
+
+    previousHashRef.current = shownHash;
+    mainScrollRef.current?.scrollTo({ top: 0 });
+    const tab = document.activeElement?.closest('[role="tab"]');
+    if (tab?.getAttribute("aria-selected") === "true") return;
+    mainScrollRef.current?.focus();
+  }, [shownHash]);
+
+  const settingsOpen =
+    shown.page === "settings" || shown.page === "diagnostics";
+  const swap = shown.page === "swap";
+  const setupShown = setup !== null && !settingsOpen;
+
+  const previousSetupShownRef = useRef(setupShown);
+  useEffect(() => {
+    if (previousSetupShownRef.current === setupShown) return;
+
+    previousSetupShownRef.current = setupShown;
+    if (document.activeElement !== document.body) return;
+    mainScrollRef.current?.focus();
+  }, [setupShown]);
+  const { fullWidth = false } = PAGES[shown.page];
+  const pageTitle = back === undefined ? null : PAGES[shown.page].title;
+  const hiddenHeading = pageTitle === null && (
+    <Typography component="h1" sx={VISUALLY_HIDDEN}>
+      {PAGES[shown.page].title}
+    </Typography>
+  );
+  const tabId = routeTabId(shown);
+
+  const tabsOfPage = (): ReactNode => {
+    if (shown.page === "settings")
+      return (
+        <SettingsTabs
+          current={shown.tab}
+          engineState={engineState}
+          setupTipsOpen={setupTipsOpen}
+          open={open}
+        />
+      );
+    if (back !== undefined) return null;
+    return (
+      <MainTabs
+        current={shown.page}
+        walletTabsEnabled={walletTabsEnabled}
+        setupShown={setupShown}
+        open={open}
+      />
+    );
+  };
+
+  const content = (
+    route: Exclude<Route, { page: "diagnostics" }>,
+  ): ReactNode => {
+    switch (route.page) {
+      case "swap":
+        return (
+          <>
+            {notices}
+            {children}
+          </>
+        );
+      case "history":
+        return history;
+      case "transactions":
+        return transactions;
+      case "wallet":
+        return wallet;
+      case "recovery":
+        return recovery;
+      case "settings":
+        return settings[route.tab];
+    }
+  };
+
+  const page = (tabs: ReactNode, pageContent: ReactNode) => (
+    <>
+      <TabRow
+        back={back}
+        settingsOpen={settingsOpen}
+        setupTipsOpen={setupTipsOpen}
+        open={open}
+        navigate={navigate}
+      >
+        {tabs}
+      </TabRow>
+
+      <Box sx={PAGE_AREA_SX}>
+        {!setupShown && (
+          <>
+            {!fullWidth && <ContentFrameBackdrop maxWidth={PAGE_MAX_WIDTH} />}
             <Box
-              component="a"
-              href="#"
-              data-testid="app-home-wordmark"
-              aria-label="eigenwallet"
-              onClick={(event) => navigate(event, "swap")}
-              sx={{
-                display: "block",
-                height: { xs: 28, sm: 32 },
-                aspectRatio: "90.38 / 40.33",
-                bgcolor: "text.primary",
-                mask: `url(${eigenwalletWordmark}) center / contain no-repeat`,
-                "@media (max-width: 359px)": { display: "none" },
-              }}
-            />
-          ) : (
-            <Box
-              component="a"
-              href="#"
-              data-testid="app-site-logo"
-              aria-label="Orange Fren and eigenwallet"
-              onClick={(event) => navigate(event, "swap")}
-              sx={{ display: "block" }}
+              component="main"
+              ref={mainScrollRef}
+              tabIndex={-1}
+              data-testid={
+                swap ? "browser-primary-surface" : `app-page-${shown.page}`
+              }
+              sx={{ ...MAIN_SX, overflowY: "auto", px: fullWidth ? 0 : GUTTER }}
             >
-              <Box
-                component="img"
-                src={orangefrenLogo}
-                alt=""
-                sx={{
-                  display: "block",
-                  height: { xs: 22, sm: 32 },
-                  width: "auto",
-                }}
-              />
+              <ContentFrame
+                maxWidth={fullWidth ? "none" : PAGE_MAX_WIDTH}
+                tabId={tabId}
+              >
+                {hiddenHeading}
+                {pageContent}
+              </ContentFrame>
             </Box>
-          )}
+          </>
+        )}
+        {setup !== null && (
           <Box
+            component="main"
+            ref={setupShown ? mainScrollRef : undefined}
+            tabIndex={-1}
+            hidden={!setupShown}
+            data-testid="app-setup-layer"
             sx={{
-              display: "flex",
+              ...MAIN_SX,
+              display: setupShown ? "flex" : "none",
+              flexDirection: "column",
               alignItems: "center",
-              justifyContent: "flex-end",
-              gap: { xs: 0.75, sm: 1 },
-              minWidth: 0,
-              containerType: "inline-size",
+              p: { xs: 1.5, sm: 2 },
             }}
           >
-            {walletControls ? (
-              walletButton
-            ) : (
+            <Box
+              {...(setupShown &&
+                tabId !== null && {
+                  id: PAGE_PANEL_ID,
+                  role: "tabpanel",
+                  "aria-labelledby": tabId,
+                })}
+              sx={{
+                width: "100%",
+                maxWidth: SETUP_MAX_WIDTH,
+                flex: 1,
+                minHeight: 0,
+                display: "flex",
+                flexDirection: "column",
+                gap: { xs: 1.5, sm: 2 },
+              }}
+            >
+              {setupShown && (
+                <>
+                  {hiddenHeading}
+                  {notices}
+                </>
+              )}
+              {setup(setupShown)}
+            </Box>
+          </Box>
+        )}
+      </Box>
+    </>
+  );
+
+  return (
+    <AppWindow
+      onHome={(event) => navigate(event, HOME)}
+      headerEnd={
+        <>
+          {pageTitle !== null && (
+            <Typography
+              component="h1"
+              data-testid="app-page-title"
+              noWrap
+              sx={{
+                mr: "auto",
+                ml: { xs: -0.75, sm: -1 },
+                minWidth: 0,
+                flexShrink: 100,
+                fontSize: "inherit",
+                color: "text.secondary",
+              }}
+            >
+              <span aria-hidden="true">(</span>
+              {pageTitle}
+              <span aria-hidden="true">)</span>
+            </Typography>
+          )}
+          {headerNotice}
+        </>
+      }
+    >
+          {shown.page === "diagnostics"
+            ? diagnostics({
+                section: shown.section,
+                onSectionChange: (section) =>
+                  open({ page: "diagnostics", section }),
+                layout: ({ tabs, content: section }) => page(tabs, section),
+              })
+            : page(tabsOfPage(), content(shown))}
+          {statusBar}
+    </AppWindow>
+  );
+}
+
+function TabRow({
+  back,
+  settingsOpen,
+  setupTipsOpen,
+  open,
+  navigate,
+  children,
+}: {
+  back: Route | undefined;
+  settingsOpen: boolean;
+  setupTipsOpen: boolean;
+  open: (route: Route) => void;
+  navigate: (event: MouseEvent, route: Route) => void;
+  children: ReactNode;
+}) {
+  const backLabel =
+    back === undefined || back.page === "swap"
+      ? "Home"
+      : PAGES[back.page].title;
+  return (
+    <Paper
+      component="nav"
+      square
+      elevation={0}
+      aria-label="Wallet"
+      data-testid="app-tab-row"
+      sx={WINDOW_BAR_SX}
+    >
+      <Box
+        sx={{
+          height: TAB_ROW_HEIGHT,
+          display: "flex",
+          alignItems: "center",
+          minWidth: 0,
+        }}
+      >
+        {back !== undefined && (
+          <Button
+            color="inherit"
+            data-testid="app-page-back"
+            className={INSET_FOCUS}
+            aria-label={`Back to ${backLabel}`}
+            href={routeHref(back)}
+            onClick={(event) => navigate(event, back)}
+            startIcon={<ArrowBack />}
+            sx={{
+              flex: "none",
+              alignSelf: "stretch",
+              pl: 1,
+              pr: 2,
+              mr: 0.5,
+              borderRadius: 0,
+              borderRight: "1px solid",
+              borderColor: "divider",
+              textTransform: "none",
+            }}
+          >
+            {backLabel}
+          </Button>
+        )}
+        <Box sx={{ flex: 1, minWidth: 0 }}>{children}</Box>
+        <Tooltip title="Settings">
+          <IconButton
+            color="inherit"
+            data-testid="app-settings-open"
+            aria-label={
+              setupTipsOpen ? "Settings, setup tips open" : "Settings"
+            }
+            aria-pressed={settingsOpen}
+            onClick={() => open(settingsOpen ? HOME : FIRST_SETTINGS_TAB)}
+            sx={{
+              flex: "none",
+              ml: 1,
+              ...(settingsOpen && {
+                bgcolor: "text.primary",
+                color: "background.paper",
+                "&:hover": { bgcolor: "text.primary" },
+              }),
+            }}
+          >
+            <SettingsOutlined />
+            {setupTipsOpen && (
               <Box
+                component="span"
                 sx={{
+                  position: "absolute",
+                  top: 6,
+                  right: 6,
                   display: "flex",
-                  alignItems: "center",
-                  minWidth: 0,
-                  borderRadius: 999,
-                  bgcolor: "action.hover",
-                  "& .MuiButton-root": {
-                    bgcolor: "transparent",
-                    "&:hover": { bgcolor: "action.selected" },
-                  },
-                  [`@container (max-width: ${WALLET_CHIP_FULL_WIDTH - 0.05}px)`]:
-                    {
-                      "& [data-wallet-chip-label]": { display: "none" },
-                    },
+                  borderRadius: "50%",
+                  boxShadow: (theme) =>
+                    `0 0 0 2px ${theme.palette.background.paper}`,
                 }}
               >
-                {walletConnection}
-                {walletButton}
+                <SetupTipDot />
               </Box>
             )}
-
-            {walletControls && (
-              <Tooltip title="Settings">
-                <IconButton
-                  data-testid="app-settings-open"
-                  aria-label="Open settings"
-                  href="#settings"
-                  onClick={(event) => navigate(event, "settings")}
-                >
-                  <SettingsOutlined />
-                </IconButton>
-              </Tooltip>
-            )}
-          </Box>
-        </Box>
-      </Paper>
-      <Box
-        data-scrolled={scrolled}
-        sx={{
-          display: "contents",
-          "&[data-scrolled='true'] [data-hide-on-scroll]": {
-            visibility: "hidden",
-          },
-        }}
-      >
-        {belowHeader}
+          </IconButton>
+        </Tooltip>
       </Box>
-
-      <Box
-        sx={{
-          position: "relative",
-          flex: 1,
-          minHeight: 0,
-          display: "flex",
-          flexDirection: "column",
-        }}
-      >
-        {import.meta.env.VITE_FIREFOX_EXTENSION === true && (
-          <ContentFrameBackdrop maxWidth={PAGE_MAX_WIDTH} />
-        )}
-        <Box
-          component="main"
-          ref={mainScrollRef}
-          onScroll={(event) => setScrolled(event.currentTarget.scrollTop > 8)}
-          tabIndex={-1}
-          data-testid={
-            page === "swap" ? "browser-primary-surface" : `app-page-${page}`
-          }
-          sx={{
-            position: "relative",
-            flex: 1,
-            minHeight: 0,
-            minWidth: 0,
-            overflowY: "auto",
-            overflowX: "hidden",
-            outline: "none",
-            px: { xs: 1.5, sm: 3, lg: 4 },
-            pt: belowHeader != null ? { xs: 0, sm: 6 } : 0,
-            "&:focus-visible": {
-              outline: "2px solid",
-              outlineColor: "primary.main",
-              outlineOffset: "-2px",
-            },
-          }}
-        >
-          <ContentFrame maxWidth={PAGE_MAX_WIDTH}>
-            {activePage == null ? (
-              <>
-                {notices}
-                {children}
-              </>
-            ) : (
-              <>
-                <Box sx={{ display: "flex", alignItems: "center", gap: 1.5 }}>
-                  <Tooltip title={backLabel}>
-                    <IconButton
-                      data-testid="app-page-back"
-                      aria-label={backLabel}
-                      href={backTo === "swap" ? "#" : `#${backTo}`}
-                      onClick={(event) => navigate(event, backTo)}
-                      sx={{
-                        width: 40,
-                        height: 40,
-                        bgcolor: "action.hover",
-                        "&:hover": { bgcolor: "action.selected" },
-                      }}
-                    >
-                      <BackIcon />
-                    </IconButton>
-                  </Tooltip>
-                  <Typography component="h1" variant="h4">
-                    {activePage.title}
-                  </Typography>
-                </Box>
-                {activePage.content}
-              </>
-            )}
-          </ContentFrame>
-        </Box>
-      </Box>
-    </Box>
+    </Paper>
   );
 }
 
-function SvgIcon({ children }: { children: ReactNode }) {
+function MainTabs({
+  current,
+  walletTabsEnabled,
+  setupShown,
+  open,
+}: {
+  current: AppPage;
+  walletTabsEnabled: boolean;
+  setupShown: boolean;
+  open: (route: Route) => void;
+}) {
+  const disabled = (page: PlainPage) =>
+    setupShown
+      ? page !== "wallet"
+      : PAGES[page].needsWallet === true && !walletTabsEnabled;
   return (
-    <Box
-      component="svg"
-      viewBox="0 0 24 24"
-      aria-hidden="true"
-      sx={{ width: "1em", height: "1em", fill: "none", stroke: "currentColor" }}
+    <Tabs
+      value={current}
+      onChange={(_, page: PlainPage) => open({ page })}
+      aria-label="Pages"
     >
-      {children}
+      {MAIN_TABS.map(({ page, Icon }) => (
+        <Tab
+          key={page}
+          value={page}
+          id={routeTabId({ page }) ?? undefined}
+          aria-controls={PAGE_PANEL_ID}
+          data-testid={`app-tab-${page}`}
+          label={PAGES[page].title}
+          icon={<Icon fontSize="small" />}
+          iconPosition="start"
+          disabled={disabled(page)}
+        />
+      ))}
+    </Tabs>
+  );
+}
+
+function SettingsTabs({
+  current,
+  engineState,
+  setupTipsOpen,
+  open,
+}: {
+  current: SettingsTab;
+  engineState: { tone: Tone; word: string };
+  setupTipsOpen: boolean;
+  open: (route: Route) => void;
+}) {
+  const tipsDot = (tab: SettingsTab) => tab === "appearance" && setupTipsOpen;
+  const tabName = (tab: SettingsTab, label: string) => {
+    if (tab === "engine") return `${label}, ${engineState.word.toLowerCase()}`;
+    if (tipsDot(tab)) return `${label}, setup tips open`;
+    return NODE_TABS[tab]?.name;
+  };
+  const engineIcon = (
+    <Box
+      component="span"
+      sx={{ width: 20, display: "grid", placeItems: "center" }}
+    >
+      <ToneDot tone={engineState.tone} />
     </Box>
   );
-}
-
-function WalletIcon() {
   return (
-    <SvgIcon>
-      <path
-        strokeWidth="1.8"
-        d="M4 7.5h15a1 1 0 0 1 1 1v10H5a2 2 0 0 1-2-2v-11a2 2 0 0 1 2-2h12"
-      />
-      <path strokeWidth="1.8" d="M16 11h4v4h-4a2 2 0 1 1 0-4Z" />
-    </SvgIcon>
-  );
-}
-
-function DiagnosticsIcon() {
-  return (
-    <SvgIcon>
-      <path
-        strokeWidth="1.8"
-        strokeLinecap="round"
-        d="M4.5 20V10m5 10V6m5 14v-7m5 7V4"
-      />
-    </SvgIcon>
-  );
-}
-
-function BackIcon() {
-  return (
-    <SvgIcon>
-      <path
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        d="m13 18-6-6 6-6M7 12h10"
-      />
-    </SvgIcon>
+    <Tabs
+      value={current}
+      onChange={(_, tab: SettingsTab) => open({ page: "settings", tab })}
+      aria-label="Settings sections"
+    >
+      {SETTINGS_TABS.map(({ tab, label }) => (
+        <Tab
+          key={tab}
+          value={tab}
+          id={routeTabId({ page: "settings", tab }) ?? undefined}
+          aria-controls={PAGE_PANEL_ID}
+          data-testid={`settings-tab-${tab}`}
+          aria-label={tabName(tab, label)}
+          label={
+            tipsDot(tab) ? (
+              <Box
+                component="span"
+                sx={{ display: "flex", alignItems: "center", gap: 0.75 }}
+              >
+                {label}
+                <SetupTipDot />
+              </Box>
+            ) : (
+              label
+            )
+          }
+          icon={tab === "engine" ? engineIcon : NODE_TABS[tab]?.icon}
+          iconPosition="start"
+        />
+      ))}
+    </Tabs>
   );
 }

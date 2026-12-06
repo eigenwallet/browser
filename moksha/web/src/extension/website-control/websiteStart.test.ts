@@ -1,5 +1,8 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { PRIVATE_ENGINE_ERROR, publicEngineError } from "@/state/extensionProtocol";
+import {
+  PRIVATE_ENGINE_ERROR,
+  publicEngineError,
+} from "@/state/extensionProtocol";
 import {
   awaitWebsiteStart,
   backWebsiteStart,
@@ -21,6 +24,7 @@ function hold(overrides: Partial<Parameters<typeof start>[0]> = {}) {
     checkAmount: vi.fn(),
     addresses: () => "addresses",
     begin: vi.fn(async (_: string) => {}),
+    busy: () => false,
     ...overrides,
   };
   const result = start({ ...options, listeners, signal: controller.signal });
@@ -40,6 +44,7 @@ function start({
   checkAmount,
   addresses,
   begin,
+  busy,
   listeners,
   signal,
 }: {
@@ -47,12 +52,15 @@ function start({
   checkAmount: () => void;
   addresses: () => string;
   begin: (addresses: string) => Promise<void>;
+  busy: () => boolean;
   listeners: Set<() => void>;
   signal: AbortSignal;
 }) {
   return awaitWebsiteStart({
     origin: "https://site.test",
-    lockSats: 1_000,
+    privateWindow: false,
+    maker: { label: "Site maker", peerId: "12D3KooWSiteMaker" },
+    enteredSats: 1_000,
     funded,
     checkAmount,
     addresses,
@@ -63,6 +71,7 @@ function start({
     },
     signal,
     focus: async () => {},
+    busy,
     refused: (message) => new Refused(message),
     show: (request) => {
       shown = request;
@@ -150,6 +159,15 @@ it("holds one start at a time", async () => {
   expect(shown).not.toBeNull();
   closeWebsiteStart(shown!.id);
   await held.result.catch(() => {});
+});
+
+it("refuses a start at once while the engine sets up another swap", async () => {
+  const begin = vi.fn(async (_: string) => {});
+  await expect(hold({ busy: () => true, begin }).result).rejects.toThrow(
+    "holding another swap",
+  );
+  expect(shown).toBeNull();
+  expect(begin).not.toHaveBeenCalled();
 });
 
 it("binds answers to their ID, and the first answer wins", async () => {

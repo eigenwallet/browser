@@ -1,5 +1,4 @@
 import type { CommandRequest } from "gui-shared/models";
-import type { WalletUiLogUpdate } from "@/protocol/walletUiProtocol";
 
 export interface EngineMessageHandler {
   message(data: string): void;
@@ -13,12 +12,18 @@ export interface EngineChannel {
   close(): void;
 }
 
+export interface WidgetChannel {
+  kind: "widget";
+  send(request: CommandRequest): void;
+  onMessage(handler: (data: string) => void): void;
+  fail(reason: string): void;
+}
+
 export interface EngineDelegate {
   kind: "delegate";
   call(name: string, args: unknown[]): Promise<unknown>;
   restartOwner(name: "closeWallet" | "restartInRecovery"): Promise<void>;
   reloadEngine(): Promise<void>;
-  observeLogs(listener: (update: WalletUiLogUpdate) => void): () => void;
 }
 
-export type EngineConnection = EngineChannel | EngineDelegate;
+export type EngineConnection = EngineChannel | WidgetChannel | EngineDelegate;

@@ -3,10 +3,17 @@ import {
   installBackground,
   openMoksha,
   openPrompt,
+  openVerifyWidget,
   setPromptQuestions,
 } from "../../firefox/background";
 import { extensionRole } from "@/extension/platform/extensionRole";
+import { appendLogs } from "@/engine-client/logArchive";
+import {
+  installJsLogCapture,
+  installJsLogReceiver,
+} from "@/engine-client/jsLog";
 import { installBootstrap } from "./backgroundBootstrap";
+import { installWalletUiPort } from "./walletUiHost";
 
 if (extensionRole !== "owner") {
   document.body.textContent =
@@ -14,13 +21,18 @@ if (extensionRole !== "owner") {
   throw new Error("background.html is not the extension's background view");
 }
 
+installJsLogCapture("background", appendLogs);
+installJsLogReceiver();
+console.info("Extension background page starting");
+
 const focusWallet = () => openMoksha(true) as Promise<unknown>;
 const focusPrompt = async () => {
   await openMoksha(false);
   await openPrompt();
 };
 
-const websites = import("./engineOwner").then(
+const engineOwner = import("./engineOwner");
+const started = engineOwner.then(
   ({
     promptPending,
     promptQuestionsWaiting,
@@ -32,11 +44,27 @@ const websites = import("./engineOwner").then(
       waiting: promptQuestionsWaiting,
       cancel: cancelPromptQuestions,
     });
-    return startExtensionOwner({ focusWallet, focusPrompt });
+    return startExtensionOwner({
+      focusWallet,
+      focusPrompt,
+      verifyWidget: openVerifyWidget,
+    });
   },
 );
-websites.catch((error: unknown) => {
+const widgets = started.then(({ widgets }) => {
+  console.info("Extension engine owner ready");
+  return widgets;
+});
+widgets.catch((error: unknown) => {
   console.error("The wallet engine failed to start", error);
 });
-installBootstrap(websites, () => location.reload());
-installBackground({ ...siteConfig, websites });
+installBootstrap(started, () => location.reload());
+installWalletUiPort(started);
+installBackground({
+  ...siteConfig,
+  widgets,
+  reportFailure: (origin, error) =>
+    engineOwner.then(({ reportWebsiteFailure }) =>
+      reportWebsiteFailure(origin, error),
+    ),
+});

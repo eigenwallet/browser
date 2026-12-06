@@ -1,5 +1,5 @@
 import { Box, Typography } from "@mui/material";
-import { formatAgo } from "@/features/storage-sync/storageSyncViews";
+import { formatAgo } from "@/shared/lib/formatTime";
 import { useBrowserSelector } from "@/state/store";
 import {
   selectLastDialErrors,
@@ -21,7 +21,6 @@ export function MakerPane({ maker }: { maker: MakerDiagnostics }) {
     if (subscription?.type !== "subscribed") return null;
     return selectLastDialErrors(state)[subscription.peer_id] ?? null;
   });
-  const now = useNow(1_000);
   return (
     <Section title="Maker">
       <Box
@@ -50,9 +49,7 @@ export function MakerPane({ maker }: { maker: MakerDiagnostics }) {
               Last connection error
             </Typography>
             <Typography color="text.secondary">
-              {lastError == null
-                ? "None"
-                : formatAgo(lastError.at_ms, now)}
+              {lastError == null ? "None" : <Ago atMs={lastError.at_ms} />}
             </Typography>
           </Box>
           {lastError != null && (
@@ -82,6 +79,10 @@ export function MakerPane({ maker }: { maker: MakerDiagnostics }) {
       )}
     </Section>
   );
+}
+
+function Ago({ atMs }: { atMs: number }) {
+  return formatAgo(atMs, useNow(1_000));
 }
 
 function MakerRow({

@@ -1,10 +1,13 @@
 import type { Command, CommandRequest } from "gui-shared/models";
+import type {
+  ExtensionMessage,
+  ExtensionPort,
+} from "@/shared/lib/extensionApi";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { ExtensionPort } from "@/shared/lib/extensionApi";
 
-vi.mock("@/extension/platform/extensionRole", () => ({ extensionRole: "owner" }));
-vi.mock("@/engine-client/extensionTransport", () => ({
-  usesExtension: false,
+vi.mock("@/extension/platform/extensionRole", () => ({
+  extensionRole: "owner",
+  isWidget: false,
 }));
 vi.mock("@/engine-client/engineCrashes", () => ({
   createCrashStore: () => ({ record: vi.fn(), clear: vi.fn() }),
@@ -45,7 +48,6 @@ vi.mock("@/extension/platform/extensionSettingsStorage", () => ({
 }));
 
 const sessionData: Record<string, unknown> = {};
-const onConnect = vi.fn<(listener: (port: ExtensionPort) => void) => void>();
 
 function persisted(fields: Record<string, unknown>) {
   for (const key of Object.keys(storageData)) delete storageData[key];
@@ -74,10 +76,9 @@ beforeEach(() => {
     }),
   });
   for (const key of Object.keys(sessionData)) delete sessionData[key];
-  onConnect.mockReset();
   vi.stubGlobal("browser", {
     storage: {
-      local: { get: vi.fn(), set: vi.fn(), remove: vi.fn() },
+      local: { get: vi.fn(async () => ({})), set: vi.fn(), remove: vi.fn() },
       session: {
         get: async (key: string) =>
           key in sessionData ? { [key]: sessionData[key] } : {},
@@ -93,7 +94,7 @@ beforeEach(() => {
       id: "moksha",
       getURL: (path: string) => `moz-extension://wallet/${path}`,
       getManifest: () => ({ permissions: [] }),
-      onConnect: { addListener: onConnect },
+      onConnect: { addListener: vi.fn() },
       onMessage: { addListener: vi.fn(), removeListener: vi.fn() },
     },
     tabs: {},
@@ -119,9 +120,10 @@ async function startOwner() {
   const engine = await ownerEngine();
   const { store } = await import("@/state/store");
   const focusWallet = vi.fn(async () => undefined);
-  const websites = await engine.startExtensionOwner({
+  const hosts = await engine.startExtensionOwner({
     focusWallet,
     focusPrompt: focusWallet,
+    verifyWidget: vi.fn(async () => {}),
   });
   const worker = FakeWorker.created.at(-1)!;
   const emit = (message: object) =>
@@ -136,7 +138,7 @@ async function startOwner() {
       event: { request_id: request.request_id, command: cmd },
     });
   };
-  return { store, emit, sent, complete, focusWallet, websites, worker };
+  return { store, emit, sent, complete, focusWallet, hosts, worker };
 }
 
 async function settingsHydrated() {
@@ -180,9 +182,7 @@ it.each(["fingerprint-b", null])(
       },
     });
     await vi.waitFor(() =>
-      expect(store.getState().wallet.wallet?.fingerprint).toBe(
-        "fingerprint-b",
-      ),
+      expect(store.getState().wallet.wallet?.fingerprint).toBe("fingerprint-b"),
     );
     expect(sent().map((request) => request.command.cmd)).not.toContain(
       "resolve_setup",
@@ -210,9 +210,7 @@ it("explains a missing last wallet at the engine's chooser and answers nothing",
     ),
   );
   expect(store.getState().browserSettings.activeWallet).toBeNull();
-  expect(store.getState().wallet.walletSetup?.request_id).toBe(
-    "choose-1",
-  );
+  expect(store.getState().wallet.walletSetup?.request_id).toBe("choose-1");
   expect(sent().map((request) => request.command.cmd)).not.toContain(
     "resolve_setup",
   );
@@ -236,9 +234,7 @@ it("leaves any other startup question to the person", async () => {
     },
   });
   await vi.waitFor(() =>
-    expect(store.getState().wallet.walletSetup?.request_id).toBe(
-      "details-1",
-    ),
+    expect(store.getState().wallet.walletSetup?.request_id).toBe("details-1"),
   );
   await new Promise((resolve) => setTimeout(resolve, 10));
   expect(store.getState().browserSettings.activeWallet).toBe("fingerprint-b");
@@ -255,24 +251,23 @@ it("reads the setup seed of the step that a wallet tab names", async () => {
   const { WALLET_UI_PORT } = await import("@/protocol/walletUiProtocol");
   const received: unknown[] = [];
   let toOwner!: (message: unknown) => void;
-  for (const [listener] of onConnect.mock.calls)
-    listener({
-      name: WALLET_UI_PORT,
-      sender: {
-        id: "moksha",
-        url: "moz-extension://wallet/index.html#wallet",
-        tab: { id: 4 },
-        frameId: 0,
+  owner.hosts.walletUi.serve({
+    name: WALLET_UI_PORT,
+    sender: {
+      id: "moksha",
+      url: "moz-extension://wallet/index.html#wallet",
+      tab: { id: 4 },
+      frameId: 0,
+    },
+    postMessage: (message) => received.push(message),
+    disconnect: vi.fn(),
+    onMessage: {
+      addListener: (listener) => {
+        toOwner = listener as (message: unknown) => void;
       },
-      postMessage: (message) => received.push(message),
-      disconnect: vi.fn(),
-      onMessage: {
-        addListener: (listener) => {
-          toOwner = listener as (message: unknown) => void;
-        },
-      },
-      onDisconnect: { addListener: vi.fn() },
-    });
+    },
+    onDisconnect: { addListener: vi.fn() },
+  });
 
   toOwner({
     type: "call",
@@ -305,6 +300,65 @@ it("reads the setup seed of the step that a wallet tab names", async () => {
   );
 });
 
+it("brings the popup window forward for a wallet tab while a website's start waits", async () => {
+  persisted({});
+  vi.resetModules();
+  const engine = await ownerEngine();
+  const { store } = await import("@/state/store");
+  const { websiteStartChanged } = await import("@/state/websitesSlice");
+  const { WALLET_UI_PORT } = await import("@/protocol/walletUiProtocol");
+  const focusWallet = vi.fn(async () => undefined);
+  const focusPrompt = vi.fn(async () => undefined);
+  const hosts = await engine.startExtensionOwner({
+    focusWallet,
+    focusPrompt,
+    verifyWidget: vi.fn(async () => {}),
+  });
+  const received: unknown[] = [];
+  let toOwner!: (message: unknown) => void;
+  hosts.walletUi.serve({
+    name: WALLET_UI_PORT,
+    sender: {
+      id: "moksha",
+      url: "moz-extension://wallet/index.html",
+      tab: { id: 4 },
+      frameId: 0,
+    },
+    postMessage: (message) => received.push(message),
+    disconnect: vi.fn(),
+    onMessage: {
+      addListener: (listener) => {
+        toOwner = listener as (message: unknown) => void;
+      },
+    },
+    onDisconnect: { addListener: vi.fn() },
+  });
+
+  store.dispatch(
+    websiteStartChanged({
+      id: "start",
+      origin: "https://swap.example",
+      privateWindow: false,
+      maker: { label: "Site maker", peerId: "12D3KooWSiteMaker" },
+      enteredSats: 1_000,
+      step: "details",
+    }),
+  );
+  toOwner({ type: "call", id: 1, name: "openWallet", args: [] });
+  await vi.waitFor(() =>
+    expect(received).toContainEqual({ type: "result", id: 1 }),
+  );
+  expect(focusPrompt).toHaveBeenCalledOnce();
+
+  store.dispatch(websiteStartChanged(null));
+  toOwner({ type: "call", id: 2, name: "openWallet", args: [] });
+  await vi.waitFor(() =>
+    expect(received).toContainEqual({ type: "result", id: 2 }),
+  );
+  expect(focusPrompt).toHaveBeenCalledOnce();
+  expect(focusWallet).toHaveBeenCalled();
+});
+
 it("ends a held website start when the engine stops, and its closed window opens no new one", async () => {
   persisted({});
   const owner = await startOwner();
@@ -333,7 +387,11 @@ it("ends a held website start when the engine stops, and its closed window opens
   vi.stubGlobal("browser", {
     ...browser,
     windows,
-    tabs: { query: vi.fn(async () => []) },
+    tabs: {
+      query: vi.fn(async () => []),
+      onUpdated: { addListener: vi.fn() },
+      onRemoved: { addListener: vi.fn() },
+    },
     scripting: {
       executeScript: vi.fn(),
       getRegisteredContentScripts: vi.fn(async () => []),
@@ -352,9 +410,11 @@ it("ends a held website start when the engine stops, and its closed window opens
   background.installBackground({
     standardOrigins: [],
     defaultOrigins: [],
-    network: "testnet",
-    siteMatches: [],
-    websites: new Promise(() => {}),
+    network: "testnet" as const,
+    development: false,
+    grantLoopback: false,
+    widgets: new Promise(() => {}),
+    reportFailure: async () => {},
   });
   background.setPromptQuestions({
     pending: engine.promptPending,
@@ -363,7 +423,9 @@ it("ends a held website start when the engine stops, and its closed window opens
   });
   const held = awaitWebsiteStart({
     origin: "https://swap.example",
-    lockSats: 1_000,
+    privateWindow: false,
+    maker: { label: "Site maker", peerId: "12D3KooWSiteMaker" },
+    enteredSats: 1_000,
     funded: () => false,
     checkAmount: () => {},
     addresses: () => "addresses",
@@ -371,6 +433,7 @@ it("ends a held website start when the engine stops, and its closed window opens
     subscribe: () => () => {},
     signal: new AbortController().signal,
     focus: background.openPrompt,
+    busy: () => false,
     refused: (message) => new Error(message),
     show: (start) => store.dispatch(websiteStartChanged(start)),
   });
@@ -401,7 +464,9 @@ it("counts a website's held start as a step for the popup window", async () => {
     websiteStartChanged({
       id: "start",
       origin: "https://swap.example",
-      lockSats: 1_000,
+      privateWindow: false,
+      maker: { label: "Site maker", peerId: "12D3KooWSiteMaker" },
+      enteredSats: 1_000,
       step: "deposit",
     }),
   );
@@ -521,6 +586,113 @@ it("leaves a step that the closed window did not show", async () => {
   await closing;
 });
 
+function pressWidgetCancel(
+  hosts: Awaited<ReturnType<typeof startOwner>>["hosts"],
+  origin: string,
+) {
+  let receive: ((message: ExtensionMessage) => void) | undefined;
+  const port: ExtensionPort = {
+    name: "moksha-widget",
+    postMessage: vi.fn(),
+    disconnect: vi.fn(),
+    onMessage: { addListener: (fn) => (receive = fn) },
+    onDisconnect: { addListener: vi.fn() },
+  };
+  hosts.widgets.serve(port, {
+    nonce: "a".repeat(32),
+    origin,
+    privateWindow: false,
+    tabId: 7,
+    network: "testnet",
+    maker: {
+      label: "Site maker",
+      address:
+        "/dns4/maker.test/tcp/443/wss/p2p/12D3KooWDtaNYVx22f9ZdqxMMDV9G2irvXocLpcnGTN4y84uQDSP",
+    },
+    captchaUrl: `${origin}/captcha.html`,
+  });
+  receive!({ type: "cancel-setup" } as ExtensionMessage);
+}
+
+it("ends only the waiting steps of its own website for a widget's Cancel", async () => {
+  const site = "https://swap.example";
+  vi.mocked(browser.storage.local.get).mockResolvedValue({
+    "moksha-swap-origins": {
+      "offered-swap": site,
+      "setup-swap": site,
+      "running-swap": site,
+      "accepted-swap": site,
+      "other-swap": "https://other.example",
+    },
+  });
+  persisted({});
+  const owner = await startOwner();
+  owner.emit({ engineLoad: { phase: "ready" } });
+  const swapStart = (
+    flow_id: string,
+    request_id: string | null,
+    step: object,
+  ) =>
+    owner.emit({
+      channelName: "SwapStart",
+      event: { flow_id, request_id, step, answered: false },
+    });
+  const approve = (swap_id: string, answer: boolean | null) => ({
+    type: "Approve",
+    content: {
+      details: {
+        btc_lock_amount: 100_000,
+        btc_network_fee: 1_000,
+        xmr_receive_amount: 2_000_000_000_000,
+        monero_receive_pool: [],
+        swap_id,
+        btc_amnesty_amount: 0,
+        has_full_refund_signature: true,
+        cancel_timelock: 20,
+        punish_timelock: 40,
+      },
+      context: {},
+      expiration_ts: Math.floor(Date.now() / 1000) + 60,
+      answer,
+    },
+  });
+  swapStart("offer-flow", "offer", approve("offered-swap", null));
+  swapStart("accepted-flow", "accepted", approve("accepted-swap", true));
+  swapStart("other-flow", "other-offer", approve("other-swap", null));
+  swapStart("setup-flow", null, {
+    type: "Starting",
+    content: { swap_id: "setup-swap" },
+  });
+  swapStart("running-flow", null, {
+    type: "Run",
+    content: { swap_id: "running-swap" },
+  });
+  const answers = () =>
+    owner
+      .sent()
+      .filter(({ command }) =>
+        ["resolve_swap_start", "cancel_swap"].includes(command.cmd),
+      );
+
+  pressWidgetCancel(owner.hosts, site);
+
+  await vi.waitFor(() =>
+    expect(answers().map(({ command }) => command)).toEqual([
+      {
+        cmd: "resolve_swap_start",
+        args: {
+          request_id: "offer",
+          response: { type: "Approval", content: false },
+        },
+      },
+      {
+        cmd: "cancel_swap",
+        args: { swap_id: "setup-swap", disable_auto_resume: true },
+      },
+    ]),
+  );
+});
+
 it("brings up a wallet tab once for each new question after the tab was closed", async () => {
   persisted({});
   const { emit, focusWallet } = await startOwner();
@@ -582,6 +754,7 @@ it("leaves a CAPTCHA to connected websites and surfaces it when the last one clo
   const site = (privateWindow: boolean) => ({
     origin: "https://orange.test",
     privateWindow,
+    makers: [{ label: "Maker", peerId: "12D3KooWMaker" }],
   });
   store.dispatch(connectedWebsitesChanged([site(false), site(true)]));
   emit({
@@ -603,49 +776,6 @@ it("leaves a CAPTCHA to connected websites and surfaces it when the last one clo
   await new Promise((resolve) => setTimeout(resolve, 10));
   expect(focusWallet).toHaveBeenCalledOnce();
 });
-
-it.each([false, true])(
-  "opens the wallet tab for setup after approving a site when no wallet is selected (focus fails: %s)",
-  async (focusFails) => {
-    persisted({});
-    const port = {
-      postMessage: vi.fn((message: { type: string }) => {
-        if (message.type === "attach")
-          queueMicrotask(() => receive({ type: "ready" }));
-      }),
-      disconnect: vi.fn(),
-      onMessage: {
-        addListener: (fn: (message: object) => void) => (receive = fn),
-      },
-      onDisconnect: { addListener: vi.fn() },
-    };
-    let receive!: (message: object) => void;
-    (globalThis as unknown as { browser: { tabs: object } }).browser.tabs = {
-      connect: () => port,
-    };
-    const { websites, focusWallet, sent } = await startOwner();
-    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
-    if (focusFails) focusWallet.mockRejectedValueOnce(new Error("no window"));
-    await expect(
-      websites.attach({
-        origin: "https://orange.test",
-        network: "testnet",
-        session: "session",
-        tabId: 1,
-        privateWindow: false,
-      }),
-    ).resolves.toEqual({ ready: true });
-    expect(focusWallet).toHaveBeenCalledOnce();
-    expect(port.disconnect).not.toHaveBeenCalled();
-    await vi.waitFor(() =>
-      expect(logged).toHaveBeenCalledTimes(focusFails ? 1 : 0),
-    );
-    logged.mockRestore();
-    expect(sent().map((request) => request.command.cmd)).not.toContain(
-      "setup_wallet",
-    );
-  },
-);
 
 const walletReady = {
   channelName: "WalletReady",
@@ -841,9 +971,7 @@ it.each([true, false])(
         },
       });
       await vi.waitFor(() =>
-        expect(store.getState().engineQueries.autoResume.type).toBe(
-          "pending",
-        ),
+        expect(store.getState().engineQueries.autoResume.type).toBe("pending"),
       );
       emit({
         channelName: "SwapDrivers",
@@ -878,8 +1006,7 @@ it.each([true, false])(
     expect(store.getState().browserSettings.activeWallet).toBeNull();
     expect(
       JSON.parse(
-        JSON.parse(storage.getItem("persist:moksha-settings-v1")!)
-          .activeWallet,
+        JSON.parse(storage.getItem("persist:moksha-settings-v1")!).activeWallet,
       ),
     ).toBeNull();
     await vi.waitFor(() => expect(reload).toHaveBeenCalledOnce());
@@ -931,8 +1058,7 @@ it("does not close the wallet when its cleared selection cannot be saved", async
   full.mockRestore();
   expect(
     JSON.parse(
-      JSON.parse(storage.getItem("persist:moksha-settings-v1")!)
-        .activeWallet,
+      JSON.parse(storage.getItem("persist:moksha-settings-v1")!).activeWallet,
     ),
   ).toBe("fingerprint-b");
   const sync = engine.sendCommand({ cmd: "sync_wallet" });

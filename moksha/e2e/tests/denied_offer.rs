@@ -30,7 +30,7 @@ async fn denied_offer() {
         let btc = ctx.btc_amount();
         let funding = btc * 10;
         let deposit = run.deposit(&ctx, btc, funding).await?;
-        steps::wait_for_offer(firefox, tabs).await?;
+        steps::wait_for_offer(firefox).await?;
         deny_offer(firefox, tabs).await?;
 
         ensure!(
@@ -47,18 +47,26 @@ async fn denied_offer() {
              {received} paid to {deposit} and {spent} spent outputs"
         );
 
-        let on_site = swap_remains(firefox, &tabs.site, "swap-start", "site-after-denial").await?;
+        let on_site = swap_remains(
+            firefox,
+            &tabs.site,
+            Shown::InWidget,
+            "swap-start",
+            "site-after-denial",
+        )
+        .await?;
         let in_wallet = swap_remains(
             firefox,
             &tabs.wallet,
+            Shown::OnPage,
             "extension-dashboard",
             "wallet-after-denial",
         )
         .await?;
         ensure!(
             on_site == 0 && in_wallet == 0,
-            "After the denial, the site shows {on_site} and the wallet shows {in_wallet} \
-             swap cards and setup failure dialogs"
+            "After the denial, the site shows {on_site} setup failure dialogs, and the wallet \
+             shows {in_wallet} swap cards and setup failure dialogs"
         );
         steps::wait_for_balance(firefox, tabs, funding..=funding).await?;
 
@@ -68,8 +76,9 @@ async fn denied_offer() {
 }
 
 async fn deny_offer(firefox: &Firefox, tabs: &Tabs) -> Result<()> {
-    firefox.switch_to(&tabs.wallet).await?;
+    steps::switch_to_prompt(firefox).await?;
     firefox.click("lock-bitcoin-deny", DENIAL).await?;
+    firefox.switch_to(&tabs.wallet).await?;
     firefox
         .wait_until(
             "the wallet to show its dashboard after the denial",
@@ -81,13 +90,28 @@ async fn deny_offer(firefox: &Firefox, tabs: &Tabs) -> Result<()> {
     firefox.screenshot("denied").await
 }
 
+enum Shown {
+    InWidget,
+    OnPage,
+}
+
 async fn swap_remains(
     firefox: &Firefox,
     tab: &str,
+    shown: Shown,
     no_swap: &str,
     screenshot: &str,
 ) -> Result<u64> {
     firefox.switch_to(tab).await?;
+    let remains = match shown {
+        Shown::InWidget => {
+            firefox.enter_widget(NO_SWAP).await?;
+            "[data-testid=\"swap-setup-failure-dialog\"]"
+        }
+        Shown::OnPage => {
+            "[data-testid^=\"swap-card-\"], [data-testid=\"swap-setup-failure-dialog\"]"
+        }
+    };
     firefox
         .wait_until(
             &format!(
@@ -103,10 +127,8 @@ async fn swap_remains(
 
     firefox
         .script(
-            "return document.querySelectorAll(
-                 '[data-testid^=\"swap-card-\"], [data-testid=\"swap-setup-failure-dialog\"]'
-             ).length;",
-            json!([]),
+            "return document.querySelectorAll(arguments[0]).length;",
+            json!([remains]),
         )
         .await?
         .as_u64()

@@ -9,10 +9,10 @@ import {
   ratesReducer,
   registerAppStore,
   rpcReducer,
-  settingsReducer,
 } from "gui-shared/store";
 import {
   isPendingLockBitcoinApprovalEvent,
+  SwapDriverKind,
   type SwapDriverTransition,
 } from "gui-shared/models";
 import { useSelector, type TypedUseSelectorHook } from "react-redux";
@@ -30,30 +30,35 @@ import {
 import {
   swapCardsSlice,
   PERSISTED_SWAP_CARDS_FIELDS,
-  selectSwapCardIds,
-  swapSetupHidden,
 } from "./swapCardsSlice";
 import {
-  selectPreRunStartFlow,
+  type BrowserStartFlow,
+  runsStartFlow,
+  type SwapsState,
   swapDriverPhasesLost,
   swapsSlice,
 } from "./swapsSlice";
-import { swapCardHidesSetup } from "@/features/swap-setup/swapSetupVisibility";
 import {
   browserSettingsSlice,
   PERSISTED_SETTINGS_FIELDS,
+  sharedSettingsReducer,
 } from "./browserSettingsSlice";
 import engineQueriesReducer from "./engineQueriesSlice";
-import { extensionSnapshotReceived } from "./extensionProtocol";
+import {
+  type WidgetSnapshot,
+  widgetLifecycle,
+  widgetSnapshotReceived,
+} from "./widgetSnapshot";
+import { widgetSlice } from "./widgetSlice";
 import { engineResourcesSlice } from "@/features/diagnostics/engineResourcesSlice";
 import { walletSyncSlice } from "./walletSyncSlice";
 import { PERSISTED_WALLET_FIELDS, walletSlice } from "./walletSlice";
 import { historySlice } from "./historySlice";
 import { makerSlice } from "./makerSlice";
-import { captchaSlice } from "./captchaSlice";
+import { type BrowserCaptchaChallenge, captchaSlice } from "./captchaSlice";
 import { bitcoinLockSlice } from "./bitcoinLockSlice";
 import { engineSlice } from "./engineSlice";
-import { websitesSlice } from "./websitesSlice";
+import { websitesSlice, type WebsiteSite } from "./websitesSlice";
 import { onEngine } from "@/protocol/engineEvent";
 import { WALLET_UI_LOCAL, walletUiStateReceived } from "@/protocol/walletUiProtocol";
 import { listenerMiddleware } from "./listeners";
@@ -116,7 +121,7 @@ const persistedSettingsReducer = persistReducer(
     storage: trackedStorage,
     whitelist: ["theme"],
   },
-  settingsReducer,
+  sharedSettingsReducer,
 );
 
 const persistedSwapCardsReducer = persistReducer(
@@ -146,6 +151,7 @@ const combinedReducer = combineReducers({
   walletSync: walletSyncSlice.reducer,
   engineQueries: engineQueriesReducer,
   websites: websitesSlice.reducer,
+  widget: widgetSlice.reducer,
 });
 
 function mergeSnapshot<T extends object>(state: T, snapshot: Partial<T>): T {
@@ -242,6 +248,39 @@ function withoutOfferOfEndedDriver(
   };
 }
 
+function withSiteOfSetup(state: CombinedState): CombinedState {
+  const site = siteOfSetup(state);
+  const known = state.websites.setupSite;
+  if (
+    site?.origin === known?.origin &&
+    site?.privateWindow === known?.privateWindow
+  )
+    return state;
+  return { ...state, websites: { ...state.websites, setupSite: site } };
+}
+
+function siteOfSetup({
+  websites,
+  swaps,
+  engine,
+}: CombinedState): WebsiteSite | null {
+  if (engine.lifecycle.phase === "dead") return null;
+  const setupRuns =
+    Object.values(swaps.startFlows).some(
+      ({ request }) => request.step.type !== "Run",
+    ) ||
+    Object.entries(swaps.drivers).some(
+      ([swapId, driver]) =>
+        driver.kind === SwapDriverKind.Start &&
+        driver.phase !== null &&
+        !runsStartFlow(swaps, swapId),
+    );
+  if (setupRuns) return websites.setupSite;
+  if (websites.start === null) return null;
+  const { origin, privateWindow } = websites.start;
+  return { origin, privateWindow };
+}
+
 function withoutPhasesOfFailedDriverQuery(
   previous: CombinedState | undefined,
   next: CombinedState,
@@ -259,31 +298,34 @@ function withoutPhasesOfFailedDriverQuery(
   };
 }
 
-function withSetupViewOfCards(next: CombinedState): CombinedState {
-  const { seenSwapCardIds } = next.swapCards.swapSetupView;
-  const seen = new Set(seenSwapCardIds);
-  const cardIds = selectSwapCardIds(next);
-  const startedHere = new Set(
-    Object.values(next.swaps.startFlows).map((flow) => flow.swap_id),
-  );
-  const offerStep = selectPreRunStartFlow(next)?.request.step.type;
-  const hides = cardIds.some(
-    (swapId) =>
-      !seen.has(swapId) &&
-      swapCardHidesSetup({
-        startedHere: startedHere.has(swapId),
-        driverRunning: next.swaps.drivers[swapId]?.phase != null,
-        choosingOffer: offerStep === "Starting" || offerStep === "Approve",
-        holdingStart: next.swapCards.websiteStart.held,
-      }),
-  );
-  if (!hides) return next;
+function withWidgetSnapshot(
+  state: CombinedState,
+  { engine, captcha, maker, wallet, engineQueries, swaps }: WidgetSnapshot,
+): CombinedState {
   return {
-    ...next,
-    swapCards: persistedSwapCardsReducer(
-      next.swapCards,
-      swapSetupHidden(cardIds),
-    ),
+    ...state,
+    engine: {
+      ...state.engine,
+      lifecycle: widgetLifecycle(state.engine.lifecycle, engine.phase),
+    },
+    captcha: mergeSnapshot(state.captcha, {
+      ...captcha,
+      captchaChallenges: captcha.captchaChallenges as BrowserCaptchaChallenge[],
+    }),
+    maker: mergeSnapshot(state.maker, maker),
+    wallet: mergeSnapshot(state.wallet, {
+      activeWalletOperation: wallet.activeWalletOperation,
+    }),
+    widget: mergeSnapshot(state.widget, {
+      wallet: wallet.wallet,
+      bitcoin: wallet.bitcoin,
+    }),
+    engineQueries: mergeSnapshot(state.engineQueries, engineQueries),
+    swaps: mergeSnapshot(state.swaps, {
+      drivers: swaps.drivers,
+      startFlows: swaps.startFlows as Record<string, BrowserStartFlow>,
+      progress: swaps.progress as SwapsState["progress"],
+    }),
   };
 }
 
@@ -305,61 +347,23 @@ function reduce(
     }
     return next;
   }
-  const next = withCardsOfSwaps(
-    state,
-    withoutPhasesOfFailedDriverQuery(state, combinedReducer(state, action)),
-    action,
-    persistedSwapCardsReducer,
+  const next = withSiteOfSetup(
+    withCardsOfSwaps(
+      state,
+      withoutPhasesOfFailedDriverQuery(state, combinedReducer(state, action)),
+      action,
+      persistedSwapCardsReducer,
+    ),
   );
   if (onEngine("SwapDriverTransition")(action)) {
     return withoutOfferOfEndedDriver(next, action.payload.event);
   }
-  if (!extensionSnapshotReceived.match(action)) return next;
-  return {
-    ...next,
-    engine: mergeSnapshot(next.engine, {
-      lifecycle: action.payload.engine.lifecycle,
-    }),
-    maker: mergeSnapshot(next.maker, action.payload.maker),
-    captcha: mergeSnapshot(next.captcha, action.payload.captcha),
-    wallet: mergeSnapshot(next.wallet, action.payload.wallet),
-    history: mergeSnapshot(next.history, {
-      ...action.payload.history,
-      pastSwapsNextOffset:
-        action.payload.history.pastSwapsNextOffset === null
-          ? undefined
-          : action.payload.history.pastSwapsNextOffset,
-    }),
-    swaps: mergeSnapshot(next.swaps, action.payload.swaps),
-    engineResources: mergeSnapshot(
-      next.engineResources,
-      action.payload.engineResources,
-    ),
-    walletSync: mergeSnapshot(next.walletSync, action.payload.walletSync),
-    engineQueries: mergeSnapshot(
-      next.engineQueries,
-      action.payload.engineQueries,
-    ),
-    rpc: {
-      ...next.rpc,
-      state: {
-        ...next.rpc.state,
-        approvalRequests: action.payload.approvals,
-      },
-    },
-  };
+  if (!widgetSnapshotReceived.match(action)) return next;
+  return withWidgetSnapshot(next, action.payload);
 }
 
 export const store = configureStore({
-  reducer: (
-    state: CombinedState | undefined,
-    action: Parameters<typeof combinedReducer>[1],
-  ) => {
-    const next = reduce(state, action);
-    return walletUiStateReceived.match(action)
-      ? next
-      : withSetupViewOfCards(next);
-  },
+  reducer: reduce,
   middleware: (getDefaultMiddleware) =>
     getDefaultMiddleware({
       serializableCheck: {

@@ -2,13 +2,17 @@
 import { SwapTransactionKind, type WalletTransaction } from "gui-shared/models";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { untilDialogGone } from "@/shared/test/testSupport";
+import { ThemeProvider } from "@mui/material/styles";
+import { Theme } from "gui-shared/components";
+import { browserThemes } from "@/app/theme";
 import { WalletActivity } from "./WalletActivity";
 
-vi.mock(
-  "gui-shared/components",
-  async () => (await import("@/shared/test/testSupport")).displayComponents,
-);
+vi.mock("gui-shared/components", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("gui-shared/components")>()),
+  ...(await import("@/shared/test/testSupport")).displayComponents,
+}));
 
 const now = new Date(2026, 9, 30, 15, 0);
 const seconds = (date: Date) => Math.floor(date.getTime() / 1_000);
@@ -109,12 +113,14 @@ async function render(shown = transactions) {
   root = createRoot(element);
   await act(async () =>
     root!.render(
-      <WalletActivity
-        transactions={shown}
-        status={{ type: "ready" }}
-        onRetry={() => {}}
-        now={now}
-      />,
+      <ThemeProvider theme={browserThemes[Theme.Dark]}>
+        <WalletActivity
+          transactions={shown}
+          status={{ type: "ready" }}
+          onRetry={() => {}}
+          now={now}
+        />
+      </ThemeProvider>,
     ),
   );
 }
@@ -125,32 +131,56 @@ function row(txid: string): HTMLElement {
   )!;
 }
 
+function date(txid: string): string | null | undefined {
+  return row(txid).querySelector("td")?.textContent;
+}
+
+async function close() {
+  await act(async () =>
+    [...document.querySelectorAll<HTMLElement>('[role="dialog"] button')]
+      .find((button) => button.textContent === "Done")!
+      .click(),
+  );
+  await untilDialogGone();
+}
+
 async function click(testId: string) {
   await act(async () =>
     document.querySelector<HTMLElement>(`[data-testid="${testId}"]`)!.click(),
   );
 }
 
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+});
+
 afterEach(async () => {
   await act(async () => root?.unmount());
   root = null;
   document.body.innerHTML = "";
+  vi.unstubAllGlobals();
 });
 
+const time = (hours: number, minutes: number) =>
+  new Intl.DateTimeFormat(undefined, { timeStyle: "short" }).format(
+    new Date(2026, 9, 30, hours, minutes),
+  );
+
 describe("WalletActivity", () => {
-  it("groups the transactions by day, newest first", async () => {
+  it("dates each transaction with its day and time, newest first", async () => {
     await render();
-    const days = [...document.querySelectorAll("h3")].map(
-      (heading) => heading.textContent,
-    );
-    expect(days).toEqual([
-      "Today",
-      "Yesterday",
-      new Intl.DateTimeFormat(undefined, {
-        day: "numeric",
-        month: "long",
-      }).format(new Date(2026, 9, 26)),
-    ]);
+    const day = new Intl.DateTimeFormat(undefined, {
+      day: "numeric",
+      month: "long",
+    }).format(new Date(2026, 9, 26));
+
+    expect(date("pending")).toBe(`Today, ${time(14, 2)}`);
+    expect(date("aa".repeat(32))).toBe(`Today, ${time(11, 40)}`);
+    expect(date("refund")).toBe(`Yesterday, ${time(22, 16)}`);
+    expect(date("sent")).toBe(`${day}, ${time(18, 5)}`);
+    expect(
+      [...document.querySelectorAll("th")].map((cell) => cell.textContent),
+    ).toEqual(["Date", "Transaction", "Amount", "Actions"]);
   });
 
   it("signs the exact amounts and tags pending and swap rows", async () => {
@@ -162,7 +192,7 @@ describe("WalletActivity", () => {
 
     const lock = row("aa".repeat(32)).textContent;
     expect(lock).toContain("Bitcoin locked for a swap");
-    expect(lock).toContain("Swap");
+    expect(lock).toContain("Bitcoin locked for a swapSwap swap-→");
     expect(lock).toContain("→ 141671940000 piconero");
     expect(lock).toContain("−0.00111000 BTC");
     expect(lock).not.toContain("Pending");
@@ -172,6 +202,34 @@ describe("WalletActivity", () => {
     expect(row("sent").textContent).toContain("Sent");
     expect(row("sent").textContent).toContain("to bc1qxg37…jqzsa");
     expect(row("sent").textContent).toContain("−0.00050200 BTC");
+  });
+
+  it("names the on-chain backup of a swap and tags its swap", async () => {
+    const backupTxid = "bb".repeat(32);
+    await render([
+      {
+        txid: backupTxid,
+        received_sats: 0,
+        sent_sats: 1_000,
+        fee_sats: 1_000,
+        confirmation: {
+          type: "Confirmed",
+          content: { height: 12, time: seconds(new Date(2026, 9, 30, 11, 50)) },
+        },
+        swap: {
+          ...swap,
+          kind: SwapTransactionKind.BitcoinApollo,
+          transactions: [
+            ...swap.transactions,
+            { kind: SwapTransactionKind.BitcoinApollo, txid: backupTxid },
+          ],
+        },
+      },
+    ]);
+
+    const backup = row(backupTxid).textContent;
+    expect(backup).toContain("Swap data backed up on-chainSwap swap-");
+    expect(backup).toContain("−0.00001000 BTC");
   });
 
   it("keeps a confirmed transaction with an unusable time", async () => {
@@ -185,29 +243,137 @@ describe("WalletActivity", () => {
         },
       },
     ]);
-    expect(document.querySelector("h3")?.textContent).toBe("Date unknown");
+    expect(date("aa".repeat(32))).toBe("Date unknown");
     expect(row("aa".repeat(32)).textContent).toContain("−0.00111000 BTC");
   });
 
-  it("filters deposits and swaps, and files a Monero redeem under swaps", async () => {
+  it("gives every row, a Monero redeem too, a details button beside its link", async () => {
     await render(withRedeem(now.getTime() * 1_000));
-    await click("wallet-activity-filter-deposits");
-    expect(row("pending")).not.toBeNull();
-    expect(row("aa".repeat(32))).toBeNull();
-    expect(row("refund")).toBeNull();
-    expect(row("sent")).toBeNull();
-    expect(row(redeemTxid)).toBeNull();
-
-    await click("wallet-activity-filter-swaps");
-    expect(row("pending")).toBeNull();
-    expect(row("aa".repeat(32))).not.toBeNull();
-    expect(row("refund")).not.toBeNull();
-    expect(row("sent")).toBeNull();
-    expect(row(redeemTxid)).not.toBeNull();
+    const rowNames = new Set<string>();
+    for (const txid of [
+      "pending",
+      "aa".repeat(32),
+      "refund",
+      "sent",
+      redeemTxid,
+    ]) {
+      const actions = [
+        ...row(txid).querySelectorAll("td:last-child > div > *"),
+      ];
+      const [details, explorer] = actions.map(
+        (action) => action.getAttribute("aria-label") ?? "",
+      );
+      const rowName = details.replace(/^View details: /, "");
+      expect(explorer).toBe(`Open in block explorer: ${rowName}`);
+      const shownDate = date(txid);
+      if (shownDate) expect(rowName.endsWith(`, ${shownDate}`)).toBe(true);
+      rowNames.add(rowName);
+      expect(actions[0].getAttribute("data-testid")).toBe(
+        `wallet-activity-details-${txid}`,
+      );
+    }
+    expect(rowNames.size).toBe(5);
   });
 
-  it("opens the details of the swap of a swap row", async () => {
+  it("opens the details of a transaction of no swap", async () => {
     await render();
+    await click("wallet-activity-details-sent");
+
+    const dialog = document.querySelector<HTMLElement>(
+      '[data-testid="wallet-transaction-details-dialog-sent"]',
+    )!;
+    const text = dialog.textContent;
+    expect(text).toContain("Transaction details");
+    expect(text).toContain("TypeSent");
+    expect(text).toContain("Amount, fee included−0.00050200 BTC");
+    expect(text).toContain("Of which network fee0.00000200 BTC");
+    expect(text).toContain("StatusConfirmed");
+    expect(text).toContain(
+      "First address paidbc1qxg37xxxxxxxxxxxxxxxxxxxxxxjqzsa",
+    );
+    expect(text).toContain("Transaction IDsent");
+    expect(dialog.querySelector<HTMLAnchorElement>("a")?.href).toMatch(
+      /^https:\/\/mempool\.space(\/testnet)?\/tx\/sent$/,
+    );
+    expect(
+      document.querySelector('[data-testid^="past-swap-details-dialog-"]'),
+    ).toBeNull();
+
+    await close();
+    await click("wallet-activity-pending");
+    const pending = document.querySelector(
+      '[data-testid="wallet-transaction-details-dialog-pending"]',
+    )!.textContent;
+    expect(pending).toContain("TypeReceived");
+    expect(pending).toContain("StatusPending");
+    expect(pending).toContain(
+      "Received atbc1q0g9lxxxxxxxxxxxxxxxxxxxxxxx4rrqa",
+    );
+    expect(pending).toContain("Amount+0.00250000 BTC");
+    expect(pending).not.toContain("Network fee");
+  });
+
+  it("says where Bitcoin arrives while there are no transactions", async () => {
+    await render([]);
+    expect(
+      document.querySelector('[data-testid="wallet-activity"] > p')!
+        .textContent,
+    ).toBe(
+      "No transactions yet. Bitcoin sent to your wallet address shows here.",
+    );
+    expect(document.querySelectorAll("tbody tr[data-blank]")).toHaveLength(3);
+  });
+
+  it("shows no fee on a deposit, as the sender paid it", async () => {
+    await render([{ ...transactions[0], fee_sats: 300 }]);
+    await click("wallet-activity-details-pending");
+    const text = document.querySelector(
+      '[data-testid="wallet-transaction-details-dialog-pending"]',
+    )!.textContent;
+    expect(text).not.toContain("fee");
+    expect(text).not.toContain("0.00000300");
+  });
+
+  it("shows the confirmation of a transaction whose details are open", async () => {
+    await render();
+    await click("wallet-activity-details-pending");
+    const dialog = () =>
+      document.querySelector(
+        '[data-testid="wallet-transaction-details-dialog-pending"]',
+      )!.textContent;
+    expect(dialog()).toContain("StatusPending");
+
+    const confirmed: WalletTransaction = {
+      ...transactions[0],
+      confirmation: {
+        type: "Confirmed",
+        content: { height: 13, time: seconds(new Date(2026, 9, 30, 14, 30)) },
+      },
+    };
+    await act(async () =>
+      root!.render(
+        <ThemeProvider theme={browserThemes[Theme.Dark]}>
+          <WalletActivity
+            transactions={[confirmed, ...transactions.slice(1)]}
+            status={{ type: "ready" }}
+            onRetry={() => {}}
+            now={now}
+          />
+        </ThemeProvider>,
+      ),
+    );
+    expect(dialog()).toContain("StatusConfirmed");
+    expect(dialog()).toContain(`DateToday, ${time(14, 30)}`);
+  });
+
+  it("opens the details of a swap from its button, and from its row", async () => {
+    await render();
+    await click(`wallet-activity-details-${"aa".repeat(32)}`);
+    expect(
+      document.querySelector('[data-testid="past-swap-details-dialog-swap-1"]'),
+    ).not.toBeNull();
+    await close();
+
     await click(`wallet-activity-${"aa".repeat(32)}`);
     const dialog = document.querySelector(
       '[data-testid="past-swap-details-dialog-swap-1"]',
@@ -225,8 +391,8 @@ describe("WalletActivity", () => {
     const finished = new Date(2026, 9, 30, 12, 30);
     await render(withRedeem(finished.getTime() * 1_000));
 
-    const rows = [...document.querySelectorAll("li")].map((item) =>
-      item.firstElementChild?.getAttribute("data-testid"),
+    const rows = [...document.querySelectorAll("tbody tr")].map((item) =>
+      item.getAttribute("data-testid"),
     );
     expect(rows).toEqual([
       "wallet-activity-pending",
@@ -242,11 +408,9 @@ describe("WalletActivity", () => {
     expect(redeem).toContain("+141671940000 piconero");
     expect(redeem).not.toContain("Pending");
 
-    const link = row(redeemTxid)
-      .closest("li")!
-      .querySelector<HTMLAnchorElement>(
-        '[data-testid="wallet-activity-explorer"]',
-      )!;
+    const link = row(redeemTxid).querySelector<HTMLAnchorElement>(
+      '[data-testid="wallet-activity-explorer"]',
+    )!;
     expect(link.href).toMatch(
       new RegExp(`^https://(stagenet\\.)?xmrchain\\.net/tx/${redeemTxid}$`),
     );
@@ -255,11 +419,11 @@ describe("WalletActivity", () => {
   it("marks the Monero redeem of a running swap as pending", async () => {
     await render(withRedeem());
 
-    expect(document.querySelector("h3")?.textContent).toBe("Pending");
+    expect(date(redeemTxid)).toBe("");
     expect(row(redeemTxid).textContent).toContain("Pending");
   });
 
-  it("links every transaction to the block explorer, beside its row", async () => {
+  it("links every transaction to the block explorer, apart from its details", async () => {
     await render();
     const links = [
       ...document.querySelectorAll<HTMLAnchorElement>(
@@ -271,8 +435,8 @@ describe("WalletActivity", () => {
     expect(links[0].href).toMatch(
       /^https:\/\/mempool\.space(\/testnet)?\/tx\/pending$/,
     );
-    expect(
-      links[1].closest(`[data-testid="wallet-activity-${"aa".repeat(32)}"]`),
-    ).toBeNull();
+    links[1].addEventListener("click", (event) => event.preventDefault());
+    await act(async () => links[1].click());
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
 });

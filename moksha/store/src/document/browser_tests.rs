@@ -2,11 +2,11 @@ use super::*;
 use crate::log::Record;
 use automerge::{transaction::Transactable, ReadDoc, ROOT};
 
-async fn open(name: &str, actor: ActorId) -> Result<Document> {
+async fn open(name: &str, actor: ActorId) -> Result<Document, DocumentError> {
     Document::open(name, actor, || Ok(())).await
 }
 
-async fn temporary(actor: ActorId) -> Result<Document> {
+async fn temporary(actor: ActorId) -> Result<Document, DocumentError> {
     open(&format!("document-test-{}", uuid::Uuid::new_v4()), actor).await
 }
 
@@ -20,7 +20,7 @@ async fn reload_then_append_writes_one_new_change() {
     let name = format!("document-reload-append-{}", uuid::Uuid::new_v4());
     let document = open(&name, actor(1)).await.expect("open document");
     document
-        .change(|document| document.put(ROOT, "first", "one").map_err(Into::into))
+        .change_best_effort(|document| document.put(ROOT, "first", "one").map_err(Into::into))
         .await
         .expect("write first change");
     assert_eq!(document.log_records().expect("read log").len(), 1);
@@ -28,7 +28,7 @@ async fn reload_then_append_writes_one_new_change() {
 
     let document = open(&name, actor(1)).await.expect("reload document");
     document
-        .change(|document| document.put(ROOT, "second", "two").map_err(Into::into))
+        .change_best_effort(|document| document.put(ROOT, "second", "two").map_err(Into::into))
         .await
         .expect("write second change");
     let records = document.log_records().expect("read log");
@@ -53,11 +53,11 @@ async fn an_orphan_survives_reload_and_resolves_with_its_dependency() {
     moksha_test_storage::install();
     let source = temporary(actor(2)).await.expect("open source");
     source
-        .change(|document| document.put(ROOT, "first", "one").map_err(Into::into))
+        .change_best_effort(|document| document.put(ROOT, "first", "one").map_err(Into::into))
         .await
         .expect("write dependency");
     source
-        .change(|document| document.put(ROOT, "second", "two").map_err(Into::into))
+        .change_best_effort(|document| document.put(ROOT, "second", "two").map_err(Into::into))
         .await
         .expect("write dependent change");
     let records = source.log_records().expect("read source log");
@@ -108,17 +108,169 @@ async fn a_skipped_blob_id_is_durable_and_idempotent() {
 }
 
 #[wasm_bindgen_test::wasm_bindgen_test]
-async fn a_failed_change_append_drops_the_document() {
+async fn a_refused_best_effort_change_stays_usable_and_heals_on_the_next_write() {
     moksha_test_storage::install();
-    let document = temporary(actor(4)).await.expect("open document");
-    document.close_log_for_test();
-    assert!(document
-        .change(|document| document.put(ROOT, "first", "one").map_err(Into::into))
+    let name = format!("document-best-effort-{}", uuid::Uuid::new_v4());
+    let document = open(&name, actor(4)).await.expect("open document");
+    moksha_test_storage::fail_writes(1);
+    document
+        .change_best_effort(|document| document.put(ROOT, "first", "one").map_err(Into::into))
         .await
-        .is_err());
-    assert!(document.read(|_| Ok(())).is_err());
-    assert!(document
-        .change(|document| document.put(ROOT, "second", "two").map_err(Into::into))
+        .expect("keep the change in memory");
+    assert!(!document.diagnostics().await.expect("read diagnostics").durable);
+    assert_eq!(document.log_records().expect("read log").len(), 1);
+    document
+        .read(|document| {
+            assert!(document.get(ROOT, "first")?.is_some());
+            Ok(())
+        })
+        .expect("read the change from memory");
+
+    document
+        .change_best_effort(|document| document.put(ROOT, "second", "two").map_err(Into::into))
         .await
-        .is_err());
+        .expect("write after storage recovered");
+    assert!(document.diagnostics().await.expect("read diagnostics").durable);
+    drop(document);
+
+    let document = open(&name, actor(4)).await.expect("reload document");
+    assert_eq!(document.log_records().expect("read log").len(), 2);
+    document
+        .read(|document| {
+            assert!(document.get(ROOT, "first")?.is_some());
+            assert!(document.get(ROOT, "second")?.is_some());
+            Ok(())
+        })
+        .expect("read the healed document");
+}
+
+#[wasm_bindgen_test::wasm_bindgen_test]
+async fn ensure_durable_writes_a_refused_change() {
+    moksha_test_storage::install();
+    let name = format!("document-ensure-durable-{}", uuid::Uuid::new_v4());
+    let document = open(&name, actor(6)).await.expect("open document");
+    moksha_test_storage::fail_writes(2);
+    document
+        .change_best_effort(|document| document.put(ROOT, "first", "one").map_err(Into::into))
+        .await
+        .expect("keep the change in memory");
+    let err = document
+        .ensure_durable()
+        .await
+        .expect_err("ensure_durable must fail while storage fails");
+    assert!(
+        matches!(err, DocumentError::Log(LogError::Storage(_))),
+        "unexpected error: {err:?}"
+    );
+    assert!(!document.diagnostics().await.expect("read diagnostics").durable);
+
+    document.ensure_durable().await.expect("flush after recovery");
+    assert!(document.diagnostics().await.expect("read diagnostics").durable);
+    drop(document);
+
+    let document = open(&name, actor(6)).await.expect("reload document");
+    assert_eq!(document.log_records().expect("read log").len(), 1);
+}
+
+#[wasm_bindgen_test::wasm_bindgen_test]
+async fn a_refused_required_change_leaves_the_document_unchanged() {
+    moksha_test_storage::install();
+    let name = format!("document-required-{}", uuid::Uuid::new_v4());
+    let document = open(&name, actor(7)).await.expect("open document");
+    moksha_test_storage::fail_writes(1);
+    let err = document
+        .change_durable(|document| document.put(ROOT, "lost", "one").map_err(Into::into))
+        .await
+        .expect_err("required change must fail");
+    assert!(
+        matches!(err, DocumentError::Log(LogError::Storage(_))),
+        "unexpected error: {err:?}"
+    );
+    assert!(document.diagnostics().await.expect("read diagnostics").durable);
+    assert!(document.log_records().expect("read log").is_empty());
+    document
+        .read(|document| {
+            assert!(document.get(ROOT, "lost")?.is_none());
+            Ok(())
+        })
+        .expect("read the unchanged document");
+
+    document
+        .change_durable(|document| document.put(ROOT, "kept", "two").map_err(Into::into))
+        .await
+        .expect("write after the refusal");
+    drop(document);
+
+    let document = open(&name, actor(7)).await.expect("reload document");
+    assert_eq!(document.log_records().expect("read log").len(), 1);
+    document
+        .read(|document| {
+            assert!(document.get(ROOT, "lost")?.is_none());
+            assert!(document.get(ROOT, "kept")?.is_some());
+            Ok(())
+        })
+        .expect("read the reloaded document");
+}
+
+#[wasm_bindgen_test::wasm_bindgen_test]
+async fn a_refused_required_receive_leaves_the_document_unchanged() {
+    moksha_test_storage::install();
+    let mut source = AutoCommit::new();
+    source.put(ROOT, "remote", 1).expect("write source");
+    source.commit();
+    let bytes = source.get_changes(&[])[0].raw_bytes().to_vec();
+    let document = temporary(actor(8)).await.expect("open document");
+    moksha_test_storage::fail_writes(1);
+    let err = document
+        .receive_durable(bytes.clone())
+        .await
+        .expect_err("required receive must fail");
+    assert!(
+        matches!(err, DocumentError::Log(LogError::Storage(_))),
+        "unexpected error: {err:?}"
+    );
+    assert!(document.log_records().expect("read log").is_empty());
+    document
+        .read(|document| {
+            assert!(document.get(ROOT, "remote")?.is_none());
+            Ok(())
+        })
+        .expect("read the unchanged document");
+
+    document
+        .receive_durable(bytes)
+        .await
+        .expect("receive after the refusal");
+    assert_eq!(document.log_records().expect("read log").len(), 1);
+}
+
+#[wasm_bindgen_test::wasm_bindgen_test]
+async fn a_change_that_landed_after_an_error_is_replaced_by_the_next_write() {
+    moksha_test_storage::install();
+    let name = format!("document-landed-{}", uuid::Uuid::new_v4());
+    let document = open(&name, actor(9)).await.expect("open document");
+    moksha_test_storage::land_then_fail_writes(1);
+    let err = document
+        .change_durable(|document| document.put(ROOT, "landed", "one").map_err(Into::into))
+        .await
+        .expect_err("required change must fail");
+    assert!(
+        matches!(err, DocumentError::Log(LogError::Storage(_))),
+        "unexpected error: {err:?}"
+    );
+    document
+        .change_durable(|document| document.put(ROOT, "next", "two").map_err(Into::into))
+        .await
+        .expect("write after the unknown outcome");
+    drop(document);
+
+    let document = open(&name, actor(9)).await.expect("reload document");
+    assert_eq!(document.log_records().expect("read log").len(), 1);
+    document
+        .read(|document| {
+            assert!(document.get(ROOT, "landed")?.is_none());
+            assert!(document.get(ROOT, "next")?.is_some());
+            Ok(())
+        })
+        .expect("read the reloaded document");
 }

@@ -46,7 +46,7 @@ function inputs(overrides: Partial<SwapSetupInputs> = {}): SwapSetupInputs {
     estimates: {},
     enteredEstimateStatus: { type: "idle" },
     moneroAddress: "",
-    usesExtension: false,
+    isWidget: false,
     ...overrides,
   };
 }
@@ -122,7 +122,7 @@ describe("swapSetupModel", () => {
     },
   );
 
-  it("needs a Monero address only outside the extension", () => {
+  it("needs a Monero address only outside the widget", () => {
     const amount = {
       bitcoinAmountInput: "0.0005",
       estimates: { [BitcoinLockEstimatePurpose.Entered]: entered },
@@ -130,7 +130,7 @@ describe("swapSetupModel", () => {
 
     expect(swapSetupModel(inputs(amount)).swapIsValid).toBe(false);
     expect(
-      swapSetupModel(inputs({ ...amount, usesExtension: true })).swapIsValid,
+      swapSetupModel(inputs({ ...amount, isWidget: true })).swapIsValid,
     ).toBe(true);
   });
 
@@ -151,6 +151,30 @@ describe("swapSetupModel", () => {
       ["swap-amount-50", 50_000],
       ["swap-amount-75", 70_000],
     ]);
+  });
+
+  it("rounds the minimum up only while it stays below the maker's maximum", () => {
+    const minimumSats = (maximumLock: number) =>
+      swapSetupModel(
+        inputs({
+          quote: { ...quote, max_quantity: maximumLock },
+          estimates: {
+            [BitcoinLockEstimatePurpose.Min]: estimate(
+              BitcoinLockEstimatePurpose.Min,
+              11_234,
+              10_000,
+            ),
+            [BitcoinLockEstimatePurpose.Max]: estimate(
+              BitcoinLockEstimatePurpose.Max,
+              maximumLock + 1_234,
+              maximumLock,
+            ),
+          },
+        }),
+      ).minimumSats;
+
+    expect(minimumSats(100_000)).toBe(11_300);
+    expect(minimumSats(10_050)).toBe(11_234);
   });
 
   it("starts an empty field at the wallet maximum, or at the maker's minimum for an empty wallet", () => {

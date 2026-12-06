@@ -21,10 +21,7 @@ import {
   websiteCaptchaDismissed,
   websiteCaptchasCleared,
 } from "./captchaSlice";
-import {
-  extensionSnapshot,
-  extensionSnapshotReceived,
-} from "./extensionProtocol";
+import { widgetSnapshot, widgetSnapshotReceived } from "./widgetSnapshot";
 import { makerSubscriptionRetryRequested } from "./makerSlice";
 import { store } from "./store";
 
@@ -332,48 +329,50 @@ it("keeps what the extension delivered to a website until it takes it back", () 
   ).toEqual(statuses);
 });
 
-it("gives a website the open challenges, the failure and the request, and keeps its own choice", () => {
+it("gives a widget the open challenges, the failure and the request, and keeps its own choice", () => {
   store.dispatch(extensionReconnected());
   store.dispatch(captchaSetAside({ request_id: "site", starts: [] }));
-  const snapshot = extensionSnapshot({
-    ...store.getState(),
-    captcha: {
-      captchaChallenges: [
-        { ...challenge("open", 1_000), received_at_ms: 1_000 },
-        { ...challenge("other", 2_000), received_at_ms: 2_000 },
-      ].map(({ other_methods_running: _, ...open }) => open),
-      captchaOtherMethodsRunning: ["other"],
-      captchaError: "/home/user/secret failed",
-      captchaRequest: { type: "failed", error: "/home/user/secret failed" },
-      captchaAside: { request_id: "open", starts: ["flow"] },
-      delegatedChallenges: {
-        open: {
-          requestId: "open",
-          siteKey: "site-key",
-          submitted: true,
-          error: "/home/user/secret failed",
+  const snapshot = widgetSnapshot(
+    {
+      ...store.getState(),
+      captcha: {
+        captchaChallenges: [
+          { ...challenge("open", 1_000), received_at_ms: 1_000 },
+          { ...challenge("other", 2_000), received_at_ms: 2_000 },
+        ].map(({ other_methods_running: _, ...open }) => open),
+        captchaOtherMethodsRunning: ["other"],
+        captchaError: "/home/user/secret failed",
+        captchaRequest: { type: "failed", error: "/home/user/secret failed" },
+        captchaAside: { request_id: "open", starts: ["flow"] },
+        delegatedChallenges: {
+          open: {
+            requestId: "open",
+            siteKey: "site-key",
+            submitted: true,
+            error: "/home/user/secret failed",
+          },
         },
-      },
-      deliveredChallenges: {
-        open: {
-          requestId: "open",
-          siteKey: "site-key",
-          submitted: false,
-          error: null,
-          nonce: "capability",
+        deliveredChallenges: {
+          open: {
+            requestId: "open",
+            siteKey: "site-key",
+            submitted: false,
+            error: null,
+            nonce: "capability",
+          },
         },
       },
     },
-  });
+    {
+      makerPeer: "maker-peer",
+      ownsSwap: () => true,
+      walletToken: () => "token",
+      bitcoinRevision: () => 1,
+    },
+  );
   expect(snapshot.captcha).toEqual({
     captchaChallenges: [
-      {
-        request_id: "open",
-        site_key: "site-key",
-        timeout_secs: 120,
-        required: true,
-        received_at_ms: 1_000,
-      },
+      { request_id: "open", site_key: "site-key", required: true },
     ],
     captchaError:
       "The operation failed. Open the extension's logs for details.",
@@ -383,7 +382,7 @@ it("gives a website the open challenges, the failure and the request, and keeps 
     },
   });
 
-  store.dispatch(extensionSnapshotReceived(snapshot));
+  store.dispatch(widgetSnapshotReceived(snapshot));
   expect(store.getState().captcha).toEqual({
     ...snapshot.captcha,
     captchaOtherMethodsRunning: [],

@@ -15,9 +15,8 @@ import {
   type BrowserStartFlow,
   type BrowserSwapDriver,
 } from "@/state/swapsSlice";
-import { selectDismissedCards } from "@/state/swapCardsSlice";
 import type { BrowserRootState } from "@/state/store";
-import { selectWallet } from "@/state/walletSlice";
+import { selectWalletOpen } from "@/state/walletSlice";
 import { selectResumableSwaps } from "@/state/historySlice";
 import {
   selectMakerSubscription,
@@ -42,11 +41,6 @@ export type SwapCardAction =
   | { type: "none" }
   | { type: "cancel"; stopping: boolean }
   | { type: "dismiss"; label: "Done" | "Dismiss" | "Archive error" };
-
-export interface DismissedSwapFailure {
-  swapId: string;
-  error: string;
-}
 
 export function selectSwapCardAction(
   driver: BrowserSwapDriver | null,
@@ -83,19 +77,6 @@ export const selectVisibleResumableSwaps = createSelector(
     }),
 );
 
-export const selectDismissedSwapFailures = createSelector(
-  [selectDismissedCards],
-  (cards): DismissedSwapFailure[] => {
-    const failures: DismissedSwapFailure[] = [];
-    for (const [swapId, card] of Object.entries(cards)) {
-      if (card.type === "failed") {
-        failures.push({ swapId, error: card.error });
-      }
-    }
-    return failures;
-  },
-);
-
 export function selectPendingLockBitcoinApproval(
   state: BrowserRootState,
   swapId: string,
@@ -109,55 +90,69 @@ export function selectPendingLockBitcoinApproval(
   );
 }
 
-export function selectMakerOfferView(state: BrowserRootState): MakerOfferView {
-  const startFlow = selectPreRunStartFlow(state);
-  if (startFlow?.request.step.type === "Starting") {
-    return { type: "starting", flow: startFlow };
-  }
-  if (startFlow?.request.step.type === "Approve") {
-    return { type: "approving", flow: startFlow };
-  }
+export const selectMakerOfferView = createSelector(
+  [
+    selectPreRunStartFlow,
+    selectWalletOpen,
+    selectMakerSubscription,
+    selectQuotes,
+    (state: BrowserRootState) => state.p2p.connectionStatus,
+    selectNextRedialAttemptAtMs,
+  ],
+  (
+    startFlow,
+    walletOpen,
+    subscription,
+    quotes,
+    connectionStatus,
+    nextRedialAttemptAtMs,
+  ): MakerOfferView => {
+    if (startFlow?.request.step.type === "Starting") {
+      return { type: "starting", flow: startFlow };
+    }
+    if (startFlow?.request.step.type === "Approve") {
+      return { type: "approving", flow: startFlow };
+    }
 
-  const maker = deploymentMaker(BUILD_NETWORK).address;
-  if (maker === "" || selectWallet(state) == null) {
-    return { type: "idle" };
-  }
+    const maker = deploymentMaker(BUILD_NETWORK).address;
+    if (maker === "" || !walletOpen) {
+      return { type: "idle" };
+    }
 
-  const subscription = selectMakerSubscription(state);
-  if (subscription == null || subscription.maker !== maker) {
-    return { type: "idle" };
-  }
+    if (subscription == null || subscription.maker !== maker) {
+      return { type: "idle" };
+    }
 
-  if (subscription.type === "requested") {
-    return { type: "subscribing" };
-  }
+    if (subscription.type === "requested") {
+      return { type: "subscribing" };
+    }
 
-  if (subscription.type === "failed") {
-    return { type: "failed", error: subscription.error };
-  }
+    if (subscription.type === "failed") {
+      return { type: "failed", error: subscription.error };
+    }
 
-  const quote = selectQuotes(state)[subscription.peer_id];
-  if (quote != null) {
-    return { type: "quoted", quote };
-  }
+    const quote = quotes[subscription.peer_id];
+    if (quote != null) {
+      return { type: "quoted", quote };
+    }
 
-  const connection = state.p2p.connectionStatus[subscription.peer_id];
-  if (connection == null) {
-    return { type: "subscribed" };
-  }
+    const connection = connectionStatus[subscription.peer_id];
+    if (connection == null) {
+      return { type: "subscribed" };
+    }
 
-  switch (connection) {
-    case ConnectionStatus.Connected:
-      return { type: "requesting" };
-    case ConnectionStatus.Dialing:
-      return { type: "dialing" };
-    case ConnectionStatus.Disconnected:
-      return {
-        type: "disconnected",
-        nextAttemptAtMs:
-          selectNextRedialAttemptAtMs(state)[subscription.peer_id] ?? null,
-      };
-    default:
-      return exhaustiveGuard(connection);
-  }
-}
+    switch (connection) {
+      case ConnectionStatus.Connected:
+        return { type: "requesting" };
+      case ConnectionStatus.Dialing:
+        return { type: "dialing" };
+      case ConnectionStatus.Disconnected:
+        return {
+          type: "disconnected",
+          nextAttemptAtMs: nextRedialAttemptAtMs[subscription.peer_id] ?? null,
+        };
+      default:
+        return exhaustiveGuard(connection);
+    }
+  },
+);

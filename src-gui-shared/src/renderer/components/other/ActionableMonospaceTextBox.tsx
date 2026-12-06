@@ -13,11 +13,10 @@ import {
   FileCopyOutlined,
   QrCode as QrCodeIcon,
 } from "@mui/icons-material";
-import { copyToClipboard } from "#host/host.ts";
 import { useId, useState } from "react";
 import MonospaceTextBox from "./MonospaceTextBox";
 import QRCode from "react-qr-code";
-import { useSnackbar } from "notistack";
+import useCopyWithFeedback from "./useCopyWithFeedback";
 
 type ModalProps = {
   open: boolean;
@@ -123,36 +122,14 @@ export default function ActionableMonospaceTextBox({
   spoilerText,
   truncate = false,
 }: Props) {
-  const [copied, setCopied] = useState(false);
+  const { copied, copy: handleCopy } = useCopyWithFeedback(content);
   const [qrCodeOpen, setQrCodeOpen] = useState(false);
   const [isEitherButtonHovered, setEitherButtonHovered] = useState(false);
   const [copyHintSuppressed, setCopyHintSuppressed] = useState(false);
   const [isRevealed, setIsRevealed] = useState(
     initiallyRevealed || !spoilerText,
   );
-  const { enqueueSnackbar } = useSnackbar();
   const concealed = spoilerText != null && !isRevealed;
-
-  const handleCopy = async () => {
-    if (!content) return;
-    try {
-      await copyToClipboard(content);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-      enqueueSnackbar("Copied", {
-        variant: "default",
-        autoHideDuration: 2000,
-        preventDuplicate: true,
-        action: () => null,
-        anchorOrigin: { vertical: "bottom", horizontal: "center" },
-      });
-    } catch (error: unknown) {
-      enqueueSnackbar(
-        `Could not copy to the clipboard: ${error instanceof Error ? error.message : String(error)}`,
-        { variant: "error" },
-      );
-    }
-  };
 
   return (
     <>

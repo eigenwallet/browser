@@ -5,6 +5,12 @@ afterEach(() => {
   vi.resetModules();
 });
 
+const storageArea = () => ({
+  get: vi.fn(async () => ({})),
+  set: vi.fn(async () => {}),
+  remove: vi.fn(async () => {}),
+});
+
 function stubBrowser(tabs: { id: number; windowId: number }[]) {
   const browser = {
     runtime: {
@@ -12,29 +18,34 @@ function stubBrowser(tabs: { id: number; windowId: number }[]) {
       getURL: (path: string) => `moz-extension://test/${path}`,
       getManifest: () => ({ permissions: [] }),
       onMessage: { addListener: vi.fn() },
+      onConnect: { addListener: vi.fn() },
     },
     tabs: {
-      query: vi.fn(async ({ url }: { url: unknown }) =>
-        Array.isArray(url) ? [{ id: 4, windowId: 1 }] : tabs,
+      query: vi.fn(async ({ url }: { url?: unknown }) =>
+        url === undefined
+          ? [{ id: 4, windowId: 1, url: "https://swap.test/offer" }]
+          : tabs,
       ),
+      sendMessage: vi.fn(async () => {
+        throw new Error("Receiving end does not exist");
+      }),
       create: vi.fn(async () => ({ id: 8, windowId: 2 })),
       update: vi.fn(async () => ({})),
+      onUpdated: { addListener: vi.fn() },
+      onRemoved: { addListener: vi.fn() },
     },
     windows: {
-      create: vi.fn(async () => ({ id: 9, width: 600 })),
+      create: vi.fn(async (): Promise<{ id: number; width?: number }> => ({
+        id: 9,
+        width: 600,
+      })),
       get: vi.fn(async () => ({ focused: false })),
       getLastFocused: vi.fn(async () => ({ left: 0, top: 0, width: 1000 })),
       update: vi.fn(async (_id: number, _options: object) => ({})),
       remove: vi.fn(async (_id: number) => {}),
       onRemoved: { addListener: vi.fn() },
     },
-    storage: {
-      session: {
-        get: vi.fn(async () => ({})),
-        set: vi.fn(async () => {}),
-        remove: vi.fn(async () => {}),
-      },
-    },
+    storage: { local: storageArea(), session: storageArea() },
     scripting: {
       executeScript: vi.fn(async () => []),
       getRegisteredContentScripts: vi.fn(async () => []),
@@ -105,8 +116,10 @@ async function promptOpen(pending = false) {
     standardOrigins: [],
     defaultOrigins: [],
     network: "testnet",
-    siteMatches: [],
-    websites: new Promise(() => {}),
+    development: false,
+    grantLoopback: false,
+    widgets: new Promise(() => {}),
+    reportFailure: async () => {},
   });
   const questions = {
     pending: vi.fn(() => pending),
@@ -315,11 +328,13 @@ it("reaches open swap pages without opening a wallet tab, and the toolbar button
   const browser = stubBrowser([]);
   const { installBackground } = await import("./background");
   installBackground({
-    standardOrigins: [],
+    standardOrigins: ["https://swap.test"],
     defaultOrigins: [],
     network: "testnet",
-    siteMatches: ["https://swap.test/*"],
-    websites: new Promise(() => {}),
+    development: false,
+    grantLoopback: false,
+    widgets: new Promise(() => {}),
+    reportFailure: async () => {},
   });
   await vi.waitFor(() =>
     expect(browser.scripting.executeScript).toHaveBeenCalledWith({
@@ -327,9 +342,6 @@ it("reaches open swap pages without opening a wallet tab, and the toolbar button
       files: ["content.js"],
     }),
   );
-  expect(browser.tabs.query).toHaveBeenCalledWith({
-    url: ["https://swap.test/*"],
-  });
   expect(browser.tabs.create).not.toHaveBeenCalled();
   const [open] = browser.browserAction.onClicked.addListener.mock.calls[0] as [
     () => void,
@@ -341,4 +353,298 @@ it("reaches open swap pages without opening a wallet tab, and the toolbar button
       active: true,
     }),
   );
+});
+
+async function verifyBackground() {
+  const browser = stubBrowser([]);
+  const removed: ((windowId: number) => void)[] = [];
+  const messages: ((
+    message: Record<string, unknown> | undefined,
+    sender: ExtensionSender,
+  ) => Promise<unknown> | undefined)[] = [];
+  browser.windows.onRemoved.addListener.mockImplementation((listener) =>
+    removed.push(listener),
+  );
+  browser.runtime.onMessage.addListener.mockImplementation((listener) =>
+    messages.push(listener),
+  );
+  let next = 21;
+  browser.windows.create.mockImplementation(async () => ({
+    id: next++,
+    width: 400,
+  }));
+  const background = await import("./background");
+  background.installBackground({
+    standardOrigins: [],
+    defaultOrigins: [],
+    network: "testnet",
+    development: false,
+    grantLoopback: false,
+    widgets: new Promise(() => {}),
+    reportFailure: async () => {},
+  });
+  const info = (origin: string) => ({
+    origin,
+    network: "testnet",
+    wallet: "0a1b2c3d (testnet)",
+    maker: {
+      label: "Tag maker",
+      address: "/dns4/maker.test/tcp/443/wss/p2p/12D3KooWMaker",
+      peerId: "12D3KooWMaker",
+      routes: [
+        "/dns4/maker.test/tcp/443/wss/p2p/12D3KooWMaker",
+        "/dns4/maker-2.test/tcp/443/wss/p2p/12D3KooWMaker",
+      ],
+      quoteUrl: "https://maker.test/quote",
+    },
+  });
+  const popupInfo = (request: number) =>
+    messages
+      .map((listener) =>
+        listener(
+          { type: "moksha-verify-info" },
+          {
+            id: "moksha",
+            url: `moz-extension://test/verify-widget.html?${request}`,
+            frameId: 0,
+          },
+        ),
+      )
+      .find((answer) => answer !== undefined);
+  const close = (windowId: number) => {
+    for (const listener of removed) listener(windowId);
+  };
+  return { background, windows: browser.windows, info, popupInfo, close };
+}
+
+const popup = () => ({ opened: vi.fn(), closed: vi.fn() });
+
+function expectOpenedThenClosed(request: ReturnType<typeof popup>) {
+  expect(request.opened).toHaveBeenCalledOnce();
+  expect(request.closed).toHaveBeenCalledOnce();
+  expect(request.opened.mock.invocationCallOrder[0]).toBeLessThan(
+    request.closed.mock.invocationCallOrder[0],
+  );
+}
+
+it("gives the verification popup the website, network, maker and wallet of its widget", async () => {
+  const { background, info, popupInfo } = await verifyBackground();
+  await background.openVerifyWidget(info("https://orange.test"), popup());
+  await expect(popupInfo(1)).resolves.toEqual(info("https://orange.test"));
+});
+
+it("reports a verification popup as gone once, when the person closes it", async () => {
+  const { background, info, close } = await verifyBackground();
+  const request = popup();
+  await background.openVerifyWidget(info("https://orange.test"), request);
+  expect(request.opened).toHaveBeenCalledOnce();
+  close(5);
+  expect(request.closed).not.toHaveBeenCalled();
+  close(21);
+  close(21);
+  expect(request.closed).toHaveBeenCalledOnce();
+});
+
+it("reports a verification popup as gone when the next one replaces it", async () => {
+  const { background, windows, info, popupInfo, close } =
+    await verifyBackground();
+  const first = popup();
+  const second = popup();
+  await background.openVerifyWidget(info("https://orange.test"), first);
+  await background.openVerifyWidget(info("https://lemon.test"), second);
+  expect(windows.remove).toHaveBeenCalledWith(21);
+  expect(first.opened).toHaveBeenCalledOnce();
+  expect(second.opened).toHaveBeenCalledOnce();
+  expect(first.closed).toHaveBeenCalledOnce();
+  expect(second.closed).not.toHaveBeenCalled();
+  expect(popupInfo(1)).toBeUndefined();
+  await expect(popupInfo(2)).resolves.toEqual(info("https://lemon.test"));
+  close(21);
+  expect(first.closed).toHaveBeenCalledOnce();
+  expect(second.closed).not.toHaveBeenCalled();
+  close(22);
+  expect(second.closed).toHaveBeenCalledOnce();
+});
+
+const settle = () => new Promise((resolve) => setTimeout(resolve));
+
+it("opens a second verification only after the first, and the second keeps the popup", async () => {
+  const { background, windows, info, popupInfo, close } =
+    await verifyBackground();
+  let corner!: () => void;
+  windows.getLastFocused.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        corner = () => resolve({ left: 0, top: 0, width: 1000 });
+      }),
+  );
+  const first = popup();
+  const second = popup();
+  const a = background.openVerifyWidget(info("https://orange.test"), first);
+  const b = background.openVerifyWidget(info("https://lemon.test"), second);
+  await settle();
+  expect(windows.create).not.toHaveBeenCalled();
+  await expect(popupInfo(1)).resolves.toEqual(info("https://orange.test"));
+  expect(popupInfo(2)).toBeUndefined();
+
+  corner();
+  await Promise.all([a, b]);
+  expect(windows.create).toHaveBeenCalledTimes(2);
+  expect(windows.remove.mock.calls).toEqual([[21]]);
+  expect(first.closed).toHaveBeenCalledOnce();
+  expect(second.closed).not.toHaveBeenCalled();
+  expect(popupInfo(1)).toBeUndefined();
+  await expect(popupInfo(2)).resolves.toEqual(info("https://lemon.test"));
+  close(21);
+  expect(first.closed).toHaveBeenCalledOnce();
+  expect(second.closed).not.toHaveBeenCalled();
+  close(22);
+  expect(second.closed).toHaveBeenCalledOnce();
+});
+
+it("does not let a fast second verification overtake a slow first one", async () => {
+  const { background, windows, info, popupInfo, close } =
+    await verifyBackground();
+  let opened!: () => void;
+  windows.create.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        opened = () => resolve({ id: 31, width: 400 });
+      }),
+  );
+  const first = popup();
+  const second = popup();
+  const a = background.openVerifyWidget(info("https://orange.test"), first);
+  const b = background.openVerifyWidget(info("https://lemon.test"), second);
+  await settle();
+  expect(windows.create).toHaveBeenCalledOnce();
+
+  opened();
+  await Promise.all([a, b]);
+  expect(windows.remove.mock.calls).toEqual([[31]]);
+  expect(first.closed).toHaveBeenCalledOnce();
+  await expect(popupInfo(2)).resolves.toEqual(info("https://lemon.test"));
+  close(31);
+  expect(second.closed).not.toHaveBeenCalled();
+  close(21);
+  expect(second.closed).toHaveBeenCalledOnce();
+  expect(first.closed).toHaveBeenCalledOnce();
+});
+
+it("reports a verification popup as gone when the person closes it before it moves", async () => {
+  const { background, windows, info, close } = await verifyBackground();
+  windows.update.mockImplementationOnce(async (id: number) => {
+    throw new Error(`Invalid window ID: ${id}`);
+  });
+  const request = popup();
+
+  await background.openVerifyWidget(info("https://orange.test"), request);
+  expectOpenedThenClosed(request);
+  close(21);
+  expect(request.closed).toHaveBeenCalledOnce();
+
+  windows.update.mockImplementationOnce(async (id: number) => {
+    close(id);
+    throw new Error(`Invalid window ID: ${id}`);
+  });
+  const again = popup();
+  await background.openVerifyWidget(info("https://orange.test"), again);
+  expectOpenedThenClosed(again);
+});
+
+it("reports other failures to open the verification popup, and the next open still works", async () => {
+  const { background, windows, info, popupInfo } = await verifyBackground();
+  windows.update.mockRejectedValueOnce(new Error("The screen is gone"));
+  const request = popup();
+  await expect(
+    background.openVerifyWidget(info("https://orange.test"), request),
+  ).rejects.toThrow("The screen is gone");
+  expect(windows.remove.mock.calls).toEqual([[21]]);
+  expectOpenedThenClosed(request);
+  expect(popupInfo(1)).toBeUndefined();
+
+  windows.create.mockRejectedValueOnce(new Error("No popups"));
+  await expect(
+    background.openVerifyWidget(info("https://lemon.test"), popup()),
+  ).rejects.toThrow("No popups");
+  expect(popupInfo(2)).toBeUndefined();
+
+  await background.openVerifyWidget(info("https://lime.test"), popup());
+  expect(windows.remove).toHaveBeenCalledOnce();
+  await expect(popupInfo(3)).resolves.toEqual(info("https://lime.test"));
+});
+
+it("closes and reports a verification popup that Firefox opened without a width", async () => {
+  const { background, windows, info, popupInfo } = await verifyBackground();
+  windows.create.mockResolvedValueOnce({ id: 21, width: undefined });
+  const request = popup();
+  await expect(
+    background.openVerifyWidget(info("https://orange.test"), request),
+  ).rejects.toThrow("without a width");
+  expect(windows.update).not.toHaveBeenCalled();
+  expect(windows.remove.mock.calls).toEqual([[21]]);
+  expectOpenedThenClosed(request);
+  expect(popupInfo(1)).toBeUndefined();
+});
+
+it("keeps a verification popup that Firefox did not remove, and removes it at the next open", async () => {
+  const { background, windows, info, popupInfo, close } =
+    await verifyBackground();
+  const first = popup();
+  await background.openVerifyWidget(info("https://orange.test"), first);
+  windows.remove.mockRejectedValueOnce(new Error("Busy"));
+  const refused = popup();
+  await expect(
+    background.openVerifyWidget(info("https://lemon.test"), refused),
+  ).rejects.toThrow("Busy");
+  expect(refused.opened).not.toHaveBeenCalled();
+  expect(windows.create).toHaveBeenCalledOnce();
+  expect(first.closed).not.toHaveBeenCalled();
+  await expect(popupInfo(1)).resolves.toEqual(info("https://orange.test"));
+
+  const second = popup();
+  await background.openVerifyWidget(info("https://lime.test"), second);
+  expect(windows.remove.mock.calls).toEqual([[21], [21]]);
+  expect(first.closed).toHaveBeenCalledOnce();
+  expect(popupInfo(1)).toBeUndefined();
+  await expect(popupInfo(2)).resolves.toEqual(info("https://lime.test"));
+  close(21);
+  expect(first.closed).toHaveBeenCalledOnce();
+  expect(second.closed).not.toHaveBeenCalled();
+});
+
+it("keeps a popup that did not open right when Firefox does not remove it either", async () => {
+  const { background, windows, info, popupInfo } = await verifyBackground();
+  windows.update.mockRejectedValueOnce(new Error("The screen is gone"));
+  windows.remove.mockRejectedValueOnce(new Error("Busy"));
+  const request = popup();
+  await expect(
+    background.openVerifyWidget(info("https://orange.test"), request),
+  ).rejects.toThrow("did not open right and stays open");
+  expect(request.opened).toHaveBeenCalledOnce();
+  expect(request.closed).not.toHaveBeenCalled();
+  await expect(popupInfo(1)).resolves.toEqual(info("https://orange.test"));
+
+  await background.openVerifyWidget(info("https://lime.test"), popup());
+  expect(windows.remove.mock.calls).toEqual([[21], [21]]);
+  expect(windows.create).toHaveBeenCalledTimes(2);
+  expectOpenedThenClosed(request);
+});
+
+it("reports a verification popup as gone when Firefox reports its removal before its id", async () => {
+  const { background, windows, info, close } = await verifyBackground();
+  windows.create.mockImplementationOnce(async () => {
+    close(21);
+    return { id: 21, width: 400 };
+  });
+  windows.update.mockImplementationOnce(async (id: number) => {
+    throw new Error(`Invalid window ID: ${id}`);
+  });
+  const request = popup();
+  await background.openVerifyWidget(info("https://orange.test"), request);
+  expectOpenedThenClosed(request);
+
+  await background.openVerifyWidget(info("https://lime.test"), popup());
+  expect(windows.remove).not.toHaveBeenCalled();
+  expect(request.closed).toHaveBeenCalledOnce();
 });

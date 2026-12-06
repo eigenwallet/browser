@@ -16,7 +16,7 @@ import {
   swapTutorialPostponed,
   selectSwapTutorial,
 } from "@/state/browserSettingsSlice";
-import { usesExtension } from "@/engine-client/extensionTransport";
+import { isWidget } from "@/extension/platform/extensionRole";
 import { useBrowserSelector } from "@/state/store";
 import {
   SWAP_TUTORIAL_DESKTOP_MEDIA_QUERY,
@@ -44,7 +44,7 @@ export default function SwapTutorial({ active }: { active: boolean }) {
   const dispatch = useAppDispatch();
   const record = useBrowserSelector(selectSwapTutorial);
   const rehydrated = useBrowserSelector(
-    (state) => state.browserSettings._persist.rehydrated,
+    (state) => state.browserSettings._persist?.rehydrated ?? false,
   );
   const desktop = useMediaQuery(SWAP_TUTORIAL_DESKTOP_MEDIA_QUERY);
   const [mountedAtMs] = useState(() => Date.now());
@@ -62,7 +62,7 @@ export default function SwapTutorial({ active }: { active: boolean }) {
     !modalOpen &&
     rehydrated &&
     swapTutorialIsDue(record, mountedAtMs);
-  const steps = usesExtension
+  const steps = isWidget
     ? WEBSITE_SWAP_TUTORIAL_STEPS
     : SWAP_TUTORIAL_STEPS;
   const step = steps[stepIndex];

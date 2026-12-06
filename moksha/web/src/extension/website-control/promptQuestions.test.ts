@@ -3,29 +3,24 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { BrowserStartFlow, BrowserSwapDriver } from "@/state/swapsSlice";
 import {
   cancelQuestions,
+  siteQuestions,
   visibleQuestionIds,
   waitingQuestionIds,
   type PromptQuestionState,
 } from "./promptQuestions";
-import { answerWebsiteControl, approveWebsiteControl } from "./websiteControl";
 import {
   awaitWebsiteStart,
   closeWebsiteStart,
   confirmWebsiteStart,
 } from "./websiteStart";
 import { WebsiteRequestRefused } from "@/protocol/swapSetupErrors";
-import type {
-  WebsiteControlRequest,
-  WebsiteStartRequest,
-} from "@/protocol/websiteRequests";
+import type { WebsiteStartRequest } from "@/protocol/websiteRequests";
 
 const settled = () => new Promise((resolve) => setTimeout(resolve));
 
-let shownReview: WebsiteControlRequest | null = null;
 let shownStart: WebsiteStartRequest | null = null;
 
 afterEach(async () => {
-  if (shownReview !== null) answerWebsiteControl(shownReview.id, false);
   if (shownStart !== null && shownStart.step !== "starting")
     closeWebsiteStart(shownStart.id);
   await settled();
@@ -72,7 +67,6 @@ function setup(): BrowserStartFlow {
 function engineAnswers(sent: string[] = []) {
   return {
     sent: (id: string) => sent.includes(id),
-    declineReview: vi.fn(async (id: string) => answerWebsiteControl(id, false)),
     closeStart: vi.fn(async (id: string) => closeWebsiteStart(id)),
     declineOffer: vi.fn(async (_requestId: string) => {}),
     cancelSetup: vi.fn(async (_swapId: string) => {}),
@@ -85,7 +79,6 @@ function questions(
   engineRunning = true,
 ): PromptQuestionState {
   return {
-    review: shownReview,
     start: shownStart,
     swaps: {
       startFlows: Object.fromEntries(
@@ -101,33 +94,19 @@ function closeAll(
   state: PromptQuestionState,
   answers: ReturnType<typeof engineAnswers>,
 ) {
-  const shown = [state.review?.id, state.start?.id, "offer", "setup-swap"];
-  return cancelQuestions(
-    state,
-    answers,
-    new Set(shown.filter((id) => id !== undefined)),
+  const shown = [state.start?.id, "offer", "setup-swap"];
+  return cancelQuestions(state, answers, (question) =>
+    shown.includes(question.id),
   );
-}
-
-function review() {
-  const result = approveWebsiteControl(
-    "https://site.test",
-    { cmd: "resume_swap", args: { swap_id: "swap", monero_nodes: [] } },
-    new AbortController().signal,
-    async () => {},
-    (request) => {
-      shownReview = request;
-    },
-  );
-  result.catch(() => {});
-  return result;
 }
 
 function held() {
   const start = vi.fn(async (_addresses: string) => {});
   const result = awaitWebsiteStart({
     origin: "https://site.test",
-    lockSats: 1_000,
+    privateWindow: false,
+    maker: { label: "Site maker", peerId: "12D3KooWSiteMaker" },
+    enteredSats: 1_000,
     funded: () => false,
     checkAmount: () => {},
     addresses: () => "addresses",
@@ -135,6 +114,7 @@ function held() {
     subscribe: () => () => {},
     signal: new AbortController().signal,
     focus: async () => {},
+    busy: () => false,
     refused: (message) => new WebsiteRequestRefused(message),
     show: (request) => {
       shownStart = request;
@@ -192,31 +172,6 @@ it("leaves a website's swap that the engine already has to the engine", async ()
   expect(start).not.toHaveBeenCalled();
 });
 
-it("ends every question that waits in one window, each once", async () => {
-  const control = review();
-  const { result, start } = held();
-  await settled();
-  const answers = engineAnswers();
-
-  await closeAll(questions([offer(), setup()]), answers);
-
-  await expect(control).rejects.toThrow(
-    new WebsiteRequestRefused(
-      "You did not allow this website to resume a swap in the wallet extension.",
-    ),
-  );
-  await expect(result).rejects.toThrow(
-    new WebsiteRequestRefused(
-      "You closed the swap in the wallet extension, so this website did not start it.",
-    ),
-  );
-  expect(shownReview).toBeNull();
-  expect(shownStart).toBeNull();
-  expect(start).not.toHaveBeenCalled();
-  expect(answers.declineOffer.mock.calls).toEqual([["offer"]]);
-  expect(answers.cancelSetup.mock.calls).toEqual([["setup-swap"]]);
-});
-
 it("asks a stopped engine nothing, but still tells the website", async () => {
   const { result } = held();
   await settled();
@@ -227,36 +182,6 @@ it("asks a stopped engine nothing, but still tells the website", async () => {
   await expect(result).rejects.toThrow("You closed the swap");
   expect(answers.declineOffer).not.toHaveBeenCalled();
   expect(answers.cancelSetup).not.toHaveBeenCalled();
-});
-
-it("leaves the steps that the window did not show", async () => {
-  const control = review();
-  await settled();
-  const answers = engineAnswers();
-
-  await cancelQuestions(
-    questions([offer(), setup()]),
-    answers,
-    new Set(["offer"]),
-  );
-
-  expect(answers.declineOffer.mock.calls).toEqual([["offer"]]);
-  expect(answers.cancelSetup).not.toHaveBeenCalled();
-  expect(shownReview).not.toBeNull();
-  answerWebsiteControl(shownReview!.id, true);
-  await expect(control).resolves.toBeUndefined();
-});
-
-it("shows only a website's review while it covers the other steps", async () => {
-  expect(visibleQuestionIds(questions([offer(), setup()]))).toEqual([
-    "offer",
-    "setup-swap",
-  ]);
-  expect(visibleQuestionIds(questions([offer(true)]))).toEqual([]);
-  review();
-  await settled();
-  const { id } = shownReview!;
-  expect(visibleQuestionIds(questions([offer(), setup()]))).toEqual([id]);
 });
 
 it("names the steps that still wait, without answers on their way", async () => {
@@ -294,4 +219,90 @@ it("ends the other questions when one cancel fails, and reports the failure", as
 
   await expect(result).rejects.toThrow("You closed the swap");
   expect(answers.cancelSetup).toHaveBeenCalledOnce();
+});
+
+function flowOf(
+  swapId: string,
+  step: BrowserStartFlow["request"]["step"],
+  settledFlow = false,
+): BrowserStartFlow {
+  return {
+    swap_id: swapId,
+    ...(settledFlow ? { settled: true as const } : {}),
+    request: {
+      flow_id: `${swapId}-flow`,
+      request_id: step.type === "Approve" ? `${swapId}-request` : undefined,
+      step,
+      answered: step.type === "Approve" && step.content.answer != null,
+    },
+  };
+}
+
+const approve = (
+  swapId: string,
+  answer?: boolean,
+): BrowserStartFlow["request"]["step"] => ({
+  type: "Approve",
+  content: {
+    details: { ...details, swap_id: swapId },
+    context: {},
+    expiration_ts: 1,
+    answer,
+  },
+});
+
+it("ends only the waiting steps of one website for its widget's Cancel", async () => {
+  const { result } = held();
+  await settled();
+  const site = new Set([
+    "running",
+    "locking",
+    "accepted",
+    "offered",
+    "setting",
+  ]);
+  const state = questions([
+    flowOf("running", { type: "Run", content: { swap_id: "running" } }),
+    flowOf("locking", { type: "Run", content: { swap_id: "locking" } }, true),
+    flowOf("accepted", approve("accepted", true)),
+    flowOf("offered", approve("offered")),
+    flowOf("setting", { type: "Starting", content: { swap_id: "setting" } }),
+    flowOf("other-offer", approve("other-offer")),
+    flowOf("other-setup", {
+      type: "Starting",
+      content: { swap_id: "other-setup" },
+    }),
+  ]);
+  const answers = engineAnswers();
+
+  await cancelQuestions(
+    state,
+    answers,
+    siteQuestions("https://site.test", false, (swapId) => site.has(swapId)),
+  );
+
+  await expect(result).rejects.toThrow("You closed the swap");
+  expect(answers.declineOffer.mock.calls).toEqual([["offered-request"]]);
+  expect(answers.cancelSetup.mock.calls).toEqual([["setting"]]);
+});
+
+it("leaves a held start of the other window kind or another website", async () => {
+  const { result } = held();
+  await settled();
+  const answers = engineAnswers();
+  const state = questions([]);
+
+  await cancelQuestions(
+    state,
+    answers,
+    siteQuestions("https://site.test", true, () => false),
+  );
+  await cancelQuestions(
+    state,
+    answers,
+    siteQuestions("https://other.test", false, () => false),
+  );
+
+  expect(answers.closeStart).not.toHaveBeenCalled();
+  result.catch(() => {});
 });

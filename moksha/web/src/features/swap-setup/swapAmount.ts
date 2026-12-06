@@ -4,6 +4,7 @@ import type {
   BitcoinWalletStatus,
 } from "gui-shared/models";
 import { BitcoinLockEstimatePurpose } from "gui-shared/models";
+import type { SpendableBitcoin } from "@/state/walletSlice";
 
 export const BITCOIN_DUST_SATS = 546;
 const SATS_PER_BTC = 100_000_000n;
@@ -55,7 +56,7 @@ export function formatSatsForBtcInput(sats: number): string {
 }
 
 export function walletMaximumEstimate(
-  status: BitcoinWalletStatus,
+  status: SpendableBitcoin,
 ): BitcoinLockAmountEstimate | null {
   const entered = status.max_giveable_sats + status.max_giveable_fee_sats;
   if (!Number.isSafeInteger(entered)) {
@@ -72,7 +73,7 @@ export function walletMaximumEstimate(
 }
 
 export function maximumEstimate(
-  status: BitcoinWalletStatus,
+  status: SpendableBitcoin,
   quote: BidQuote,
   makerMaximum: BitcoinLockAmountEstimate | null,
 ): BitcoinLockAmountEstimate | null {
@@ -107,16 +108,12 @@ export function fractionOfMaximum(
 
 export function roundPresetSats(
   exactSats: number,
-  direction: "down" | "up",
   minSats: number,
   maxSats: number,
 ): number {
   for (let decimals = 0; decimals <= 8; decimals++) {
     const step = 10 ** (8 - decimals);
-    const rounded =
-      direction === "down"
-        ? Math.floor(exactSats / step) * step
-        : Math.ceil(exactSats / step) * step;
+    const rounded = Math.floor(exactSats / step) * step;
     if (
       rounded > BITCOIN_DUST_SATS &&
       Math.abs(rounded - exactSats) * 10 <= exactSats &&
@@ -129,10 +126,16 @@ export function roundPresetSats(
   return exactSats;
 }
 
+export function roundUpToThreeDigits(sats: number): number {
+  let step = 1;
+  while (Math.floor(sats / step) >= 1000) step *= 10;
+  return Math.ceil(sats / step) * step;
+}
+
 export function amountEstimateIsValid(
   estimate: BitcoinLockAmountEstimate | null,
   quote: BidQuote,
-  status: BitcoinWalletStatus,
+  status: SpendableBitcoin,
 ): boolean {
   if (estimate == null) {
     return false;
@@ -144,7 +147,7 @@ export function amountEstimateIsValid(
 export function amountEstimateValidationError(
   estimate: BitcoinLockAmountEstimate,
   quote: BidQuote,
-  status: BitcoinWalletStatus,
+  status: SpendableBitcoin,
 ): string | null {
   if (estimate.entered_sats !== estimate.lock_sats + estimate.fee_sats) {
     return "The Bitcoin fee estimate is inconsistent. Enter the amount again.";
@@ -166,14 +169,14 @@ export function amountEstimateValidationError(
 
 export function lockWithinWalletBudget(
   estimate: BitcoinLockAmountEstimate | null,
-  status: BitcoinWalletStatus,
+  status: SpendableBitcoin,
 ): boolean {
   return estimate != null && lockFitsWallet(estimate.lock_sats, status);
 }
 
 export function lockFitsWallet(
   lockSats: number,
-  status: BitcoinWalletStatus,
+  status: SpendableBitcoin,
 ): boolean {
   return status.max_giveable_sats > 0 && lockSats <= status.max_giveable_sats;
 }
@@ -182,7 +185,19 @@ export function bitcoinDepositSats(
   enteredSats: number,
   status: BitcoinWalletStatus,
 ): number {
-  return Math.max(0, enteredSats - status.max_giveable_sats);
+  return Math.max(0, enteredSats - (status.confirmed_sats + status.pending_sats));
+}
+
+export function websiteSwapFunded(
+  estimate: BitcoinLockAmountEstimate,
+  status: BitcoinWalletStatus,
+  quote: BidQuote,
+): boolean {
+  return (
+    bitcoinDepositSats(estimate.entered_sats, status) === 0 &&
+    Math.min(estimate.lock_sats, status.max_giveable_sats) >=
+      quote.min_quantity
+  );
 }
 
 export function bitcoinDepositUri(address: string, sats: number): string {

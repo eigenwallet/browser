@@ -1,18 +1,19 @@
-import { Alert, Box, ButtonBase, Typography } from "@mui/material";
-import { useState, type ReactNode } from "react";
+import { Alert, Box, Tab, Tabs, Typography } from "@mui/material";
+import type { ReactNode } from "react";
+import { shallowEqual } from "react-redux";
 import { useLogScrollback } from "gui-shared/store";
 import { useBrowserSelector } from "@/state/store";
 import { selectApolloStatus, selectSyncSummary } from "@/state/walletSyncSlice";
 import { selectMemory } from "./engineResourcesSlice";
 import EngineCrashesPanel from "./EngineCrashesPanel";
 import { selectEngineCrashes } from "@/state/engineSlice";
-import DismissedSwapFailures from "./DismissedSwapFailures";
-import DiagnosticsLogView from "./DiagnosticsLogView";
+import LogViewer from "@/shared/ui/logViewer/LogViewer";
+import SectionHeading from "@/shared/ui/SectionHeading";
 import {
   Empty,
   Section,
   TILE_SX,
-  TONE_COLOR,
+  ToneDot,
   Waiting,
   type DiagnosticsSection,
   type Tone,
@@ -20,210 +21,204 @@ import {
 import { backupsStatus, BackupsPane } from "./diagnosticsBackupViews";
 import { BuildPane } from "./diagnosticsBuildViews";
 import { MakerPane, type MakerDiagnostics } from "./diagnosticsMakerViews";
-import {
-  MemoryFailure,
-  MoneroScanPane,
-  OverviewList,
-} from "./diagnosticsOverviewViews";
+import { MemoryFailure, OverviewList } from "./diagnosticsOverviewViews";
 import { syncStatus, SyncSummaryStatus } from "./diagnosticsSyncViews";
+import { StoragePane, useStorageDiagnostics } from "./diagnosticsStorageViews";
 import { selectOnChainBackup } from "@/state/browserSettingsSlice";
+import { PAGE_PANEL_ID } from "@/app/ContentFrame";
+import { routeTabId } from "@/app/routes";
+
+export interface DiagnosticsPageProps {
+  section: DiagnosticsSection;
+  onSectionChange: (section: DiagnosticsSection) => void;
+  layout: (parts: { tabs: ReactNode; content: ReactNode }) => ReactNode;
+}
 
 export default function BrowserDiagnosticsPanel({
   maker,
   faucet,
-}: {
+  section,
+  onSectionChange,
+  layout,
+}: DiagnosticsPageProps & {
   maker: MakerDiagnostics;
   faucet: ReactNode;
 }) {
-  const [section, setSection] = useState<DiagnosticsSection>("Overview");
   const memory = useBrowserSelector(
     (state) => selectMemory(state).at(-1)?.bytes,
   );
-  const sync = useBrowserSelector((state) =>
-    syncStatus(selectSyncSummary(state)),
+  const sync = useBrowserSelector(
+    (state) => syncStatus(selectSyncSummary(state)),
+    shallowEqual,
   );
-  const backups = useBrowserSelector((state) =>
-    backupsStatus(selectApolloStatus(state), selectOnChainBackup(state)),
+  const backups = useBrowserSelector(
+    (state) =>
+      backupsStatus(selectApolloStatus(state), selectOnChainBackup(state)),
+    shallowEqual,
   );
   const crashes = useBrowserSelector(
     (state) => selectEngineCrashes(state).reports.length,
   );
+  const storage = useStorageDiagnostics(section === "Storage");
 
-  const sections: { id: DiagnosticsSection; tone: Tone; summary: string }[] = [
-    {
-      id: "Overview",
-      tone: "disabled",
-      summary:
-        memory == null
-          ? "Engine and scans"
-          : `Engine ${(memory / 1024 / 1024).toFixed(1)} MiB`,
-    },
-    {
-      id: "Maker",
-      tone: maker.color === "default" ? "disabled" : maker.color,
-      summary: maker.connection,
-    },
-    { id: "Sync", ...sync },
-    { id: "Backups", ...backups },
-    { id: "Log", tone: "disabled", summary: "Engine log" },
-    {
-      id: "Crashes",
-      tone: crashes === 0 ? "success" : "warning",
-      summary: crashes === 0 ? "None" : `${crashes} recorded`,
-    },
-    {
-      id: "Build",
-      tone: "disabled",
-      summary: `v${import.meta.env.VITE_MOKSHA_VERSION}`,
-    },
+  type Status = { id: DiagnosticsSection; tone: Tone; summary: string };
+  const makerSection: Status = {
+    id: "Maker",
+    tone: maker.color === "default" ? "disabled" : maker.color,
+    summary: maker.connection,
+  };
+  const syncSection: Status = { id: "Sync", ...sync };
+  const backupsSection: Status = { id: "Backups", ...backups };
+  const storageSection: Status = { id: "Storage", ...storage.status };
+  const crashesSection: Status = {
+    id: "Crashes",
+    tone: crashes === 0 ? "success" : "warning",
+    summary: crashes === 0 ? "None" : `${crashes} recorded`,
+  };
+  const sections: { id: DiagnosticsSection; tone: Tone }[] = [
+    { id: "Overview", tone: "disabled" },
+    makerSection,
+    syncSection,
+    backupsSection,
+    storageSection,
+    { id: "Log", tone: "disabled" },
+    crashesSection,
+    { id: "Build", tone: "disabled" },
   ];
 
-  return (
-    <Box sx={{ display: "flex", flexDirection: "column", gap: 3 }}>
-      <Box
-        sx={{
-          display: "grid",
-          gridTemplateColumns: {
-            xs: "minmax(0, 1fr)",
-            sm: "11rem minmax(0, 1fr)",
-          },
-          gap: 2,
-          alignItems: "start",
-        }}
-      >
-        <Box
-          component="nav"
-          aria-label="Diagnostics sections"
-          sx={{
-            display: "flex",
-            flexDirection: { xs: "row", sm: "column" },
-            gap: 0.25,
-            overflowX: { xs: "auto", sm: "visible" },
-            position: { sm: "sticky" },
-            top: 0,
-          }}
-        >
-          {sections.map(({ id, tone, summary }) => (
-            <ButtonBase
-              key={id}
-              focusRipple
-              data-testid={`diagnostics-section-${id.toLowerCase()}`}
-              aria-current={section === id ? "page" : undefined}
-              onClick={() => setSection(id)}
+  const tabs = (
+    <Tabs
+      value={section}
+      onChange={(_, id: DiagnosticsSection) => onSectionChange(id)}
+      aria-label="Diagnostics sections"
+    >
+      {sections.map(({ id, tone }) => (
+        <Tab
+          key={id}
+          value={id}
+          id={routeTabId({ page: "diagnostics", section: id }) ?? undefined}
+          aria-controls={PAGE_PANEL_ID}
+          data-testid={`diagnostics-section-${id.toLowerCase()}`}
+          data-tone={tone}
+          label={
+            <Box
+              component="span"
+              sx={{ display: "flex", alignItems: "center", gap: 1 }}
+            >
+              <ToneDot tone={tone} />
+              {id}
+            </Box>
+          }
+        />
+      ))}
+    </Tabs>
+  );
+
+  const content = (
+    <Box
+      sx={{
+        flex: 1,
+        minHeight: 0,
+        minWidth: 0,
+        display: "flex",
+        flexDirection: "column",
+        gap: 3,
+      }}
+    >
+      {section === "Overview" && (
+        <>
+          <OverviewList
+            rows={[
+              makerSection,
+              syncSection,
+              backupsSection,
+              storageSection,
+              crashesSection,
+            ]}
+            memory={memory}
+            onOpen={onSectionChange}
+          />
+          {faucet != null && (
+            <Box
               sx={{
-                justifyContent: "flex-start",
-                gap: 1.25,
-                px: 1.5,
-                py: 1.25,
-                borderRadius: 2.5,
-                textAlign: "left",
-                whiteSpace: "nowrap",
-                color: section === id ? "text.primary" : "text.secondary",
-                bgcolor: section === id ? "action.hover" : "transparent",
-                "&:hover": { bgcolor: "action.hover", color: "text.primary" },
+                ...TILE_SX,
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 2,
               }}
             >
-              <Box
-                sx={{
-                  width: 8,
-                  height: 8,
-                  flexShrink: 0,
-                  borderRadius: "50%",
-                  bgcolor: TONE_COLOR[tone],
-                }}
-              />
-              <Box sx={{ minWidth: 0 }}>
-                <Typography fontWeight={500} fontSize="0.875rem">
-                  {id}
-                </Typography>
-                <Typography
-                  variant="caption"
-                  color="text.secondary"
-                  noWrap
-                  sx={{ display: { xs: "none", sm: "block" } }}
-                >
-                  {summary}
+              <Box>
+                <Typography fontWeight={500}>Test Bitcoin</Typography>
+                <Typography variant="body2" color="text.secondary">
+                  Testnet only
                 </Typography>
               </Box>
-            </ButtonBase>
-          ))}
-        </Box>
-        <Box
-          sx={{ minWidth: 0, display: "flex", flexDirection: "column", gap: 3 }}
-        >
-          {section === "Overview" && (
-            <>
-              <DismissedSwapFailures />
-              <OverviewList
-                rows={sections.filter(
-                  ({ id }) =>
-                    id === "Maker" ||
-                    id === "Sync" ||
-                    id === "Backups" ||
-                    id === "Crashes",
-                )}
-                memory={memory}
-                onOpen={setSection}
-              />
-              {faucet != null && (
-                <Box
-                  sx={{
-                    ...TILE_SX,
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: 2,
-                  }}
-                >
-                  <Box>
-                    <Typography fontWeight={500}>Test Bitcoin</Typography>
-                    <Typography variant="body2" color="text.secondary">
-                      Testnet only
-                    </Typography>
-                  </Box>
-                  {faucet}
-                </Box>
-              )}
-              <MemoryFailure />
-              <MoneroScanPane />
-            </>
-          )}
-          {section === "Maker" && <MakerPane maker={maker} />}
-          {section === "Sync" && (
-            <Section title="Sync">
-              <SyncSummaryStatus />
-            </Section>
-          )}
-          {section === "Backups" && <BackupsPane />}
-          {section === "Log" && (
-            <Box data-testid="log-pane" sx={{ minWidth: 0 }}>
-              <LogPane />
+              {faucet}
             </Box>
           )}
-          {section === "Crashes" && <EngineCrashesPanel />}
-          {section === "Build" && <BuildPane />}
+          <MemoryFailure />
+        </>
+      )}
+      {section === "Maker" && <MakerPane maker={maker} />}
+      {section === "Sync" && (
+        <Section title="Sync">
+          <SyncSummaryStatus />
+        </Section>
+      )}
+      {section === "Backups" && <BackupsPane />}
+      {section === "Storage" && <StoragePane storage={storage} />}
+      {section === "Log" && (
+        <Box
+          data-testid="log-pane"
+          sx={{
+            flex: 1,
+            minHeight: 0,
+            minWidth: 0,
+            display: "flex",
+            flexDirection: "column",
+          }}
+        >
+          <LogPane />
         </Box>
-      </Box>
+      )}
+      {section === "Crashes" && <EngineCrashesPanel />}
+      {section === "Build" && <BuildPane />}
     </Box>
   );
+
+  return layout({ tabs, content });
 }
 
 function LogPane() {
   const { logs, failure } = useLogScrollback();
 
-  let body: React.ReactNode;
-  if (failure != null) {
-    body = (
-      <Alert severity="error">
-        The log could not be read: {failure.message}
-      </Alert>
+  if (failure != null)
+    return (
+      <Section title="Log">
+        <Alert severity="error">
+          The log could not be read: {failure.message}
+        </Alert>
+      </Section>
     );
-  } else if (logs == null) {
-    body = <Waiting label="Reading the log" />;
-  } else if (logs.length === 0) {
-    body = <Empty>No log entries</Empty>;
-  } else {
-    body = <DiagnosticsLogView logs={logs} />;
-  }
-  return <Section title="Log">{body}</Section>;
+  if (logs == null)
+    return (
+      <Section title="Log">
+        <Waiting label="Reading the log" />
+      </Section>
+    );
+  if (logs.length === 0)
+    return (
+      <Section title="Log">
+        <Empty>No log entries</Empty>
+      </Section>
+    );
+  return (
+    <LogViewer
+      logs={logs}
+      label="Log"
+      heading={<SectionHeading>Log</SectionHeading>}
+      fileName="moksha-log"
+    />
+  );
 }

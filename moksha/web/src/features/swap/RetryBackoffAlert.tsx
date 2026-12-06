@@ -22,7 +22,7 @@ export function activeRetryDeadline(
   return retryDeadlineMs(state.curr);
 }
 
-export function retryAlertHandlers(onResume: () => void) {
+function retryAlertHandlers(onResume: () => void) {
   return {
     onClick: onResume,
     onKeyDown: (event: { key: string; preventDefault: () => void }) => {
@@ -36,42 +36,6 @@ export function retryAlertHandlers(onResume: () => void) {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-export function RetryBackoffAlertView({
-  secondsLeft,
-  pending,
-  error,
-  onResume,
-}: {
-  secondsLeft: number;
-  pending: boolean;
-  error: string | null;
-  onResume: () => void;
-}) {
-  const handlers = retryAlertHandlers(onResume);
-
-  return (
-    <Alert
-      severity="warning"
-      variant="filled"
-      role="button"
-      tabIndex={0}
-      data-testid="swap-retry-alert"
-      {...handlers}
-      sx={{ cursor: pending ? "wait" : "pointer" }}
-    >
-      <AlertTitle>Swap encountered an error</AlertTitle>
-      {pending
-        ? "Resuming now…"
-        : `Retrying in ${secondsLeft}s. Click to resume now.`}
-      {error != null && (
-        <Box data-testid="swap-retry-error" sx={{ marginTop: 1 }}>
-          Resume failed: {error}
-        </Box>
-      )}
-    </Alert>
-  );
 }
 
 export default function RetryBackoffAlert({
@@ -90,6 +54,7 @@ export default function RetryBackoffAlert({
       return errorMessage(error);
     }
   }, null);
+  const error = pending ? null : lastError;
 
   function resumeNow() {
     if (pending) {
@@ -99,11 +64,24 @@ export default function RetryBackoffAlert({
   }
 
   return (
-    <RetryBackoffAlertView
-      secondsLeft={secondsLeft}
-      pending={pending}
-      error={pending ? null : lastError}
-      onResume={resumeNow}
-    />
+    <Alert
+      severity="warning"
+      variant="filled"
+      role="button"
+      tabIndex={0}
+      data-testid="swap-retry-alert"
+      {...retryAlertHandlers(resumeNow)}
+      sx={{ cursor: pending ? "wait" : "pointer" }}
+    >
+      <AlertTitle>Swap encountered an error</AlertTitle>
+      {pending
+        ? "Resuming now…"
+        : `Retrying in ${secondsLeft}s. Click to resume now.`}
+      {error != null && (
+        <Box data-testid="swap-retry-error" sx={{ marginTop: 1 }}>
+          Resume failed: {error}
+        </Box>
+      )}
+    </Alert>
   );
 }

@@ -3,7 +3,11 @@ import type { ResolvedConfig } from "vite";
 import { firefoxExtension } from "./firefox-extension";
 import releaseSettings from "./firefox/release-settings.json";
 import origins from "./firefox/default-origins.json";
-import { siteAllowed } from "./firefox/site-policy";
+import {
+  hostPattern,
+  siteAllowed,
+  siteGrantable,
+} from "./firefox/site-policy";
 
 afterEach(() => vi.unstubAllEnvs());
 
@@ -69,6 +73,22 @@ const devMatches = [
   "https://[::1]/*",
 ];
 
+function frameSources(manifest: { content_security_policy: string }) {
+  const directive = manifest.content_security_policy
+    .split("; ")
+    .find((entry) => entry.startsWith("frame-src "));
+  return directive?.split(" ").slice(1);
+}
+
+const devFrameSources = [
+  "http://localhost:*",
+  "https://localhost:*",
+  "http://127.0.0.1:*",
+  "https://127.0.0.1:*",
+  "http://[::1]:*",
+  "https://[::1]:*",
+];
+
 it.each([
   { dev: undefined, network: "testnet", site: origins[0] },
   {
@@ -109,11 +129,12 @@ it.each([
       "tabs",
       ...hosts,
     ]);
-    expect(manifest.optional_permissions).toEqual(["*://*/*"]);
+    expect(manifest.optional_permissions).toEqual(["https://*/*"]);
     expect(manifest.content_scripts[0].matches).toEqual(matches);
     expect(config).toEqual({
       network,
-      siteMatches: matches,
+      development: dev !== undefined,
+      grantLoopback: false,
       standardOrigins: [...origins, ...extraOrigins],
       defaultOrigins: [new URL(releaseSettings.siteUrl).origin],
     });
@@ -129,9 +150,62 @@ it.each([
     expect(manifest.browser_specific_settings.gecko.id).toMatch(
       /^moksha(-testnet)?@eigenwallet\.org$/,
     );
-    expect(manifest.content_security_policy).not.toContain("frame-src");
+    expect(manifest.web_accessible_resources).toEqual(["widget.html"]);
+    expect(frameSources(manifest)).toEqual(
+      dev === undefined ? ["https:"] : ["https:", ...devFrameSources],
+    );
+    expect(manifest.content_security_policy).toContain("script-src 'self' ");
+    expect([...files.keys()].sort()).toEqual([
+      "content.js",
+      "extension-worker.js",
+      "icon.png",
+      "manifest.json",
+      "verify-widget.html",
+      "verify-widget.js",
+    ]);
   },
 );
+
+it("packages a content script that names its network and nothing of the build", async () => {
+  vi.stubEnv("VITE_NETWORK", "mainnet");
+  const { files } = await build();
+  const script = String(files.get("content.js"));
+  expect(script).toContain('"mainnet"');
+  expect(script).not.toContain("__MOKSHA_");
+  expect(script).not.toContain("postMessage");
+});
+
+it("builds no loopback site into a development extension that tests the grant", async () => {
+  vi.stubEnv("MOKSHA_EXTENSION_DEV", "1");
+  vi.stubEnv("MOKSHA_EXTENSION_DEV_GRANT_SITE", "1");
+  vi.stubEnv("VITE_NETWORK", "mainnet");
+  const { manifest, config, hosts } = await build("http://127.0.0.1:1423/");
+  expect(hosts).toEqual([...releaseMatches, ...nodeMatches]);
+  expect(manifest.content_scripts[0].matches).toEqual(releaseMatches);
+  expect(config).toEqual({
+    network: "mainnet",
+    development: true,
+    grantLoopback: true,
+    standardOrigins: origins,
+    defaultOrigins: [new URL(releaseSettings.siteUrl).origin],
+  });
+  expect(manifest.optional_permissions).toEqual([
+    "https://*/*",
+    "http://localhost/*",
+    "http://127.0.0.1/*",
+    "http://[::1]/*",
+  ]);
+  expect(frameSources(manifest)).toEqual(["https:", ...devFrameSources]);
+});
+
+it.each([
+  ["an ambiguous value", { MOKSHA_EXTENSION_DEV: "1", GRANT: "true" }],
+  ["a release build", { MOKSHA_EXTENSION_DEV: undefined, GRANT: "1" }],
+])("rejects the grant-test flag with %s", async (_name, env) => {
+  vi.stubEnv("MOKSHA_EXTENSION_DEV", env.MOKSHA_EXTENSION_DEV);
+  vi.stubEnv("MOKSHA_EXTENSION_DEV_GRANT_SITE", env.GRANT);
+  await expect(build()).rejects.toThrow("MOKSHA_EXTENSION_DEV_GRANT_SITE");
+});
 
 it("rejects an ambiguous development flag", async () => {
   vi.stubEnv("MOKSHA_EXTENSION_DEV", "true");
@@ -165,3 +239,35 @@ describe.each([false, true])(
     );
   },
 );
+
+it.each([
+  ["https://swap.example", true],
+  ["https://swap.example:8443", true],
+  ["http://swap.example", false],
+  ["http://localhost:5173", false],
+  ["https://swap.example/", false],
+  ["https://swap.example/page", false],
+  ["https://user@swap.example", false],
+  ["moz-extension://wallet", false],
+])("lets the person enable %s outside the list: %s", (origin, grantable) => {
+  expect(siteGrantable(origin, false)).toBe(grantable);
+});
+
+it.each([
+  ["http://localhost:5173", true],
+  ["http://127.0.0.1:1423", true],
+  ["http://[::1]:8000", true],
+  ["https://swap.example", true],
+  ["http://swap.example", false],
+  ["http://127.0.0.2", false],
+  ["http://localhost.attacker.example", false],
+  ["http://127.0.0.1:1423/", false],
+])("lets a build that tests the grant enable %s: %s", (origin, grantable) => {
+  expect(siteGrantable(origin, true)).toBe(grantable);
+});
+
+it("asks Firefox for the host of a site, on any port", () => {
+  expect(hostPattern("https://swap.example:8443")).toBe(
+    "https://swap.example/*",
+  );
+});

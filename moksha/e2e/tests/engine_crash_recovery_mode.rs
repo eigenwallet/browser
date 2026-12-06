@@ -17,6 +17,8 @@ const LOCK: Duration = Duration::from_secs(180);
 
 const PAGE: Duration = Duration::from_secs(60);
 
+const REOPEN: Duration = Duration::from_secs(180);
+
 const MONERO_LOCK: Duration = Duration::from_secs(120);
 
 const HOLD: Duration = Duration::from_secs(20);
@@ -85,12 +87,20 @@ async fn engine_crash_recovery_mode() {
         );
         ctx.assert_bob_received_xmr().await;
 
-        firefox
-            .script("location.hash = 'settings';", json!([]))
+        steps::restart_engine(firefox).await?;
+        firefox.script("location.hash = '';", json!([])).await?;
+        let started = firefox
+            .wait_until(
+                "the restart to open the wallet or recovery mode",
+                REOPEN,
+                "if (document.querySelector('[data-testid=\"recovery-mode\"]')) return 'recovery';
+                 return !!document.querySelector(
+                     '[data-testid=\"extension-dashboard\"], [data-testid^=\"swap-card-\"]') && 'wallet';",
+                json!([]),
+            )
             .await?;
-        steps::press_and_wait_for_reload(firefox, "extension-engine-restart").await?;
         ensure!(
-            !firefox.present("recovery-mode").await?,
+            started == json!("wallet"),
             "The restart after the swap started in recovery mode again"
         );
         steps::wait_for_balance(firefox, tabs, funding - btc - btc / 10..=funding - btc).await?;
@@ -130,16 +140,16 @@ async fn stay_in_recovery(firefox: &Firefox, tabs: &Tabs) -> Result<()> {
         "The diagnostics do not list the crash: {crashes}"
     );
     firefox
-        .script("location.hash = 'wallet';", json!([]))
+        .script("location.hash = 'settings/wallet';", json!([]))
         .await?;
     let wallet = firefox
         .wait_until(
-            "the Wallet page",
+            "the Settings page",
             PAGE,
-            "const phrase = document.querySelector('[data-testid=\"wallet-recovery-open\"]');
-             if (!phrase) return null;
+            "const backup = document.querySelector('[data-testid=\"wallet-backup-download\"]');
+             if (!backup) return null;
              return {
-                 phrase: !phrase.disabled,
+                 backup: !backup.disabled,
                  balance: !!document.querySelector('[data-testid=\"bitcoin-balance\"]'),
              };",
             json!([]),
@@ -147,10 +157,23 @@ async fn stay_in_recovery(firefox: &Firefox, tabs: &Tabs) -> Result<()> {
         .await?;
     firefox.screenshot("recovery-wallet").await?;
     ensure!(
-        wallet == json!({ "phrase": false, "balance": false }),
+        wallet == json!({ "backup": false, "balance": false }),
         "Recovery mode opened the wallet: {wallet}"
     );
     firefox.script("location.hash = '';", json!([])).await?;
+    let wallet_tab = firefox
+        .wait_until(
+            "the Wallet tab in the tab row",
+            PAGE,
+            "const tab = document.querySelector('[data-testid=\"app-tab-wallet\"]');
+             return tab ? { disabled: tab.disabled } : null;",
+            json!([]),
+        )
+        .await?;
+    ensure!(
+        wallet_tab == json!({ "disabled": true }),
+        "Recovery mode lets the person open the Wallet tab: {wallet_tab}"
+    );
 
     let deadline = tokio::time::Instant::now() + MONERO_LOCK;
     while !MONERO_LOCKED.load(Ordering::SeqCst) {

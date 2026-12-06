@@ -13,6 +13,7 @@ mod captcha;
 mod command;
 mod endpoint;
 mod event;
+mod storage;
 mod swap_driver;
 mod swap_record;
 mod swap_start;
@@ -27,6 +28,10 @@ pub use captcha::{CaptchaChallenge, CaptchaFinished, CaptchaResolution};
 pub use command::{Command, CommandName, CommandRequest};
 pub use endpoint::{MakerMultiaddr, MoneroNodeUrl, SyncServerUrls};
 pub use event::{CommandFailure, Emitter, EngineEvent, EnginePeerQuoteProgress, MemoryUsage};
+pub use storage::{
+    DocumentDiagnostics, DocumentRole, RestoreJournalStatus, StorageDiagnostics,
+    StorageIssueSeverity, SwapStorageIssue,
+};
 pub use swap_driver::{
     SwapDriverKind, SwapDriverPhase, SwapDriverSnapshot, SwapDriverTransition,
     SwapDriverTransitionKind,
@@ -52,8 +57,8 @@ pub use wallet::{
     WalletTransaction, WalletTransactionConfirmation, WalletTransactionSwap,
 };
 pub use wallet_setup::{
-    RememberedWallet, SeedChoiceError, WalletSetupChoice, WalletSetupRequest, WalletSetupResponse,
-    WalletSetupRoute, WalletSetupStep,
+    FinishedSwapCount, RememberedWallet, SeedChoiceError, WalletSetupChoice, WalletSetupRequest,
+    WalletSetupResponse, WalletSetupRoute, WalletSetupStep,
 };
 
 #[cfg(test)]

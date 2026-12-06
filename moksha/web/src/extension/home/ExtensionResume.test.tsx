@@ -15,6 +15,7 @@ import { engineSlice } from "@/state/engineSlice";
 import { websiteStartChanged, websitesSlice } from "@/state/websitesSlice";
 import { captchaSlice } from "@/state/captchaSlice";
 import { walletReady, walletSlice } from "@/state/walletSlice";
+import { widgetSlice } from "@/state/widgetSlice";
 import {
   browserSettingsSlice,
   setMoneroAddress,
@@ -26,9 +27,9 @@ import engineQueriesReducer, {
   engineQueryFailed,
   engineQueryRequested,
 } from "@/state/engineQueriesSlice";
-import { ExtensionActivity } from "@/features/swap/swapPageViews";
+import { ExtensionActivity } from "@/extension/home/ExtensionActivity";
+import { PromptWindow } from "@/extension/prompt/promptWindowViews";
 import ExtensionHome from "./ExtensionHome";
-import ExtensionConnectionStatus from "./ExtensionConnectionStatus";
 import { useEngine } from "@/engine-client/useEngine";
 import {
   type ResumableSwap,
@@ -45,14 +46,23 @@ import {
 } from "@/engine-client/engine";
 import { historySlice } from "@/state/historySlice";
 
-vi.mock("@/shared/lib/extensionApi", () => ({
-  extensionApi: () => ({
-    browserAction: {
-      getUserSettings: vi.fn(async () => ({ isOnToolbar: true })),
-    },
-    extension: { isAllowedIncognitoAccess: vi.fn(async () => true) },
-  }),
-}));
+vi.mock("@/shared/lib/extensionApi", () => {
+  const listeners = { addListener: () => {}, removeListener: () => {} };
+  return {
+    extensionApi: () => ({
+      extension: { inIncognitoContext: false },
+      storage: { onChanged: listeners },
+      runtime: {
+        sendMessage: async () => [],
+        connect: () => ({
+          onMessage: listeners,
+          onDisconnect: listeners,
+          disconnect: () => {},
+        }),
+      },
+    }),
+  };
+});
 vi.mock("@/state/store", async () => ({
   useBrowserSelector: (await import("react-redux")).useSelector,
 }));
@@ -66,16 +76,8 @@ vi.mock("@/engine-client/engine", () => ({
   closeWebsiteStart: vi.fn(async () => {}),
   backWebsiteStart: vi.fn(async () => {}),
 }));
-const transport = vi.hoisted(() => ({ website: false }));
-vi.mock("@/engine-client/extensionTransport", () => ({
-  get usesExtension() {
-    return transport.website;
-  },
-  openExtensionWallet: vi.fn(),
-  subscribeExtensionOpenFailure: () => () => {},
-}));
-
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   vi.clearAllMocks();
@@ -92,6 +94,7 @@ it("shows a saved swap without a live driver and resumes its exact ID from the e
       captcha: captchaSlice.reducer,
       history: historySlice.reducer,
       wallet: walletSlice.reducer,
+      widget: widgetSlice.reducer,
       browserSettings: browserSettingsSlice.reducer,
       swaps: swapsSlice.reducer,
       swapCards: swapCardsSlice.reducer,
@@ -196,18 +199,14 @@ it("shows a saved swap without a live driver and resumes its exact ID from the e
 function WalletHome() {
   const engine = useEngine();
   return (
-    <>
-      <ExtensionConnectionStatus />
-      <ExtensionHome
-        balance="0 BTC"
-        setup={null}
-        swaps={<ExtensionActivity engine={engine} />}
-      />
-    </>
+    <ExtensionHome
+      setup={null}
+      swaps={<ExtensionActivity engine={engine} />}
+    />
   );
 }
 
-it("asks for a website swap's addresses first, and only a valid answer continues", async () => {
+it("asks for a website swap's addresses first in the popup, and only a valid answer continues", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubEnv("VITE_SITE_URL", "https://demo-mainnet.eigenwallet.org/");
   const store = configureStore({
@@ -217,6 +216,7 @@ it("asks for a website swap's addresses first, and only a valid answer continues
       captcha: captchaSlice.reducer,
       history: historySlice.reducer,
       wallet: walletSlice.reducer,
+      widget: widgetSlice.reducer,
       browserSettings: browserSettingsSlice.reducer,
       swaps: swapsSlice.reducer,
       swapCards: swapCardsSlice.reducer,
@@ -228,6 +228,8 @@ it("asks for a website swap's addresses first, and only a valid answer continues
     },
   });
   store.dispatch(setMoneroAddress(""));
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
   const confirm = vi.mocked(confirmWebsiteStart);
   const close = vi.mocked(closeWebsiteStart);
   confirm.mockClear();
@@ -236,30 +238,43 @@ it("asks for a website swap's addresses first, and only a valid answer continues
     websiteStartChanged({
       id: "start",
       origin: "https://shop.example",
-      lockSats: 10_000,
+      privateWindow: false,
+      maker: { label: "Shop maker", peerId: "12D3KooWShopMaker" },
+      enteredSats: 10_000,
       step: "details",
     }),
   );
   const element = document.createElement("div");
   document.body.append(element);
-  const root = createRoot(element);
-  function Activity() {
-    return <ExtensionActivity engine={useEngine()} />;
+  let root = createRoot(element);
+  function Activity({ popup }: { popup: boolean }) {
+    const engine = useEngine();
+    return popup ? (
+      <PromptWindow engine={engine} />
+    ) : (
+      <ExtensionActivity engine={engine} />
+    );
   }
   const continueButton = () =>
     element.querySelector<HTMLButtonElement>(
       '[data-testid="swap-addresses-continue"]',
     )!;
-  try {
-    await act(async () =>
+  const show = (popup: boolean) =>
+    act(async () =>
       root.render(
         <Provider store={store}>
           <SnackbarProvider>
-            <Activity />
+            <Activity popup={popup} />
           </SnackbarProvider>
         </Provider>,
       ),
     );
+  try {
+    await show(false);
+    expect(element.querySelector('[data-testid="swap-addresses-pane"]')).toBeNull();
+    await act(async () => root.unmount());
+    root = createRoot(element);
+    await show(true);
     const notice = () =>
       element.querySelector('[data-testid="swap-step-box-notice"]');
     const moneroField = element.querySelector(
@@ -267,6 +282,11 @@ it("asks for a website swap's addresses first, and only a valid answer continues
     );
     expect(document.activeElement).toBe(moneroField);
     expect(notice()).toBeNull();
+
+    await act(async () => vi.advanceTimersByTime(999));
+    expect(continueButton().disabled).toBe(true);
+    await act(async () => vi.advanceTimersByTime(1));
+    expect(continueButton().disabled).toBe(false);
 
     await act(async () => continueButton().click());
     expect(confirm).not.toHaveBeenCalled();
@@ -298,7 +318,9 @@ it("asks for a website swap's addresses first, and only a valid answer continues
         websiteStartChanged({
           id: "start",
           origin: "https://shop.example",
-          lockSats: 10_000,
+          privateWindow: false,
+          maker: { label: "Shop maker", peerId: "12D3KooWShopMaker" },
+          enteredSats: 10_000,
           step: "checking",
         }),
       );
@@ -310,13 +332,9 @@ it("asks for a website swap's addresses first, and only a valid answer continues
   }
 });
 
-it.each([
-  [false, false],
-  [true, true],
-])(
-  "can cancel setup before approval (negotiating: %s, website: %s)",
-  async (negotiating, website) => {
-    transport.website = website;
+it.each([false, true])(
+  "can cancel setup before approval in the popup (negotiating: %s)",
+  async (negotiating) => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     vi.stubEnv("VITE_SITE_URL", "https://demo-mainnet.eigenwallet.org/");
     const store = configureStore({
@@ -326,6 +344,7 @@ it.each([
         captcha: captchaSlice.reducer,
         history: historySlice.reducer,
         wallet: walletSlice.reducer,
+        widget: widgetSlice.reducer,
         browserSettings: browserSettingsSlice.reducer,
         swaps: swapsSlice.reducer,
         swapCards: swapCardsSlice.reducer,
@@ -372,19 +391,30 @@ it.each([
     const element = document.createElement("div");
     document.body.append(element);
     const root = createRoot(element);
-    function Activity() {
-      return <ExtensionActivity engine={useEngine()} />;
+    function Activity({ popup }: { popup: boolean }) {
+      const engine = useEngine();
+      return popup ? (
+        <PromptWindow engine={engine} />
+      ) : (
+        <ExtensionActivity engine={engine} />
+      );
     }
-    try {
-      await act(async () =>
+    const show = (popup: boolean) =>
+      act(async () =>
         root.render(
           <Provider store={store}>
             <SnackbarProvider>
-              <Activity />
+              <Activity popup={popup} />
             </SnackbarProvider>
           </Provider>,
         ),
       );
+    try {
+      await show(false);
+      expect(
+        element.querySelector('[data-testid="swap-start-starting-swap"]'),
+      ).toBeNull();
+      await show(true);
       const button = element.querySelector<HTMLButtonElement>(
         '[data-testid="swap-cancel-starting-swap"]',
       )!;
@@ -410,7 +440,6 @@ it.each([
       expect(button.disabled).toBe(true);
       expect(button.querySelector('[role="progressbar"]')).not.toBeNull();
     } finally {
-      transport.website = false;
       await act(async () => root.unmount());
       element.remove();
     }

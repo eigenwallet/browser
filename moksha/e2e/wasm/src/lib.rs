@@ -4,17 +4,22 @@ compile_error!("moksha-e2e-wasm only supports wasm32-unknown-unknown");
 use getrandom as _;
 use getrandom_02 as _;
 
+use automerge::transaction::Transactable;
+use automerge::{ActorId, AutoCommit, ReadDoc, ROOT};
 use bdk_esplora::esplora_client;
 use bdk_wallet::bitcoin::consensus::encode;
 use bdk_wallet::bitcoin::{Transaction, Txid};
-use moksha_e2e_wire::{Command, CommandResult, Envelope, ErrorInfo, Reply};
+use moksha_e2e_wire::{
+    Command, CommandResult, DocumentSnapshot, Durability, Envelope, ErrorInfo, Reply,
+};
 use moksha_esplora_balancer::{Balancer, CachedEsploraClient, EsploraError, Operation, TimerSleeper};
 use moksha_monero_balancer::Balanced;
 use moksha_monero_wallet::FetchTransport;
+use moksha_store::document::Document;
 use monero_daemon_rpc::MoneroDaemon;
 use monero_interface::{ProvidesBlockchainMeta, ProvidesUnvalidatedScannableBlocks};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 use std::time::Duration;
 use wasm_bindgen::prelude::*;
@@ -37,6 +42,7 @@ struct PeerState {
     next_handle: u64,
     esplora: HashMap<u64, EsploraEntry>,
     monero: HashMap<u64, MoneroEntry>,
+    documents: HashMap<u64, Document>,
 }
 
 impl PeerState {
@@ -292,7 +298,109 @@ async fn execute(
                 .map_err(|error| simple_error(error.to_string()))?;
             Ok(CommandResult::MoneroBlockCount(blocks.len()))
         }
+
+        Command::OpenDocument { name } => {
+            let document = Document::open(&name, ActorId::random(), || Ok(()))
+                .await
+                .map_err(store_error)?;
+
+            let mut state = state.borrow_mut();
+            let handle = state.alloc_handle();
+            state.documents.insert(handle, document);
+            Ok(CommandResult::Handle(handle))
+        }
+
+        Command::CloseDocument { handle } => {
+            let document = state
+                .borrow_mut()
+                .documents
+                .remove(&handle)
+                .ok_or_else(|| unknown_handle("document", handle))?;
+            document.wait_for_writes().await;
+            Ok(CommandResult::Done)
+        }
+
+        Command::DocumentPut {
+            handle,
+            key,
+            value,
+            durability,
+        } => {
+            let document = document(&state, handle)?;
+            let put = |document: &mut AutoCommit| Ok(document.put(ROOT, key, value)?);
+            let written = match durability {
+                Durability::BestEffort => document.change_best_effort(put).await,
+                Durability::Required => document.change_durable(put).await,
+            };
+            written.map_err(store_error)?;
+            Ok(CommandResult::Done)
+        }
+
+        Command::DocumentEnsureDurable { handle } => {
+            document(&state, handle)?
+                .ensure_durable()
+                .await
+                .map_err(store_error)?;
+            Ok(CommandResult::Done)
+        }
+
+        Command::DocumentInspect { handle } => {
+            let document = document(&state, handle)?;
+            let entries = document.read(root_strings).map_err(store_error)?;
+            let stats = document.diagnostics().await.map_err(store_error)?;
+            Ok(CommandResult::Document(DocumentSnapshot {
+                entries,
+                is_durable: stats.durable,
+                records: stats.records,
+                unflushed_bytes: stats.unflushed_bytes,
+                last_flush_error: stats.last_flush_error,
+            }))
+        }
+
+        Command::ReadDocumentEntries { handle } => {
+            let entries = document(&state, handle)?
+                .read(root_strings)
+                .map_err(store_error)?;
+            Ok(CommandResult::Entries(entries))
+        }
+
+        Command::CachePut { key, value } => {
+            moksha_store::cache::put(&key, &value)
+                .await
+                .map_err(store_error)?;
+            Ok(CommandResult::Done)
+        }
     }
+}
+
+fn document(state: &RefCell<PeerState>, handle: u64) -> Result<Document, ErrorInfo> {
+    state
+        .borrow()
+        .documents
+        .get(&handle)
+        .cloned()
+        .ok_or_else(|| unknown_handle("document", handle))
+}
+
+fn root_strings(document: &AutoCommit) -> anyhow::Result<BTreeMap<String, String>> {
+    document
+        .keys(ROOT)
+        .map(|key| {
+            let (value, _) = document
+                .get(ROOT, key.as_str())?
+                .ok_or_else(|| anyhow::anyhow!("The root key {key} has no value"))?;
+            let value = value
+                .to_str()
+                .ok_or_else(|| anyhow::anyhow!("The root key {key} is not a string"))?
+                .to_owned();
+            Ok((key, value))
+        })
+        .collect()
+}
+
+fn store_error(error: impl Into<anyhow::Error>) -> ErrorInfo {
+    let error = error.into();
+    simple_error(format!("{error:#}"))
 }
 
 fn esplora_entry(state: &RefCell<PeerState>, handle: u64) -> Result<EsploraEntry, ErrorInfo> {
@@ -380,7 +488,7 @@ fn monero_error_info(error: &moksha_monero_balancer::Error) -> ErrorInfo {
 }
 
 fn unknown_handle(kind: &str, handle: u64) -> ErrorInfo {
-    simple_error(format!("unknown {kind} balancer handle {handle}"))
+    simple_error(format!("unknown {kind} handle {handle}"))
 }
 
 fn simple_error(message: impl Into<String>) -> ErrorInfo {

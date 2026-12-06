@@ -15,6 +15,7 @@ mod seeds;
 mod setup;
 mod setup_error;
 mod storage;
+mod storage_diagnostics;
 mod swap;
 mod swap_drivers;
 mod tracing_bridge;
@@ -30,7 +31,7 @@ pub fn start() -> Result<(), JsValue> {
     moksha_store::extension_storage::require_bridge()
         .map_err(|error| JsValue::from_str(&format!("{error:#}")))?;
     console_error_panic_hook::set_once();
-    tracing_bridge::install(WorkerEmitter)
+    tracing_bridge::install_batched()
         .map_err(|e| JsValue::from_str(&format!("Could not install the log bridge: {e:#}")))?;
 
     engine::start(WorkerEmitter);

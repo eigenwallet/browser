@@ -11,7 +11,7 @@ import { describe, expect, it } from "vitest";
 import {
   swapCardsSlice,
   selectSwapCardIds,
-  swapTerminalCardRecorded,
+  swapCardHidden,
 } from "@/state/swapCardsSlice";
 import { swapsSlice, type BrowserSwapDriver } from "@/state/swapsSlice";
 import { makerSlice } from "@/state/makerSlice";
@@ -19,7 +19,6 @@ import { BUILD_NETWORK } from "@/shared/lib/buildNetwork";
 import { walletReady, walletSlice } from "@/state/walletSlice";
 import { approvalEventReceived, rpcReducer } from "gui-shared/store";
 import {
-  selectDismissedSwapFailures,
   selectMakerOfferView,
   selectPendingLockBitcoinApproval,
   selectSwapCardAction,
@@ -159,6 +158,30 @@ describe("swap start presentation", () => {
     },
   );
 
+  it("gives the same view until one of its inputs changes", () => {
+    const state = rootState(swapsSlice.reducer(undefined, { type: "init" }));
+    const view = selectMakerOfferView(state);
+    expect(view).toEqual({ type: "quoted", quote });
+    expect(selectMakerOfferView(state)).toBe(view);
+    expect(
+      selectMakerOfferView({
+        ...state,
+        p2p: { ...state.p2p, lastAddress: { "maker-peer": "/ip4/1.2.3.4" } },
+      }),
+    ).toBe(view);
+
+    const newQuote = { ...quote, price: 0.006 };
+    const requoted = {
+      ...state,
+      maker: { ...state.maker, quotes: { "maker-peer": newQuote } },
+    };
+    expect(selectMakerOfferView(requoted)).not.toBe(view);
+    expect(selectMakerOfferView(requoted)).toEqual({
+      type: "quoted",
+      quote: newQuote,
+    });
+  });
+
   it("matches a pending approval to its swap's card and nothing else", () => {
     const request = {
       request_id: "approval-1",
@@ -259,10 +282,7 @@ describe("swap card presentation", () => {
     );
     const cards = swapCardsSlice.reducer(
       undefined,
-      swapTerminalCardRecorded({
-        swapId: "failed-swap",
-        terminal: swaps.drivers["failed-swap"].terminal!,
-      }),
+      swapCardHidden("failed-swap"),
     );
     const resumable: ResumableSwap = {
       type: "Ready",
@@ -288,9 +308,6 @@ describe("swap card presentation", () => {
     } as unknown as BrowserRootState;
 
     expect(selectSwapCardIds(state)).toEqual([]);
-    expect(selectDismissedSwapFailures(state)).toEqual([
-      { swapId: "failed-swap", error: "maker offline" },
-    ]);
     expect(selectVisibleResumableSwaps(state)).toEqual([resumable]);
   });
 });

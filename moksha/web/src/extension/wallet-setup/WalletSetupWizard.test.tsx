@@ -8,6 +8,8 @@ import {
   WalletSetupStep,
 } from "./WalletSetupWizard";
 import { RestoreBackup } from "./walletWizardRestoreViews";
+import { WalletSetupProgress } from "./walletWizardProgressViews";
+import { OpenSavedWallet } from "./walletWizardChoiceViews";
 import { getSetupSeed, resolveSetup } from "@/engine-client/engine";
 
 const SEED =
@@ -18,6 +20,10 @@ vi.mock("@/engine-client/engine", () => ({
   getSetupSeed: vi.fn(async () => SEED),
 }));
 vi.mock("@/state/store", () => ({ useBrowserSelector: vi.fn() }));
+vi.mock("gui-shared/components", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("gui-shared/components")>()),
+  Jdenticon: () => null,
+}));
 
 let container: HTMLDivElement;
 let root: Root;
@@ -55,7 +61,7 @@ const tooltipOn = (buttonTestId: string, errorTestId: string) => {
   const button = container.querySelector<HTMLButtonElement>(
     `[data-testid=${buttonTestId}]`,
   )!;
-  const tooltip = document.querySelector<HTMLElement>("[role=tooltip]");
+  const tooltip = container.querySelector<HTMLElement>("[role=tooltip]");
   return {
     button,
     error: tooltip?.querySelector(`[role=alert][data-testid=${errorTestId}]`),
@@ -315,4 +321,136 @@ it("disables the step while an answer runs, and shows its error until the next a
   expect(
     document.querySelector("[data-testid=setup-submit-error]"),
   ).toBeNull();
+});
+
+const details = (route: WalletSetupRoute): WalletSetupRequest["step"] => ({
+  type: "SeedDetails",
+  content: { route, wallets: [] },
+});
+
+it.each<[string, WalletSetupRequest["step"], string[]]>([
+  [
+    "choices",
+    { type: "ChooseSeed", content: { wallets: [] } },
+    ["setup-route-continue"],
+  ],
+  [
+    "open",
+    details(WalletSetupRoute.Open),
+    ["setup-route-back", "setup-choose-continue"],
+  ],
+  [
+    "existing",
+    details(WalletSetupRoute.Existing),
+    ["setup-route-back", "setup-choose-continue"],
+  ],
+  [
+    "backup",
+    details(WalletSetupRoute.Backup),
+    ["setup-route-back", "setup-backup-restore"],
+  ],
+  [
+    "backup",
+    { type: "BackupSeed", content: { first_wallet_setup: true } },
+    ["setup-backup-import", "setup-backup-continue"],
+  ],
+  ["preparing", { type: "Introduction" }, []],
+])(
+  "keeps the buttons of the %s screen in its footer, under the step",
+  async (screen, step, buttons) => {
+    await act(async () =>
+      root.render(
+        <WalletSetupStep
+          request={{ request_id: "step", answered: false, step }}
+          existingSeedDraft=""
+          onExistingSeedDraftChange={vi.fn()}
+        />,
+      ),
+    );
+    const frame = byTestId(`setup-screen-${screen}`);
+    const [bar, body, footer] = [...frame.children].filter(
+      (part) => part.tagName !== "HR",
+    );
+    expect([bar.tagName, body.tagName, footer.tagName]).toEqual([
+      "DIV",
+      "SECTION",
+      "FOOTER",
+    ]);
+    expect(getComputedStyle(body).overflowY).toBe("auto");
+    expect(buttons.filter((id) => !footer.contains(byTestId(id)))).toEqual([]);
+  },
+);
+
+it("keeps the button of the wait for the wallet in its footer", async () => {
+  await act(async () =>
+    root.render(<WalletSetupProgress route={WalletSetupRoute.Open} />),
+  );
+  const footer = byTestId("setup-screen-progress").querySelector("footer");
+  expect(footer?.textContent).toContain("Opening…");
+});
+
+it("says how old each saved wallet is and how many swaps it finished", async () => {
+  const now = Date.parse("2026-12-06T12:00:00Z");
+  const day = 24 * 60 * 60 * 1_000;
+  const ago = (value: number, unit: Intl.RelativeTimeFormatUnit) =>
+    new Intl.RelativeTimeFormat(undefined, { numeric: "always" }).format(
+      -value,
+      unit,
+    );
+  await act(async () =>
+    root.render(
+      <OpenSavedWallet
+        wallets={[
+          {
+            id: "aaaaaaaaaaaaaaaa",
+            created_at_ms: now - 3 * day,
+            finished_swaps: { type: "Counted", content: 0 },
+          },
+          {
+            id: "bbbbbbbbbbbbbbbb",
+            created_at_ms: now - 2 * 60 * 60 * 1_000,
+            finished_swaps: { type: "Counted", content: 1 },
+          },
+          {
+            id: "cccccccccccccccc",
+            created_at_ms: now - 400 * day,
+            finished_swaps: { type: "Counted", content: 3 },
+          },
+          {
+            id: "dddddddddddddddd",
+            created_at_ms: now,
+            finished_swaps: { type: "Unreadable", content: "No document" },
+          },
+        ]}
+        pending={false}
+        submitError={null}
+        onAnswer={vi.fn()}
+        now={now}
+      />,
+    ),
+  );
+  const detail = (id: string) => byTestId(`setup-wallet-${id}`).textContent;
+
+  expect(detail("aaaaaaaaaaaaaaaa")).toContain(
+    `Created ${ago(3, "day")} · No swaps yet · aaaaaaaa`,
+  );
+  expect(detail("bbbbbbbbbbbbbbbb")).toContain(
+    `Created ${ago(2, "hour")} · 1 swap · bbbbbbbb`,
+  );
+  expect(detail("cccccccccccccccc")).toContain(
+    `Created ${ago(1, "year")} · 3 swaps · cccccccc`,
+  );
+  const unreadable = byTestId("setup-wallet-dddddddddddddddd");
+  expect(unreadable.textContent).toContain(
+    "Created just now · Swaps unknown · dddddddd",
+  );
+  expect(unreadable.querySelector('[title="No document"]')).not.toBeNull();
+  expect(
+    unreadable.querySelector(
+      `[title="${new Intl.DateTimeFormat(undefined, {
+        dateStyle: "medium",
+        timeStyle: "short",
+      }).format(now)}"]`,
+    ),
+  ).not.toBeNull();
 });

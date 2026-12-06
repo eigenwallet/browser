@@ -38,7 +38,7 @@ import HcaptchaChallenge, {
   CAPTCHA_EXPIRED_ERROR,
 } from "./HcaptchaChallenge";
 import { solveCaptcha } from "@/engine-client/engine";
-import { usesExtension } from "@/engine-client/extensionTransport";
+import { isWidget } from "@/extension/platform/extensionRole";
 import { BUILD_NETWORK } from "@/shared/lib/buildNetwork";
 
 const CAPTCHA_WAITING = "A maker is waiting for a CAPTCHA. Solve CAPTCHA";
@@ -109,7 +109,7 @@ export default function CaptchaDialogs({
     else setDismissed(error);
   }
   useEffect(() => {
-    if (!challenge || usesExtension) return;
+    if (!challenge || isWidget) return;
     return startCaptchaExpiryBackstop(challenge, () =>
       dispatch(
         captchaFinished({

@@ -1,11 +1,3 @@
-import type { Command } from "gui-shared/models";
-
-export type WebsiteControlRequest = {
-  id: string;
-  origin: string;
-  command: Extract<Command, { cmd: "cancel_swap" | "resume_swap" }>;
-};
-
 export type WebsiteStartStep =
   | "details"
   | "checking"
@@ -15,6 +7,8 @@ export type WebsiteStartStep =
 export type WebsiteStartRequest = {
   id: string;
   origin: string;
-  lockSats: number;
+  privateWindow: boolean;
+  maker: { label: string; peerId: string };
+  enteredSats: number;
   step: WebsiteStartStep;
 };

@@ -10,5 +10,7 @@ mod database;
 #[cfg(test)]
 mod database_contract;
 mod document_keys;
+mod error;
 
-pub use database::{validate_backup_document, AutomergeDatabase};
+pub use database::{storage_issues, validate_backup_document, AutomergeDatabase};
+pub use error::SwapDbError;

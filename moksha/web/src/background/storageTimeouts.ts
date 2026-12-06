@@ -1,0 +1,2 @@
+export const STORAGE_RETRY_BUDGET_MS = 4_000;
+export const WORKER_STORAGE_TIMEOUT_MS = 30_000;

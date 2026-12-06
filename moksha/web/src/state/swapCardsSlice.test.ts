@@ -18,21 +18,20 @@ import {
   PERSISTED_SWAP_CARDS_FIELDS,
   selectFirstSwapSetupError,
   selectStoppedSetups,
+  selectSwapCardCollapsed,
   selectSwapCardIds,
   swapBackupReminderDismissed,
   swapBackupReminderShown,
-  swapSetupHidden,
-  swapSetupRevealed,
-  newSwapOffered,
+  swapCardCollapsedChanged,
+  swapCardHidden,
   swapTerminalCardDismissed,
-  swapTerminalCardRecorded,
   websiteStartHeld,
 } from "./swapCardsSlice";
 import {
-  extensionSnapshot,
-  extensionSnapshotReceived,
-  type ExtensionSnapshot,
-} from "./extensionProtocol";
+  type WidgetSnapshot,
+  widgetSnapshot,
+  widgetSnapshotReceived,
+} from "./widgetSnapshot";
 import { store } from "./store";
 import {
   browserWalletChanged,
@@ -164,8 +163,7 @@ describe("swapCardsSlice", () => {
     expect(selectStoppedSetups(store.getState())).toEqual([]);
     expect(selectFirstSwapSetupError(store.getState())).toBeNull();
     expect(store.getState().swapCards.dismissedCards["failed-swap"]).toEqual({
-      type: "failed",
-      error: setupError,
+      type: "hidden",
     });
   });
 
@@ -319,7 +317,7 @@ describe("swapCardsSlice", () => {
         ...swapCardsSlice.reducer(undefined, { type: "@@INIT" }),
         dismissedCards: store.getState().swapCards.dismissedCards,
       },
-      extensionSnapshotReceived({ swaps } as unknown as ExtensionSnapshot),
+      widgetSnapshotReceived({ swaps } as unknown as WidgetSnapshot),
     );
     expect(
       selectFirstSwapSetupError({ swaps, swapCards: reloaded }),
@@ -337,7 +335,7 @@ describe("swapCardsSlice", () => {
     expect(selectSwapCardIds(store.getState())).toEqual([]);
   });
 
-  it("shows a card dismissed on a website when a snapshot has its live driver", () => {
+  it("shows a card dismissed on a widget when a snapshot has its live driver", () => {
     const terminal: TerminalSwapDriverTransition = { type: "Cancelled" };
     const swaps = (phase: SwapDriverPhase | null) => ({
       ...swapsSlice.reducer(undefined, { type: "init" }),
@@ -351,14 +349,14 @@ describe("swapCardsSlice", () => {
     });
     let cards = swapCardsSlice.reducer(
       undefined,
-      swapTerminalCardRecorded({ swapId: "website-swap", terminal }),
+      swapCardHidden("website-swap"),
     );
 
     cards = swapCardsSlice.reducer(
       cards,
-      extensionSnapshotReceived({
+      widgetSnapshotReceived({
         swaps: swaps(null),
-      } as unknown as ExtensionSnapshot),
+      } as unknown as WidgetSnapshot),
     );
     expect(selectSwapCardIds({ swaps: swaps(null), swapCards: cards })).toEqual(
       [],
@@ -367,9 +365,9 @@ describe("swapCardsSlice", () => {
     const live = swaps(SwapDriverPhase.Running);
     cards = swapCardsSlice.reducer(
       cards,
-      extensionSnapshotReceived({
+      widgetSnapshotReceived({
         swaps: live,
-      } as unknown as ExtensionSnapshot),
+      } as unknown as WidgetSnapshot),
     );
     expect(cards.dismissedCards).toEqual({});
     expect(selectSwapCardIds({ swaps: live, swapCards: cards })).toEqual([
@@ -453,71 +451,6 @@ describe("swapCardsSlice", () => {
     expect(selectSwapCardIds(store.getState())).toEqual(["restarted-swap"]);
   });
 
-  it("hides the setup widget once for each new card of a running driver", () => {
-    const view = () => store.getState().swapCards.swapSetupView;
-    const running = (swapIds: string[]) =>
-      store.dispatch(
-        engineEvent({
-          channelName: "SwapDrivers",
-          event: swapIds.map((swap_id) => ({
-            swap_id,
-            kind: SwapDriverKind.Resume,
-            phase: SwapDriverPhase.Running,
-          })),
-        }),
-      );
-    expect(view().hiddenGeneration).toBe(0);
-
-    running(["first-running"]);
-    expect(view()).toEqual({
-      seenSwapCardIds: ["first-running"],
-      hiddenGeneration: 1,
-      revealed: false,
-      offeredGeneration: null,
-    });
-
-    running(["first-running"]);
-    store.dispatch(newSwapOffered(1));
-    store.dispatch(swapSetupRevealed());
-    expect(view()).toEqual({
-      seenSwapCardIds: ["first-running"],
-      hiddenGeneration: 1,
-      revealed: true,
-      offeredGeneration: 1,
-    });
-
-    running(["first-running", "second-running"]);
-    expect(view()).toEqual({
-      seenSwapCardIds: ["first-running", "second-running"],
-      hiddenGeneration: 2,
-      revealed: false,
-      offeredGeneration: 1,
-    });
-  });
-
-  it("does not hide the setup widget for a running card while the extension holds a start", () => {
-    store.dispatch(websiteStartHeld(true));
-    store.dispatch(
-      engineEvent({
-        channelName: "SwapDrivers",
-        event: [
-          {
-            swap_id: "held-running",
-            kind: SwapDriverKind.Resume,
-            phase: SwapDriverPhase.Running,
-          },
-        ],
-      }),
-    );
-    expect(store.getState().swapCards.swapSetupView.hiddenGeneration).toBe(0);
-
-    store.dispatch(websiteStartHeld(false));
-    expect(store.getState().swapCards.swapSetupView).toMatchObject({
-      seenSwapCardIds: ["held-running"],
-      hiddenGeneration: 1,
-    });
-  });
-
   it("keeps the dismissed cards and the held start on a wallet change", () => {
     store.dispatch(websiteStartHeld(true));
     store.dispatch(
@@ -536,23 +469,42 @@ describe("swapCardsSlice", () => {
     store.dispatch(websiteStartHeld(false));
   });
 
-  it("restores the dismissed cards after a reload and nothing else", async () => {
+  it("keeps a card opened until the person collapses it or the card goes", () => {
+    const collapsed = (swapId: string) =>
+      selectSwapCardCollapsed(store.getState(), swapId);
+    expect(collapsed("opened-swap")).toBe(true);
+
+    store.dispatch(
+      swapCardCollapsedChanged({ swapId: "opened-swap", collapsed: false }),
+    );
+    store.dispatch(browserWalletChanged());
+    expect(collapsed("opened-swap")).toBe(false);
+
+    store.dispatch(
+      swapCardCollapsedChanged({ swapId: "opened-swap", collapsed: true }),
+    );
+    expect(collapsed("opened-swap")).toBe(true);
+    expect(store.getState().swapCards.expandedCards).toEqual({});
+
+    store.dispatch(
+      swapCardCollapsedChanged({ swapId: "opened-swap", collapsed: false }),
+    );
+    store.dispatch(swapCardHidden("opened-swap"));
+    expect(store.getState().swapCards.expandedCards).toEqual({});
+  });
+
+  it("restores the dismissed and the opened cards after a reload and nothing else", async () => {
     const storage = memoryStorage();
     const first = createPersistedSwapCardsStore(storage);
     await waitForBootstrap(first.persistor);
 
     first.store.dispatch(swapBackupReminderShown("reminded-swap"));
     expect(first.store.getState().backupReminderVisible).toBe(true);
+    first.store.dispatch(swapCardHidden("persisted-swap"));
     first.store.dispatch(
-      swapTerminalCardRecorded({
-        swapId: "persisted-swap",
-        terminal: { type: "Completed" },
-      }),
+      swapCardCollapsedChanged({ swapId: "opened-swap", collapsed: false }),
     );
     first.store.dispatch(websiteStartHeld(true));
-    first.store.dispatch(swapSetupHidden(["persisted-swap"]));
-    first.store.dispatch(newSwapOffered(1));
-    first.store.dispatch(swapSetupRevealed());
     await first.persistor.flush();
 
     const reloaded = createPersistedSwapCardsStore(storage);
@@ -563,13 +515,19 @@ describe("swapCardsSlice", () => {
     expect(cards).toEqual({
       ...swapCardsSlice.reducer(undefined, { type: "init" }),
       dismissedCards: { "persisted-swap": { type: "hidden" } },
+      expandedCards: { "opened-swap": true },
     });
   });
 });
 
-it("gives a website no field of the cards", () => {
+it("gives a widget no field of the cards", () => {
   store.dispatch(swapBackupReminderShown("private-swap"));
-  const snapshot = extensionSnapshot(store.getState());
+  const snapshot = widgetSnapshot(store.getState(), {
+    makerPeer: "maker-peer",
+    ownsSwap: () => true,
+    walletToken: () => "token",
+    bitcoinRevision: () => 1,
+  });
 
   expect(snapshot).not.toHaveProperty("swapCards");
   expect(JSON.stringify(snapshot)).not.toContain("private-swap");

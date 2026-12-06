@@ -8,7 +8,7 @@ use super::{
     MAX_CONCURRENT_REQUESTS, RETRY_RECHECK_INTERVAL, SYNC_INTERVAL,
 };
 use anyhow::Result;
-use automerge::{transaction::Transactable, ActorId, AutoCommit, ROOT};
+use automerge::{transaction::Transactable, ActorId, AutoCommit, ReadDoc, ROOT};
 use futures::{
     channel::{mpsc, oneshot},
     future::LocalBoxFuture,
@@ -33,12 +33,12 @@ use std::{
 use web_time::Instant;
 
 async fn temporary_document(actor: ActorId) -> Result<Document> {
-    Document::open(
+    Ok(Document::open(
         &format!("document-test-{}", uuid::Uuid::new_v4()),
         actor,
         || Ok(()),
     )
-    .await
+    .await?)
 }
 
 #[derive(Clone, Default)]
@@ -320,7 +320,7 @@ async fn assert_wallet_replacement_drops_old_requests_before_new_servers_run() {
         .await
         .expect("open replacement wallet document");
     new_document
-        .change(|document| {
+        .change_best_effort(|document| {
             document
                 .put(ROOT, "replacement", "change")
                 .map_err(Into::into)
@@ -370,7 +370,7 @@ async fn assert_the_actor_keeps_a_healthy_server_moving_while_another_is_down() 
         .await
         .expect("open test document");
     document
-        .change(|document| document.put(ROOT, "local", "change").map_err(Into::into))
+        .change_best_effort(|document| document.put(ROOT, "local", "change").map_err(Into::into))
         .await
         .expect("write local change");
     let local = inventory(&document.log_records().expect("read local log"), &key)
@@ -439,7 +439,7 @@ async fn assert_a_rejected_upload_is_not_retried_as_a_transient_outage() {
         .await
         .expect("open test document");
     document
-        .change(|document| document.put(ROOT, "local", "change").map_err(Into::into))
+        .change_best_effort(|document| document.put(ROOT, "local", "change").map_err(Into::into))
         .await
         .expect("write local change");
     let local = inventory(&document.log_records().expect("read local log"), &key)
@@ -478,7 +478,7 @@ async fn assert_upload_refusals_keep_reads_active(status: u16, another_device: b
         .await
         .unwrap();
     document
-        .change(|document| document.put(ROOT, "local", "change").map_err(Into::into))
+        .change_best_effort(|document| document.put(ROOT, "local", "change").map_err(Into::into))
         .await
         .unwrap();
     let local = inventory(&document.log_records().unwrap(), &key).unwrap();
@@ -727,6 +727,52 @@ async fn assert_a_wrong_body_is_source_specific_and_never_becomes_a_global_skip(
     assert!(!actor.inventory.skipped.contains(&blob_id));
 }
 
+async fn assert_a_refused_storage_write_keeps_a_download_in_memory() {
+    let key = [25_u8; 32];
+    let encrypted = encrypt(&key, &change_bytes(12, "downloaded")).expect("encrypt remote change");
+    let blob_id = blob_id(&encrypted);
+    let size = u64::try_from(encrypted.len()).expect("test blob size");
+    let server = ConfiguredServer::new("https://refused-storage.example".to_owned());
+    let transport = FakeTransport::default();
+    transport.list(server.id, Ok(list_json(&[(blob_id, 10, size)])));
+    transport.download(server.id, blob_id, Ok(encrypted));
+    let document = temporary_document(ActorId::from([6_u8; 16]))
+        .await
+        .expect("open test document");
+    let mut actor = test_actor(document.clone(), vec![server], key, transport).await;
+    moksha_test_storage::fail_writes(1);
+
+    actor.drive_cycle().await.expect("drive sync cycle");
+
+    assert!(!matches!(actor.activity, Activity::Failed(_)));
+    assert!(actor.inventory.blobs.contains_key(&blob_id));
+    assert!(
+        !document
+            .diagnostics()
+            .await
+            .expect("read diagnostics")
+            .durable
+    );
+    document
+        .read(|document| {
+            assert!(document.get(ROOT, "value")?.is_some());
+            Ok(())
+        })
+        .expect("read the downloaded change from memory");
+
+    document
+        .ensure_durable()
+        .await
+        .expect("flush after storage recovered");
+    assert!(
+        document
+            .diagnostics()
+            .await
+            .expect("read diagnostics")
+            .durable
+    );
+}
+
 async fn assert_the_actor_bounds_global_and_per_server_requests() {
     let servers = (0..6)
         .map(|index| ConfiguredServer::new(format!("https://server-{index}.example")))
@@ -896,6 +942,12 @@ mod browser_tests {
     async fn a_wrong_body_is_source_specific_and_never_becomes_a_global_skip() {
         moksha_test_storage::install();
         assert_a_wrong_body_is_source_specific_and_never_becomes_a_global_skip().await;
+    }
+
+    #[wasm_bindgen_test::wasm_bindgen_test]
+    async fn a_refused_storage_write_keeps_a_download_in_memory() {
+        moksha_test_storage::install();
+        assert_a_refused_storage_write_keeps_a_download_in_memory().await;
     }
 
     #[wasm_bindgen_test::wasm_bindgen_test]

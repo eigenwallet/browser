@@ -94,6 +94,9 @@ it("picks an open tab, clears a denied-permission error on back, and closes on e
     await act(async () =>
       root.render(<AddWebsiteDialog privateWindow={false} onClose={onClose} />),
     );
+    const title = () => document.body.querySelector('[role="dialog"] h2');
+    expect(document.activeElement).toBe(title());
+    expect(title()?.textContent).toBe("Add a website from an open tab");
     const items = Array.from(
       document.body.querySelectorAll<HTMLButtonElement>(
         '[data-testid="open-tab-site"]',
@@ -109,15 +112,17 @@ it("picks an open tab, clears a denied-permission error on back, and closes on e
       document.body.querySelector('[data-testid="add-website-origin"]')
         ?.textContent,
     ).toBe("https://swap.test");
+    expect(document.activeElement).toBe(title());
+    expect(title()?.textContent).toBe("Enable this website?");
 
     await act(async () =>
       document.body
         .querySelector<HTMLButtonElement>('[data-testid="add-website-enable"]')!
         .click(),
     );
-    expect(document.body.querySelector('[role="alert"]')?.textContent).toContain(
-      "Firefox did not give the extension access",
-    );
+    expect(
+      document.body.querySelector('[role="alert"]')?.textContent,
+    ).toContain("Firefox did not give the extension access");
     expect(onClose).not.toHaveBeenCalled();
 
     const cancel = () =>

@@ -23,7 +23,7 @@ async fn wizard_reopen_saved_wallet() {
         let address = steps::receive_address(firefox, tabs).await?;
 
         firefox
-            .script("location.hash = 'settings';", json!([]))
+            .script("location.hash = 'settings/wallet';", json!([]))
             .await?;
         steps::press_and_wait_for_reload(firefox, "extension-engine-close").await?;
         firefox.script("location.hash = '';", json!([])).await?;

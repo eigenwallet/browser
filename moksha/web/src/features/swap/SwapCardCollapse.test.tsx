@@ -25,7 +25,7 @@ import { swapCardsSlice } from "@/state/swapCardsSlice";
 import { withCardRules } from "@/shared/test/testSupport";
 import { swapsSlice } from "@/state/swapsSlice";
 import engineQueriesReducer from "@/state/engineQueriesSlice";
-import { ExtensionActivity } from "./swapPageViews";
+import { ExtensionActivity } from "@/extension/home/ExtensionActivity";
 import { cancelSwap, resumeSwap } from "@/engine-client/engine";
 import { browserHost } from "@/app/host";
 import type { EngineState } from "@/engine-client/useEngine";
@@ -46,12 +46,6 @@ vi.mock("@/engine-client/engine", () => ({
   requestAutoResume: vi.fn(),
   requestSwapDrivers: vi.fn(),
   refreshResumableSwaps: vi.fn(),
-  logSource: () => () => {},
-}));
-vi.mock("@/engine-client/extensionTransport", () => ({
-  usesExtension: false,
-  openExtensionWallet: vi.fn(),
-  subscribeExtensionOpenFailure: () => () => {},
 }));
 
 const swapId = "collapsing-swap";
@@ -131,7 +125,7 @@ describe("a collapsed swap card", () => {
 
   async function renderCard(store: ReturnType<typeof createStore>) {
     const engine = {
-      wallet: store.getState().wallet.wallet,
+      walletOpen: store.getState().wallet.wallet !== null,
       lifecycle: { phase: "ready" as const },
     } as EngineState;
     await act(async () =>
@@ -200,10 +194,14 @@ describe("a collapsed swap card", () => {
     expect(cancelSwap).toHaveBeenCalledWith(swapId, false);
 
     await click(`swap-logs-${swapId}`);
-    expect(document.body.textContent).toContain(`Logs of swap ${swapId}`);
+    for (const testId of [`swap-id-${swapId}`, `swap-details-open-${swapId}`]) {
+      expect(
+        document.querySelector(`[role="dialog"] [data-testid="${testId}"]`),
+      ).not.toBeNull();
+    }
   });
 
-  it("starts collapsed, keeps the amounts and the stepper, and hides only the pane", async () => {
+  it("starts collapsed, keeps the amounts and the stepper, hides only the pane, and stays open when it mounts again", async () => {
     const store = createStore();
     store.dispatch(
       engineEvent({
@@ -224,10 +222,18 @@ describe("a collapsed swap card", () => {
 
     expect(find(`swap-pane-${swapId}`)).toBe(pane);
     expect(shown(pane)).toBe(true);
+    expect(store.getState().swapCards.expandedCards).toEqual({
+      [swapId]: true,
+    });
+    await act(async () => root.unmount());
+    root = createRoot(element);
+    await renderCard(store);
+    expect(shown(find(`swap-pane-${swapId}`))).toBe(true);
 
     await click(`swap-collapse-${swapId}`);
 
-    expect(shown(pane)).toBe(false);
+    expect(shown(find(`swap-pane-${swapId}`))).toBe(false);
+    expect(store.getState().swapCards.expandedCards).toEqual({});
   });
 
   it("keeps the suspend dialog open with the error of a failed suspend", async () => {
@@ -353,7 +359,7 @@ describe("a collapsed swap card", () => {
     expect(shown(find(`swap-play-${swapId}`))).toBe(true);
   });
 
-  it("keeps the Done action of a finished swap reachable", async () => {
+  it("always opens a completed swap and keeps its Done action reachable", async () => {
     const store = createStore();
     store.dispatch(
       engineEvent({
@@ -382,9 +388,8 @@ describe("a collapsed swap card", () => {
     );
     await renderCard(store);
 
-    expect(shown(find(`swap-amounts-${swapId}`))).toBe(true);
-    expect(shown(find(`swap-complete-${swapId}`))).toBe(false);
-    await click(`swap-expand-${swapId}`);
+    expect(find(`swap-expand-${swapId}`)).toBeNull();
+    expect(find(`swap-collapse-${swapId}`)).toBeNull();
     expect(find(`swap-amounts-${swapId}`)).toBeNull();
     expect(shown(find(`swap-complete-${swapId}`))).toBe(true);
     expect(find(`swap-complete-${swapId}`)!.textContent).toContain(

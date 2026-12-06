@@ -229,7 +229,7 @@ mod browser_tests {
             .await
             .unwrap();
         document
-            .change(|doc| {
+            .change_best_effort(|doc| {
                 doc.put(ROOT, address_key(9003), true)?;
                 Ok(())
             })
@@ -261,7 +261,7 @@ mod browser_tests {
             })
             .unwrap();
         document
-            .change(|doc| {
+            .change_best_effort(|doc| {
                 doc.put(ROOT, address_key(9004), true)?;
                 Ok(())
             })
@@ -287,7 +287,7 @@ mod browser_tests {
             let original = backup();
             let archive = encode_zip(&original).unwrap();
             let fingerprint = crate::open_wallet::fingerprint(&original.mnemonic);
-            let journal = moksha_store::log::File::open(JOURNAL).await.unwrap();
+            let (journal, _) = moksha_store::log::File::open(JOURNAL).await.unwrap();
             commit(&journal, &archive).await.unwrap();
             let document =
                 crate::storage::open_wallet_document(network, &fingerprint, actor.clone())
@@ -316,24 +316,15 @@ mod browser_tests {
             assert_eq!(document.log_records().unwrap().len(), 2);
             validate_merge(&document, &[]).unwrap();
             drop(document);
-            assert!(moksha_store::log::File::open(JOURNAL)
-                .await
-                .unwrap()
-                .read_all()
-                .unwrap()
-                .is_empty());
+            let (_journal, bytes) = moksha_store::log::File::open(JOURNAL).await.unwrap();
+            assert!(bytes.is_empty());
         }
 
-        let journal = moksha_store::log::File::open(JOURNAL).await.unwrap();
-        journal.append(0, &[1, 2, 3]).unwrap();
-        journal.flush().await.unwrap();
+        let (journal, _) = moksha_store::log::File::open(JOURNAL).await.unwrap();
+        journal.write(&[1, 2, 3]).await.unwrap();
         drop(journal);
         recover_interrupted_restore().await.unwrap();
-        assert!(moksha_store::log::File::open(JOURNAL)
-            .await
-            .unwrap()
-            .read_all()
-            .unwrap()
-            .is_empty());
+        let (_journal, bytes) = moksha_store::log::File::open(JOURNAL).await.unwrap();
+        assert!(bytes.is_empty());
     }
 }

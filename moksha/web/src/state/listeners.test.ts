@@ -17,7 +17,7 @@ interface SentCommand {
   reject: (error: Error) => void;
 }
 
-function fakeEngine(usesExtension: boolean) {
+function fakeEngine(isWidget: boolean) {
   const sent: SentCommand[] = [];
   return {
     sent,
@@ -28,8 +28,7 @@ function fakeEngine(usesExtension: boolean) {
             sent.push({ command, resolve, reject });
           }),
       ),
-      clearCrashes: vi.fn(),
-      usesExtension,
+      isWidget,
     },
   };
 }
@@ -41,7 +40,7 @@ async function loadStore() {
   return { store, listeners };
 }
 
-async function loadListeners({ usesExtension = false } = {}) {
+async function loadListeners({ isWidget = false } = {}) {
   const { store, listeners } = await loadStore();
   const actions: string[] = [];
   listeners.startAppListening({
@@ -50,7 +49,7 @@ async function loadListeners({ usesExtension = false } = {}) {
       actions.push(action.type);
     },
   });
-  const fake = fakeEngine(usesExtension);
+  const fake = fakeEngine(isWidget);
   listeners.startEngineListeners(fake.engine, (error) => {
     throw error;
   });
@@ -111,7 +110,7 @@ describe("engineQueryWanted", () => {
   it.each([
     { key: "memoryUsage", cmd: "memory_usage" },
     { key: "apolloStatus", cmd: "apollo_status" },
-    { key: "moneroScannerWorkload", cmd: "monero_scanner_workload" },
+    { key: "storageDiagnostics", cmd: "storage_diagnostics" },
     { key: "syncSummary", cmd: "sync_summary" },
     { key: "swapDrivers", cmd: "list_swap_drivers" },
     { key: "resumableSwaps", cmd: "list_resumable_swaps" },
@@ -197,9 +196,50 @@ describe("engineQueryWanted", () => {
     ]);
   });
 
-  it("never reads the wallet transactions in a website", async () => {
+  it("reloads the past swaps again when a reload came during a page", async () => {
+    const { store, listeners, commands, sent } = await loadListeners();
+    const { engineEvent } = await import("@/protocol/engineEvent");
+    const FIRST = { cmd: "list_past_swaps", args: { limit: 10, offset: 0 } };
+
+    store.dispatch(listeners.engineQueryWanted("pastSwaps"));
+    store.dispatch(listeners.engineQueryWanted("pastSwaps"));
+    store.dispatch(
+      engineEvent({
+        channelName: "PastSwaps",
+        event: { swaps: [], offset: 0, next_offset: 10 },
+      }),
+    );
+    sent[0].resolve();
+    await settle();
+
+    expect(commands()).toEqual([FIRST, FIRST]);
+    expect(store.getState().engineQueries.pastSwaps.type).toBe("pending");
+  });
+
+  it("reloads the past swaps after an older page when a reload came during it", async () => {
+    const { store, listeners, commands, sent } = await loadListeners();
+    const { engineEvent } = await import("@/protocol/engineEvent");
+    store.dispatch(
+      engineEvent({
+        channelName: "PastSwaps",
+        event: { swaps: [], offset: 0, next_offset: 10 },
+      }),
+    );
+
+    store.dispatch(listeners.olderPastSwapsWanted());
+    store.dispatch(listeners.engineQueryWanted("pastSwaps"));
+    sent[0].resolve();
+    await settle();
+
+    expect(commands()).toEqual([
+      { cmd: "list_past_swaps", args: { limit: 10, offset: 10 } },
+      { cmd: "list_past_swaps", args: { limit: 10, offset: 0 } },
+    ]);
+  });
+
+  it("never reads the wallet transactions in the widget", async () => {
     const { store, listeners, commands } = await loadListeners({
-      usesExtension: true,
+      isWidget: true,
     });
 
     store.dispatch(listeners.engineQueryWanted("walletTransactions"));
@@ -241,11 +281,13 @@ describe("olderPastSwapsWanted", () => {
 
 describe("engineCrashesClearWanted", () => {
   it("clears the crash history of the page", async () => {
-    const { store, listeners, engine } = await loadListeners();
+    const { store, listeners } = await loadListeners();
+    const clearCrashes = vi.fn();
+    listeners.startCrashListener(clearCrashes);
 
     store.dispatch(listeners.engineCrashesClearWanted());
 
-    expect(engine.clearCrashes).toHaveBeenCalledOnce();
+    expect(clearCrashes).toHaveBeenCalledOnce();
   });
 });
 
@@ -263,7 +305,7 @@ describe("autoResumeRequested", () => {
     vi.restoreAllMocks();
   });
 
-  async function loadAutoResume(options?: { usesExtension?: boolean }) {
+  async function loadAutoResume(options?: { isWidget?: boolean }) {
     const loaded = await loadListeners(options);
     const attempts = () =>
       loaded.sent.filter(({ command }) => command.cmd === "resume_all_swaps");
@@ -369,13 +411,13 @@ describe("autoResumeRequested", () => {
     }
   });
 
-  it.each([{ usesExtension: true }, { usesExtension: false }])(
-    "starts no chain in a website or in recovery mode (website: $usesExtension)",
-    async ({ usesExtension }) => {
+  it.each([{ isWidget: true }, { isWidget: false }])(
+    "starts no chain in the widget or in recovery mode (widget: $isWidget)",
+    async ({ isWidget }) => {
       const { store, attempts, request, status } = await loadAutoResume({
-        usesExtension,
+        isWidget,
       });
-      if (!usesExtension) {
+      if (!isWidget) {
         const { recoveryModeStarted } = await import("./engineSlice");
         store.dispatch(recoveryModeStarted());
       }
@@ -496,7 +538,7 @@ describe("the follow-up work of engine events", () => {
     } as unknown as SyncSummary;
   }
 
-  async function loadFollowUps(options?: { usesExtension?: boolean }) {
+  async function loadFollowUps(options?: { isWidget?: boolean }) {
     const loaded = await loadListeners(options);
     const { engineEvent } = await import("@/protocol/engineEvent");
     const emit = (event: EngineEvent) =>
@@ -539,9 +581,9 @@ describe("the follow-up work of engine events", () => {
     expect(store.getState().wallet.wallet).toEqual(wallet);
   });
 
-  it("starts no auto-resume and reads no transactions for a website's wallet", async () => {
+  it("starts no auto-resume and reads no transactions in the widget", async () => {
     const { actions, emit, cmds } = await loadFollowUps({
-      usesExtension: true,
+      isWidget: true,
     });
 
     emit({ channelName: "WalletReady", event: wallet });
@@ -807,86 +849,5 @@ describe("the automatic setup answers", () => {
     expect(store.getState().wallet.walletSetupError).toBe(
       "No wallet-setup step is pending under intro",
     );
-  });
-});
-
-describe("the maker subscription", () => {
-  async function loadMaker(options?: { usesExtension?: boolean }) {
-    const loaded = await loadListeners(options);
-    const { engineLoadChanged, extensionConnectionChanged } = await import(
-      "./engineSlice"
-    );
-    const { walletReady } = await import("./walletSlice");
-    const makerSlice = await import("./makerSlice");
-    const ready = () => {
-      loaded.store.dispatch(engineLoadChanged({ phase: "ready" }));
-      loaded.store.dispatch(
-        walletReady({
-          fingerprint: "wallet-a",
-          address: "tb1qexample",
-          network: "testnet",
-          peer_id: "12D3KooWexample",
-        }),
-      );
-    };
-    const subscribes = () =>
-      loaded.sent.filter(({ command }) => command.cmd === "subscribe_maker");
-    const subscription = () =>
-      makerSlice.selectMakerSubscription(loaded.store.getState());
-    return {
-      ...loaded,
-      ready,
-      subscribes,
-      subscription,
-      makerSlice,
-      connected: () =>
-        loaded.store.dispatch(
-          extensionConnectionChanged({ state: "connected" }),
-        ),
-    };
-  }
-
-  it("subscribes once to the configured maker when a wallet is open", async () => {
-    const { store, ready, subscribes, subscription } = await loadMaker();
-    expect(subscribes()).toHaveLength(0);
-
-    ready();
-    store.dispatch({ type: "test/other" });
-    expect(subscribes()).toHaveLength(1);
-    expect(subscription()).toMatchObject({ type: "requested" });
-
-    subscribes()[0].resolve();
-    await settle();
-    store.dispatch({ type: "test/other" });
-    expect(subscribes()).toHaveLength(1);
-  });
-
-  it("keeps a failed subscription until a retry, then subscribes again", async () => {
-    const { store, ready, subscribes, subscription, makerSlice } =
-      await loadMaker();
-    ready();
-    subscribes()[0].reject(new Error("The maker is offline"));
-    await settle();
-    store.dispatch({ type: "test/other" });
-
-    expect(subscription()).toMatchObject({
-      type: "failed",
-      error: "The maker is offline",
-    });
-    expect(subscribes()).toHaveLength(1);
-
-    store.dispatch(makerSlice.makerSubscriptionRetryRequested());
-    expect(subscribes()).toHaveLength(2);
-  });
-
-  it("waits for the extension connection on a website", async () => {
-    const { ready, subscribes, connected } = await loadMaker({
-      usesExtension: true,
-    });
-    ready();
-    expect(subscribes()).toHaveLength(0);
-
-    connected();
-    expect(subscribes()).toHaveLength(1);
   });
 });

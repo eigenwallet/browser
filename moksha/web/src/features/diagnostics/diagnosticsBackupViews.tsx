@@ -9,14 +9,14 @@ import SwapDetailsDialog, {
   runningSwapPrivateDetails,
 } from "@/features/past-swaps/SwapDetailsDialog";
 import { PastSwapDetailsDialog } from "@/features/past-swaps/pastSwapViews";
-import { EngineQueryFailureAlert } from "@/features/storage-sync/storageSyncViews";
+import { EngineQueryFailureAlert } from "@/shared/ui/EngineQueryFailureAlert";
 import { useBrowserSelector } from "@/state/store";
 import { selectApolloStatus } from "@/state/walletSyncSlice";
 import { selectEngineQuery } from "@/state/engineQueriesSlice";
 import {
   Section,
   TILE_SX,
-  TONE_COLOR,
+  ToneDot,
   Waiting,
   type Tone,
 } from "./diagnosticsCommonViews";
@@ -135,8 +135,8 @@ export function BackupsPane() {
     <Section title="On-chain backups">
       <Typography variant="body2" color="text.secondary">
         Each swap that has the backup on stores its encrypted state in one
-        Bitcoin transaction. A confirmed backup lets the recovery phrase restore
-        the swap.
+        Bitcoin transaction. A confirmed backup lets the seed phrase restore the
+        swap.
       </Typography>
       {body}
     </Section>
@@ -186,15 +186,7 @@ function BackupRow({ swap }: { swap: ApolloSwapStatus }) {
         py: 1.5,
       }}
     >
-      <Box
-        sx={{
-          width: 8,
-          height: 8,
-          flexShrink: 0,
-          borderRadius: "50%",
-          bgcolor: TONE_COLOR[BACKUP_STATE_TONE[swap.state]],
-        }}
-      />
+      <ToneDot tone={BACKUP_STATE_TONE[swap.state]} />
       <SwapIdentity swapId={swap.swap_id} />
       <Typography
         component="span"

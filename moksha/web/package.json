@@ -1,18 +1,19 @@
 {
   "name": "moksha-web",
   "private": true,
-  "version": "0.13.0",
+  "version": "0.14.0",
   "type": "module",
-  "//": "The swap website builds into target/moksha-site. The Firefox target packages the wallet engine separately.",
+  "//": "The static swap website builds from site/ into target/moksha-site. The Firefox target has the wallet, its swap widget and the engine.",
   "scripts": {
     "build": "vite build",
     "dev": "VITE_GIT_COMMIT=$(git rev-parse HEAD) vite",
     "dev:firefox": "tsx firefox-dev.ts",
-    "eslint": "npx --no-install eslint src package-wasm.ts build-commit.ts firefox-extension.ts firefox-dev.ts firefox-dev.test.ts firefox public",
+    "eslint": "npx --no-install eslint src package-wasm.ts e2e-storage-host.ts build-commit.ts firefox-extension.ts firefox-dev.ts firefox-dev.test.ts firefox site public",
     "preview": "vite preview",
     "test": "VITE_GIT_COMMIT=$(git rev-parse HEAD) vitest run",
     "tsc": "tsc --noEmit",
-    "package-wasm": "tsx package-wasm.ts"
+    "package-wasm": "tsx package-wasm.ts",
+    "e2e-storage-host": "tsx e2e-storage-host.ts"
   },
   "dependencies": {
     "@emotion/react": "^11.14.0",

@@ -36,21 +36,73 @@ mod tests {
     }
 
     #[test]
-    fn minimum_accepted_rate_is_half_the_estimate_but_at_least_one_sat_per_vbyte() {
-        for (estimate, min, max) in [
-            (1000, 1000, 3000),
-            (1999, 1000, 5997),
-            (2001, 1001, 6003),
-            (5000, 2500, 15000),
-        ] {
+    fn accepted_rates_are_one_sat_per_vbyte_up_to_ten_times_the_estimate() {
+        for (estimate, max) in [(1000, 10000), (1196, 11960), (1999, 19990), (5000, 50000)] {
             let limits =
                 common::swap_fee_limits(SwapFeeRate(estimate), Amount::from_sat(1_000_000))
                     .unwrap();
-            assert_eq!(limits.min_rate, SwapFeeRate(min));
+            assert_eq!(limits.min_rate, SwapFeeRate::MIN);
             assert_eq!(limits.max_rate, SwapFeeRate(max));
-            assert!(limits.validate_rate(SwapFeeRate(min - 1)).is_err());
-            assert!(limits.validate_rate(SwapFeeRate(min)).is_ok());
+            assert!(limits.validate_rate(SwapFeeRate(999)).is_err());
+            assert!(limits.validate_rate(SwapFeeRate::MIN).is_ok());
+            assert!(limits.validate_rate(SwapFeeRate(max)).is_ok());
+            assert!(limits.validate_rate(SwapFeeRate(max + 1)).is_err());
         }
+        assert!(common::swap_fee_limits(SwapFeeRate(u64::MAX), Amount::ONE_BTC).is_err());
+    }
+
+    #[tokio::test]
+    async fn bob_accepts_a_rate_far_above_his_low_estimate() {
+        let alice_wallet = TestWalletBuilder::new(Amount::ONE_BTC.to_sat())
+            .build()
+            .await;
+        let bob_wallet = TestWalletBuilder::new(Amount::ONE_BTC.to_sat())
+            .build()
+            .await;
+        let btc_amount = Amount::from_sat(500_000);
+        let xmr_amount = swap_core::monero::primitives::Amount::from_pico(10000);
+        let config = Regtest::get_config();
+        let alice_rate = SwapFeeRate(4000);
+
+        let alice_state0 = alice::State0::new(
+            btc_amount,
+            xmr_amount,
+            Amount::from_sat(100_000),
+            config,
+            alice_wallet.new_address().await.unwrap(),
+            alice_wallet.new_address().await.unwrap(),
+            alice_rate,
+            RedeemFeeMultiplier::default(),
+            common::swap_fee_limits(alice_rate, btc_amount).unwrap(),
+            false,
+            &mut OsRng,
+        );
+        let swap_id = Uuid::new_v4();
+        let bob_state0 = bob::State0::new(
+            swap_id,
+            &mut OsRng,
+            bob::SwapSecretKeys::derive(rand::random(), swap_id),
+            btc_amount,
+            xmr_amount,
+            CancelTimelock::new(config.bitcoin_cancel_timelock),
+            PunishTimelock::new(config.bitcoin_punish_timelock),
+            RemainingRefundTimelock::new(config.bitcoin_remaining_refund_timelock),
+            bob_wallet.new_address().await.unwrap(),
+            bob_wallet.new_address().await.unwrap(),
+            common::swap_fee_limits(SwapFeeRate(1196), btc_amount).unwrap(),
+            Amount::from_sat(1_000),
+            None,
+        );
+
+        let (_, alice_state1) = alice_state0
+            .receive(bob_state0.next_message().unwrap())
+            .unwrap();
+        let alice_message1 = alice_state1.next_message().unwrap();
+        assert_eq!(alice_message1.fee_rate, alice_rate);
+        bob_state0
+            .receive(&bob_wallet, alice_message1)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
@@ -212,7 +264,7 @@ mod tests {
         )
         .unwrap();
         let mut underpriced = alice_message1.clone();
-        underpriced.fee_rate = SwapFeeRate(2499);
+        underpriced.fee_rate = SwapFeeRate(999);
         assert_eq!(
             bob_state0
                 .clone()
@@ -222,14 +274,14 @@ mod tests {
                 .downcast::<SwapFeeError>()
                 .unwrap(),
             SwapFeeError::RateOutsideLimits {
-                rate: SwapFeeRate(2499),
-                min: SwapFeeRate(2500),
-                max: SwapFeeRate(15000),
+                rate: SwapFeeRate(999),
+                min: SwapFeeRate(1000),
+                max: SwapFeeRate(50000),
             }
         );
 
         for (rate, deposit) in [
-            (15001, btc_amnesty_amount),
+            (50001, btc_amnesty_amount),
             (u64::MAX, btc_amnesty_amount),
             (5000, Amount::from_sat(1)),
             (5000, Amount::from_sat(u64::MAX)),

@@ -1,10 +1,11 @@
 import { createSlice } from "@reduxjs/toolkit";
-import type { MoneroScannerWorkloadStatus } from "gui-shared/models";
+import type { StorageDiagnostics } from "gui-shared/models";
 import { onEngine } from "@/protocol/engineEvent";
+import { walletReady } from "@/state/walletSlice";
 
 export interface EngineResourcesState {
   memory: MemorySample[];
-  moneroScannerWorkload: MoneroScannerWorkloadStatus | null;
+  storageDiagnostics: StorageDiagnostics | null;
 }
 
 export interface MemorySample {
@@ -16,7 +17,7 @@ export const MEMORY_SAMPLES = 100;
 
 const initialState: EngineResourcesState = {
   memory: [],
-  moneroScannerWorkload: null,
+  storageDiagnostics: null,
 };
 
 export const engineResourcesSlice = createSlice({
@@ -25,6 +26,9 @@ export const engineResourcesSlice = createSlice({
   reducers: {},
   extraReducers: (builder) =>
     builder
+      .addCase(walletReady, (slice) => {
+        slice.storageDiagnostics = null;
+      })
       .addMatcher(onEngine("MemoryUsage"), (slice, action) => {
         slice.memory.push({
           at: action.meta.receivedAtMs,
@@ -34,16 +38,14 @@ export const engineResourcesSlice = createSlice({
           slice.memory.splice(0, slice.memory.length - MEMORY_SAMPLES);
         }
       })
-      .addMatcher(onEngine("MoneroScannerWorkload"), (slice, action) => {
-        slice.moneroScannerWorkload = action.payload.event;
+      .addMatcher(onEngine("StorageDiagnostics"), (slice, action) => {
+        slice.storageDiagnostics = action.payload.event;
       }),
   selectors: {
     selectMemory: (slice) => slice.memory,
-    selectMoneroScannerWorkload: (slice) => slice.moneroScannerWorkload,
+    selectStorageDiagnostics: (slice) => slice.storageDiagnostics,
   },
 });
 
-export const {
-  selectMemory,
-  selectMoneroScannerWorkload,
-} = engineResourcesSlice.selectors;
+export const { selectMemory, selectStorageDiagnostics } =
+  engineResourcesSlice.selectors;

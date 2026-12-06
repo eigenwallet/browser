@@ -6,7 +6,7 @@ import { cancelCaptcha } from "@/engine-client/engine";
 import { selectDelegatedChallenges } from "@/state/captchaSlice";
 import { useBrowserSelector } from "@/state/store";
 import { selectConnectedOrigins } from "@/state/websitesSlice";
-import { openExtensionSite, usePreferredSwapSite } from "@/extension/sites/useExtensionSite";
+import { openExtensionSite, usePreferredSwapSite } from "@/extension/sites/extensionSite";
 
 export default function ExtensionCaptchaPrompt({
   requestId,

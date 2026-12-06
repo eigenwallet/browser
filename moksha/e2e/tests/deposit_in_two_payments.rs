@@ -2,7 +2,6 @@
 
 use anyhow::{Context, ensure};
 use moksha_e2e::firefox::Firefox;
-use moksha_e2e::steps::Tabs;
 use moksha_e2e::{Run, steps};
 use serde_json::json;
 use std::time::Duration;
@@ -30,7 +29,7 @@ async fn deposit_in_two_payments() {
         let btc = ctx.btc_amount();
         let monero_address = ctx.bob_monero_receive_address().await;
         let deposit = steps::request_swap(firefox, tabs, btc, &monero_address).await?;
-        let asked = steps::deposit_asked(firefox, tabs).await?;
+        let asked = steps::deposit_asked(firefox).await?;
         ensure!(
             asked >= btc,
             "The deposit page asks for {asked}, less than the {btc} entered on the site"
@@ -40,12 +39,12 @@ async fn deposit_in_two_payments() {
         ctx.fund_bitcoin(&deposit, part)
             .await
             .context("Could not pay the first part of the deposit")?;
-        wait_for_partial_deposit(firefox, tabs, part).await?;
+        wait_for_partial_deposit(firefox, part).await?;
 
         ctx.fund_bitcoin(&deposit, part)
             .await
             .context("Could not pay the second part of the deposit")?;
-        steps::sync_deposit(firefox, tabs).await?;
+        steps::sync_deposit(firefox).await?;
         let swap = run.approve_offer(&mut ctx).await?;
 
         let (alice, ()) = tokio::try_join!(
@@ -66,10 +65,9 @@ async fn deposit_in_two_payments() {
 
 async fn wait_for_partial_deposit(
     firefox: &Firefox,
-    tabs: &Tabs,
     part: bitcoin::Amount,
 ) -> Result<(), anyhow::Error> {
-    firefox.switch_to(&tabs.wallet).await?;
+    steps::switch_to_prompt(firefox).await?;
     firefox
         .wait_until(
             "the deposit page to show the first payment and ask for more",

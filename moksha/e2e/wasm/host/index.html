@@ -6,18 +6,26 @@
 </head>
 <body>
   <script type="module">
+    import { extensionStorageBridge } from "/pkg/extension-storage.js";
+    import { faultyArea, indexedDbArea } from "/storage.js";
+
     const wsUrl = new URLSearchParams(window.location.search).get("ws");
     if (!wsUrl) {
       console.error("e2e-wasm host: missing ?ws= query parameter");
     } else {
-      const worker = new Worker("/worker.js", { type: "module" });
+      const { area, controls } = faultyArea(await indexedDbArea());
+      const worker = new Worker(
+        `/extension-worker.js?ws=${encodeURIComponent(wsUrl)}`,
+        { type: "module" },
+      );
+      const bridge = extensionStorageBridge(area)(worker);
       worker.addEventListener("error", (event) => {
         console.error("e2e-wasm worker error:", event.message, event);
       });
       worker.addEventListener("messageerror", (event) => {
         console.error("e2e-wasm worker messageerror:", event);
       });
-      worker.postMessage({ wsUrl });
+      window.e2eStorage = { ...controls, telemetry: bridge.telemetry };
     }
   </script>
 </body>

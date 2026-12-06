@@ -62,7 +62,7 @@ struct Received {
 async fn wait_for_activity(firefox: &Firefox, tabs: &Tabs) -> Result<Vec<Received>> {
     firefox.switch_to(&tabs.wallet).await?;
     firefox
-        .script("location.hash = 'wallet';", json!([]))
+        .script("location.hash = 'transactions';", json!([]))
         .await?;
 
     let rows = firefox

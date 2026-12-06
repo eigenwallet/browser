@@ -3,6 +3,7 @@ import WebsiteOrigin from "./WebsiteOrigin";
 import type { WebsiteStartRequest } from "@/protocol/websiteRequests";
 import { selectWebsiteStart } from "@/state/websitesSlice";
 import useAddressValidation from "@/features/swap-setup/useAddressValidation";
+import useFocusedApproval, { approvalIsFocused } from "@/shared/lib/useFocusedApproval";
 import CheckCircleRounded from "@mui/icons-material/CheckCircleRounded";
 import ContentCopyIcon from "@mui/icons-material/ContentCopy";
 import InfoOutlinedIcon from "@mui/icons-material/InfoOutlined";
@@ -13,10 +14,6 @@ import {
   Box,
   Button,
   CircularProgress,
-  Dialog,
-  DialogActions,
-  DialogContent,
-  DialogTitle,
   FormControlLabel,
   IconButton,
   Radio,
@@ -27,7 +24,6 @@ import {
 } from "@mui/material";
 import { useEffect, useRef, useState } from "react";
 import { useSnackbar } from "notistack";
-import QRCode from "react-qr-code";
 import {
   ClickToCopy,
   BitcoinIcon,
@@ -48,7 +44,6 @@ import {
   selectAnySwapDriverLive,
   selectPreRunStartFlow,
 } from "@/state/swapsSlice";
-import { selectWebsiteStartHeld } from "@/state/swapCardsSlice";
 import {
   selectBitcoinLockEstimates,
   selectBitcoinLockEstimateStatus,
@@ -57,7 +52,6 @@ import {
   backWebsiteStart,
   closeWebsiteStart,
   confirmWebsiteStart,
-  requestBitcoinLockEstimate,
 } from "@/engine-client/engine";
 import { useBrowserSelector } from "@/state/store";
 import { EngineState } from "@/engine-client/useEngine";
@@ -65,11 +59,12 @@ import { useWalletAutoSync } from "@/features/wallet/useWalletAutoSync";
 import {
   bitcoinDepositSats,
   bitcoinDepositUri,
-  lockWithinWalletBudget,
   formatSatsForBtcInput,
+  websiteSwapFunded,
 } from "@/features/swap-setup/swapAmount";
 import { walletIsSyncing } from "@/features/wallet/walletOperationViews";
 import SwapSetupLabel from "@/features/swap-setup/SwapSetupLabel";
+import QrCodeDialog from "@/shared/ui/QrCodeDialog";
 import { Waiting } from "@/shared/ui/takerCommonViews";
 import { SwapStepWait } from "@/features/swap/swapCardViews";
 import { selectBitcoinStatus } from "@/state/walletSlice";
@@ -173,6 +168,7 @@ function WebsiteAddressesStep({
     setRefundChosen(toAddress);
     if (!toAddress) dispatch(setBitcoinRefundAddress(""));
   };
+  const reviewed = useFocusedApproval(request.id);
   const close = () => {
     closeWebsiteStart(request.id).catch((error: unknown) => {
       console.error("Could not close the swap", error);
@@ -181,6 +177,7 @@ function WebsiteAddressesStep({
   const confirm = () => {
     if (checking || validating) return;
     if (missing === null) {
+      if (!reviewed || !approvalIsFocused()) return;
       confirmWebsiteStart(request.id).catch((error: unknown) => {
         enqueueSnackbar(
           `Could not continue: ${error instanceof Error ? error.message : String(error)}`,
@@ -228,7 +225,7 @@ function WebsiteAddressesStep({
             variant="contained"
             ref={continueButton}
             data-testid="swap-addresses-continue"
-            disabled={checking || validating}
+            disabled={checking || validating || !reviewed}
             startIcon={
               checking ? (
                 <CircularProgress size={18} color="inherit" />
@@ -394,7 +391,10 @@ function OpenWebsiteDeposit({
   request: WebsiteStartRequest;
 }) {
   const status = useBrowserSelector(selectBitcoinStatus);
-  const { lockSats } = request;
+  const { enteredSats } = request;
+  const quote = useBrowserSelector(
+    (state) => state.maker.quotes[request.maker.peerId],
+  );
   const latest = useBrowserSelector(
     (state) =>
       selectBitcoinLockEstimates(state)[BitcoinLockEstimatePurpose.Entered],
@@ -408,22 +408,9 @@ function OpenWebsiteDeposit({
   const [estimate, setEstimate] = useState<BitcoinLockAmountEstimate | null>(
     null,
   );
-  if (latest?.lock_sats === lockSats && latest !== estimate) {
+  if (latest?.entered_sats === enteredSats && latest !== estimate) {
     setEstimate(latest);
   }
-
-  const walletKnown = status != null;
-  const estimateMissing =
-    latest?.lock_sats !== lockSats &&
-    estimateStatus.type !== "pending" &&
-    estimateStatus.type !== "failed";
-  useEffect(() => {
-    if (!walletKnown || !estimateMissing) return;
-    requestBitcoinLockEstimate(BitcoinLockEstimatePurpose.Entered, {
-      type: "Locked",
-      content: { lock_sats: lockSats },
-    });
-  }, [estimateMissing, lockSats, walletKnown]);
 
   const close = () => {
     closeWebsiteStart(request.id).catch((error: unknown) => {
@@ -461,7 +448,8 @@ function OpenWebsiteDeposit({
       </SwapStepFrame>
     );
   }
-  const canContinue = lockWithinWalletBudget(estimate, status);
+  const canContinue =
+    quote !== undefined && websiteSwapFunded(estimate, status, quote);
   return (
     <SwapDepositPane
       engine={engine}
@@ -469,9 +457,7 @@ function OpenWebsiteDeposit({
       onBack={back}
       onClose={close}
       deposit={{
-        depositSats: canContinue
-          ? 0
-          : bitcoinDepositSats(estimate.entered_sats, status),
+        depositSats: bitcoinDepositSats(enteredSats, status),
         balanceSats: status.confirmed_sats + status.pending_sats,
         pendingSats: status.pending_sats,
         lockSats: estimate.lock_sats,
@@ -499,7 +485,7 @@ function SwapDepositPane({
   const [addressHintOpen, setAddressHintOpen] = useState(false);
   const [qrOpen, setQrOpen] = useState(false);
   const syncing = walletIsSyncing(
-    engine.wallet != null,
+    engine.walletOpen,
     engine.activeWalletOperation,
   );
   const { enqueueSnackbar } = useSnackbar();
@@ -697,44 +683,15 @@ function SwapDepositPane({
         >
           Show QR code
         </Button>
-        <Dialog
+        <QrCodeDialog
           open={qrOpen}
           onClose={() => setQrOpen(false)}
-          disableScrollLock
-          maxWidth="xs"
+          title="Scan to deposit"
+          value={bitcoinDepositUri(deposit.address, deposit.depositSats)}
+          label="Deposit QR code"
+          testId="swap-deposit-qr"
           fullWidth
-          aria-labelledby="swap-deposit-qr-title"
-        >
-          <DialogTitle id="swap-deposit-qr-title">Scan to deposit</DialogTitle>
-          <DialogContent>
-            <Box
-              data-testid="swap-deposit-qr"
-              sx={{ display: "flex", justifyContent: "center" }}
-            >
-              <QRCode
-                value={bitcoinDepositUri(deposit.address, deposit.depositSats)}
-                size={240}
-                role="img"
-                aria-label="Deposit QR code"
-                style={{
-                  boxSizing: "border-box",
-                  width: "100%",
-                  maxWidth: 240,
-                  height: "auto",
-                  backgroundColor: "white",
-                  borderRadius: 8,
-                  padding: 8,
-                }}
-                viewBox="0 0 240 240"
-              />
-            </Box>
-          </DialogContent>
-          <DialogActions>
-            <Button variant="contained" onClick={() => setQrOpen(false)}>
-              Done
-            </Button>
-          </DialogActions>
-        </Dialog>
+        />
       </SwapStepBox>
     </SwapStepFrame>
   );
@@ -818,15 +775,4 @@ function DepositRow({
       </Box>
     </Box>
   );
-}
-
-export function WebsiteStartSync({ engine }: { engine: EngineState }) {
-  const held = useBrowserSelector(selectWebsiteStartHeld);
-  return held ? <HeldStartSync engine={engine} /> : null;
-}
-
-function HeldStartSync({ engine }: { engine: EngineState }) {
-  const swapRunning = useBrowserSelector(selectAnySwapDriverLive);
-  useWalletAutoSync({ engine, depositOpen: true, swapRunning });
-  return null;
 }

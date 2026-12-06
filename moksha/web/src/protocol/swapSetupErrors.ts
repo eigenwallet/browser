@@ -61,6 +61,16 @@ export const SWAP_SETUP_ERROR_COPY: Record<
     body: "The extension may still be running this swap. Check it before you start another one.",
     action: "open-extension",
   },
+  [SwapSetupErrorKind.NoMoneroNode]: {
+    title: "No Monero node is set",
+    body: "The wallet needs a Monero node to make a swap. Open the wallet extension, add a node in its settings, then try again.",
+    action: "open-extension",
+  },
+  [SwapSetupErrorKind.StorageNotDurable]: {
+    title: "The wallet could not be saved",
+    body: "The browser could not save the wallet storage before the Bitcoin lock. Free some disk space, then try again.",
+    action: "start",
+  },
   [SwapSetupErrorKind.Other]: {
     title: "The swap could not start",
     body: "Something went wrong before the swap started. Try again.",

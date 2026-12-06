@@ -5,10 +5,6 @@ export function endpointUrls(value: string): string[] {
     .filter(Boolean);
 }
 
-export function endpointLines(value: string): (string | null)[] {
-  return value.split(/\r?\n/).map((line) => line.trim() || null);
-}
-
 export type EndpointKind = "esplora" | "monero-node";
 
 export type EndpointProbe =
@@ -23,18 +19,6 @@ export function endpointProbeKey(kind: EndpointKind, url: string): string {
 export const ENDPOINT_PROBE_DEBOUNCE_MS = 600;
 
 export const ENDPOINT_PROBE_TIMEOUT_MS = 10_000;
-
-export function endpointLineProbes(
-  kind: EndpointKind,
-  value: string,
-  probes: Record<string, EndpointProbe>,
-): (EndpointProbe | null)[] {
-  return endpointLines(value).map((url) =>
-    url == null
-      ? null
-      : (probes[endpointProbeKey(kind, url)] ?? { type: "checking" }),
-  );
-}
 
 export function endpointReachability(
   kind: EndpointKind,

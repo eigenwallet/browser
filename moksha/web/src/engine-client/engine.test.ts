@@ -5,10 +5,18 @@ import {
 } from "gui-shared/models";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("./extensionTransport", () => ({
-  usesExtension: false,
+vi.mock("@/extension/platform/extensionRole", () => ({
+  extensionRole: "owner",
+  isWidget: false,
 }));
-
+vi.mock("./extensionStorage", () => ({
+  extensionStorageBridge: () => () => ({
+    settled: async () => undefined,
+    telemetry: () => {
+      throw new Error("No storage telemetry in this test");
+    },
+  }),
+}));
 const enqueueSnackbar = vi.hoisted(() => vi.fn());
 vi.mock("notistack", () => ({ enqueueSnackbar }));
 
@@ -98,6 +106,28 @@ async function settle(): Promise<void> {
     await Promise.resolve();
   }
 }
+
+it("keeps the restart settings that it sends with the wallet setup", async () => {
+  const { engine, store } = await loadEngine();
+  expect(store.getState().browserSettings.engineSetup).toBeNull();
+  void engine.sendCommand({
+    cmd: "setup_wallet",
+    args: {
+      esplora_urls: ["https://esplora.test"],
+      sync_servers: ["https://one.example", "https://two.example"],
+      network: BitcoinNetwork.Testnet,
+      monero_double_spend_safe_confirmations: 7,
+      enable_apollo: false,
+    },
+  });
+  expect(store.getState().browserSettings.engineSetup).toBeNull();
+  expect(store.getState().browserSettings.setupSent).toEqual({
+    esploraUrl: "https://esplora.test",
+    syncServers: "https://one.example\nhttps://two.example",
+    moneroLockConfirmations: 7,
+    onChainBackup: false,
+  });
+});
 
 describe("CAPTCHA handshake", () => {
   it("keeps the owner's request pending until the CAPTCHA task settles", async () => {
@@ -337,6 +367,11 @@ it("stops the engine when it sends an unknown channel", async () => {
     phase: "dead",
     death: { reason: "The engine sent unknown channel NoSuchChannel" },
   });
+  expect(crashRecord).toHaveBeenCalledWith(
+    expect.objectContaining({
+      detail: "The engine sent unknown channel NoSuchChannel",
+    }),
+  );
   expect(worker.terminate).toHaveBeenCalledOnce();
 });
 

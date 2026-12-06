@@ -75,6 +75,10 @@ pub(super) async fn prepare_new_swap(
     monero_receive_address: &str,
     bitcoin_refund_address: Option<&str>,
 ) -> Result<PreparedSwap> {
+    crate::storage::active_wallet()?
+        .ensure_durable()
+        .await
+        .map_err(|error| StartSwapError::StorageNotDurable(error.into()))?;
     let btc = bitcoin::Amount::from_sat(btc_sats);
 
     if btc < quote.min_quantity || btc > quote.max_quantity {

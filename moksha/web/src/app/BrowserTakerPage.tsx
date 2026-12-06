@@ -1,24 +1,21 @@
 import { PROMPT_WINDOW } from "@/extension/prompt/promptWindow";
-import WebsiteControlDialog from "@/extension/website-control/WebsiteControlDialog";
 import ExtensionHome from "@/extension/home/ExtensionHome";
-import ExtensionConnectionStatus from "@/extension/home/ExtensionConnectionStatus";
 import ExtensionSiteSettings from "@/extension/sites/ExtensionSiteSettings";
-import ExtensionEngineControls from "@/extension/home/ExtensionEngineControls";
-import RecoveryModeNotice from "@/extension/home/RecoveryModeNotice";
-import WalletSetupWizard from "@/extension/wallet-setup/WalletSetupWizard";
 import {
-  Box,
-  Button,
-  Dialog,
-  DialogActions,
-  DialogContent,
-  DialogTitle,
-  Typography,
-} from "@mui/material";
+  CLOSE_WALLET_HELP,
+  CloseWalletButton,
+} from "@/extension/home/ExtensionEngineControls";
+import RecoveryModeNotice from "@/extension/home/RecoveryModeNotice";
+import {
+  SetupTips,
+  setupTipsOpen,
+  useSetupTips,
+} from "@/extension/setup/SetupTips";
+import WalletSetupWizard from "@/extension/wallet-setup/WalletSetupWizard";
+import { Box } from "@mui/material";
 import defaultMoneroNodes from "../../../default-monero-nodes.json";
 import { useEffect, useState } from "react";
 import { shallowEqual } from "react-redux";
-import { useSnackbar } from "notistack";
 import { SWAP_CONTENT_MAX_WIDTH } from "gui-shared/components";
 import { useAppDispatch } from "gui-shared/store";
 import {
@@ -26,56 +23,56 @@ import {
   selectActiveWallet,
 } from "@/state/browserSettingsSlice";
 import { selectAnySwapDriverLive } from "@/state/swapsSlice";
-import {
-  selectExtensionConnection,
-  selectExtensionReviews,
-  selectRecoveryMode,
-} from "@/state/engineSlice";
-import { engineDeath } from "@/protocol/engineLifecycle";
+import { selectRecoveryMode } from "@/state/engineSlice";
 import { selectMakerOfferView, type MakerOfferView } from "@/features/swap-setup/makerOffer";
 import { useBrowserSelector } from "@/state/store";
 import { useEngine, useReloadEngine } from "@/engine-client/useEngine";
 import { useWalletSyncRecovery } from "@/features/wallet/useWalletAutoSync";
 import { walletIsSyncing, walletSyncFailures } from "@/features/wallet/walletOperationViews";
-import BrowserAppShell from "./BrowserAppShell";
+import BrowserAppShell, { StartingAppShell } from "./BrowserAppShell";
+import { BaseControls } from "./walletWindowTheme";
+import BrowserStatusBar from "./BrowserStatusBar";
 import BrowserDiagnosticsPanel from "@/features/diagnostics/BrowserDiagnosticsPanel";
-import BrowserSettingsPanel from "@/features/settings/BrowserSettingsPanel";
+import {
+  BitcoinNodeSettings,
+  MoneroNodeSettings,
+  SwapSettings,
+  SyncServerSettings,
+} from "@/features/settings/settingsSectionViews";
+import EngineSettings, { enginePhase } from "@/features/settings/EngineSettings";
+import { SettingRow } from "@/features/settings/SettingRow";
+import AppearanceSettings from "@/features/settings/AppearanceSettings";
 import CaptchaDialogs from "@/features/captcha/CaptchaDialogs";
 import EngineLoadPage from "./EngineLoadPage";
-import OpenSwapsNotice from "@/features/swap/OpenSwapsNotice";
 import WalletSyncStatus from "@/features/wallet/WalletSyncStatus";
 import SwapBackupNotice from "@/extension/backup/SwapBackupNotice";
-import {
-  openExtensionWallet,
-  subscribeExtensionOpenFailure,
-  usesExtension,
-} from "@/engine-client/extensionTransport";
-import {
-  ExtensionAction,
-  ExtensionConnectPage,
-  ExtensionNotice,
-} from "@/website/ExtensionNotice";
 import { EngineButton } from "@/shared/ui/takerCommonViews";
 import { EngineDeathPane } from "@/features/engine-status/engineDeathViews";
 import { WalletSetupRetry, WalletSetupFailurePane } from "@/extension/wallet-setup/walletSetupViews";
 import {
-  WalletPage,
-  GetBitcoinButton,
   BitcoinBalance,
+  GetBitcoinButton,
+  PastSwaps,
+  WalletActivityPane,
+  WalletTab,
+  WalletSettings,
 } from "@/features/wallet/walletPageViews";
-import { PromptWindow } from "@/extension/prompt/promptWindowViews";
-import { WebsiteStartSync } from "@/extension/website-control/websiteStartViews";
-import { ExtensionActivity, SwapPage } from "@/features/swap/swapPageViews";
+import { WalletRecoveryView } from "@/features/wallet/walletRecoveryViews";
+import {
+  PromptWindow,
+  PromptWindowFrame,
+} from "@/extension/prompt/promptWindowViews";
+import { ExtensionActivity } from "@/extension/home/ExtensionActivity";
 import {
   selectWallet,
   selectWalletSetupInProgress,
-  selectWalletSetupError,
+  selectWalletSetupShown,
   selectWalletSetup,
   selectWalletOperations,
+  selectWalletTabsEnabled,
 } from "@/state/walletSlice";
 
 export default function BrowserTakerPage() {
-  const extensionConnection = useBrowserSelector(selectExtensionConnection);
   const engine = useEngine();
   const syncErrors = useBrowserSelector(
     (state) =>
@@ -96,16 +93,15 @@ export default function BrowserTakerPage() {
   });
   const reopeningWallet = useBrowserSelector(
     (state) =>
-      !usesExtension &&
       selectActiveWallet(state) !== null &&
       selectWalletSetup(state) === null &&
       !selectWalletSetupInProgress(state),
   );
+  const walletTabsEnabled = useBrowserSelector(selectWalletTabsEnabled);
   const restart = useReloadEngine();
   const recovering = useBrowserSelector(selectRecoveryMode);
-  const setupFailed = useBrowserSelector(
-    (state) => selectWalletSetupError(state) != null,
-  );
+  const setupShown =
+    useBrowserSelector(selectWalletSetupShown) && !recovering;
   const dispatch = useAppDispatch();
   const connection = useBrowserSelector(
     (state) => makerConnectionPresentation(selectMakerOfferView(state)),
@@ -114,52 +110,41 @@ export default function BrowserTakerPage() {
   useEffect(() => {
     dispatch(moneroNodeSuggestionsLoaded(defaultMoneroNodes));
   }, [dispatch]);
+  const setupTips = useSetupTips(!PROMPT_WINDOW);
+
+  const balance = <BitcoinBalance engine={engine} variant="inherit" />;
 
   const { lifecycle } = engine;
-  if (usesExtension && extensionConnection.state !== "connected")
-    return <ExtensionConnectPage died={engineDeath(lifecycle)} />;
   if (
     PROMPT_WINDOW &&
     (lifecycle.phase === "dead" || lifecycle.phase === "ready")
   )
     return <PromptWindow engine={engine} />;
-  if (
-    lifecycle.phase !== "ready" &&
-    !(lifecycle.phase === "dead" && lifecycle.wasReady)
-  ) {
-    if (usesExtension)
-      return <ExtensionConnectPage died={engineDeath(lifecycle)} />;
+  if (lifecycle.phase === "dead" && !lifecycle.wasReady)
     return (
       <EngineLoadPage
-        lifecycle={lifecycle}
+        death={lifecycle.death}
         onReload={restart.reload}
         reloadError={restart.error}
       />
     );
-  }
+  if (lifecycle.phase !== "ready" && lifecycle.phase !== "dead")
+    return PROMPT_WINDOW ? <PromptWindowFrame /> : <StartingAppShell />;
 
   return (
     <>
       <CaptchaDialogs barSlot={captchaBarSlot} />
-      {import.meta.env.VITE_FIREFOX_EXTENSION === true && (
-        <WebsiteControlDialog />
-      )}
-      {usesExtension && <ExtensionReviewPopup />}
-      {usesExtension && <ExtensionOpenFailureNotice />}
-      {usesExtension && <WebsiteStartSync engine={engine} />}
-      {!usesExtension && <SwapBackupNotice />}
+      <SwapBackupNotice />
       <BrowserAppShell
-        walletControls={!usesExtension}
-        walletReady={engine.wallet != null}
+        walletReady={engine.walletOpen}
         reopeningWallet={reopeningWallet}
-        balance={<BitcoinBalance engine={engine} variant="inherit" />}
+        walletTabsEnabled={walletTabsEnabled}
         headerNotice={
           <>
-            <OpenSwapsNotice />
             <WalletSyncStatus
               errors={syncErrors}
               syncing={walletIsSyncing(
-                engine.wallet != null,
+                engine.walletOpen,
                 engine.activeWalletOperation,
               )}
               retry={
@@ -176,12 +161,6 @@ export default function BrowserTakerPage() {
             <Box ref={setCaptchaBarSlot} sx={{ display: "contents" }} />
           </>
         }
-        walletConnection={<ExtensionNotice />}
-        belowHeader={
-          import.meta.env.VITE_FIREFOX_EXTENSION === true ? (
-            <ExtensionConnectionStatus />
-          ) : null
-        }
         notices={
           <Box
             sx={{
@@ -194,52 +173,69 @@ export default function BrowserTakerPage() {
               "&:empty": { display: "none" },
             }}
           >
-            {usesExtension && engine.wallet === null && (
-              <ExtensionAction>
-                Create or open your wallet in the extension to start swapping.
-              </ExtensionAction>
-            )}
-            {!usesExtension && <EngineDeathPane engine={engine} />}
+            <EngineDeathPane engine={engine} />
             <WalletSetupFailurePane />
           </Box>
         }
-        walletPanel={<WalletPage engine={engine} />}
-        onOpenWallet={usesExtension ? openExtensionWallet : undefined}
-        settingsPanel={
-          usesExtension ? (
-            <ExtensionAction>
-              Manage wallet and network settings in the extension.
-            </ExtensionAction>
-          ) : (
-            <>
-              {import.meta.env.VITE_FIREFOX_EXTENSION === true && (
-                <ExtensionSiteSettings />
-              )}
-              <BrowserSettingsPanel
-                actions={
-                  import.meta.env.VITE_FIREFOX_EXTENSION === true && (
-                    <ExtensionEngineControls />
-                  )
-                }
-              />
-            </>
-          )
+        setup={
+          setupShown
+            ? (shown) => (
+                <WalletSetupWizard
+                  shown={shown}
+                  idle={<WalletSetupRetry engine={engine} />}
+                />
+              )
+            : null
         }
-        diagnosticsPanel={
-          usesExtension ? (
-            <ExtensionAction>
-              Detailed logs and diagnostics are available in the extension.
-            </ExtensionAction>
-          ) : (
-            <BrowserDiagnosticsPanel
-              maker={connection}
-              faucet={
-                import.meta.env.VITE_NETWORK === "mainnet" ? null : (
-                  <GetBitcoinButton engine={engine} />
-                )
+        history={<PastSwaps engine={engine} />}
+        transactions={<WalletActivityPane engine={engine} />}
+        wallet={<WalletTab engine={engine} />}
+        recovery={<WalletRecoveryView />}
+        engineState={enginePhase(lifecycle)}
+        setupTipsOpen={setupTipsOpen(setupTips)}
+        settings={{
+          appearance: (
+            <Box sx={{ display: "grid", gap: 3 }}>
+              <AppearanceSettings />
+              <SetupTips settings={setupTips} />
+            </Box>
+          ),
+          bitcoin: <BitcoinNodeSettings />,
+          monero: <MoneroNodeSettings />,
+          sync: <SyncServerSettings />,
+          swap: <SwapSettings />,
+          sites: <ExtensionSiteSettings />,
+          wallet: (
+            <WalletSettings
+              engine={engine}
+              actions={
+                <SettingRow
+                  title="Close wallet"
+                  help={CLOSE_WALLET_HELP}
+                  control={<CloseWalletButton />}
+                />
               }
             />
-          )
+          ),
+          engine: <EngineSettings lifecycle={lifecycle} />,
+        }}
+        diagnostics={(page) => (
+          <BrowserDiagnosticsPanel
+            {...page}
+            maker={connection}
+            faucet={
+              import.meta.env.VITE_NETWORK === "mainnet" ? null : (
+                <GetBitcoinButton />
+              )
+            }
+          />
+        )}
+        statusBar={
+          <BrowserStatusBar
+            engine={engine}
+            walletTabsEnabled={walletTabsEnabled}
+            balance={balance}
+          />
         }
       >
         <Box
@@ -251,27 +247,14 @@ export default function BrowserTakerPage() {
             flexDirection: "column",
           }}
         >
-          {import.meta.env.VITE_FIREFOX_EXTENSION === true ? (
-            <ExtensionHome
-              balance={<BitcoinBalance engine={engine} variant="inherit" />}
-              setup={
-                recovering ? (
-                  <RecoveryModeNotice />
-                ) : (
-                  <WalletSetupWizard
-                    idle={
-                      engine.wallet === null && setupFailed ? (
-                        <WalletSetupRetry engine={engine} />
-                      ) : null
-                    }
-                  />
-                )
-              }
-              swaps={<ExtensionActivity engine={engine} />}
-            />
-          ) : usesExtension && engine.wallet === null ? null : (
-            <SwapPage engine={engine} />
-          )}
+          <ExtensionHome
+            setup={recovering ? <RecoveryModeNotice /> : null}
+            swaps={
+              <BaseControls>
+                <ExtensionActivity engine={engine} />
+              </BaseControls>
+            }
+          />
         </Box>
       </BrowserAppShell>
     </>
@@ -354,47 +337,4 @@ function makerConnectionPresentation(view: MakerOfferView): {
         detail: null,
       };
   }
-}
-
-function ExtensionOpenFailureNotice() {
-  const { enqueueSnackbar } = useSnackbar();
-  useEffect(
-    () =>
-      subscribeExtensionOpenFailure(() =>
-        enqueueSnackbar(
-          "Could not open the extension. Open it from the browser toolbar.",
-          { variant: "error" },
-        ),
-      ),
-    [enqueueSnackbar],
-  );
-  return null;
-}
-
-function ExtensionReviewPopup() {
-  const pending = useBrowserSelector(selectExtensionReviews);
-  return (
-    <Dialog
-      open={pending > 0}
-      disableEscapeKeyDown
-      maxWidth="xs"
-      fullWidth
-      aria-labelledby="extension-review-title"
-      data-testid="extension-review-popup"
-    >
-      <DialogTitle id="extension-review-title">
-        Answer in the extension
-      </DialogTitle>
-      <DialogContent>
-        <Typography>
-          This request is waiting for your answer in the extension.
-        </Typography>
-      </DialogContent>
-      <DialogActions>
-        <Button variant="contained" onClick={openExtensionWallet}>
-          Open extension
-        </Button>
-      </DialogActions>
-    </Dialog>
-  );
 }

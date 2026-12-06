@@ -1,16 +1,16 @@
 use super::*;
-use crate::document::Document;
+use crate::document::{Document, DocumentError};
 use automerge::transaction::Transactable;
 use automerge::{ActorId, AutoCommit, ReadDoc, ROOT};
 use futures::{pin_mut, poll};
 use uuid::Uuid;
 use wasm_bindgen_test::wasm_bindgen_test;
 
-async fn open(name: &str, actor: ActorId) -> Result<Document> {
+async fn open(name: &str, actor: ActorId) -> Result<Document, DocumentError> {
     Document::open(name, actor, || Ok(())).await
 }
 
-async fn temporary(actor: ActorId) -> Result<Document> {
+async fn temporary(actor: ActorId) -> Result<Document, DocumentError> {
     open(&format!("document-test-{}", Uuid::new_v4()), actor).await
 }
 
@@ -59,17 +59,17 @@ impl Drop for Backend {
 }
 
 #[wasm_bindgen_test]
-async fn extension_writes_are_serialized_durable_and_fail_closed() {
+async fn extension_writes_are_serialized_and_a_refused_write_stays_in_memory() {
     install_storage();
     let _backend = Backend;
     let name = format!("extension-contract-{}", Uuid::new_v4());
     let document = open(&name, ActorId::from([1; 16])).await.unwrap();
     {
-        let first = document.change(|doc| {
+        let first = document.change_best_effort(|doc| {
             doc.put(ROOT, "first", 1)?;
             Ok(())
         });
-        let second = document.change(|doc| {
+        let second = document.change_best_effort(|doc| {
             anyhow::ensure!(
                 doc.get(ROOT, "first")?.is_some(),
                 "writer did not see prior commit"
@@ -98,15 +98,19 @@ async fn extension_writes_are_serialized_durable_and_fail_closed() {
     assert!(document
         .read(|doc| Ok(doc.get(ROOT, "second")?.is_some()))
         .unwrap());
+    assert!(document.diagnostics().await.unwrap().durable);
     fail_storage();
-    assert!(document
-        .change(|doc| {
-            doc.put(ROOT, "lost", 3)?;
+    document
+        .change_best_effort(|doc| {
+            doc.put(ROOT, "unstored", 3)?;
             Ok(())
         })
         .await
-        .is_err());
-    assert!(document.read(|_| Ok(())).is_err());
+        .unwrap();
+    assert!(!document.diagnostics().await.unwrap().durable);
+    assert!(document
+        .read(|doc| Ok(doc.get(ROOT, "unstored")?.is_some()))
+        .unwrap());
     drop(document);
     let document = open(&name, ActorId::from([1; 16])).await.unwrap();
     assert_eq!(document.log_records().unwrap().len(), 2);
@@ -119,7 +123,7 @@ async fn cancelling_an_extension_write_finishes_before_resume() {
     let name = format!("extension-cancel-{}", Uuid::new_v4());
     let document = open(&name, ActorId::from([2; 16])).await.unwrap();
     {
-        let write = document.change(|doc| {
+        let write = document.change_best_effort(|doc| {
             doc.put(ROOT, "cancelled", 1)?;
             Ok(())
         });
@@ -135,11 +139,11 @@ async fn cancelling_an_extension_write_finishes_before_resume() {
         pin_mut!(settled);
         assert!(poll!(&mut settled).is_pending());
         release_storage();
-        settled.await.unwrap();
+        settled.await;
         assert!(document
             .read(|doc| Ok(doc.get(ROOT, "cancelled")?.is_some()))
             .unwrap());
-        let next = document.change(|doc| {
+        let next = document.change_best_effort(|doc| {
             anyhow::ensure!(
                 doc.get(ROOT, "cancelled")?.is_some(),
                 "resume missed the accepted write"
@@ -178,7 +182,7 @@ async fn cancelled_remote_changes_and_sync_metadata_finish_durably() {
         wait_storage().await;
     }
     release_storage();
-    document.wait_for_writes().await.unwrap();
+    document.wait_for_writes().await;
     {
         let write = document.skip([7; 32]);
         pin_mut!(write);
@@ -186,7 +190,8 @@ async fn cancelled_remote_changes_and_sync_metadata_finish_durably() {
         wait_storage().await;
     }
     release_storage();
-    document.wait_for_writes().await.unwrap();
+    document.wait_for_writes().await;
+    assert!(document.diagnostics().await.unwrap().durable);
     drop(document);
     let reopened = open(&name, ActorId::from([3; 16])).await.unwrap();
     assert!(reopened
@@ -198,13 +203,13 @@ async fn cancelled_remote_changes_and_sync_metadata_finish_durably() {
 }
 
 #[wasm_bindgen_test]
-async fn failed_detached_writes_still_poison_the_document() {
+async fn failed_detached_writes_keep_the_document_usable() {
     install_storage();
     let _backend = Backend;
     let document = temporary(ActorId::from([4; 16])).await.unwrap();
     {
-        let write = document.change(|doc| {
-            doc.put(ROOT, "lost", 1)?;
+        let write = document.change_best_effort(|doc| {
+            doc.put(ROOT, "unstored", 1)?;
             Ok(())
         });
         pin_mut!(write);
@@ -213,7 +218,17 @@ async fn failed_detached_writes_still_poison_the_document() {
     }
     fail_storage();
     release_storage();
-    assert!(document.wait_for_writes().await.is_err());
-    assert!(document.read(|_| Ok(())).is_err());
-    assert!(document.change(|_| Ok(())).await.is_err());
+    document.wait_for_writes().await;
+    assert!(!document.diagnostics().await.unwrap().durable);
+    assert!(document
+        .read(|doc| Ok(doc.get(ROOT, "unstored")?.is_some()))
+        .unwrap());
+    document
+        .change_best_effort(|doc| {
+            doc.put(ROOT, "next", 2)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert!(!document.diagnostics().await.unwrap().durable);
 }

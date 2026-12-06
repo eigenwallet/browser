@@ -1,8 +1,14 @@
 import { Box, Button } from "@mui/material";
 import { useState } from "react";
 import { Jdenticon } from "gui-shared/components";
-import type { RememberedWallet, WalletSetupResponse } from "gui-shared/models";
+import type {
+  FinishedSwapCount,
+  RememberedWallet,
+  WalletSetupResponse,
+} from "gui-shared/models";
 import { WalletSetupRoute } from "gui-shared/models";
+import { formatAgo } from "@/shared/lib/formatTime";
+import { useNow } from "@/shared/lib/useNow";
 import { useBrowserSelector } from "@/state/store";
 import { buildChoice } from "./walletSetupAnswers";
 import { walletName } from "@/features/wallet/walletNames";
@@ -34,7 +40,7 @@ export function ChooseSeed({
     wallets.length > 0 ? WalletSetupRoute.Open : WalletSetupRoute.New,
   );
   const detail: Record<WalletSetupRoute, string> = {
-    [WalletSetupRoute.New]: "Get a new recovery phrase",
+    [WalletSetupRoute.New]: "Get a new seed phrase",
     [WalletSetupRoute.Existing]: "Enter your 12 words",
     [WalletSetupRoute.Open]:
       wallets.length === 0
@@ -95,17 +101,33 @@ export function ChooseSeed({
   );
 }
 
+const createdFormat = new Intl.DateTimeFormat(undefined, {
+  dateStyle: "medium",
+  timeStyle: "short",
+});
+
+function FinishedSwaps({ count }: { count: FinishedSwapCount }) {
+  if (count.type === "Unreadable") {
+    return <span title={count.content}>Swaps unknown</span>;
+  }
+  if (count.content === 0) return "No swaps yet";
+  return count.content === 1 ? "1 swap" : `${count.content} swaps`;
+}
+
 export function OpenSavedWallet({
   wallets,
   pending,
   submitError,
   onAnswer,
+  now,
 }: {
   wallets: RememberedWallet[];
   pending: boolean;
   submitError: string | null;
   onAnswer: (response: WalletSetupResponse) => void;
+  now?: number;
 }) {
+  const clock = useNow(60_000);
   const [selected, setSelected] = useState(wallets[0]?.id ?? null);
   const choice = buildChoice(WalletSetupRoute.Open, selected, "");
 
@@ -145,12 +167,12 @@ export function OpenSavedWallet({
             title={walletName(wallet.id)}
             detail={
               <>
-                Created{" "}
-                {new Date(wallet.created_at_ms).toLocaleString(undefined, {
-                  dateStyle: "medium",
-                  timeStyle: "short",
-                })}{" "}
-                ·{" "}
+                <span title={createdFormat.format(wallet.created_at_ms)}>
+                  Created {formatAgo(wallet.created_at_ms, now ?? clock)}
+                </span>
+                {" · "}
+                <FinishedSwaps count={wallet.finished_swaps} />
+                {" · "}
                 <Box
                   component="span"
                   sx={{ fontFamily: "monospace", fontSize: 12 }}

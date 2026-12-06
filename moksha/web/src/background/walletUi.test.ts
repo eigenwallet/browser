@@ -6,8 +6,7 @@ import {
 } from "@reduxjs/toolkit";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ExtensionPort } from "@/shared/lib/extensionApi";
-import type { LogUpdate } from "@/engine-client/logStore";
-import { installWalletUiHost } from "./walletUiHost";
+import { createWalletUiHost, installWalletUiPort } from "./walletUiHost";
 import { connectWalletUi } from "@/extension/wallet-ui/walletUiClient";
 import {
   WALLET_UI_LOCAL,
@@ -45,7 +44,6 @@ function owner() {
     reducer: { settings: settings.reducer, engine: engine.reducer },
   });
   let onConnect!: (port: ExtensionPort) => void;
-  const logListeners = new Set<(update: LogUpdate) => void>();
   const calls = {
     sendCommand: vi.fn(async (command: { cmd: string }) => {
       if (command.cmd === "fail") throw new Error("engine refused");
@@ -63,15 +61,11 @@ function owner() {
       },
     },
   });
-  const host = installWalletUiHost({
+  const host = createWalletUiHost({
     store,
     calls,
-    observeLogs: (listener) => {
-      logListeners.add(listener);
-      listener({ retained: ["old line"] });
-      return () => logListeners.delete(listener);
-    },
   });
+  installWalletUiPort(Promise.resolve({ walletUi: host }));
 
   function connect(sender: ExtensionPort["sender"] = walletTab) {
     const toTab = new Set<(message: unknown) => void>();
@@ -119,7 +113,7 @@ function owner() {
     };
   }
 
-  return { store, calls, connect, logListeners, host };
+  return { store, calls, connect, host };
 }
 
 function tab(connection: ReturnType<ReturnType<typeof owner>["connect"]>) {
@@ -186,8 +180,6 @@ it("keeps running and shows current state to a wallet tab reopened later", async
     expect(background.store.getState().settings.node).toBe("https://node.test"),
   );
 
-  first.client.observeLogs(() => {});
-  await vi.waitFor(() => expect(background.logListeners.size).toBe(1));
   const closed = background.connect();
   closed.tabSide.disconnect();
   background.store.dispatch(engine.actions.swapProgressed());
@@ -210,7 +202,9 @@ it("does not let an older owner report overwrite the tab's newer input", async (
   const connection = background.connect();
   const ui = tab(connection);
   await vi.waitFor(() =>
-    expect(ui.store.getState().engine).toEqual({ swaps: 0 }),
+    expect(ui.local).toContainEqual(
+      expect.objectContaining({ type: walletUiStateReceived.type }),
+    ),
   );
   ui.store.dispatch(settings.actions.nodeChanged("a"));
   ui.store.dispatch(settings.actions.nodeChanged("ab"));
@@ -239,9 +233,6 @@ it("runs engine calls in the background page and returns their errors", async ()
   await expect(ui.client.call("constructor", [])).rejects.toThrow(
     "no wallet call",
   );
-  const updates: unknown[] = [];
-  ui.client.observeLogs((update) => updates.push(update));
-  await vi.waitFor(() => expect(updates).toEqual([{ retained: ["old line"] }]));
 });
 
 it.each([
@@ -302,7 +293,9 @@ it("reports a lost background page instead of showing stale state", async () => 
   const connection = background.connect();
   const ui = tab(connection);
   await vi.waitFor(() =>
-    expect(ui.store.getState().engine).toEqual({ swaps: 0 }),
+    expect(ui.local).toContainEqual(
+      expect.objectContaining({ type: walletUiStateReceived.type }),
+    ),
   );
   const pending = ui.client.call("getSeedPhrase", ["wallet-a"]);
   connection.stopOwner();
@@ -336,9 +329,7 @@ it("reloads every wallet tab when the background page restarts on purpose", asyn
   for (const ui of [first, second]) {
     expect(ui.reload).toHaveBeenCalledOnce();
     expect(
-      ui.local.some(
-        (action) => action.type === "engine/engineDeathReceived",
-      ),
+      ui.local.some((action) => action.type === "engine/engineDeathReceived"),
     ).toBe(false);
   }
   expect(background.calls.getSeedPhrase).toHaveBeenCalledTimes(1);
@@ -412,39 +403,16 @@ it("shows why the background page failed to start instead of a bare lost connect
   }
 });
 
-it("reports a refused log subscription and a lost background page to the log pane", async () => {
+it("fails engine calls explicitly after the background page stops", async () => {
   const background = owner();
   const connection = background.connect();
   const ui = tab(connection);
   await vi.waitFor(() =>
-    expect(ui.store.getState().engine).toEqual({ swaps: 0 }),
+    expect(ui.local).toContainEqual(
+      expect.objectContaining({ type: walletUiStateReceived.type }),
+    ),
   );
-  const postMessage = connection.tabSide.postMessage;
-  connection.tabSide.postMessage = () => {
-    throw new Error("Attempt to postMessage on disconnected port");
-  };
-  const refused: unknown[] = [];
-  const stopRefused = ui.client.observeLogs((update) => refused.push(update));
-  expect(refused).toEqual([
-    { failure: "Attempt to postMessage on disconnected port" },
-  ]);
-  expect(() => stopRefused()).not.toThrow();
-  expect(background.logListeners.size).toBe(0);
-
-  connection.tabSide.postMessage = postMessage;
   connection.stopOwner();
-  const updates: unknown[] = [];
-  let stop!: () => void;
-  expect(() => {
-    stop = ui.client.observeLogs((update) => updates.push(update));
-  }).not.toThrow();
-  expect(updates).toEqual([
-    {
-      failure:
-        "The extension's background page stopped. Reload this tab to reconnect.",
-    },
-  ]);
-  expect(() => stop()).not.toThrow();
   await expect(ui.client.call("getSeedPhrase", ["wallet-a"])).rejects.toThrow(
     "background page stopped",
   );

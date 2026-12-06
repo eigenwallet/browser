@@ -26,9 +26,11 @@ import {
 } from "@/state/walletSlice";
 
 export default function WalletSetupWizard({
-  idle = null,
+  shown,
+  idle,
 }: {
-  idle?: ReactNode;
+  shown: boolean;
+  idle: ReactNode;
 }) {
   const request = useBrowserSelector(selectWalletSetup);
   const inProgress = useBrowserSelector(selectWalletSetupInProgress);
@@ -46,7 +48,9 @@ export default function WalletSetupWizard({
     if (route != null) setLastRoute(route);
   }
 
-  const content =
+  if (!shown && request?.step.type === "BackupSeed") return null;
+
+  const step =
     request != null ? (
       <WalletSetupStep
         key={request.request_id}
@@ -56,11 +60,8 @@ export default function WalletSetupWizard({
       />
     ) : inProgress ? (
       <WalletSetupProgress route={lastRoute ?? WalletSetupRoute.Open} />
-    ) : (
-      idle
-    );
+    ) : null;
 
-  if (content === null) return null;
   return (
     <Paper
       variant="outlined"
@@ -68,17 +69,19 @@ export default function WalletSetupWizard({
       aria-label="Wallet setup"
       data-testid="wallet-setup-widget"
       sx={{
-        width: "100%",
-        maxWidth: 680,
-        mx: "auto",
+        flex: step === null ? "none" : "1 1 auto",
+        minHeight: 0,
+        display: "flex",
+        flexDirection: "column",
         overflow: "hidden",
         borderRadius: 4,
       }}
     >
       <Box
         sx={{
+          flexShrink: 0,
           px: { xs: 2.5, sm: 3.5 },
-          py: 1.5,
+          py: 1,
           borderBottom: "1px solid",
           borderColor: "divider",
           display: "flex",
@@ -91,7 +94,7 @@ export default function WalletSetupWizard({
           Wallet setup
         </Typography>
       </Box>
-      {content}
+      {step ?? idle}
     </Paper>
   );
 }

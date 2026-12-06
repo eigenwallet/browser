@@ -1,9 +1,11 @@
 import { SwapSetupErrorKind } from "gui-shared/models";
-import { EngineCommandError, parseSwapSetupErrorKind } from "@/protocol/swapSetupErrors";
+import {
+  EngineCommandError,
+  parseSwapSetupErrorKind,
+} from "@/protocol/swapSetupErrors";
 import { store } from "@/state/store";
 import { engineBusyError } from "./engineBusy";
 import type { EngineDeath, EngineLoad } from "@/protocol/engineLifecycle";
-import type { LogStore } from "./logStore";
 import { parseEngineMessage } from "@/protocol/engineMessages";
 import {
   clearSecretQueries,
@@ -16,16 +18,20 @@ import {
   engineCrashesClearWanted,
   engineQueryWanted,
   olderPastSwapsWanted,
+  startCrashListener,
   startEngineListeners,
 } from "@/state/listeners";
-import { browserLogs } from "./logStore";
-import { usesExtension } from "./extensionTransport";
+import { isWidget } from "@/extension/platform/extensionRole";
 import type { EngineConnection } from "./engineConnection";
+import type { BrowserStorageDiagnostics } from "@/protocol/storageDiagnostics";
+import type { WebsiteStartCommand } from "@/state/extensionProtocol";
 import {
-  extensionSnapshotReceived,
-  type ExtensionSnapshot,
-  type WebsiteStartCommand,
-} from "@/state/extensionProtocol";
+  type WidgetSnapshot,
+  widgetBitcoinChanged,
+  widgetSnapshotReceived,
+  widgetWalletChanged,
+} from "@/state/widgetSnapshot";
+import { selectWidgetBitcoin, selectWidgetWallet } from "@/state/widgetSlice";
 import {
   type ApprovalRequest,
   type BitcoinLockAmountInput,
@@ -54,16 +60,17 @@ import {
   engineDeathReceived,
   engineLoadChanged,
   extensionReconnected,
-  extensionReviewAnswered,
-  extensionReviewSent,
   engineCrashesChanged,
   selectEngineCrashes,
   selectEngineLifecycle,
   selectRecoveryMode,
 } from "@/state/engineSlice";
 import { BUILD_NETWORK } from "@/shared/lib/buildNetwork";
-import { walletReady, selectWallet, selectBitcoinStatus } from "@/state/walletSlice";
-import { selectMoneroNodes } from "@/state/browserSettingsSlice";
+import { selectWallet } from "@/state/walletSlice";
+import {
+  selectMoneroNodes,
+  walletSetupSent,
+} from "@/state/browserSettingsSlice";
 import { engineQueriesStopped } from "@/state/engineQueriesSlice";
 import { engineEvent } from "@/protocol/engineEvent";
 import { captchaRequested, captchaRequestSettled } from "@/state/captchaSlice";
@@ -87,35 +94,33 @@ export function installEngineConnection(next: EngineConnection): void {
   connection = next;
   if (next.kind === "delegate") return;
 
-  crashStore = createCrashStore(() => window.localStorage, {
+  startEngineListeners({ sendCommand, isWidget }, (error) =>
+    connectionFailed(`A listener of the engine failed: ${errorMessage(error)}`),
+  );
+  const message = (data: string) => {
+    try {
+      handleEngineMessage(data);
+    } catch (error: unknown) {
+      connectionFailed(
+        `The engine message protocol failed: ${errorMessage(error)}`,
+      );
+    }
+  };
+  if (next.kind === "widget") return next.onMessage(message);
+
+  const crashes = createCrashStore(() => window.localStorage, {
     get: () => selectEngineCrashes(store.getState()),
     set: (crashes) => store.dispatch(engineCrashesChanged(crashes)),
   });
+  crashStore = crashes;
+  startCrashListener(() => crashes.clear());
+  next.onMessage({ message, failure: (reason) => engineDied({ reason }) });
+}
 
-  startEngineListeners(
-    {
-      sendCommand,
-      clearCrashes: () => crashStore!.clear(),
-      usesExtension,
-    },
-    (error) =>
-      engineDied({
-        reason: `A listener of the engine failed: ${errorMessage(error)}`,
-      }),
-  );
-
-  next.onMessage({
-    message: (data) => {
-      try {
-        handleEngineMessage(data);
-      } catch (error: unknown) {
-        engineDied({
-          reason: `The engine message protocol failed: ${errorMessage(error)}`,
-        });
-      }
-    },
-    failure: (reason) => engineDied({ reason }),
-  });
+function connectionFailed(reason: string): void {
+  const engine = installed();
+  if (engine.kind === "widget") engine.fail(reason);
+  else engineDied({ reason });
 }
 
 export function clearCrashes(): void {
@@ -180,8 +185,15 @@ export function requestApolloStatus(): void {
   store.dispatch(engineQueryWanted("apolloStatus"));
 }
 
-export function requestMoneroScannerWorkload(): void {
-  store.dispatch(engineQueryWanted("moneroScannerWorkload"));
+export function requestStorageDiagnostics(): void {
+  store.dispatch(engineQueryWanted("storageDiagnostics"));
+}
+
+export async function readBrowserStorageDiagnostics(): Promise<BrowserStorageDiagnostics> {
+  return (await delegate(
+    "storageDiagnostics",
+    [],
+  )) as BrowserStorageDiagnostics;
 }
 
 export function requestBitcoinLockEstimate(
@@ -201,7 +213,6 @@ export function requestSwapDrivers(): void {
 
 function requestDiagnostics(): void {
   requestMemoryUsage();
-  requestMoneroScannerWorkload();
   requestApolloStatus();
   requestSwapDrivers();
   if (selectWallet(store.getState()) != null) {
@@ -230,13 +241,13 @@ const outstanding = new Map<string, PendingCommand>();
 let loadedWasmHash: string | null = null;
 
 function engineDied(death: EngineDeath): void {
+  const engine = installed();
+  if (engine.kind !== "channel" || crashStore === null)
+    throw new Error("Only the page that runs the engine records its crashes");
   if (selectEngineLifecycle(store.getState()).phase === "dead") {
     return;
   }
 
-  const engine = installed();
-  if (engine.kind !== "channel" || crashStore === null)
-    throw new Error("Only the page that runs the engine records its crashes");
   crashStore.record({
     id: crypto.randomUUID(),
     occurredAt: new Date().toISOString(),
@@ -274,60 +285,46 @@ const STORELESS_CHANNELS: ReadonlySet<EngineEvent["channelName"]> = new Set([
 let extensionNeedsRefresh = true;
 function handleEngineMessage(data: string): void {
   const parsed = parseEngineMessage(data);
-  if (usesExtension && "extensionConnection" in parsed) {
-    const connection = parsed.extensionConnection as {
-      state: string;
-      detail?: string;
-    };
-    if (connection.state !== "connected") {
-      extensionNeedsRefresh = true;
-      const pending = [...outstanding.values()];
-      outstanding.clear();
-      for (const request of pending)
-        request.reject(
-          new EngineCommandError(
-            "The extension connection closed before the request completed. Check its status in the extension before retrying.",
-            SwapSetupErrorKind.ExtensionDisconnected,
-          ),
-        );
-      store.dispatch(engineQueriesStopped("The extension is disconnected"));
-    }
+  if (isWidget && "widgetConnection" in parsed) {
+    extensionNeedsRefresh = true;
+    const pending = [...outstanding.values()];
+    outstanding.clear();
+    for (const request of pending)
+      request.reject(
+        new EngineCommandError(
+          "The extension connection closed before the request completed. Check its status in the extension before retrying.",
+          SwapSetupErrorKind.ExtensionDisconnected,
+        ),
+      );
+    store.dispatch(engineQueriesStopped("The extension is disconnected"));
     return;
   }
-  if (usesExtension && "extensionSnapshot" in parsed) {
-    const snapshot = parsed.extensionSnapshot as ExtensionSnapshot;
-    if (snapshot.engine.network !== BUILD_NETWORK) {
-      throw new Error("The website and extension use different networks");
-    }
-    if (
-      extensionNeedsRefresh &&
-      snapshot.engine.lifecycle.phase !== "dead"
-    ) {
+  if (isWidget && "widgetSnapshot" in parsed) {
+    const snapshot = parsed.widgetSnapshot as WidgetSnapshot;
+    if (extensionNeedsRefresh && snapshot.engine.phase !== "dead") {
       store.dispatch(extensionReconnected());
       extensionNeedsRefresh = false;
     }
-    if (
-      snapshot.wallet.wallet?.fingerprint !==
-      selectWallet(store.getState())?.fingerprint
-    ) {
+    const { wallet, bitcoin } = snapshot.wallet;
+    const previous = store.getState();
+    if (wallet !== selectWidgetWallet(previous)) {
       store.dispatch(browserWalletChanged());
       store.dispatch(peerStateCleared());
-      if (snapshot.wallet.wallet !== null)
-        store.dispatch(walletReady(snapshot.wallet.wallet));
+      store.dispatch(widgetWalletChanged());
     }
-    const bitcoin = snapshot.wallet.bitcoin;
     if (
       bitcoin !== null &&
-      JSON.stringify(selectBitcoinStatus(store.getState())) !==
-        JSON.stringify(bitcoin)
+      bitcoin.revision !== selectWidgetBitcoin(previous)?.revision
     )
-      store.dispatch(
-        engineEvent({ channelName: "BitcoinWalletStatus", event: bitcoin }),
-      );
-    store.dispatch(extensionSnapshotReceived(snapshot));
+      store.dispatch(widgetBitcoinChanged());
+    store.dispatch(widgetSnapshotReceived(snapshot));
     return;
   }
-  if (selectEngineLifecycle(store.getState()).phase === "dead") return;
+  if (
+    installed().kind === "channel" &&
+    selectEngineLifecycle(store.getState()).phase === "dead"
+  )
+    return;
   const message = parsed as unknown as
     | EngineEvent
     | EngineLoadMessage
@@ -336,7 +333,7 @@ function handleEngineMessage(data: string): void {
     | CommandRejectedMessage;
 
   if ("engineLoad" in message) {
-    store.dispatch(engineLoadChanged(message.engineLoad));
+    store.dispatch(engineLoadChanged({ phase: message.engineLoad.phase }));
 
     if (message.engineLoad.phase === "ready") {
       startMemorySampling();
@@ -373,9 +370,9 @@ function handleEngineMessage(data: string): void {
     const rejection = message.commandRejected;
     const pending = outstanding.get(rejection.request_id);
     if (pending == null) {
-      engineDied({
-        reason: `The engine rejected unknown request ${rejection.request_id}: ${rejection.error}`,
-      });
+      connectionFailed(
+        `The engine rejected unknown request ${rejection.request_id}: ${rejection.error}`,
+      );
       return;
     }
 
@@ -399,7 +396,6 @@ function handleEngineMessage(data: string): void {
       break;
 
     case "CliLog":
-      browserLogs.record(message.event);
       break;
 
     case "WalletReady":
@@ -458,8 +454,8 @@ function handleEngineMessage(data: string): void {
       break;
 
     case "MemoryUsage":
-    case "MoneroScannerWorkload":
     case "ApolloStatus":
+    case "StorageDiagnostics":
       break;
 
     case "ApolloRecovered":
@@ -476,9 +472,7 @@ function handleEngineMessage(data: string): void {
           message.event,
         )
       )
-        engineDied({
-          reason: "The engine returned an unknown wallet backup query",
-        });
+        connectionFailed("The engine returned an unknown wallet backup query");
       break;
 
     case "SeedPhrase":
@@ -489,17 +483,17 @@ function handleEngineMessage(data: string): void {
           message.event.seed,
         )
       )
-        engineDied({
-          reason: `The engine returned an unknown seed phrase query ${message.event.query_id}`,
-        });
+        connectionFailed(
+          `The engine returned an unknown seed phrase query ${message.event.query_id}`,
+        );
       break;
 
     case "CommandDone": {
       const pending = outstanding.get(message.event.request_id);
       if (pending == null) {
-        engineDied({
-          reason: `The engine completed unknown request ${message.event.request_id}`,
-        });
+        connectionFailed(
+          `The engine completed unknown request ${message.event.request_id}`,
+        );
       } else {
         outstanding.delete(message.event.request_id);
         if (pending.command !== message.event.command) {
@@ -523,9 +517,9 @@ function handleEngineMessage(data: string): void {
     }
     default: {
       const unknown: never = message;
-      engineDied({
-        reason: `The engine sent unknown channel ${String((unknown as { channelName: unknown }).channelName)}`,
-      });
+      connectionFailed(
+        `The engine sent unknown channel ${String((unknown as { channelName: unknown }).channelName)}`,
+      );
     }
   }
 }
@@ -662,19 +656,9 @@ export async function sendCommand(
     throw new Error(
       "The wallet engine is in recovery mode. Reopen the selected wallet before opening a wallet or a swap.",
     );
-  if (
-    usesExtension &&
-    (command.cmd === "resume_swap" || command.cmd === "cancel_swap")
-  ) {
-    store.dispatch(extensionReviewSent());
-    try {
-      return await postCommand(command);
-    } finally {
-      store.dispatch(extensionReviewAnswered());
-    }
-  }
-  if (command.cmd !== "solve_captcha" || usesExtension)
-    return postCommand(command);
+  if (command.cmd === "setup_wallet")
+    store.dispatch(walletSetupSent(command.args));
+  if (command.cmd !== "solve_captcha" || isWidget) return postCommand(command);
 
   store.dispatch(captchaRequested());
   try {
@@ -733,7 +717,7 @@ function postCommand(command: Command | WebsiteStartCommand): Promise<void> {
 
     try {
       const engine = installed();
-      if (engine.kind !== "channel")
+      if (engine.kind === "delegate")
         throw new Error("This document has no engine");
       engine.send(request);
     } catch (error) {
@@ -810,28 +794,23 @@ export async function reloadEngine(): Promise<void> {
     location.reload();
     return;
   }
+  if (engine.kind === "widget")
+    throw new Error("A widget does not restart the engine");
   await engine.reloadEngine();
 }
 
 export async function restartInRecovery(): Promise<void> {
   const engine = installed();
-  if (engine.kind === "channel")
+  if (engine.kind !== "delegate")
     throw new Error("Only the extension's background page restarts its engine");
   await engine.restartOwner("restartInRecovery");
 }
 
 export async function closeWallet(): Promise<void> {
   const engine = installed();
-  if (engine.kind === "channel")
+  if (engine.kind !== "delegate")
     throw new Error("Only the extension's background page restarts its engine");
   await engine.restartOwner("closeWallet");
-}
-
-export async function answerWebsiteControl(
-  id: string,
-  allow: boolean,
-): Promise<void> {
-  await delegate("answerWebsiteControl", [id, allow]);
 }
 
 export async function confirmWebsiteStart(id: string): Promise<void> {
@@ -844,6 +823,10 @@ export async function backWebsiteStart(id: string): Promise<void> {
 
 export async function closeWebsiteStart(id: string): Promise<void> {
   await delegate("closeWebsiteStart", [id]);
+}
+
+export async function openWaitingStep(): Promise<void> {
+  await delegate("openWallet", []);
 }
 
 export async function cancelCaptcha(requestId: string): Promise<void> {
@@ -860,13 +843,3 @@ export function beginEngineRestart(): void {
 export function cancelEngineRestart(): void {
   restarting = false;
 }
-
-export const logSource: LogStore["observe"] = (listener) => {
-  const engine = installed();
-  if (engine.kind === "channel") return browserLogs.observe(listener);
-  return engine.observeLogs((update) =>
-    listener(
-      "failure" in update ? { failure: new Error(update.failure) } : update,
-    ),
-  );
-};

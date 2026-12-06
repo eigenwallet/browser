@@ -1,85 +1,118 @@
-import type { LogArchive } from "./logStore";
 import { extensionApi } from "@/shared/lib/extensionApi";
 
-const DATABASE_NAME = "moksha-logs";
-const DATABASE_VERSION = 1;
+export const RETAINED_LINES = 10_000;
+export const CHUNK_LINES = 500;
+export const LOG_INDEX_KEY = "moksha:logs:index";
+export const logChunkKey = (n: number): string => `moksha:logs:${n}`;
 
-const LINE_STORE = "lines";
-
-export function indexedDbLogArchive(): LogArchive {
-  let connection: Promise<IDBDatabase> | null = null;
-
-  function database(): Promise<IDBDatabase> {
-    connection ??= new Promise<IDBDatabase>((resolve, reject) => {
-      if (typeof indexedDB === "undefined") {
-        reject(
-          new Error("This browser has no IndexedDB, so it cannot keep a log"),
-        );
-        return;
-      }
-
-      const request = indexedDB.open(DATABASE_NAME, DATABASE_VERSION);
-      request.onupgradeneeded = () => {
-        request.result.createObjectStore(LINE_STORE, { autoIncrement: true });
-      };
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () =>
-        reject(requestError(request, "Failed to open the log database"));
-      request.onblocked = () =>
-        reject(new Error("Another tab is holding an older log database open"));
-    }).catch((error: unknown) => {
-      connection = null;
-      throw error;
-    });
-
-    return connection;
-  }
-
-  return {
-    async append(lines, retain) {
-      const transaction = (await database()).transaction(
-        LINE_STORE,
-        "readwrite",
-      );
-      const store = transaction.objectStore(LINE_STORE);
-      for (const line of lines) {
-        store.add(line);
-      }
-      trim(store, retain);
-      await completed(transaction);
-    },
-
-    async readAll() {
-      const transaction = (await database()).transaction(
-        LINE_STORE,
-        "readonly",
-      );
-      const request = transaction.objectStore(LINE_STORE).getAll();
-      await completed(transaction);
-      return request.result as string[];
-    },
-  };
+export interface LogStorageArea {
+  get(key: string | string[]): Promise<Record<string, unknown>>;
+  set(values: Record<string, unknown>): Promise<void>;
+  remove(key: string | string[]): Promise<void>;
 }
 
-export function sessionLogArchive(): LogArchive {
-  const storage = extensionApi().storage.session;
-  const CHUNK_LINES = 500;
-  const INDEX_KEY = "moksha:log:index";
-  const chunkKey = (n: number) => `moksha:log:${n}`;
-  type Index = { first: number; last: number; total: number };
-  let queue: Promise<unknown> = Promise.resolve();
+export interface LogStorageChange {
+  oldValue?: unknown;
+  newValue?: unknown;
+}
 
-  async function index(): Promise<Index> {
-    const stored = (await storage.get(INDEX_KEY))[INDEX_KEY] as
-      Index | undefined;
-    return stored ?? { first: 0, last: 0, total: 0 };
+export interface LogStorageEvents {
+  addListener(
+    listener: (
+      changes: Record<string, LogStorageChange>,
+      area: string,
+    ) => void,
+  ): void;
+  removeListener(
+    listener: (
+      changes: Record<string, LogStorageChange>,
+      area: string,
+    ) => void,
+  ): void;
+}
+
+export type LogUpdate =
+  | { retained: string[] }
+  | { appended: string[] }
+  | { failure: Error };
+
+interface LogIndex {
+  first: number;
+  last: number;
+  total: number;
+  next: number;
+}
+
+export interface LogArchive {
+  append(lines: string[], retain?: number): Promise<void>;
+  readAll(): Promise<string[]>;
+}
+
+export interface LogStorageStats {
+  lines: number;
+  maxLines: number;
+  chunks: number;
+  bytes: number;
+}
+
+function asError(error: unknown): Error {
+  return error instanceof Error ? error : new Error(String(error));
+}
+
+function parseIndex(value: unknown): LogIndex {
+  if (value === undefined) {
+    return { first: 0, last: 0, total: 0, next: 0 };
   }
-  async function chunk(n: number): Promise<string[]> {
-    return (
-      ((await storage.get(chunkKey(n)))[chunkKey(n)] as string[] | undefined) ??
-      []
-    );
+  if (value === null || typeof value !== "object") {
+    throw new Error("Malformed log index in storage");
   }
+  const { first, last, total, next } = value as Partial<LogIndex>;
+  if (
+    typeof first !== "number" ||
+    typeof last !== "number" ||
+    typeof total !== "number" ||
+    typeof next !== "number" ||
+    !Number.isInteger(first) ||
+    !Number.isInteger(last) ||
+    !Number.isInteger(total) ||
+    !Number.isInteger(next) ||
+    first < 0 ||
+    last < first ||
+    total < 0 ||
+    next < total
+  ) {
+    throw new Error("Malformed log index in storage");
+  }
+  return { first, last, total, next };
+}
+
+function parseChunk(value: unknown, key: string): string[] {
+  if (value === undefined) return [];
+  if (
+    !Array.isArray(value) ||
+    !value.every((item): item is string => typeof item === "string")
+  ) {
+    throw new Error(`Malformed log chunk ${key} in storage`);
+  }
+  return value;
+}
+
+async function readChunkRange(
+  storage: LogStorageArea,
+  first: number,
+  last: number,
+): Promise<string[]> {
+  const keys = Array.from({ length: last - first + 1 }, (_, offset) =>
+    logChunkKey(first + offset),
+  );
+  const stored = await storage.get(keys);
+  return keys.flatMap((key) => parseChunk(stored[key], key));
+}
+
+export function createLocalLogArchive(
+  storage: LogStorageArea = extensionApi().storage.local,
+): LogArchive {
+  let queue: Promise<unknown> = Promise.resolve();
 
   function serialized<T>(operation: () => Promise<T>): Promise<T> {
     const result = queue.then(operation);
@@ -87,108 +120,196 @@ export function sessionLogArchive(): LogArchive {
     return result;
   }
 
+  async function readIndex(): Promise<LogIndex> {
+    const stored = await storage.get(LOG_INDEX_KEY);
+    return parseIndex(stored[LOG_INDEX_KEY]);
+  }
+
+  async function readChunk(n: number): Promise<string[]> {
+    const key = logChunkKey(n);
+    const stored = await storage.get(key);
+    return parseChunk(stored[key], key);
+  }
+
   return {
-    append(lines, retain) {
+    append(lines: string[], retain: number = RETAINED_LINES) {
+      if (lines.length === 0) return Promise.resolve();
+      const incoming = lines.length > retain ? lines.slice(-retain) : lines;
+
       return serialized(async () => {
-        const at = await index();
-        let current = await chunk(at.last);
+        const at = await readIndex();
+        let current = await readChunk(at.last);
         const writes: Record<string, unknown> = {};
-        for (const line of lines) {
-          if (current.length === CHUNK_LINES) {
-            writes[chunkKey(at.last)] = current;
+
+        for (const line of incoming) {
+          if (current.length >= CHUNK_LINES) {
+            writes[logChunkKey(at.last)] = current;
             at.last += 1;
             current = [];
           }
           current.push(line);
         }
-        writes[chunkKey(at.last)] = current;
-        at.total += lines.length;
+        writes[logChunkKey(at.last)] = current;
+        at.total += incoming.length;
+        at.next += lines.length;
 
         const dropped: string[] = [];
         while (at.first < at.last) {
+          const oldestKey = logChunkKey(at.first);
           const oldest =
-            chunkKey(at.first) in writes
-              ? (writes[chunkKey(at.first)] as string[])
-              : await chunk(at.first);
+            oldestKey in writes
+              ? (writes[oldestKey] as string[])
+              : await readChunk(at.first);
           if (at.total - oldest.length < retain) break;
           at.total -= oldest.length;
-          delete writes[chunkKey(at.first)];
-          dropped.push(chunkKey(at.first));
+          delete writes[oldestKey];
+          dropped.push(oldestKey);
           at.first += 1;
         }
+
+        const oldestKey = logChunkKey(at.first);
         const oldest =
-          chunkKey(at.first) in writes
-            ? (writes[chunkKey(at.first)] as string[])
-            : await chunk(at.first);
+          oldestKey in writes
+            ? (writes[oldestKey] as string[])
+            : await readChunk(at.first);
         const excess = at.total - retain;
         if (excess > 0) {
-          writes[chunkKey(at.first)] = oldest.slice(excess);
+          writes[oldestKey] = oldest.slice(excess);
           at.total -= excess;
         }
 
-        await storage.set({ ...writes, [INDEX_KEY]: at });
-        if (dropped.length > 0) await storage.remove(dropped);
+        await storage.set({ ...writes, [LOG_INDEX_KEY]: at });
+        if (dropped.length > 0) {
+          await storage.remove(dropped);
+        }
       });
     },
 
     readAll() {
       return serialized(async () => {
-        const at = await index();
-        const keys = [];
-        for (let n = at.first; n <= at.last; n += 1) keys.push(chunkKey(n));
-        const stored = await storage.get(keys);
-        return keys.flatMap(
-          (key) => (stored[key] as string[] | undefined) ?? [],
-        );
+        const at = await readIndex();
+        if (at.total === 0) return [];
+        return readChunkRange(storage, at.first, at.last);
       });
     },
   };
 }
 
-function trim(store: IDBObjectStore, retain: number): void {
-  const counted = store.count();
-  counted.onsuccess = () => {
-    const excess = counted.result - retain;
-    if (excess <= 0) {
-      return;
-    }
+let sharedArchive: LogArchive | null = null;
 
-    const cursor = store.openKeyCursor();
-    let advanced = false;
-    cursor.onsuccess = () => {
-      const position = cursor.result;
-      if (position == null) {
+export function localLogArchive(): LogArchive {
+  sharedArchive ??= createLocalLogArchive();
+  return sharedArchive;
+}
+
+export function appendLogs(lines: string[]): Promise<void> {
+  return localLogArchive().append(lines);
+}
+
+export function observeLocalLogs(
+  listener: (update: LogUpdate) => void,
+  storage: LogStorageArea | undefined = extensionApi()?.storage?.local,
+  onChanged: LogStorageEvents | undefined = extensionApi()?.storage
+    ?.onChanged as LogStorageEvents | undefined,
+): () => void {
+  if (!storage || !onChanged) {
+    listener({
+      failure: new Error("Extension local storage observation is unavailable"),
+    });
+    return () => {};
+  }
+
+  let active = true;
+  let cursorNext: number | null = null;
+  let queue: Promise<unknown> = Promise.resolve();
+
+  function enqueue(operation: () => Promise<void>): void {
+    const next = queue.then(operation);
+    queue = next.catch(() => undefined);
+  }
+
+  async function readAllChunks(at: LogIndex): Promise<string[]> {
+    if (at.total === 0) return [];
+    return readChunkRange(storage!, at.first, at.last);
+  }
+
+  async function sync(): Promise<void> {
+    if (!active) return;
+    try {
+      const storedIndex = await storage!.get(LOG_INDEX_KEY);
+      const at = parseIndex(storedIndex[LOG_INDEX_KEY]);
+      if (!active) return;
+
+      if (
+        cursorNext === null ||
+        at.total === 0 ||
+        at.next < cursorNext ||
+        at.next - cursorNext > at.total
+      ) {
+        const all = await readAllChunks(at);
+        if (!active) return;
+        cursorNext = at.next;
+        listener({ retained: all });
         return;
       }
-      if (!advanced) {
-        advanced = true;
-        position.advance(excess);
+
+      const newCount = at.next - cursorNext;
+      if (newCount === 0) return;
+
+      const neededChunks = Math.ceil(newCount / CHUNK_LINES) + 1;
+      const startChunk = Math.max(at.first, at.last - neededChunks + 1);
+      const tail = await readChunkRange(storage!, startChunk, at.last);
+      if (!active) return;
+
+      if (tail.length < newCount) {
+        const all = await readAllChunks(at);
+        if (!active) return;
+        cursorNext = at.next;
+        listener({ retained: all });
         return;
       }
-      store.delete(IDBKeyRange.upperBound(position.key, true));
-    };
+
+      const appended = tail.slice(-newCount);
+      cursorNext = at.next;
+      listener({ appended });
+    } catch (error) {
+      if (active) {
+        listener({ failure: asError(error) });
+      }
+    }
+  }
+
+  const handleChanged = (
+    changes: Record<string, LogStorageChange>,
+    area: string,
+  ) => {
+    if (!active || area !== "local" || !(LOG_INDEX_KEY in changes)) return;
+    enqueue(sync);
+  };
+
+  onChanged.addListener(handleChanged);
+  enqueue(sync);
+
+  return () => {
+    active = false;
+    onChanged.removeListener(handleChanged);
   };
 }
 
-function completed(transaction: IDBTransaction): Promise<void> {
-  return new Promise((resolve, reject) => {
-    transaction.oncomplete = () => resolve();
-    transaction.onabort = () =>
-      reject(transactionError(transaction, "was aborted"));
-    transaction.onerror = () => reject(transactionError(transaction, "failed"));
-  });
-}
-
-function transactionError(transaction: IDBTransaction, what: string): Error {
-  return new Error(
-    `The log database transaction ${what}: ${describe(transaction.error)}`,
-  );
-}
-
-function requestError(request: IDBRequest, context: string): Error {
-  return new Error(`${context}: ${describe(request.error)}`);
-}
-
-function describe(error: DOMException | null): string {
-  return error == null ? "no reason given" : `${error.name}: ${error.message}`;
+export async function readLogStorageStats(
+  area: LogStorageArea | undefined = extensionApi()?.storage?.local,
+): Promise<LogStorageStats | null> {
+  if (!area) return null;
+  const indexEntry = await area.get(LOG_INDEX_KEY);
+  const index = parseIndex(indexEntry[LOG_INDEX_KEY]);
+  if (index.total === 0) {
+    return { lines: 0, maxLines: RETAINED_LINES, chunks: 0, bytes: 0 };
+  }
+  const lines = await readChunkRange(area, index.first, index.last);
+  return {
+    lines: index.total,
+    maxLines: RETAINED_LINES,
+    chunks: index.last - index.first + 1,
+    bytes: lines.reduce((sum, line) => sum + line.length, 0),
+  };
 }

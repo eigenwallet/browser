@@ -1,5 +1,6 @@
 import { Box, CircularProgress, Typography } from "@mui/material";
 import SectionHeading from "@/shared/ui/SectionHeading";
+import { VISUALLY_HIDDEN } from "@/shared/ui/visuallyHidden";
 
 export const TILE_SX = {
   p: 2,
@@ -7,22 +8,42 @@ export const TILE_SX = {
   bgcolor: "action.hover",
 } as const;
 
-export type DiagnosticsSection =
-  | "Overview"
-  | "Maker"
-  | "Sync"
-  | "Backups"
-  | "Log"
-  | "Crashes"
-  | "Build";
+export const DIAGNOSTICS_SECTIONS = [
+  "Overview",
+  "Maker",
+  "Sync",
+  "Backups",
+  "Storage",
+  "Log",
+  "Crashes",
+  "Build",
+] as const;
+
+export type DiagnosticsSection = (typeof DIAGNOSTICS_SECTIONS)[number];
 export type Tone = "success" | "warning" | "error" | "disabled";
 
-export const TONE_COLOR: Record<Tone, string> = {
+const TONE_COLOR: Record<Tone, string> = {
   success: "success.main",
   warning: "warning.main",
   error: "error.main",
   disabled: "text.disabled",
 };
+
+export function ToneDot({ tone }: { tone: Tone }) {
+  return (
+    <Box
+      component="span"
+      aria-hidden
+      sx={{
+        width: 8,
+        height: 8,
+        flexShrink: 0,
+        borderRadius: "50%",
+        bgcolor: TONE_COLOR[tone],
+      }}
+    />
+  );
+}
 
 export function Section({
   title,
@@ -39,15 +60,6 @@ export function Section({
   );
 }
 
-const VISUALLY_HIDDEN_SX = {
-  position: "absolute",
-  width: "1px",
-  height: "1px",
-  overflow: "hidden",
-  clip: "rect(0 0 0 0)",
-  whiteSpace: "nowrap",
-} as const;
-
 export function SkeletonTile({
   label,
   children,
@@ -57,7 +69,7 @@ export function SkeletonTile({
 }) {
   return (
     <Box role="status" sx={TILE_SX}>
-      <Typography component="span" sx={VISUALLY_HIDDEN_SX}>
+      <Typography component="span" sx={VISUALLY_HIDDEN}>
         {label}
       </Typography>
       <Box aria-hidden>{children}</Box>

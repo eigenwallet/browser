@@ -1,24 +1,26 @@
 import {
   Box,
   Button,
-  FormControlLabel,
-  Paper,
+  IconButton,
   Radio,
   Switch,
+  Tooltip,
   Typography,
 } from "@mui/material";
-import { AddOutlined, ArrowOutward, CodeOutlined } from "@mui/icons-material";
-import { useEffect, useState } from "react";
+import { AddOutlined, ArrowOutward } from "@mui/icons-material";
+import { useRef, useState } from "react";
+import { DataTable, type DataColumn } from "@/shared/ui/DataTable";
+import { SettingRow } from "@/features/settings/SettingRow";
 import AddWebsiteDialog from "./AddWebsiteDialog";
 import { extensionApi } from "@/shared/lib/extensionApi";
 import { setWebsiteAccess } from "./websiteAccess";
-
-type Site = {
-  origin: string;
-  enabled: boolean;
-  privateWindow: boolean;
-  standard: boolean;
-};
+import { openExtensionSite } from "./extensionSite";
+import {
+  reloadTabsText,
+  swapSiteKey,
+  useSwapSites,
+  type SwapSite,
+} from "./useSwapSites";
 
 export default function ConnectedSites({
   defaultOrigin,
@@ -27,186 +29,191 @@ export default function ConnectedSites({
   defaultOrigin: string;
   onDefault: (origin: string) => void;
 }) {
-  const [sites, setSites] = useState<Site[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const { sites, error: listError } = useSwapSites();
+  const [failure, setFailure] = useState<string | null>(null);
   const [pending, setPending] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
+  const opening = useRef(false);
   const privateWindow = extensionApi().extension.inIncognitoContext;
-  useEffect(() => {
-    const api = extensionApi();
-    let active = true;
-    let generation = 0;
-    const refresh = async () => {
-      const request = ++generation;
-      try {
-        const next = (await api.runtime.sendMessage({
-          type: "moksha-list-sites",
-        })) as Site[];
-        if (active && request === generation) {
-          setSites(next);
-          setError(null);
-        }
-      } catch (failure) {
-        if (active && request === generation) setError(String(failure));
-      }
-    };
-    const changed = (_changes: unknown, area: string) => {
-      if (area === "session") void refresh();
-    };
-    api.storage.onChanged.addListener(changed);
-    void refresh();
-    return () => {
-      active = false;
-      api.storage.onChanged.removeListener(changed);
-    };
-  }, []);
-  const setEnabled = (site: Site, enabled: boolean) => {
-    setPending(`${site.privateWindow}:${site.origin}`);
-    setError(null);
+  const error = failure ?? listError;
+  const setEnabled = (site: SwapSite, enabled: boolean) => {
+    setPending(swapSiteKey(site));
+    setFailure(null);
     setWebsiteAccess(site, enabled)
-      .catch((failure: unknown) => setError(String(failure)))
+      .catch((reason: unknown) => setFailure(String(reason)))
       .finally(() => setPending(null));
   };
+  const intro = "These sites have permission to offer you swaps.";
   if (sites === null)
     return (
-      <Typography
-        role={error ? "alert" : "status"}
-        color={error ? "error.main" : "text.secondary"}
-      >
-        {error ?? "Loading swap sites…"}
-      </Typography>
-    );
-  return (
-    <Box sx={{ display: "grid", gap: 1.5 }}>
-      {error && (
-        <Typography role="alert" color="error.main">
-          {error}
-        </Typography>
-      )}
-      {sites.length === 0 && (
-        <Typography color="text.secondary">
-          No websites yet. Add one from an open tab.
-        </Typography>
-      )}
-      {sites.map((site) => (
-        <Paper
-          key={`${site.privateWindow}:${site.origin}`}
-          variant="outlined"
-          data-testid="swap-site-card"
-          sx={{
-            p: 2,
-            border: 0,
-            borderRadius: 3,
-            bgcolor: "action.hover",
-            display: "grid",
-            gap: 1.5,
-          }}
+      <SettingRow title="Swap sites" help={intro}>
+        <Typography
+          role={error ? "alert" : "status"}
+          color={error ? "error.main" : "text.secondary"}
         >
-          <Box sx={{ display: "flex", alignItems: "center", gap: 1.5 }}>
-            <Box
-              sx={{
-                width: 32,
-                height: 32,
-                flexShrink: 0,
-                display: "grid",
-                placeItems: "center",
-                color: "text.secondary",
-                border: "1px solid",
-                borderColor: "divider",
-                borderRadius: 3,
-              }}
+          {error ?? "Loading swap sites…"}
+        </Typography>
+      </SettingRow>
+    );
+  const windowOf = (site: SwapSite) =>
+    site.privateWindow ||
+    sites.some((other) => other.origin === site.origin && other.privateWindow)
+      ? site.privateWindow
+        ? "Private windows"
+        : "Normal windows"
+      : null;
+  const columns: DataColumn<SwapSite>[] = [
+    {
+      key: "allowed",
+      title: "Allowed",
+      fit: true,
+      render: (site) => (
+        <Switch
+          checked={site.enabled}
+          disabled={pending !== null}
+          onChange={(_, enabled) => setEnabled(site, enabled)}
+          slotProps={{
+            input: {
+              "aria-label": `Enable ${site.origin}${site.privateWindow ? " in private windows" : ""}`,
+            },
+          }}
+        />
+      ),
+      narrow: { gridColumn: 1, gridRow: 1 },
+    },
+    {
+      key: "website",
+      title: "Website",
+      render: (site) => (
+        <Box sx={{ minWidth: 0 }}>
+          <Typography
+            sx={{ fontFamily: "monospace", overflowWrap: "anywhere" }}
+          >
+            {site.origin}
+          </Typography>
+          <Typography variant="body2" color="text.secondary">
+            {[site.standard ? "Built in" : "Added", windowOf(site)]
+              .filter((part) => part !== null)
+              .join(" · ")}
+          </Typography>
+          {site.unreachedTabs > 0 && (
+            <Typography
+              variant="body2"
+              role="status"
+              sx={{ color: "warning.tint" }}
             >
-              <CodeOutlined fontSize="small" />
-            </Box>
-            <Box sx={{ flex: 1, minWidth: 0 }}>
-              <Typography sx={{ overflowWrap: "anywhere", fontWeight: 500 }}>
-                {site.origin}
-              </Typography>
-              {(site.privateWindow ||
-                sites.some(
-                  (other) =>
-                    other.origin === site.origin && other.privateWindow,
-                )) && (
-                <Typography variant="caption" color="text.secondary">
-                  {site.privateWindow ? "Private windows" : "Normal windows"}
-                </Typography>
-              )}
-            </Box>
-            <Switch
-              checked={site.enabled}
-              disabled={pending !== null}
-              onChange={(_, enabled) => setEnabled(site, enabled)}
-              slotProps={{
-                input: {
-                  "aria-label": `Enable ${site.origin}${site.privateWindow ? " in private windows" : ""}`,
-                },
-              }}
-            />
-          </Box>
+              {reloadTabsText(site.unreachedTabs)}
+            </Typography>
+          )}
+        </Box>
+      ),
+      narrow: { gridColumn: 2, gridRow: 1 },
+    },
+    {
+      key: "default",
+      title: "Default",
+      fit: true,
+      render: (site) => (
+        <Box
+          component="label"
+          sx={{ display: "flex", alignItems: "center", color: "text.secondary" }}
+        >
+          <Radio
+            name="default-site"
+            checked={
+              site.privateWindow === privateWindow &&
+              site.origin === defaultOrigin
+            }
+            disabled={
+              !site.enabled ||
+              site.privateWindow !== privateWindow ||
+              pending !== null
+            }
+            onChange={() => onDefault(site.origin)}
+            slotProps={{
+              input: { "aria-label": `Use ${site.origin} by default` },
+            }}
+          />
           <Box
-            sx={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: 1,
-              pt: 1,
-              borderTop: "1px solid rgba(127, 127, 127, 0.25)",
+            component="span"
+            aria-hidden
+            sx={{ display: { xs: "inline", sm: "none" } }}
+          >
+            Default
+          </Box>
+        </Box>
+      ),
+      narrow: { gridColumn: 2, gridRow: 2, marginLeft: "-9px" },
+    },
+    {
+      key: "open",
+      title: "Open site",
+      hideTitle: true,
+      fit: true,
+      render: (site) => (
+        <Tooltip title="Open site">
+          <IconButton
+            size="small"
+            aria-label={`Open ${site.origin}${site.privateWindow ? " in a private window" : ""}`}
+            onClick={() => {
+              if (opening.current) return;
+              opening.current = true;
+              setFailure(null);
+              openExtensionSite(site.origin, site.privateWindow)
+                .catch((reason: unknown) =>
+                  setFailure(
+                    reason instanceof Error ? reason.message : String(reason),
+                  ),
+                )
+                .finally(() => (opening.current = false));
             }}
           >
-            <Button
-              component="a"
-              href={site.origin}
-              target="_blank"
-              rel="noopener noreferrer"
-              size="small"
-              endIcon={<ArrowOutward />}
-              sx={{ color: "text.secondary" }}
-            >
-              Open site
-            </Button>
-            <FormControlLabel
-              label="Default"
-              sx={{ mr: 0, color: "text.secondary" }}
-              control={
-                <Radio
-                  size="small"
-                  name="default-site"
-                  checked={
-                    site.privateWindow === privateWindow &&
-                    site.origin === defaultOrigin
-                  }
-                  disabled={
-                    !site.enabled ||
-                    site.privateWindow !== privateWindow ||
-                    pending !== null
-                  }
-                  onChange={() => onDefault(site.origin)}
-                  slotProps={{
-                    input: { "aria-label": `Use ${site.origin} by default` },
-                  }}
-                />
-              }
-            />
-          </Box>
-        </Paper>
-      ))}
-      <Button
-        variant="outlined"
-        color="inherit"
-        startIcon={<AddOutlined />}
-        data-testid="add-swap-site"
-        disabled={pending !== null}
-        onClick={() => setAdding(true)}
-        sx={{ justifySelf: "start" }}
-      >
-        Add a website from an open tab
-      </Button>
+            <ArrowOutward fontSize="small" />
+          </IconButton>
+        </Tooltip>
+      ),
+      narrow: { gridColumn: 3, gridRow: 1 },
+    },
+  ];
+  return (
+    <SettingRow title="Swap sites" help={intro}>
+      <Box sx={{ display: "grid", gap: 1.5 }}>
+        {error && (
+          <Typography role="alert" color="error.main">
+            {error}
+          </Typography>
+        )}
+        {sites.length === 0 ? (
+          <Typography color="text.secondary">
+            No swap sites are known yet.
+          </Typography>
+        ) : (
+          <DataTable
+            label="Swap sites"
+            columns={columns}
+            rows={sites}
+            rowKey={swapSiteKey}
+            rowTestId={() => "swap-site-card"}
+            narrowColumns="auto minmax(0, 1fr) auto"
+          />
+        )}
+        <Button
+          variant="contained"
+          startIcon={<AddOutlined />}
+          data-testid="add-swap-site"
+          disabled={pending !== null}
+          onClick={() => setAdding(true)}
+          sx={{ justifySelf: "end" }}
+        >
+          Add a website from an open tab
+        </Button>
+      </Box>
       {adding && (
         <AddWebsiteDialog
           privateWindow={privateWindow}
           onClose={() => setAdding(false)}
         />
       )}
-    </Box>
+    </SettingRow>
   );
 }

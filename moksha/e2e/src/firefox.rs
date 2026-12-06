@@ -17,7 +17,10 @@ const POLL: Duration = Duration::from_millis(250);
 
 const DOWNLOADS: &str = "downloads";
 
+const ENABLED: &str = "!(element.disabled || element.getAttribute('aria-disabled') === 'true')";
+
 const ELEMENT: &str = "element-6066-11e4-a52e-4f735466cecf";
+const SHADOW: &str = "shadow-6066-11e4-a52e-4f735466cecf";
 
 pub struct Firefox {
     container: FirefoxContainer,
@@ -26,6 +29,7 @@ pub struct Firefox {
     session: String,
     client: reqwest::Client,
     screenshots: AtomicUsize,
+    extension: String,
 }
 
 impl Firefox {
@@ -59,6 +63,7 @@ impl Firefox {
             session: String::new(),
             client: reqwest::Client::new(),
             screenshots: AtomicUsize::new(0),
+            extension: String::new(),
         };
 
         let created = tokio::process::Command::new("docker")
@@ -149,7 +154,7 @@ impl Firefox {
                 Some(json!({ "capabilities": { "alwaysMatch": {
                     "browserName": "firefox",
                     "moz:firefoxOptions": {
-                        "args": ["-profile", PROFILE],
+                        "args": ["-profile", PROFILE, "-remote-allow-system-access"],
                         "prefs": {
                             "focusmanager.testmode": true,
                             "dom.storageManager.prompt.testing": true,
@@ -180,15 +185,98 @@ impl Firefox {
         )
         .await
         .context("Could not size the Firefox window")?;
-        self.command(
-            reqwest::Method::POST,
-            "/moz/addon/install",
-            json!({ "path": "/extension", "temporary": true }),
-        )
-        .await
-        .context("Could not install the extension")?;
+        self.extension = self
+            .command(
+                reqwest::Method::POST,
+                "/moz/addon/install",
+                json!({ "path": "/extension", "temporary": true }),
+            )
+            .await
+            .context("Could not install the extension")?
+            .as_str()
+            .context("geckodriver returned no id for the installed extension")?
+            .to_owned();
 
         Ok(())
+    }
+
+    async fn chrome(&self, script: &str, args: Value) -> Result<Value> {
+        self.command(
+            reqwest::Method::POST,
+            "/moz/context",
+            json!({ "context": "chrome" }),
+        )
+        .await
+        .context("Could not switch to Firefox's own window")?;
+        let ran = self
+            .command(
+                reqwest::Method::POST,
+                "/execute/async",
+                json!({ "script": script, "args": args }),
+            )
+            .await;
+        self.command(
+            reqwest::Method::POST,
+            "/moz/context",
+            json!({ "context": "content" }),
+        )
+        .await
+        .context("Could not switch back to the pages")?;
+        ran
+    }
+
+    pub async fn press_toolbar_button(&self) -> Result<()> {
+        let pressed = self
+            .chrome(
+                "const [id, done] = arguments;
+                 const window = Services.wm.getMostRecentWindow('navigator:browser');
+                 const { ExtensionParent } = ChromeUtils.importESModule(
+                     'resource://gre/modules/ExtensionParent.sys.mjs');
+                 const extension = WebExtensionPolicy.getByID(id).extension;
+                 // The action may answer with a promise or with nothing.
+                 Promise.resolve()
+                     .then(() => ExtensionParent.apiManager.global
+                         .browserActionFor(extension)
+                         .triggerAction(window))
+                     .then(() => done(true), (error) => done(String(error)));",
+                json!([self.extension]),
+            )
+            .await
+            .context("Could not press the toolbar button of the extension")?;
+        ensure!(
+            pressed == Value::Bool(true),
+            "The toolbar button of the extension failed: {pressed}"
+        );
+        Ok(())
+    }
+
+    pub async fn allow_permission_prompt(&self, timeout: Duration) -> Result<()> {
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            let pressed = self
+                .chrome(
+                    "const [done] = arguments;
+                     const window = Services.wm.getMostRecentWindow('navigator:browser');
+                     const notifications = window.PopupNotifications;
+                     const prompt = notifications.getNotification('addon-webext-permissions');
+                     const element = notifications.panel.querySelector('popupnotification');
+                     if (!prompt || !element || notifications.panel.state !== 'open') return done(false);
+                     element.button.click();
+                     done(true);",
+                    json!([]),
+                )
+                .await
+                .context("Could not look for the permission prompt of the extension")?;
+            if pressed == Value::Bool(true) {
+                return Ok(());
+            }
+
+            if tokio::time::Instant::now() >= deadline {
+                self.screenshot("timeout").await?;
+                bail!("Firefox showed no permission prompt for the extension within {timeout:?}");
+            }
+            tokio::time::sleep(POLL).await;
+        }
     }
 
     async fn request(
@@ -278,6 +366,21 @@ impl Firefox {
         Ok(())
     }
 
+    pub async fn new_tab(&self) -> Result<String> {
+        let window = self
+            .command(
+                reqwest::Method::POST,
+                "/window/new",
+                json!({ "type": "tab" }),
+            )
+            .await
+            .context("Could not open a new tab")?;
+        Ok(window["handle"]
+            .as_str()
+            .context("geckodriver returned no handle for the new tab")?
+            .to_owned())
+    }
+
     pub async fn switch_to(&self, handle: &str) -> Result<()> {
         self.command(
             reqwest::Method::POST,
@@ -290,21 +393,38 @@ impl Firefox {
     }
 
     pub async fn find_tab(&self, marker: &str) -> Result<Option<String>> {
-        let handles = self.get("/window/handles").await?;
-        let handles = handles
-            .as_array()
-            .context("geckodriver listed the tabs as something other than an array")?;
-
-        for handle in handles {
-            let handle = handle.as_str().context("A tab handle is not a string")?;
-            self.switch_to(handle).await?;
-            let url = self.get("/url").await?;
-            if url.as_str().is_some_and(|url| url.contains(marker)) {
-                return Ok(Some(handle.to_owned()));
+        for handle in self.tabs().await? {
+            self.switch_to(&handle).await?;
+            if self.url().await?.contains(marker) {
+                return Ok(Some(handle));
             }
         }
 
         Ok(None)
+    }
+
+    pub async fn tabs(&self) -> Result<Vec<String>> {
+        let handles = self.get("/window/handles").await?;
+        handles
+            .as_array()
+            .context("geckodriver listed the tabs as something other than an array")?
+            .iter()
+            .map(|handle| {
+                Ok(handle
+                    .as_str()
+                    .context("A tab handle is not a string")?
+                    .to_owned())
+            })
+            .collect()
+    }
+
+    pub async fn url(&self) -> Result<String> {
+        Ok(self
+            .get("/url")
+            .await?
+            .as_str()
+            .context("geckodriver returned a non-string address")?
+            .to_owned())
     }
 
     pub async fn screenshot(&self, name: &str) -> Result<()> {
@@ -355,14 +475,110 @@ impl Firefox {
         }
     }
 
+    pub async fn enter_widget(&self, timeout: Duration) -> Result<()> {
+        self.wait_until(
+            "the site's swap tag",
+            timeout,
+            "return !!document.querySelector('eigenwallet-swap');",
+            json!([]),
+        )
+        .await?;
+        let tag = self
+            .command(
+                reqwest::Method::POST,
+                "/element",
+                json!({ "using": "css selector", "value": "eigenwallet-swap" }),
+            )
+            .await
+            .context("Could not find the site's swap tag")?;
+        let tag = tag[ELEMENT]
+            .as_str()
+            .context("geckodriver returned no element reference for the swap tag")?
+            .to_owned();
+
+        let deadline = tokio::time::Instant::now() + timeout;
+        let frame = loop {
+            match self.widget_frame(&tag).await {
+                Ok(frame) => break frame,
+                Err(error) if tokio::time::Instant::now() >= deadline => {
+                    return Err(error.context("The extension did not put its widget in the swap tag"));
+                }
+                Err(_) => tokio::time::sleep(POLL).await,
+            }
+        };
+        self.command(reqwest::Method::POST, "/frame", json!({ "id": frame }))
+            .await
+            .context("Could not enter the widget frame")?;
+        Ok(())
+    }
+
+    async fn widget_frame(&self, tag: &str) -> Result<Value> {
+        let root = self
+            .get(&format!("/element/{tag}/shadow"))
+            .await
+            .context("The swap tag has no shadow root")?;
+        let root = root[SHADOW]
+            .as_str()
+            .context("geckodriver returned no shadow root reference")?;
+        self.command(
+            reqwest::Method::POST,
+            &format!("/shadow/{root}/element"),
+            json!({ "using": "css selector", "value": "iframe" }),
+        )
+        .await
+        .context("The swap tag's shadow root has no widget frame")
+    }
+
+    pub async fn enter_frame(&self, selector: &str) -> Result<()> {
+        let frame = self
+            .command(
+                reqwest::Method::POST,
+                "/element",
+                json!({ "using": "css selector", "value": selector }),
+            )
+            .await
+            .with_context(|| format!("Could not find the frame {selector}"))?;
+        self.command(reqwest::Method::POST, "/frame", json!({ "id": frame }))
+            .await
+            .with_context(|| format!("Could not enter the frame {selector}"))?;
+        Ok(())
+    }
+
+    pub async fn hold(
+        &self,
+        what: &str,
+        duration: Duration,
+        script: &str,
+        args: Value,
+    ) -> Result<()> {
+        let start = tokio::time::Instant::now();
+        loop {
+            let value = self.script(script, args.clone()).await?;
+            if matches!(value, Value::Null | Value::Bool(false)) {
+                self.screenshot("hold-broken").await?;
+                bail!(
+                    "{what} stopped being true {:?} into a watch of {duration:?}",
+                    start.elapsed()
+                );
+            }
+
+            if start.elapsed() >= duration {
+                return Ok(());
+            }
+            tokio::time::sleep(POLL).await;
+        }
+    }
+
     pub async fn click(&self, test_id: &str, timeout: Duration) -> Result<()> {
         self.wait_until(
             &format!("{test_id} to be clickable"),
             timeout,
-            "const element = document.querySelector(`[data-testid=\"${arguments[0]}\"]`);
-             if (!element || element.disabled) return false;
-             element.click();
-             return true;",
+            &format!(
+                "const element = document.querySelector(`[data-testid=\"${{arguments[0]}}\"]`);
+                 if (!element || !({ENABLED})) return false;
+                 element.click();
+                 return true;"
+            ),
             json!([test_id]),
         )
         .await?;
@@ -373,8 +589,10 @@ impl Firefox {
         self.wait_until(
             &format!("{test_id} to be pressable"),
             timeout,
-            "const element = document.querySelector(`[data-testid=\"${arguments[0]}\"]`);
-             return !!element && !element.disabled;",
+            &format!(
+                "const element = document.querySelector(`[data-testid=\"${{arguments[0]}}\"]`);
+                 return !!element && {ENABLED};"
+            ),
             json!([test_id]),
         )
         .await?;

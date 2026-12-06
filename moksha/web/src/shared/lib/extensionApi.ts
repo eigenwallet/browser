@@ -1,15 +1,6 @@
 export interface ExtensionMessage {
   type?: string;
-  id?: string;
-  network?: string;
-  origin?: string;
-  command?: unknown;
-  result?: unknown;
-  request?: unknown;
-  nonce?: unknown;
-  session?: string;
-  tabId?: number;
-  privateWindow?: boolean;
+  [field: string]: unknown;
 }
 export interface ExtensionPort {
   name: string;
@@ -35,7 +26,7 @@ export function extensionApi() {
           local: {
             get(key: string | string[]): Promise<Record<string, unknown>>;
             set(values: Record<string, unknown>): Promise<void>;
-            remove(key: string): Promise<void>;
+            remove(key: string | string[]): Promise<void>;
           };
           session: {
             get(key: string | string[]): Promise<Record<string, unknown>>;
@@ -82,10 +73,11 @@ export function extensionApi() {
             addListener(listener: (tabId: number) => void): void;
             removeListener(listener: (tabId: number) => void): void;
           };
-          connect(
+          sendMessage(
             tabId: number,
-            options: { name: string; frameId: number },
-          ): ExtensionPort;
+            message: unknown,
+            options: { frameId: number },
+          ): Promise<unknown>;
         };
         windows: {
           update(

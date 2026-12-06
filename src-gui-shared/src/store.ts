@@ -115,6 +115,7 @@ export {
   validateDonateToDevelopmentTip,
 } from "./store/features/settingsSlice";
 export type { DonateToDevelopmentTip } from "./store/features/settingsSlice";
+export { Theme } from "./renderer/components/theme";
 
 export { setStatus } from "./store/features/nodesSlice";
 

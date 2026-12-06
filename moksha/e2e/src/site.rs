@@ -3,6 +3,12 @@ use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+#[derive(Clone, Copy)]
+pub enum LoopbackAccess {
+    BuiltIn,
+    Granted,
+}
+
 pub struct Site {
     pub url: String,
     pub extension: PathBuf,
@@ -10,13 +16,22 @@ pub struct Site {
 }
 
 impl Site {
-    pub async fn build(maker: &str, sync_server: &str, directory: &Path) -> Result<Self> {
+    pub async fn build(
+        maker: &str,
+        sync_server: &str,
+        directory: &Path,
+        loopback: LoopbackAccess,
+    ) -> Result<Self> {
         let root = crate::repository_root();
         let port = crate::free_port()?;
         let url = format!("http://127.0.0.1:{port}/");
         let commit = source_commit(&root).await?;
 
-        let status = tokio::process::Command::new(root.join("moksha/web/build-release.sh"))
+        let mut build = tokio::process::Command::new(root.join("moksha/web/build-release.sh"));
+        if let LoopbackAccess::Granted = loopback {
+            build.env("MOKSHA_EXTENSION_DEV_GRANT_SITE", "1");
+        }
+        let status = build
             .env("VITE_GIT_COMMIT", &commit)
             .env("MOKSHA_E2E", "1")
             .env("MOKSHA_E2E_BUILD_DIR", directory)

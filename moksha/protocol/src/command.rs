@@ -114,8 +114,8 @@ pub enum Command {
         network: BitcoinNetwork,
         fingerprint: String,
     },
-    MoneroScannerWorkload,
     ApolloStatus,
+    StorageDiagnostics,
 }
 
 #[typeshare]
@@ -147,8 +147,8 @@ pub enum CommandName {
     GetSeedPhrase,
     GetSetupSeed,
     ExportWalletBackup,
-    MoneroScannerWorkload,
     ApolloStatus,
+    StorageDiagnostics,
 }
 
 impl Command {
@@ -179,8 +179,8 @@ impl Command {
             Self::GetSeedPhrase { .. } => CommandName::GetSeedPhrase,
             Self::GetSetupSeed { .. } => CommandName::GetSetupSeed,
             Self::ExportWalletBackup { .. } => CommandName::ExportWalletBackup,
-            Self::MoneroScannerWorkload => CommandName::MoneroScannerWorkload,
             Self::ApolloStatus => CommandName::ApolloStatus,
+            Self::StorageDiagnostics => CommandName::StorageDiagnostics,
         }
     }
 }
@@ -213,8 +213,8 @@ impl std::fmt::Display for CommandName {
             Self::GetSeedPhrase => "get_seed_phrase",
             Self::GetSetupSeed => "get_setup_seed",
             Self::ExportWalletBackup => "export_wallet_backup",
-            Self::MoneroScannerWorkload => "monero_scanner_workload",
             Self::ApolloStatus => "apollo_status",
+            Self::StorageDiagnostics => "storage_diagnostics",
         };
 
         formatter.write_str(name)

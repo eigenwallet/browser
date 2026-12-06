@@ -2,7 +2,9 @@ use super::*;
 use crate::database_contract::assert_database_contract;
 use moksha_protocol::StorageKeyClass;
 
-pub(super) async fn temporary_document(actor: ActorId) -> Result<Document> {
+pub(super) async fn temporary_document(
+    actor: ActorId,
+) -> Result<Document, moksha_store::document::DocumentError> {
     Document::open(
         &format!("document-test-{}", Uuid::new_v4()),
         actor,
@@ -368,7 +370,7 @@ async fn put_raw_state(
         entry_id: StateEntryId::new(micros, actor).expect("valid entry id"),
     };
     document
-        .change(|document| document.put(ROOT, key.encode()?, blob).map_err(Into::into))
+        .change_best_effort(|document| document.put(ROOT, key.encode()?, blob).map_err(Into::into))
         .await
         .expect("put raw state");
 }

@@ -1,11 +1,13 @@
 import type { LogScrollback } from "gui-shared/host";
 import { parseCliLogString } from "gui-shared/models";
 import { hashLogs, type HashedLog } from "gui-shared/store";
-import { RETAINED_LINES, type LogStore } from "./logStore";
+import { RETAINED_LINES, type LogUpdate } from "./logArchive";
+
+export type LogObserver = (listener: (update: LogUpdate) => void) => () => void;
 
 export function observeScrollback(
   listener: (scrollback: LogScrollback) => void,
-  observe: LogStore["observe"],
+  observe: LogObserver,
 ): () => void {
   let logs: HashedLog[] | null = null;
 

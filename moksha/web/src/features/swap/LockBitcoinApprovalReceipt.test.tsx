@@ -7,7 +7,6 @@ import { describe, expect, it, vi } from "vitest";
 import type { PendingLockBitcoinApprovalRequest } from "gui-shared/models";
 import LockBitcoinApprovalReceipt from "./LockBitcoinApprovalReceipt";
 import { store } from "@/state/store";
-import { websiteReviewChanged } from "@/state/websitesSlice";
 
 vi.mock("gui-shared/components", async (importOriginal) => {
   const actual = await importOriginal<typeof import("gui-shared/components")>();
@@ -35,12 +34,6 @@ vi.mock("@/state/store", async () => {
     },
   };
 });
-
-const host = vi.hoisted(() => ({
-  usesExtension: false,
-  openExtensionWallet: vi.fn(),
-}));
-vi.mock("@/engine-client/extensionTransport", () => host);
 
 function offer(
   overrides: Partial<PendingLockBitcoinApprovalRequest["request"]["content"]>,
@@ -214,79 +207,6 @@ describe("the approval guard", () => {
       await page.stop();
     }
   });
-
-  it("does not run down behind a website's request, and restarts after it", async () => {
-    const review = {
-      id: "review",
-      origin: "https://site.test",
-      command: {
-        cmd: "cancel_swap",
-        args: { swap_id: "swap", disable_auto_resume: true },
-      },
-    } as const;
-    await act(async () => store.dispatch(websiteReviewChanged(review)));
-    const page = await mounted(
-      <LockBitcoinApprovalReceipt request={offer({})} />,
-    );
-    try {
-      await act(async () => vi.advanceTimersByTime(5_000));
-      expect(page.confirm().disabled).toBe(true);
-
-      await act(async () => store.dispatch(websiteReviewChanged(null)));
-      expect(page.confirm().disabled).toBe(true);
-      await act(async () => vi.advanceTimersByTime(999));
-      expect(page.confirm().disabled).toBe(true);
-      await act(async () => vi.advanceTimersByTime(1));
-      expect(page.confirm().disabled).toBe(false);
-
-      await act(async () => store.dispatch(websiteReviewChanged(review)));
-      expect(page.confirm().disabled).toBe(true);
-    } finally {
-      await act(async () => store.dispatch(websiteReviewChanged(null)));
-      await page.stop();
-    }
-  });
-});
-
-it("shows a website only that the offer waits in the extension", () => {
-  host.usesExtension = true;
-  const markup = renderToStaticMarkup(
-    <LockBitcoinApprovalReceipt
-      request={offer({ monero_receive_pool: [], xmr_receive_amount: 7_000 })}
-    />,
-  );
-  host.usesExtension = false;
-  expect(markup).toContain("Swap offer");
-  expect(markup).toContain("Accept offer in extension");
-  for (const detail of [
-    "Swap amount",
-    "You send",
-    "You receive",
-    "piconero",
-    "Monero receiving addresses",
-    "The swap takes",
-  ])
-    expect(markup).not.toContain(detail);
-});
-
-it("opens the extension from the white offer button without approving on the website", async () => {
-  host.usesExtension = true;
-  const page = await mounted(
-    <LockBitcoinApprovalReceipt request={offer({})} />,
-  );
-  try {
-    const button = page.container.querySelector<HTMLButtonElement>(
-      '[data-testid="accept-offer-in-extension"]',
-    )!;
-    expect(button.textContent).toBe("Accept offer in extension");
-    expect(page.container.textContent).not.toContain("Verify these terms");
-    await act(async () => button.click());
-    expect(host.openExtensionWallet).toHaveBeenCalledOnce();
-    expect(resolveLockBitcoinApproval).not.toHaveBeenCalled();
-  } finally {
-    host.usesExtension = false;
-    await page.stop();
-  }
 });
 
 it("counts the offer down to its expiry", async () => {

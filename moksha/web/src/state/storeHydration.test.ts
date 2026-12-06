@@ -10,7 +10,7 @@ const SAVED: Record<string, Record<string, unknown>> = {
   "persist:moksha-wallet-v1": {
     lastKnownBalance: { address: "saved-address", sats: 1_234 },
   },
-  "persist:moksha-shared-settings": { theme: "light" },
+  "persist:moksha-shared-settings": { theme: "dark" },
   "persist:moksha-swap-cards-v1": {
     dismissedCards: { "saved-swap": { type: "hidden" } },
   },
@@ -78,10 +78,16 @@ it("restores each persisted key from extension storage", async () => {
     address: "saved-address",
     sats: 1_234,
   });
-  expect(state.settings.theme).toBe("light");
+  expect(state.settings.theme).toBe("dark");
   expect(state.swapCards.dismissedCards).toEqual({
     "saved-swap": { type: "hidden" },
   });
+});
+
+it("shows the light theme to a person who never picked one", async () => {
+  stubExtensionStorage({});
+  const { store } = await hydratedStore();
+  expect(store.getState().settings.theme).toBe("light");
 });
 
 it("saves the card changes that the store derives from the swaps", async () => {

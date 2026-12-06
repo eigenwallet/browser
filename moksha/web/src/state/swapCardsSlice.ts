@@ -10,7 +10,7 @@ import {
   type SwapState,
 } from "gui-shared/models";
 import { onEngine } from "@/protocol/engineEvent";
-import { extensionSnapshotReceived } from "./extensionProtocol";
+import { widgetSnapshotReceived } from "./widgetSnapshot";
 import type { SwapSetupErrorView } from "@/protocol/swapSetupErrors";
 import {
   browserWalletChanged,
@@ -18,22 +18,13 @@ import {
   inSetup,
   startFlowSwapId,
   type SwapsState,
-  type TerminalSwapDriverTransition,
 } from "./swapsSlice";
 
-export type DismissedSwapCard =
-  { type: "hidden" } | { type: "failed"; error: string };
-
-export interface SwapSetupView {
-  seenSwapCardIds: string[];
-  hiddenGeneration: number;
-  revealed: boolean;
-  offeredGeneration: number | null;
-}
+export type DismissedSwapCard = { type: "hidden" };
 
 export interface SwapCardsState {
   dismissedCards: Record<string, DismissedSwapCard>;
-  swapSetupView: SwapSetupView;
+  expandedCards: Record<string, true>;
   websiteStart: { held: boolean; error: SwapSetupErrorKind | null };
   backupReminderVisible: boolean;
   backupReminderShownFor: Record<string, true>;
@@ -41,6 +32,7 @@ export interface SwapCardsState {
 
 export const PERSISTED_SWAP_CARDS_FIELDS = [
   "dismissedCards",
+  "expandedCards",
 ] as const satisfies readonly (keyof SwapCardsState)[];
 
 export const swapTerminalCardDismissed = createAction<string>(
@@ -50,13 +42,8 @@ export const swapTerminalCardDismissed = createAction<string>(
 function initialState(): SwapCardsState {
   return {
     dismissedCards: {},
+    expandedCards: {},
     websiteStart: { held: false, error: null },
-    swapSetupView: {
-      seenSwapCardIds: [],
-      hiddenGeneration: 0,
-      revealed: false,
-      offeredGeneration: null,
-    },
     backupReminderVisible: false,
     backupReminderShownFor: {},
   };
@@ -79,18 +66,15 @@ export const swapCardsSlice = createSlice({
     },
     swapCardHidden(slice, action: PayloadAction<string>) {
       slice.dismissedCards[action.payload] = { type: "hidden" };
+      delete slice.expandedCards[action.payload];
     },
-    swapSetupHidden(slice, action: PayloadAction<string[]>) {
-      const view = slice.swapSetupView;
-      view.seenSwapCardIds = action.payload;
-      view.hiddenGeneration += 1;
-      view.revealed = false;
-    },
-    swapSetupRevealed(slice) {
-      slice.swapSetupView.revealed = true;
-    },
-    newSwapOffered(slice, action: PayloadAction<number>) {
-      slice.swapSetupView.offeredGeneration = action.payload;
+    swapCardCollapsedChanged(
+      slice,
+      action: PayloadAction<{ swapId: string; collapsed: boolean }>,
+    ) {
+      const { swapId, collapsed } = action.payload;
+      if (collapsed) delete slice.expandedCards[swapId];
+      else slice.expandedCards[swapId] = true;
     },
     websiteStartHeld(slice, action: PayloadAction<boolean>) {
       slice.websiteStart.held = action.payload;
@@ -101,28 +85,16 @@ export const swapCardsSlice = createSlice({
     ) {
       slice.websiteStart.error = action.payload;
     },
-    swapTerminalCardRecorded(
-      slice,
-      action: PayloadAction<{
-        swapId: string;
-        terminal: TerminalSwapDriverTransition;
-      }>,
-    ) {
-      const { swapId, terminal } = action.payload;
-      slice.dismissedCards[swapId] =
-        terminal.type === "Failed"
-          ? { type: "failed", error: terminal.content.error }
-          : { type: "hidden" };
-    },
   },
   extraReducers: (builder) =>
     builder
       .addCase(browserWalletChanged, (slice) => ({
         ...initialState(),
         dismissedCards: slice.dismissedCards,
+        expandedCards: slice.expandedCards,
         websiteStart: slice.websiteStart,
       }))
-      .addCase(extensionSnapshotReceived, (slice, action) => {
+      .addCase(widgetSnapshotReceived, (slice, action) => {
         const { drivers } = action.payload.swaps;
         for (const [swapId, driver] of Object.entries(drivers)) {
           if (driver.phase != null && driver.terminal == null) {
@@ -132,8 +104,10 @@ export const swapCardsSlice = createSlice({
       })
       .addMatcher(onEngine("SwapStart"), (slice, action) => {
         const { step } = action.payload.event;
-        if (step.type === "Approve" && step.content.answer === false)
-          slice.dismissedCards[startFlowSwapId(step)] = { type: "hidden" };
+        if (step.type !== "Approve" || step.content.answer !== false) return;
+        const swapId = startFlowSwapId(step);
+        slice.dismissedCards[swapId] = { type: "hidden" };
+        delete slice.expandedCards[swapId];
       })
       .addMatcher(onEngine("SwapDriverTransition"), (slice, action) => {
         const { swap_id, transition } = action.payload.event;
@@ -145,11 +119,11 @@ export const swapCardsSlice = createSlice({
           delete slice.dismissedCards[swap_id];
       }),
   selectors: {
-    selectDismissedCards: (slice) => slice.dismissedCards,
-    selectSwapSetupView: (slice) => slice.swapSetupView,
     selectWebsiteStartHeld: (slice) => slice.websiteStart.held,
     selectWebsiteStartError: (slice) => slice.websiteStart.error,
     selectBackupReminderVisible: (slice) => slice.backupReminderVisible,
+    selectSwapCardCollapsed: (slice, swapId: string) =>
+      !Object.hasOwn(slice.expandedCards, swapId),
   },
 });
 
@@ -158,20 +132,16 @@ export const {
   swapBackupReminderShown,
   swapCardsShown,
   swapCardHidden,
-  swapSetupHidden,
-  swapSetupRevealed,
-  newSwapOffered,
+  swapCardCollapsedChanged,
   websiteStartHeld,
   swapStartErrorChanged,
-  swapTerminalCardRecorded,
 } = swapCardsSlice.actions;
 
 export const {
-  selectDismissedCards,
-  selectSwapSetupView,
   selectWebsiteStartHeld,
   selectWebsiteStartError,
   selectBackupReminderVisible,
+  selectSwapCardCollapsed,
 } = swapCardsSlice.selectors;
 
 interface SwapCardsSource {

@@ -8,21 +8,25 @@ import {
 } from "@/state/engineSlice";
 import type { WalletState } from "@/state/walletSlice";
 import type { WebsiteStartCommand } from "@/state/extensionProtocol";
-import { selectWallet, selectActiveWalletOperation } from "@/state/walletSlice";
+import {
+  selectActiveWalletOperation,
+  selectWalletOpen,
+} from "@/state/walletSlice";
 
 export interface EngineState
-  extends Pick<WalletState, "wallet" | "activeWalletOperation">,
+  extends Pick<WalletState, "activeWalletOperation">,
     Pick<EngineSliceState, "lifecycle"> {
+  walletOpen: boolean;
   run: (command: Command | WebsiteStartCommand) => Promise<void>;
 }
 
 export function useEngine(): EngineState {
-  const wallet = useBrowserSelector(selectWallet);
+  const walletOpen = useBrowserSelector(selectWalletOpen);
   const activeWalletOperation = useBrowserSelector(selectActiveWalletOperation);
   const lifecycle = useBrowserSelector(selectEngineLifecycle);
 
   return {
-    wallet,
+    walletOpen,
     activeWalletOperation,
     lifecycle,
     run: sendCommand,

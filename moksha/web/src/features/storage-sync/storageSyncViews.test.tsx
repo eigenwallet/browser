@@ -1,9 +1,6 @@
 // @vitest-environment jsdom
 import {
-  StorageIssueReason,
-  StorageKeyClass,
   type ConfiguredSyncSummary,
-  type ResumableSwap,
   type SyncChangeset,
   type SyncLocalState,
   type SyncReplicaCoverage,
@@ -12,9 +9,8 @@ import {
 } from "gui-shared/models";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
+import { EngineQueryFailureAlert } from "@/shared/ui/EngineQueryFailureAlert";
 import {
-  EngineQueryFailureAlert,
-  ResumableSwapRows,
   SYNC_ROWS_PER_PAGE,
   SyncSummaryFailureAlert,
   SyncSummaryTable,
@@ -26,56 +22,6 @@ vi.mock("gui-shared/components", async () => ({
     <span data-testid="copyable-text">{content}</span>
   ),
 }));
-
-describe("ResumableSwapRows", () => {
-  it("renders ready and blocked decisions but only gives ready swaps an action", () => {
-    const entries: ResumableSwap[] = [
-      {
-        type: "Ready",
-        content: {
-          swap_id: "ready-swap",
-          btc_amount: 100_000,
-          xmr_amount: 2_000_000_000_000,
-          btc_lock_fee: 1_000,
-          cancel_timelock: 20,
-          punish_timelock: 40,
-          state_name: "btc is locked",
-          updated_at: "2026-08-10 12:00:00 UTC",
-          warnings: [
-            {
-              key_class: StorageKeyClass.MakerPeer,
-              reason: StorageIssueReason.ConcurrentValues,
-            },
-          ],
-        },
-      },
-      {
-        type: "Blocked",
-        content: {
-          swap_id: "blocked-swap",
-          key_class: StorageKeyClass.StateEntry,
-          reason: StorageIssueReason.InvalidState,
-        },
-      },
-    ];
-
-    const markup = renderToStaticMarkup(
-      <ResumableSwapRows
-        entries={entries}
-        now={Date.parse("2026-08-10T13:00:00Z")}
-        renderResume={(swap) => <button>Resume {swap.swap_id}</button>}
-      />,
-    );
-
-    expect(markup).toContain("ready-swap");
-    expect(markup).toContain("blocked-swap");
-    expect(markup).toContain("Resume ready-swap");
-    expect(markup).not.toContain("Resume blocked-swap");
-    expect(markup).toContain("Replicated storage warning");
-    expect(markup).toContain("Swap cannot be resumed");
-    expect(markup).toContain("state entry: invalid swap state");
-  });
-});
 
 describe("SyncSummaryTable", () => {
   const authored: SyncLocalState = {

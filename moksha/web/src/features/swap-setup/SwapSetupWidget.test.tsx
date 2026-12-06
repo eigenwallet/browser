@@ -1,12 +1,22 @@
 // @vitest-environment jsdom
 import { configureStore } from "@reduxjs/toolkit";
-import { BitcoinLockEstimatePurpose, type BidQuote } from "gui-shared/models";
+import {
+  BitcoinLockEstimatePurpose,
+  type BidQuote,
+  type BitcoinLockAmountInput,
+} from "gui-shared/models";
+import { ratesReducer, settingsReducer } from "gui-shared/store";
 import { SnackbarProvider } from "notistack";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { Provider } from "react-redux";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { bitcoinLockSlice } from "@/state/bitcoinLockSlice";
+import {
+  bitcoinLockEstimateRequested,
+  bitcoinLockEstimateWanted,
+  bitcoinLockSlice,
+  setBitcoinAmountInput,
+} from "@/state/bitcoinLockSlice";
 import {
   browserSettingsSlice,
   setMoneroAddress,
@@ -25,11 +35,6 @@ vi.mock("@/state/store", async () => ({
 vi.mock("@/engine-client/engine", () => ({
   requestBitcoinLockEstimate: vi.fn(),
 }));
-vi.mock("@/engine-client/extensionTransport", () => ({
-  usesExtension: false,
-  openExtensionWallet: vi.fn(),
-}));
-
 const quote: BidQuote = {
   price: 1_000_000,
   min_quantity: 10_000,
@@ -45,6 +50,8 @@ function form() {
       swapCards: swapCardsSlice.reducer,
       swaps: swapsSlice.reducer,
       wallet: walletSlice.reducer,
+      rates: ratesReducer,
+      settings: settingsReducer,
     },
   });
   store.dispatch(
@@ -175,6 +182,57 @@ it("marks the missing fields and says what is missing when the start is pressed"
       "Estimating…",
     );
   } finally {
+    await page.stop();
+  }
+});
+
+it("fills in the round total of the maker's minimum, by default and on a tap", async () => {
+  const store = form();
+  const feeSats = 1_234;
+  vi.mocked(requestBitcoinLockEstimate).mockImplementation(
+    (purpose: BitcoinLockEstimatePurpose, input: BitcoinLockAmountInput) => {
+      const query_id = crypto.randomUUID();
+      store.dispatch(bitcoinLockEstimateWanted({ purpose, input }));
+      store.dispatch(
+        bitcoinLockEstimateRequested({ purpose, request_id: query_id }),
+      );
+      const lock_sats =
+        input.type === "Locked"
+          ? input.content.lock_sats
+          : input.content.entered_sats - feeSats;
+      store.dispatch(
+        engineEvent({
+          channelName: "BitcoinLockAmountEstimate",
+          event: {
+            query_id,
+            purpose,
+            entered_sats: lock_sats + feeSats,
+            lock_sats,
+            fee_sats: feeSats,
+          },
+        }),
+      );
+    },
+  );
+  const page = await render(
+    store,
+    <SwapSetupWidget engine={engine} quote={quote} />,
+  );
+  try {
+    const amount = () => page.byTestId<HTMLInputElement>("swap-sats")!;
+    const chip = () => page.byTestId<HTMLButtonElement>("swap-amount-min")!;
+    expect(chip().textContent).toBe("0.000113 BTC");
+    expect(amount().value).toBe("0.000113");
+    expect(amount().getAttribute("aria-invalid")).toBe("false");
+
+    await act(async () => store.dispatch(setBitcoinAmountInput("0.0005")));
+    await act(async () => chip().click());
+
+    expect(amount().value).toBe("0.000113");
+    expect(amount().getAttribute("aria-invalid")).toBe("false");
+    expect(chip().getAttribute("aria-pressed")).toBe("true");
+  } finally {
+    vi.mocked(requestBitcoinLockEstimate).mockReset();
     await page.stop();
   }
 });

@@ -25,7 +25,10 @@ import engineQueriesReducer from "@/state/engineQueriesSlice";
 import BrowserTakerPage from "@/app/BrowserTakerPage";
 import { browserSettingsSlice } from "@/state/browserSettingsSlice";
 import { walletSlice } from "@/state/walletSlice";
+import { widgetSlice } from "@/state/widgetSlice";
 import { historySlice } from "@/state/historySlice";
+import { walletSyncSlice } from "@/state/walletSyncSlice";
+import { untilDialogGone } from "@/shared/test/testSupport";
 
 vi.mock("@/extension/prompt/promptWindow", () => ({ PROMPT_WINDOW: false }));
 vi.mock("@/state/store", async () => ({
@@ -41,12 +44,9 @@ vi.mock("@/engine-client/engine", () => ({
   loadOlderPastSwaps: vi.fn(),
   requestBitcoinLockEstimate: vi.fn(),
 }));
-vi.mock("@/engine-client/extensionTransport", () => ({
-  usesExtension: false,
-  openExtensionWallet: vi.fn(),
-  subscribeExtensionOpenFailure: () => () => {},
+vi.mock("@/features/swap-setup/SwapTutorial.tsx", () => ({
+  default: () => null,
 }));
-vi.mock("@/features/swap-setup/SwapTutorial.tsx", () => ({ default: () => null }));
 
 function makeStore() {
   return configureStore({
@@ -57,6 +57,8 @@ function makeStore() {
       maker: makerSlice.reducer,
       history: historySlice.reducer,
       wallet: walletSlice.reducer,
+      walletSync: walletSyncSlice.reducer,
+      widget: widgetSlice.reducer,
       browserSettings: browserSettingsSlice.reducer,
       swaps: swapsSlice.reducer,
       swapCards: swapCardsSlice.reducer,
@@ -94,6 +96,26 @@ const testId = (id: string) => document.querySelector(`[data-testid="${id}"]`);
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubEnv("VITE_SITE_URL", "https://demo-mainnet.eigenwallet.org/");
+  const listeners = { addListener: vi.fn(), removeListener: vi.fn() };
+  vi.stubGlobal("browser", {
+    browserAction: {
+      getUserSettings: vi.fn(async () => ({ isOnToolbar: true })),
+      onUserSettingsChanged: listeners,
+    },
+    extension: {
+      inIncognitoContext: false,
+      isAllowedIncognitoAccess: vi.fn(async () => true),
+    },
+    storage: { onChanged: listeners },
+    runtime: {
+      sendMessage: vi.fn(async () => []),
+      connect: () => ({
+        onMessage: listeners,
+        onDisconnect: listeners,
+        disconnect: vi.fn(),
+      }),
+    },
+  });
 });
 
 afterEach(async () => {
@@ -129,4 +151,60 @@ it("keeps the load page when the engine dies while it loads", async () => {
   expect(testId("engine-load")?.textContent).toContain(
     "RuntimeError: unreachable",
   );
+});
+
+const dialogElement = () =>
+  document.querySelector<HTMLElement>('[data-testid="engine-died-dialog"]')!;
+
+const closeBy: Record<string, () => void> = {
+  Ignore: () =>
+    document
+      .querySelector<HTMLElement>('[data-testid="engine-died-ignore"]')!
+      .click(),
+  Escape: () =>
+    document
+      .querySelector('[role="dialog"]')!
+      .dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+      ),
+};
+
+async function renderDeath() {
+  const store = makeStore();
+  store.dispatch(engineLoadChanged({ phase: "ready" }));
+  await render(store);
+  await act(async () => {
+    store.dispatch(
+      engineDeathReceived({ reason: "RuntimeError: unreachable" }),
+    );
+  });
+  expect(dialogElement()).not.toBeNull();
+}
+
+it.each(Object.keys(closeBy))(
+  "closes the death dialog with %s and keeps the death notice",
+  async (way) => {
+    await renderDeath();
+
+    await act(async () => closeBy[way]());
+    await untilDialogGone();
+
+    expect(testId("engine-died-dialog")).toBeNull();
+    expect(testId("engine-died")?.textContent).toContain(
+      "RuntimeError: unreachable",
+    );
+  },
+);
+
+it("keeps the death dialog open on a click outside it", async () => {
+  await renderDeath();
+
+  const container = dialogElement().querySelector(".MuiDialog-container")!;
+  await act(async () => {
+    container.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    container.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  });
+  await act(() => new Promise((resolve) => setTimeout(resolve, 500)));
+
+  expect(testId("engine-died-dialog")).not.toBeNull();
 });

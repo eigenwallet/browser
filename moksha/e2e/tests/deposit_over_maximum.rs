@@ -64,6 +64,7 @@ async fn press_start_on_too_much(
     over: bitcoin::Amount,
 ) -> Result<(), anyhow::Error> {
     firefox.switch_to(&tabs.site).await?;
+    firefox.enter_widget(NOTICE).await?;
     firefox
         .wait_until(
             "the site to connect to the wallet",
@@ -91,10 +92,8 @@ async fn press_start_on_too_much(
         .await?;
     firefox.screenshot("over-maximum").await?;
 
-    firefox.switch_to(&tabs.wallet).await?;
-    let asked = firefox.present("swap-addresses-monero").await?;
     ensure!(
-        !asked,
+        firefox.find_tab(steps::PROMPT_PAGE).await?.is_none(),
         "The wallet asks for addresses although the amount is over the maximum"
     );
     firefox.switch_to(&tabs.site).await?;

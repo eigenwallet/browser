@@ -32,6 +32,7 @@ impl Drop for AbortOnDrop {
 pub struct BrowserPeer {
     webdriver_url: String,
     session_id: String,
+    client: reqwest::Client,
     next_id: AtomicU64,
     tx: mpsc::UnboundedSender<PendingCall>,
     _ws_task: AbortOnDrop,
@@ -57,11 +58,17 @@ impl BrowserPeer {
         let host_dir = wasm_root.join("host");
         let pkg_dir = wasm_root.join("pkg");
 
-        if !pkg_dir.join("moksha_e2e_wasm.js").exists() {
-            bail!(
-                "No built Wasm peer at {}. Run `just moksha test backends` or build moksha/e2e/wasm first",
-                pkg_dir.display()
-            );
+        for built in [
+            "moksha_e2e_wasm.js",
+            "extension-storage.js",
+            "extension-worker.js",
+        ] {
+            if !pkg_dir.join(built).exists() {
+                bail!(
+                    "No {built} in {}. Run `just moksha test backends` or build moksha/e2e/wasm first",
+                    pkg_dir.display()
+                );
+            }
         }
 
         let (ws_tx, ws_rx) = oneshot::channel::<WebSocket>();
@@ -74,6 +81,8 @@ impl BrowserPeer {
         let app = Router::new()
             .route("/", get(serve_index))
             .route("/worker.js", get(serve_worker))
+            .route("/storage.js", get(serve_storage))
+            .route("/extension-worker.js", get(serve_extension_worker))
             .route("/pkg/{*path}", get(serve_pkg))
             .route("/ws", get(ws_upgrade))
             .with_state(state);
@@ -125,6 +134,7 @@ impl BrowserPeer {
         Ok(Self {
             webdriver_url,
             session_id,
+            client,
             next_id: AtomicU64::new(1),
             tx,
             _ws_task: ws_task,
@@ -147,6 +157,17 @@ impl BrowserPeer {
             .await
             .with_context(|| format!("Timed out after {CALL_TIMEOUT:?} waiting for reply #{id}"))?
             .with_context(|| format!("WebSocket closed before reply #{id} arrived"))
+    }
+
+    pub async fn execute_async(&self, script: &str, args: Vec<Value>) -> Result<Value> {
+        webdriver_request(
+            &self.client,
+            &self.webdriver_url,
+            &format!("/session/{}/execute/async", self.session_id),
+            &json!({ "script": script, "args": args }),
+        )
+        .await
+        .context("Failed to run a script on the host page")
     }
 }
 
@@ -302,6 +323,14 @@ async fn serve_index(State(state): State<ServerState>) -> Response {
 
 async fn serve_worker(State(state): State<ServerState>) -> Response {
     serve_file(&state.host_dir.join("worker.js")).await
+}
+
+async fn serve_storage(State(state): State<ServerState>) -> Response {
+    serve_file(&state.host_dir.join("storage.js")).await
+}
+
+async fn serve_extension_worker(State(state): State<ServerState>) -> Response {
+    serve_file(&state.pkg_dir.join("extension-worker.js")).await
 }
 
 async fn serve_pkg(

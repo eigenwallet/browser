@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import type { ExtensionMessage } from "@/shared/lib/extensionApi";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { combineReducers, configureStore } from "@reduxjs/toolkit";
@@ -20,6 +21,7 @@ import { captchaSlice } from "@/state/captchaSlice";
 import { bitcoinLockSlice } from "@/state/bitcoinLockSlice";
 import { engineEvent } from "@/protocol/engineEvent";
 import { walletReady, walletSlice } from "@/state/walletSlice";
+import { widgetSlice } from "@/state/widgetSlice";
 import { swapCardsSlice } from "@/state/swapCardsSlice";
 import { swapsSlice } from "@/state/swapsSlice";
 import { SwapDriverKind, SwapSetupErrorKind } from "gui-shared/models";
@@ -46,12 +48,6 @@ vi.mock("@/engine-client/engine", () => ({
   cancelSwap: vi.fn(async () => {}),
   reloadEngine: vi.fn(async () => {}),
 }));
-vi.mock("@/engine-client/extensionTransport", () => ({
-  usesExtension: false,
-  openExtensionWallet: vi.fn(),
-  subscribeExtensionOpenFailure: () => () => {},
-}));
-
 const wallet = "moz-extension://wallet/index.html";
 const stopReason = "RuntimeError: unreachable";
 
@@ -80,6 +76,7 @@ function makeStore(load: "ready" | "loading" = "ready") {
         captcha: captchaSlice.reducer,
         bitcoinLock: bitcoinLockSlice.reducer,
         wallet: walletSlice.reducer,
+        widget: widgetSlice.reducer,
         browserSettings: browserSettingsSlice.reducer,
         swaps: swapsSlice.reducer,
         swapCards: swapCardsSlice.reducer,
@@ -161,7 +158,7 @@ function waitForOffer(store: Store) {
 }
 
 function loseBackgroundPage(store: Store) {
-  const received = new Set<(message: object) => void>();
+  const received = new Set<(message: ExtensionMessage) => void>();
   const disconnected = new Set<() => void>();
   const client = connectWalletUi({
     runtime: {
@@ -191,7 +188,9 @@ function holdWebsiteStart(store: Store, step: WebsiteStartStep | null) {
         : {
             id: "held-start",
             origin: "https://site.example",
-            lockSats: 100_000,
+            privateWindow: false,
+            maker: { label: "Site maker", peerId: "12D3KooWSiteMaker" },
+            enteredSats: 100_000,
             step,
           },
     ),
@@ -335,6 +334,17 @@ it.each([
     expectClosedTimes(closes);
   },
 );
+
+it("fills the popup window without the wallet tab's window frame", async () => {
+  stubBrowser();
+  const store = makeStore();
+  offerSwap(store);
+  await render(store);
+  expect(testId("prompt-window")).not.toBeNull();
+  expect(testId("lock-bitcoin-receipt")).not.toBeNull();
+  expect(testId("app-desk")).toBeNull();
+  expect(testId("browser-app")).toBeNull();
+});
 
 it("reports each step once, after it is on the screen", async () => {
   stubBrowser();

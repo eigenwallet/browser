@@ -4,18 +4,35 @@ import {
   PROMPT_PAGE,
   PROMPT_SHOWN,
 } from "../src/extension/platform/walletTab";
+import type { VerifyPopup, WidgetVerification } from "../src/widgetHost";
+import { VERIFY_GREEN } from "../src/widgetProtocol";
 import { installSiteAccess, type SiteAccessConfig } from "./site-access";
 
 export { openMoksha };
 
 const PROMPT_WIDTH = 420;
 const PROMPT_HEIGHT = 760;
+const VERIFY_PAGE = "verify-widget.html";
+const VERIFY_WIDTH = 400;
+const VERIFY_HEIGHT = 740;
+const VERIFY_BADGE_MS = 5_000;
 const PROMPT_SHOWN_LIMIT = 64;
 let promptWindow: {
   id: number;
   shown: Set<string>;
 } | null = null;
 let openingPrompt: Promise<void> | null = null;
+type VerifyInfo = WidgetVerification & { wallet: string | null };
+interface VerifyRequest {
+  url: string;
+  info: VerifyInfo;
+  popup: VerifyPopup;
+  id: number | null;
+}
+let verifyWindow: VerifyRequest | null = null;
+let verifyRequests = 0;
+let openingVerify: Promise<unknown> = Promise.resolve();
+let verifyBadgeTimer: ReturnType<typeof setTimeout> | null = null;
 
 async function promptCorner() {
   const { left, top, width } = await browser.windows.getLastFocused({
@@ -61,6 +78,104 @@ export function openPrompt(): Promise<void> {
   return openingPrompt;
 }
 
+function verifyWindowGone() {
+  if (verifyWindow === null) return;
+  const { popup } = verifyWindow;
+  verifyWindow = null;
+  popup.closed();
+}
+
+function isWindowGone(error: unknown, id: number) {
+  return error instanceof Error && error.message === `Invalid window ID: ${id}`;
+}
+
+export function openVerifyWidget(
+  info: VerifyInfo,
+  popup: VerifyPopup,
+): Promise<void> {
+  if (verifyBadgeTimer !== null) clearTimeout(verifyBadgeTimer);
+  void browser.browserAction.setBadgeBackgroundColor?.({
+    color: VERIFY_GREEN,
+  });
+  void browser.browserAction.setBadgeTextColor?.({ color: "#ffffff" });
+  void browser.browserAction.setBadgeText?.({ text: "✓" });
+  verifyBadgeTimer = setTimeout(() => {
+    verifyBadgeTimer = null;
+    void browser.browserAction.setBadgeText?.({ text: "" });
+  }, VERIFY_BADGE_MS);
+
+  const opening = Promise.allSettled([openingVerify]).then(() =>
+    showVerify(info, popup),
+  );
+  openingVerify = opening;
+  return opening;
+}
+
+async function createVerifyWindow(url: string) {
+  const { right, top } = await promptCorner();
+  const { id, width } = await browser.windows.create({
+    url,
+    type: "popup",
+    width: VERIFY_WIDTH,
+    height: VERIFY_HEIGHT,
+    left: right - VERIFY_WIDTH,
+    top,
+    incognito: false,
+  });
+  if (id === undefined) throw new Error("Firefox opened a popup without an id");
+  return { id, width, right, top };
+}
+
+async function removeVerifyWindow(id: number) {
+  try {
+    await browser.windows.remove(id);
+  } catch (error) {
+    if (!isWindowGone(error, id)) throw error;
+  }
+  if (verifyWindow?.id === id) verifyWindowGone();
+}
+
+async function showVerify(info: VerifyInfo, popup: VerifyPopup) {
+  if (verifyWindow !== null) {
+    const { id } = verifyWindow;
+    if (id === null) throw new Error("The verification popup has no window");
+    await removeVerifyWindow(id);
+  }
+  verifyRequests += 1;
+  const request: VerifyRequest = {
+    url: `${browser.runtime.getURL(VERIFY_PAGE)}?${verifyRequests}`,
+    info,
+    popup,
+    id: null,
+  };
+  verifyWindow = request;
+  const { id, width, right, top } = await createVerifyWindow(request.url).catch(
+    (error: unknown) => {
+      verifyWindow = null;
+      throw error;
+    },
+  );
+  request.id = id;
+  if (verifyWindow === request) popup.opened();
+  try {
+    if (width === undefined)
+      throw new Error("Firefox opened a popup without a width");
+    await browser.windows.update(id, { left: right - width, top });
+  } catch (error) {
+    if (isWindowGone(error, id)) {
+      if (verifyWindow === request) verifyWindowGone();
+      return;
+    }
+    await removeVerifyWindow(id).catch((removal: unknown) => {
+      throw new AggregateError(
+        [error, removal],
+        "The verification popup did not open right and stays open",
+      );
+    });
+    throw error;
+  }
+}
+
 interface PromptQuestions {
   pending(): boolean;
   waiting(): string[];
@@ -69,11 +184,6 @@ interface PromptQuestions {
 let questions: PromptQuestions | null = null;
 export function setPromptQuestions(engine: PromptQuestions) {
   questions = engine;
-}
-
-function openFromSite({ granted }: { granted: boolean }) {
-  if (!granted) return openMoksha(true, "settings");
-  return questions?.pending() === true ? openPrompt() : openMoksha();
 }
 
 async function promptClosed(windowId: number) {
@@ -137,38 +247,26 @@ async function closeIdlePrompt(sender: ExtensionSender) {
   return { closed: true };
 }
 
-async function attachExistingPages(siteMatches: string[]) {
-  const tabs = await browser.tabs.query({ url: siteMatches });
-  for (const tab of tabs) {
-    try {
-      await browser.scripting.executeScript({
-        target: { tabId: tab.id, frameIds: [0] },
-        files: ["content.js"],
-      });
-    } catch (error) {
-      console.warn(
-        "Could not attach the wallet bridge to an existing page",
-        error,
-      );
-    }
-  }
-}
-
 export function installBackground({
   standardOrigins,
   defaultOrigins,
   network,
-  siteMatches,
-  websites,
-}: Omit<SiteAccessConfig, "openWallet"> & { siteMatches: string[] }) {
+  development,
+  grantLoopback,
+  widgets,
+  reportFailure,
+}: SiteAccessConfig) {
   installSiteAccess({
     standardOrigins,
     defaultOrigins,
     network,
-    openWallet: openFromSite,
-    websites,
+    development,
+    grantLoopback,
+    widgets,
+    reportFailure,
   });
   browser.windows.onRemoved.addListener((windowId) => {
+    if (windowId === verifyWindow?.id) verifyWindowGone();
     void promptClosed(windowId).catch((error: unknown) => {
       console.error(
         "Could not cancel the questions of the closed prompt",
@@ -179,10 +277,18 @@ export function installBackground({
   browser.runtime.onMessage.addListener((message, sender) => {
     if (message?.type === PROMPT_IDLE) return closeIdlePrompt(sender);
     if (message?.type === PROMPT_SHOWN) return promptShown(message.ids, sender);
+    if (
+      message?.type === "moksha-verify-info" &&
+      verifyWindow !== null &&
+      sender.id === browser.runtime.id &&
+      sender.url === verifyWindow.url &&
+      sender.frameId === 0
+    ) {
+      return Promise.resolve(verifyWindow.info);
+    }
     return undefined;
   });
   browser.browserAction.onClicked.addListener(() => {
     void openMoksha().catch(console.error);
   });
-  void attachExistingPages(siteMatches).catch(console.error);
 }

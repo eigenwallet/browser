@@ -58,10 +58,22 @@ export default function SwapSetupInflightPage({
   btc_lock_amount,
   lockBitcoinApprovalMode = "embedded",
 }: SwapSetupInflightPageProps) {
+  if (lockBitcoinApprovalMode === "waiting") {
+    return <NegotiatingOffer btcLockAmount={btc_lock_amount} />;
+  }
+
+  return <EmbeddedLockBitcoinApproval btcLockAmount={btc_lock_amount} />;
+}
+
+function EmbeddedLockBitcoinApproval({
+  btcLockAmount,
+}: {
+  btcLockAmount: number;
+}) {
   const request = useActiveLockBitcoinApprovalRequest();
 
-  if (lockBitcoinApprovalMode === "waiting" || request == null) {
-    return <NegotiatingOffer btcLockAmount={btc_lock_amount} />;
+  if (request == null) {
+    return <NegotiatingOffer btcLockAmount={btcLockAmount} />;
   }
 
   return <LockBitcoinApprovalContent request={request} />;

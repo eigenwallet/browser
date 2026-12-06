@@ -28,11 +28,11 @@ async fn refunded_then_reswap() {
         let btc = ctx.btc_amount();
         let monero_address = ctx.bob_monero_receive_address().await;
         let deposit = steps::request_swap(firefox, tabs, btc, &monero_address).await?;
-        let asked = steps::deposit_asked(firefox, tabs).await?;
+        let asked = steps::deposit_asked(firefox).await?;
         ctx.fund_bitcoin(&deposit, asked)
             .await
             .context("Could not pay the deposit")?;
-        steps::sync_deposit(firefox, tabs).await?;
+        steps::sync_deposit(firefox).await?;
         let swap = run.approve_offer(&mut ctx).await?;
 
         let (alice, ()) = tokio::try_join!(

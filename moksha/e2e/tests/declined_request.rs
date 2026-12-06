@@ -21,7 +21,7 @@ async fn declined_request() {
         steps::create_wallet(firefox, tabs).await?;
 
         steps::decline_request(firefox, tabs, ctx.btc_amount()).await?;
-        let shown = steps::setup_failure(firefox, &tabs.site).await?;
+        steps::wait_for_start_released(firefox, tabs).await?;
 
         ensure!(
             tokio::time::timeout(MAKER_PATIENCE, ctx.alice_next_swap())
@@ -30,11 +30,6 @@ async fn declined_request() {
             "Alice got a swap although the request was closed"
         );
         ctx.assert_bob_received_no_xmr().await;
-
-        ensure!(
-            shown.contains("You closed the swap in the wallet extension"),
-            "The site shows {shown:?}, which does not say that the swap was closed in the wallet"
-        );
 
         Ok(())
     })

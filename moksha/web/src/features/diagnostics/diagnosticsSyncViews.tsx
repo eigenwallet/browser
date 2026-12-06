@@ -3,10 +3,10 @@ import { useState } from "react";
 import type { SyncChangeset, SyncSummary } from "gui-shared/models";
 import { requestSyncSummary } from "@/engine-client/engine";
 import {
-  EngineQueryFailureAlert,
   SyncSummaryFailureAlert,
   SyncSummaryTable,
 } from "@/features/storage-sync/storageSyncViews";
+import { EngineQueryFailureAlert } from "@/shared/ui/EngineQueryFailureAlert";
 import { useBrowserSelector } from "@/state/store";
 import { selectSyncSummary } from "@/state/walletSyncSlice";
 import { selectEngineQuery } from "@/state/engineQueriesSlice";

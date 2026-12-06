@@ -1,5 +1,5 @@
 use crate::document_keys::{StateOrder, SwapDocumentKey, WriteStamp};
-use anyhow::{Context, Result};
+use crate::SwapDbError;
 use automerge::{AutoCommit, ReadDoc, ScalarValue, Value, ROOT};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -42,8 +42,8 @@ impl StampedValue {
         Self { stamp, value }
     }
 
-    pub(super) fn encode(&self) -> Result<String> {
-        serde_json::to_string(self).context("Could not encode stamped document metadata")
+    pub(super) fn encode(&self) -> Result<String, SwapDbError> {
+        Ok(serde_json::to_string(self)?)
     }
 
     pub(super) fn stamp(&self) -> &WriteStamp {
@@ -62,7 +62,7 @@ impl StampedValue {
 pub(super) fn observe_stamped(
     document: &AutoCommit,
     key: &SwapDocumentKey,
-) -> Result<Observation<StampedValue>> {
+) -> Result<Observation<StampedValue>, SwapDbError> {
     observe(document, key, |value| {
         let Value::Scalar(value) = value else {
             return Err(InvalidValue::Container);
@@ -77,7 +77,7 @@ pub(super) fn observe_stamped(
 pub(super) fn observe_string(
     document: &AutoCommit,
     key: &SwapDocumentKey,
-) -> Result<Observation<String>> {
+) -> Result<Observation<String>, SwapDbError> {
     observe(document, key, |value| {
         let Value::Scalar(value) = value else {
             return Err(InvalidValue::Container);
@@ -92,7 +92,7 @@ pub(super) fn observe_string(
 pub(super) fn observe_membership(
     document: &AutoCommit,
     key: &SwapDocumentKey,
-) -> Result<Observation<()>> {
+) -> Result<Observation<()>, SwapDbError> {
     observe(document, key, |value| {
         let Value::Scalar(value) = value else {
             return Err(InvalidValue::Container);
@@ -189,8 +189,8 @@ pub(super) fn resolve_membership(
 fn observe<T: PartialEq>(
     document: &AutoCommit,
     key: &SwapDocumentKey,
-    parse: impl Fn(Value<'_>) -> std::result::Result<T, InvalidValue>,
-) -> Result<Observation<T>> {
+    parse: impl Fn(Value<'_>) -> Result<T, InvalidValue>,
+) -> Result<Observation<T>, SwapDbError> {
     let encoded_key = key.encode()?;
     let mut values = Vec::new();
     for (value, _) in document.get_all(ROOT, &encoded_key)? {

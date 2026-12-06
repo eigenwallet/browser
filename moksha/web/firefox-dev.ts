@@ -70,11 +70,12 @@ async function main() {
       firefox: { type: "string" },
       port: { type: "string", default: "1423" },
       "firefox-arg": { type: "string", multiple: true, default: [] },
+      "grant-site": { type: "boolean", default: false },
       help: { type: "boolean", default: false },
     },
   });
   if (values.help) {
-    console.log("Usage: yarn workspace moksha-web dev:firefox [--network mainnet|testnet] [--firefox PATH] [--port 1423] [--firefox-arg ARG]\nFrontend edits reload automatically. Type r + Enter to rebuild Rust/Wasm. Ctrl+C stops this development browser.");
+    console.log("Usage: yarn workspace moksha-web dev:firefox [--network mainnet|testnet] [--firefox PATH] [--port 1423] [--firefox-arg ARG] [--grant-site]\n--grant-site builds an extension in which the development site is not built in: enable it in the extension Settings, as for a site outside the release list.\nFrontend edits reload automatically. Type r + Enter to rebuild Rust/Wasm. Ctrl+C stops this development browser.");
     return;
   }
   const network = values.network;
@@ -95,6 +96,7 @@ async function main() {
   process.env.VITE_NETWORK = network;
   process.env.VITE_SITE_URL = `http://127.0.0.1:${port}/`;
   process.env.MOKSHA_EXTENSION_DEV = "1";
+  if (values["grant-site"]) process.env.MOKSHA_EXTENSION_DEV_GRANT_SITE = "1";
   process.env.VITE_GIT_COMMIT = execFileSync("git", ["rev-parse", "HEAD"], {
     cwd: repoRoot, encoding: "utf8",
   }).trim();
@@ -194,6 +196,8 @@ async function main() {
           "browser.cache.disk.enable": false,
           "extensions.webextensions.keepStorageOnUninstall": true,
           "extensions.webextensions.keepUuidOnUninstall": true,
+          "xpinstall.signatures.required": false,
+          "xpinstall.whitelist.required": false,
         },
       }, { shouldExitProgram: false });
       if (stopping) {
@@ -216,10 +220,10 @@ async function main() {
     timer = setTimeout(() => { void rebuild(); }, 250);
   };
   try {
-    for (const directory of ["src", "firefox", "public", "../../src-gui-shared/src"])
+    for (const directory of ["src", "firefox", "site", "public", "../../src-gui-shared/src"])
       watchers.push(watch(path.resolve(webRoot, directory), { recursive: true }, edited));
     for (const [directory, files] of [
-      [".", ["index.html", "background.html", "vite.config.ts", "firefox-extension.ts", "build-commit.ts", "package.json"]],
+      [".", ["index.html", "background.html", "widget.html", "vite.config.ts", "firefox-extension.ts", "build-commit.ts", "package.json"]],
       ["../engine/www", ["worker.js"]],
       ["..", ["default-esplora-urls.json", "default-monero-nodes.json"]],
     ] as const)

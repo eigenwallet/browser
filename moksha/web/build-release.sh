@@ -45,7 +45,7 @@ eval "sync_urls=\${$sync_var:-}"
 }
 
 cd "$root"
-npx eslint moksha/web/src moksha/web/package-wasm.ts moksha/web/extension-settings.ts moksha/web/firefox-extension.ts moksha/web/firefox moksha/web/public src-gui-shared/src
+npx eslint moksha/web/src moksha/web/package-wasm.ts moksha/web/extension-settings.ts moksha/web/firefox-extension.ts moksha/web/firefox moksha/web/site moksha/web/public src-gui-shared/src
 
 yarn workspace moksha-web package-wasm "$wasm" "$site"
 

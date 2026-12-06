@@ -10,7 +10,7 @@ import type { WalletTransactionSwap } from "gui-shared/models";
 import { getMoneroTxExplorerUrl } from "gui-shared/utils";
 import { useRef, type ReactNode, type Ref } from "react";
 import type { SwapAmounts } from "@/state/swapsSlice";
-import { formatFinishedAt } from "@/features/past-swaps/pastSwapViews";
+import { formatFinishedAt } from "@/shared/lib/formatTime";
 import { playSwapCompleteRing } from "./swapCompleteRing";
 import { useFirstLook } from "@/shared/lib/useFirstLook";
 
@@ -242,13 +242,14 @@ function Coin({
 }
 
 function StatusCheck({ ref }: { ref: Ref<SVGSVGElement> }) {
+  const theme = useTheme();
   return (
     <svg ref={ref} viewBox="0 0 20 20" width={18} height={18} aria-hidden>
       <circle cx={10} cy={10} r={10} fill="currentColor" />
       <path
         d="M5.5 10.5l3 3l6-6"
         fill="none"
-        stroke="#fff"
+        stroke={theme.palette.success.contrastText}
         strokeWidth={2.2}
         strokeLinecap="round"
         strokeLinejoin="round"

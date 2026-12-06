@@ -1,6 +1,7 @@
 import SwapStepFrame from "@/features/swap/SwapStepFrame";
 import { openMoksha } from "@/extension/platform/walletTab";
 import { CrashStorageWarning } from "@/features/diagnostics/EngineCrashesPanel";
+import { ENGINE_STOPPED_TITLE } from "./engineStopped";
 import {
   Alert,
   AlertTitle,
@@ -58,8 +59,6 @@ export function PromptEngineStopped({
   );
 }
 
-const ENGINE_STOPPED_TITLE = "The engine stopped";
-
 const ENGINE_STOPPED_SWAPS =
   "Swaps are not being executed and will not complete until the wallet engine runs again.";
 
@@ -102,6 +101,10 @@ export function EngineDeathPane({ engine }: { engine: EngineState }) {
     <>
       <Dialog
         open={!ignored}
+        onClose={(_event, reason) => {
+          if (reason === "backdropClick") return;
+          setIgnored(true);
+        }}
         aria-labelledby="engine-died-title"
         data-testid="engine-died-dialog"
       >
@@ -144,15 +147,13 @@ export function EngineDeathPane({ engine }: { engine: EngineState }) {
           >
             Ignore
           </Button>
-          {import.meta.env.VITE_FIREFOX_EXTENSION === true && (
-            <Button
-              variant="outlined"
-              onClick={recover}
-              data-testid="engine-died-recovery"
-            >
-              Start without opening the wallet
-            </Button>
-          )}
+          <Button
+            variant="outlined"
+            onClick={recover}
+            data-testid="engine-died-recovery"
+          >
+            Start without opening the wallet
+          </Button>
           <Button
             variant="contained"
             autoFocus

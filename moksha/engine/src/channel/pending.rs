@@ -113,7 +113,8 @@ pub(crate) async fn await_swap_start_approval<E: Emitter>(
 
     PENDING_SWAP_START.with(|pending| pending.take(&request_id));
 
-    let accept = matches!(response, Ok(Ok(SwapStartResponse::Approval(true))));
+    let approved = matches!(response, Ok(Ok(SwapStartResponse::Approval(true))));
+    let accept = approved && wallet_is_durable(swap_id).await;
 
     emitter.emit(EngineEvent::SwapStart(SwapStartRequest {
         flow_id: flow_id.to_owned(),
@@ -128,11 +129,10 @@ pub(crate) async fn await_swap_start_approval<E: Emitter>(
     }));
 
     match response {
+        Ok(Ok(_)) if approved => Ok(accept),
         Ok(Ok(_)) => {
-            if !accept {
-                crate::setup_error::record_stop_before_lock(swap_id, None);
-            }
-            Ok(accept)
+            crate::setup_error::record_stop_before_lock(swap_id, None);
+            Ok(false)
         }
         Ok(Err(_dropped)) => bail!("The swap-start approval was dropped without an answer"),
         Err(_elapsed) => {
@@ -218,7 +218,8 @@ pub(crate) async fn await_bitcoin_approval<E: Emitter>(
 
     PENDING_APPROVALS.with(|pending| pending.take(&request_id));
 
-    let accept = matches!(response, Ok(Ok(true)));
+    let approved = matches!(response, Ok(Ok(true)));
+    let accept = approved && wallet_is_durable(swap_id).await;
     tracing::info!(target: "moksha_engine", %request_id, accept, "Resolved the Bitcoin lock approval");
 
     emitter.emit(EngineEvent::LockBitcoinApproval(LockBitcoinApproval {
@@ -229,11 +230,10 @@ pub(crate) async fn await_bitcoin_approval<E: Emitter>(
     }));
 
     match response {
-        Ok(Ok(accept)) => {
-            if !accept {
-                crate::setup_error::record_stop_before_lock(swap_id, None);
-            }
-            Ok(accept)
+        Ok(Ok(true)) => Ok(accept),
+        Ok(Ok(false)) => {
+            crate::setup_error::record_stop_before_lock(swap_id, None);
+            Ok(false)
         }
         Ok(Err(_dropped)) => bail!("The approval request was dropped without an answer"),
         Err(_elapsed) => {
@@ -244,6 +244,36 @@ pub(crate) async fn await_bitcoin_approval<E: Emitter>(
             Ok(false)
         }
     }
+}
+
+async fn wallet_is_durable(swap_id: Uuid) -> bool {
+    let (reply, written) = oneshot::channel();
+    wasm_bindgen_futures::spawn_local(async move {
+        let durable = async {
+            crate::storage::active_wallet()?.ensure_durable().await?;
+            Ok::<(), anyhow::Error>(())
+        }
+        .await;
+        let _ = reply.send(durable);
+    });
+    let durable = written
+        .await
+        .context("The wallet durability check stopped without a result")
+        .and_then(|durable| durable);
+    let Err(error) = durable else {
+        return true;
+    };
+    tracing::error!(
+        target: "moksha_engine",
+        %swap_id,
+        error = format!("{error:#}"),
+        "Denied the Bitcoin lock, because the wallet storage refuses writes",
+    );
+    crate::setup_error::record_stop_before_lock(
+        swap_id,
+        Some(SwapSetupErrorKind::StorageNotDurable),
+    );
+    false
 }
 
 #[cfg(test)]

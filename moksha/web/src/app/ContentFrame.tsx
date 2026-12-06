@@ -1,7 +1,9 @@
 import { Box } from "@mui/material";
 import type { ReactNode } from "react";
 
-const GUTTER = { xs: 1.5, sm: 3, lg: 4 };
+export const PAGE_PANEL_ID = "app-page-panel";
+
+export const GUTTER = { xs: 1.5, sm: 3, lg: 4 };
 
 export function ContentFrameBackdrop({
   maxWidth,
@@ -37,14 +39,21 @@ export function ContentFrameBackdrop({
 
 export default function ContentFrame({
   maxWidth,
+  tabId,
   children,
 }: {
   maxWidth: number | string;
+  tabId: string | null;
   children: ReactNode;
 }) {
   return (
     <Box
       data-testid="content-frame"
+      {...(tabId !== null && {
+        id: PAGE_PANEL_ID,
+        role: "tabpanel",
+        "aria-labelledby": tabId,
+      })}
       sx={{
         width: "100%",
         maxWidth,
