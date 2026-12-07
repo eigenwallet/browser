@@ -117,7 +117,7 @@ def set_privacy_policy(keys, network="mainnet", listing_path=None):
         pass
 
 
-def sign(package, output, commit, network, channel, *, repo_root=ROOT, require_tag=True, web_ext=None):
+def sign(package, output, commit, network, channel, *, repo_root=ROOT, require_tag=True, web_ext=None, keys=None):
     if network not in EXTENSION_IDS:
         raise ValueError(f"Unsupported network: {network}")
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
@@ -166,7 +166,7 @@ echo '{sha}  out/packages/moksha-{network}-{version}-unsigned.xpi' | sha256sum -
         archive.writestr("REVIEWER-BUILD.md", f"# Rebuild Eigenwallet {version} ({network})\n\nSource commit: {commit}.\nRun `sh build-for-review.sh` with Docker BuildKit on Linux.\nNetwork access is required for pinned dependencies; credentials are not required.\nThe extension uses committed release-settings.json, independent of website deployment settings.\n")
     metadata = attempt / "metadata.json"
     metadata.write_text(json.dumps(metadata_json))
-    keys = keychain_credentials()
+    keys = keychain_credentials() if keys is None else keys
     if channel == "listed":
         set_privacy_policy(keys, network, listing_path=listing_path)
     env = os.environ.copy()

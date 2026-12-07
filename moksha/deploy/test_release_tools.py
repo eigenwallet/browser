@@ -254,7 +254,11 @@ class SignatureTests(unittest.TestCase):
             commands.append(command)
             return subprocess.CompletedProcess(command, 0)
 
-        fake_sign_mod = argparse.Namespace(sign=fake_sign, EXTENSION_IDS=sign.EXTENSION_IDS)
+        fake_sign_mod = argparse.Namespace(
+            sign=fake_sign,
+            EXTENSION_IDS=sign.EXTENSION_IDS,
+            keychain_credentials=lambda: {"jwt_issuer": "iss", "jwt_secret": "sec"},
+        )
         fetch_mod = deploy.load_module(Path(__file__).with_name("fetch-signed-extension.py"), "fetch_signed_extension")
 
         def load_side_effect(path, name):

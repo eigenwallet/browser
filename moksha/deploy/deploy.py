@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build, sign, tag, publish, and verify a Moksha release; run with uv run."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import gzip
 import hashlib
 import importlib.util
@@ -267,19 +268,47 @@ def release(args):
             if json.loads(pkg.read("build-info.json")) != {"version": args.version, "commit": args.commit}:
                 raise ValueError(f"Unsigned {network} package build identity does not match {args.version} ({args.commit})")
 
-    assets = []
+    pending = []
     for network in NETWORKS:
         unsigned = unsigned_by_network[network]
         destination = args.output / f"eigenwallet-{network}-{args.version}.xpi"
         if destination.is_file():
             verify_signed_against_unsigned(source, unsigned, destination, args.version, args.commit)
         else:
-            signed = sign_module.sign(
-                unsigned, args.output / "signing", args.commit, network, "unlisted",
-                repo_root=source, require_tag=False, web_ext=web_ext,
-            )
-            verify_signed_against_unsigned(source, unsigned, signed, args.version, args.commit)
-            shutil.copy2(signed, destination)
+            pending.append(network)
+
+    if pending:
+        keys = sign_module.keychain_credentials()
+        errors = []
+        with ThreadPoolExecutor(max_workers=len(pending)) as pool:
+            futures = {
+                network: pool.submit(
+                    sign_module.sign,
+                    unsigned_by_network[network],
+                    args.output / "signing",
+                    args.commit,
+                    network,
+                    "unlisted",
+                    repo_root=source,
+                    require_tag=False,
+                    web_ext=web_ext,
+                    keys=keys,
+                )
+                for network in pending
+            }
+            for network, future in futures.items():
+                try:
+                    signed = future.result()
+                    verify_signed_against_unsigned(source, unsigned_by_network[network], signed, args.version, args.commit)
+                    shutil.copy2(signed, args.output / f"eigenwallet-{network}-{args.version}.xpi")
+                except Exception as error:
+                    errors.append(f"{network}: {error}")
+        if errors:
+            raise RuntimeError("AMO signing failed:\n" + "\n".join(errors))
+
+    assets = []
+    for network in NETWORKS:
+        destination = args.output / f"eigenwallet-{network}-{args.version}.xpi"
         signature = sign_detached(destination, args.signing_key)
         assets.extend([destination, signature])
 
