@@ -7,7 +7,11 @@ import {
   bitcoinLockSlice,
 } from "@/state/bitcoinLockSlice";
 import { engineEvent } from "@/protocol/engineEvent";
-import { SwapSetupErrorKind, type Command } from "gui-shared/models";
+import {
+  BitcoinLockEstimatePurpose,
+  SwapSetupErrorKind,
+  type Command,
+} from "gui-shared/models";
 import { EngineCommandError } from "@/protocol/swapSetupErrors";
 import {
   createWidgetHost,
@@ -88,7 +92,7 @@ function fixture(moneroNodes = ["https://configured-node.test"]) {
       bitcoinLock: bitcoinLockSlice.reducer,
     },
   });
-  const fee = { sats: 1_000, fails: false };
+  const fee = { sats: 1_000, fails: false, waits: false };
   const dispatch = (action: UnknownAction) => {
     answer(action);
     publish();
@@ -99,6 +103,7 @@ function fixture(moneroNodes = ["https://configured-node.test"]) {
     const { purpose, input } = action.payload;
     const request_id = crypto.randomUUID();
     websites.dispatch(bitcoinLockEstimateRequested({ purpose, request_id }));
+    if (fee.waits) return;
     if (fee.fails) {
       websites.dispatch(
         bitcoinLockEstimateFailed({ purpose, request_id, error: "no rate" }),
@@ -686,6 +691,32 @@ it("starts a swap of 0.003 BTC from a wallet that holds 0.003 BTC", async () => 
   );
 });
 
+it("checks the maker's range with the lock that the start sends", async () => {
+  const f = startFixture({ flow: startFlow("flow", "swap") });
+  f.state.maker = {
+    ...f.state.maker,
+    quotes: {
+      [PEER]: { ...makerQuote[PEER], min_quantity: 10_000, max_quantity: 282_000 },
+    },
+  };
+  f.fee.sats = 17_895;
+  f.state.wallet = { ...f.state.wallet, bitcoin: holding(300_000, 282_000) };
+  command(f.serve(), "start", {
+    cmd: "start_swap",
+    args: { entered_sats: 300_000 },
+  });
+  await vi.waitFor(() => expect(f.heldNow()?.step).toBe("details"));
+
+  confirmWebsiteStart(f.heldNow()!.id);
+  await vi.waitFor(() =>
+    expect(f.execute).toHaveBeenCalledWith(
+      expect.objectContaining({
+        args: expect.objectContaining({ btc_sats: 282_000 }),
+      }),
+    ),
+  );
+});
+
 it("asks for a deposit while the wallet holds less than the entered total", async () => {
   const f = startFixture({ flow: startFlow("flow", "swap") });
   f.state.wallet = { ...f.state.wallet, bitcoin: holding(10_900, 9_400) };
@@ -712,6 +743,114 @@ it("keeps the deposit step while the lock the wallet can give is below the maker
   expect(f.execute).not.toHaveBeenCalled();
 });
 
+function newStatus(f: ReturnType<typeof fixture>, status: WalletState["bitcoin"]) {
+  f.state.wallet = { ...f.state.wallet, bitcoin: status };
+  f.websites.dispatch(
+    engineEvent({ channelName: "BitcoinWalletStatus", event: status! }),
+  );
+  f.publish();
+}
+
+it("ends a waiting deposit when the next fee estimate fails", async () => {
+  const f = startFixture({ flow: startFlow("flow", "swap") });
+  f.state.wallet = { ...f.state.wallet, bitcoin: holding(10_900, 9_400) };
+  const site = f.serve();
+  requestStart(site);
+  await vi.waitFor(() => expect(f.heldNow()?.step).toBe("details"));
+  confirmWebsiteStart(f.heldNow()!.id);
+  await vi.waitFor(() => expect(f.heldNow()?.step).toBe("deposit"));
+
+  f.fee.fails = true;
+  newStatus(f, holding(10_950, 9_450));
+  await vi.waitFor(() =>
+    expect(rejection(site, "start")).toMatchObject({
+      error: PRIVATE_ENGINE_ERROR,
+    }),
+  );
+  expect(f.heldNow()).toBeNull();
+  expect(f.execute).not.toHaveBeenCalled();
+});
+
+it("ends a waiting deposit when the next estimate leaves the maker's range", async () => {
+  const f = startFixture({ flow: startFlow("flow", "swap") });
+  f.state.wallet = { ...f.state.wallet, bitcoin: holding(10_900, 9_400) };
+  const site = f.serve();
+  requestStart(site);
+  await vi.waitFor(() => expect(f.heldNow()?.step).toBe("details"));
+  confirmWebsiteStart(f.heldNow()!.id);
+  await vi.waitFor(() => expect(f.heldNow()?.step).toBe("deposit"));
+
+  f.fee.sats = 10_500;
+  newStatus(f, holding(10_950, 9_450));
+  await vi.waitFor(() =>
+    expect(rejection(site, "start")).toMatchObject({
+      kind: SwapSetupErrorKind.AmountNotAccepted,
+    }),
+  );
+  expect(f.execute).not.toHaveBeenCalled();
+});
+
+it("keeps a deposit wait while the maker's quote is missing", async () => {
+  const f = startFixture({ flow: startFlow("flow", "swap") });
+  f.state.wallet = { ...f.state.wallet, bitcoin: holding(10_900, 9_400) };
+  const site = f.serve();
+  requestStart(site);
+  await vi.waitFor(() => expect(f.heldNow()?.step).toBe("details"));
+  confirmWebsiteStart(f.heldNow()!.id);
+  await vi.waitFor(() => expect(f.heldNow()?.step).toBe("deposit"));
+
+  f.state.maker = { ...f.state.maker, quotes: {} };
+  newStatus(f, holding(11_000, 10_000));
+  await new Promise((resolve) => setTimeout(resolve));
+  expect(rejection(site, "start")).toBeUndefined();
+  expect(f.heldNow()?.step).toBe("deposit");
+  expect(f.execute).not.toHaveBeenCalled();
+
+  f.state.maker = { ...f.state.maker, quotes: makerQuote };
+  f.publish();
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalled());
+});
+
+it("does not take the failure of another total's estimate as its own", async () => {
+  const f = startFixture({ flow: startFlow("flow", "swap") });
+  f.state.wallet = { ...f.state.wallet, bitcoin: holding(10_900, 9_400) };
+  const site = f.serve();
+  requestStart(site);
+  await vi.waitFor(() => expect(f.heldNow()?.step).toBe("details"));
+  confirmWebsiteStart(f.heldNow()!.id);
+  await vi.waitFor(() => expect(f.heldNow()?.step).toBe("deposit"));
+
+  f.fee.waits = true;
+  const Entered = BitcoinLockEstimatePurpose.Entered;
+  f.websites.dispatch(
+    bitcoinLockEstimateWanted({
+      purpose: Entered,
+      input: { type: "Entered", content: { entered_sats: 50_000 } },
+    }),
+  );
+  f.publish();
+  f.fee.waits = false;
+  f.websites.dispatch(
+    bitcoinLockEstimateRequested({ purpose: Entered, request_id: "form" }),
+  );
+  f.publish();
+  f.websites.dispatch(
+    bitcoinLockEstimateFailed({
+      purpose: Entered,
+      request_id: "form",
+      error: "no rate",
+    }),
+  );
+  f.publish();
+
+  await new Promise((resolve) => setTimeout(resolve));
+  expect(rejection(site, "start")).toBeUndefined();
+  expect(f.heldNow()?.step).toBe("deposit");
+
+  newStatus(f, holding(11_000, 10_000));
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalled());
+});
+
 it("refuses a start whose fee estimate failed", async () => {
   const f = startFixture({ flow: startFlow("flow", "swap") });
   f.fee.fails = true;
@@ -726,6 +865,22 @@ it("refuses a start whose fee estimate failed", async () => {
     }),
   );
   expect(f.execute).not.toHaveBeenCalled();
+});
+
+it("asks for a new estimate when a website starts the same total again", async () => {
+  const f = startFixture({ flow: startFlow("flow", "swap") });
+  f.fee.fails = true;
+  const site = f.serve();
+  requestStart(site);
+  await vi.waitFor(() => expect(f.heldNow()?.step).toBe("details"));
+  confirmWebsiteStart(f.heldNow()!.id);
+  await vi.waitFor(() => expect(rejection(site, "start")).toBeDefined());
+
+  f.fee.fails = false;
+  command(site, "again", { cmd: "start_swap", args: { entered_sats: 11_000 } });
+  await vi.waitFor(() => expect(f.heldNow()?.step).toBe("details"));
+  confirmWebsiteStart(f.heldNow()!.id);
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalled());
 });
 
 const flowAt = (swapId: string, step: object): BrowserStartFlow =>

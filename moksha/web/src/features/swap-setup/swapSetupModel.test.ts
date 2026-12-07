@@ -173,8 +173,21 @@ describe("swapSetupModel", () => {
         }),
       ).minimumSats;
 
-    expect(minimumSats(100_000)).toBe(11_300);
-    expect(minimumSats(10_050)).toBe(11_234);
+    expect(minimumSats(100_000)).toBe(16_200);
+    expect(
+      swapSetupModel(
+        inputs({
+          estimates: {
+            [BitcoinLockEstimatePurpose.Min]: estimate(
+              BitcoinLockEstimatePurpose.Min,
+              11_234,
+              10_000,
+            ),
+          },
+        }),
+      ).minimumSats,
+    ).toBeNull();
+    expect(minimumSats(10_050)).toBe(11_284);
   });
 
   it("starts an empty field at the wallet maximum, or at the maker's minimum for an empty wallet", () => {

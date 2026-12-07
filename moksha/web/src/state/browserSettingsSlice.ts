@@ -7,12 +7,6 @@ import defaultEsploraUrls from "../../../default-esplora-urls.json";
 import { BUILD_NETWORK } from "@/shared/lib/buildNetwork";
 import { endpointUrls } from "@/shared/lib/endpoints";
 import { deploymentMaker } from "@/shared/lib/siteMaker";
-import {
-  DEFAULT_DARK_THEME,
-  DEFAULT_LIGHT_THEME,
-  type DarkThemeName,
-  type LightThemeName,
-} from "@/shared/lib/themeNames";
 import { walletReady } from "./walletSlice";
 import { engineDeathReceived } from "./engineSlice";
 import {
@@ -64,8 +58,6 @@ export interface BrowserSettingsState {
   onChainBackup: boolean;
   preferredSwapSite: string | null;
   themeFollowsSystem: boolean;
-  lightTheme: LightThemeName;
-  darkTheme: DarkThemeName;
   swapTutorial: SwapTutorialRecord;
   activeWallet: string | null;
   moneroNodeSuggestions: Record<BitcoinNetwork, string[]>;
@@ -97,8 +89,6 @@ const initialState: BrowserSettingsState = {
   onChainBackup: true,
   preferredSwapSite: null,
   themeFollowsSystem: false,
-  lightTheme: DEFAULT_LIGHT_THEME,
-  darkTheme: DEFAULT_DARK_THEME,
   swapTutorial: { status: "pending" },
   activeWallet: null,
   moneroNodeSuggestions: {
@@ -140,8 +130,6 @@ export const PERSISTED_SETTINGS_FIELDS = [
   "onChainBackup",
   "preferredSwapSite",
   "themeFollowsSystem",
-  "lightTheme",
-  "darkTheme",
   "activeWallet",
 ] as const satisfies readonly (keyof BrowserSettingsState)[];
 
@@ -162,12 +150,6 @@ export const browserSettingsSlice = createSlice({
     },
     setThemeFollowsSystem(slice, action: PayloadAction<boolean>) {
       slice.themeFollowsSystem = action.payload;
-    },
-    setLightTheme(slice, action: PayloadAction<LightThemeName>) {
-      slice.lightTheme = action.payload;
-    },
-    setDarkTheme(slice, action: PayloadAction<DarkThemeName>) {
-      slice.darkTheme = action.payload;
     },
     settingReset(slice, action: PayloadAction<ResettableSetting>) {
       const setting = action.payload;
@@ -285,8 +267,6 @@ export const browserSettingsSlice = createSlice({
     selectOnChainBackup: (slice) => slice.onChainBackup,
     selectPreferredSwapSite: (slice) => slice.preferredSwapSite,
     selectThemeFollowsSystem: (slice) => slice.themeFollowsSystem,
-    selectLightTheme: (slice) => slice.lightTheme,
-    selectDarkTheme: (slice) => slice.darkTheme,
     selectSwapTutorial: (slice) => slice.swapTutorial,
     selectActiveWallet: (slice) => slice.activeWallet,
     selectMoneroNodeSuggestions: (slice) =>
@@ -326,8 +306,6 @@ export const browserSettingsSlice = createSlice({
 export const {
   setPreferredSwapSite,
   setThemeFollowsSystem,
-  setLightTheme,
-  setDarkTheme,
   settingReset,
   setEsploraUrl,
   setSyncServers,
@@ -353,8 +331,6 @@ export const {
   selectOnChainBackup,
   selectPreferredSwapSite,
   selectThemeFollowsSystem,
-  selectLightTheme,
-  selectDarkTheme,
   selectSwapTutorial,
   selectActiveWallet,
   selectMoneroNodeSuggestions,

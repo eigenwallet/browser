@@ -14,9 +14,7 @@ import {
   selectSettingIsDefault,
   selectSettingsAwaitingRestart,
   setBitcoinRefundAddress,
-  setDarkTheme,
   setEsploraUrl,
-  setLightTheme,
   setMoneroAddress,
   setMoneroLockConfirmations,
   setMoneroNode,
@@ -319,8 +317,6 @@ describe("saved settings", () => {
     first.store.dispatch(setSyncServers("https://sync.example"));
     first.store.dispatch(setOnChainBackup(false));
     first.store.dispatch(setThemeFollowsSystem(true));
-    first.store.dispatch(setLightTheme("mist"));
-    first.store.dispatch(setDarkTheme("black"));
     first.store.dispatch(swapTutorialFinished());
     first.store.dispatch(
       walletReady({
@@ -344,7 +340,6 @@ describe("saved settings", () => {
     expect(state.syncServers[BUILD_NETWORK]).toBe("https://sync.example");
     expect(state.onChainBackup).toBe(false);
     expect(state.themeFollowsSystem).toBe(true);
-    expect([state.lightTheme, state.darkTheme]).toEqual(["mist", "black"]);
     expect(state.swapTutorial).toEqual({ status: "finished" });
     expect(state.activeWallet).toBe("opened");
     expect(state.moneroNodeSuggestions).toEqual({

@@ -67,7 +67,6 @@ export function DataTable<Row>({
   rowTestId,
   rowAction,
   loading,
-  emptyRows = 0,
   narrowColumns,
 }: {
   label: string;
@@ -77,11 +76,9 @@ export function DataTable<Row>({
   rowTestId: (row: Row) => string;
   rowAction?: (row: Row) => (() => void) | undefined;
   loading?: { rows: number; label: string; testId: string };
-  emptyRows?: number;
   narrowColumns: string;
 }) {
   const loadingRows = loading?.rows ?? 0;
-  const blankRows = rows.length === 0 && loadingRows === 0 ? emptyRows : 0;
   const fixed = columns.some((column) => column.width !== undefined);
   return (
     <Box sx={{ containerType: "inline-size" }}>
@@ -122,7 +119,6 @@ export function DataTable<Row>({
               "& tbody tr:last-of-type": { borderBottom: 0 },
               "& td": { display: "block", p: 0, border: 0 },
               "& td:empty": { display: "none" },
-              "& tbody tr[data-blank]": { minHeight: 60 },
             },
           }}
         >
@@ -196,13 +192,6 @@ export function DataTable<Row>({
                       />
                     )}
                   </TableCell>
-                ))}
-              </TableRow>
-            ))}
-            {Array.from({ length: blankRows }, (_, index) => (
-              <TableRow key={`blank-${index}`} aria-hidden data-blank>
-                {columns.map((column) => (
-                  <TableCell key={column.key} />
                 ))}
               </TableRow>
             ))}

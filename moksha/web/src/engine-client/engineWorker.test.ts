@@ -14,6 +14,7 @@ const source = readFileSync(
 
 async function worker(startupPanic = false) {
   const messages: { engineDied?: { reason: string } }[] = [];
+  const requests: { url: string; init?: object }[] = [];
   type Failure = { reason?: Error; error?: Error; message?: string };
   const listeners: Record<string, (event: Failure) => void> = {};
   const self: {
@@ -40,12 +41,15 @@ async function worker(startupPanic = false) {
     console: { error() {} },
     self,
     postMessage: (data: string) => messages.push(JSON.parse(data)),
-    fetch: async () => ({
-      ok: true,
-      clone: () => ({ url: "https://example.test/moksha_engine_bg.wasm" }),
-      headers: { get: () => null },
-      body: { getReader: () => ({ read: async () => ({ done: true }) }) },
-    }),
+    fetch: async (url: string, init?: object) => {
+      requests.push({ url, init });
+      return {
+        ok: true,
+        clone: () => ({ url: "https://example.test/moksha_engine_bg.wasm" }),
+        headers: { get: () => null },
+        body: { getReader: () => ({ read: async () => ({ done: true }) }) },
+      };
+    },
   });
   vm.runInContext(
     `loadEngine = async () => ({ default: initialize, start: () => { ${startupPanic ? 'console.error("panicked at startup.rs:12\\nStack:\\nengine::startup"); throw new WebAssembly.RuntimeError("unreachable")' : ""} }, send: () => { console.error("panicked at wallet.rs:42: called Result::unwrap() on an Err value\\nStack:\\nengine::wallet\\nengine::run"); throw new WebAssembly.RuntimeError("unreachable"); } });`,
@@ -58,7 +62,7 @@ async function worker(startupPanic = false) {
   } finally {
     Error.stackTraceLimit = stackTraceLimit;
   }
-  return { messages, self, listeners };
+  return { messages, self, listeners, requests, context };
 }
 
 it("includes the panic hook message and both stacks once when a command traps", async () => {
@@ -95,4 +99,20 @@ it("preserves startup panic details and an error-event stack", async () => {
   expect(await reason(framesOnly)).toBe(
     `Error: ${framesOnly.message}\n${framesOnly.stack}`,
   );
+});
+
+it("sends the requests of the engine without the HTTP cache, but not the wasm download", async () => {
+  const { requests, context } = await worker();
+  expect(requests).toHaveLength(1);
+  expect(requests[0].init).toBeUndefined();
+
+  await vm.runInContext(
+    `(async () => {
+      await fetch("https://esplora.example/api/blocks/tip/height");
+      await fetch("https://esplora.example/api/tx", { cache: "reload" });
+    })()`,
+    context,
+  );
+  expect(requests[1].init).toEqual({ cache: "no-store" });
+  expect(requests[2].init).toEqual({ cache: "reload" });
 });

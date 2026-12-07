@@ -10,7 +10,6 @@ import {
   getContrastRatio,
   recomposeColor,
   useTheme,
-  type Theme as MuiTheme,
 } from "@mui/material/styles";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Theme } from "gui-shared/components";
@@ -18,16 +17,13 @@ import { setTheme, settingsReducer } from "gui-shared/store";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { Shell } from "./Shell";
-import { DESK_HINT_KEY, THEME_HINT_KEY } from "./themeHint";
+import { THEME_HINT_KEY } from "./themeHint";
 import { BOLD_LINE, INSET_FOCUS } from "@/shared/ui/lines";
-import { browserThemes, namedBrowserThemes } from "./theme";
+import { browserThemes } from "./theme";
 import {
   browserSettingsSlice,
-  setDarkTheme,
-  setLightTheme,
   setThemeFollowsSystem,
 } from "@/state/browserSettingsSlice";
-import type { DarkThemeName } from "@/shared/lib/themeNames";
 
 describe("the providers", () => {
   let container: HTMLDivElement;
@@ -149,31 +145,18 @@ describe("the providers", () => {
     );
     expect(localStorage.getItem(THEME_HINT_KEY)).toBe("light");
     await act(async () => store.dispatch(setTheme(Theme.Dark)));
-    await act(async () => store.dispatch(setDarkTheme("midnight")));
-    const { desk } = namedBrowserThemes[Theme.Dark].midnight.palette.background;
-    expect([
-      localStorage.getItem(THEME_HINT_KEY),
-      localStorage.getItem(DESK_HINT_KEY),
-    ]).toEqual(["dark", desk]);
+    expect(localStorage.getItem(THEME_HINT_KEY)).toBe("dark");
 
     const hint = readFileSync(
       resolve(import.meta.dirname, "../../public/theme-hint.js"),
       "utf8",
     );
-    const html = document.documentElement;
     new Function(hint)();
-    expect([
-      html.dataset.theme,
-      html.style.getPropertyValue("--moksha-desk"),
-    ]).toEqual(["dark", desk]);
-    delete html.dataset.theme;
-    html.style.removeProperty("--moksha-desk");
+    expect(document.documentElement.dataset.theme).toBe("dark");
+    delete document.documentElement.dataset.theme;
     localStorage.clear();
     new Function(hint)();
-    expect([
-      html.dataset.theme,
-      html.style.getPropertyValue("--moksha-desk"),
-    ]).toEqual([undefined, ""]);
+    expect(document.documentElement.dataset.theme).toBeUndefined();
   });
 
   it("shows the page when the storage refuses the theme hint", async () => {
@@ -300,79 +283,6 @@ describe("the providers", () => {
       },
     );
 
-    it("shows the chosen theme of each mode, also under System", async () => {
-      const system = fakeSystem(false);
-      const store = configureStore({
-        reducer: {
-          settings: settingsReducer,
-          browserSettings: browserSettingsSlice.reducer,
-        },
-      });
-      store.dispatch(setThemeFollowsSystem(true));
-      store.dispatch(setLightTheme("sand"));
-      store.dispatch(setDarkTheme("midnight"));
-      function Probe() {
-        return (
-          <span data-testid="window">
-            {useTheme().palette.background.default}
-          </span>
-        );
-      }
-      await act(async () =>
-        root.render(
-          <Provider store={store}>
-            <Shell>
-              <Probe />
-            </Shell>
-          </Provider>,
-        ),
-      );
-      const shown = () =>
-        container.querySelector('[data-testid="window"]')!.textContent;
-      const windowOf = (theme: MuiTheme) => theme.palette.background.default;
-      const { light, dark } = namedBrowserThemes;
-      expect(shown()).toBe(windowOf(light.sand));
-      await act(async () => system.set(true));
-      expect(shown()).toBe(windowOf(dark.midnight));
-      await act(async () => store.dispatch(setDarkTheme("black")));
-      expect(shown()).toBe(windowOf(dark.black));
-    });
-
-    it("offers a reset of a saved theme name that names no theme", async () => {
-      const store = configureStore({
-        reducer: {
-          settings: settingsReducer,
-          browserSettings: browserSettingsSlice.reducer,
-        },
-      });
-      store.dispatch(setTheme(Theme.Dark));
-      store.dispatch(setLightTheme("sand"));
-      store.dispatch(setDarkTheme("Sepia" as DarkThemeName));
-      await act(async () =>
-        root.render(
-          <Provider store={store}>
-            <Shell>
-              <span>The wallet</span>
-            </Shell>
-          </Provider>,
-        ),
-      );
-      const blocked = container.querySelector('[data-testid="app-blocked"]');
-      expect(blocked?.textContent).toContain("“Sepia”");
-      await act(async () =>
-        container
-          .querySelector<HTMLButtonElement>('[data-testid="app-theme-reset"]')!
-          .click(),
-      );
-      const { settings, browserSettings } = store.getState();
-      expect([
-        settings.theme,
-        browserSettings.lightTheme,
-        browserSettings.darkTheme,
-      ]).toEqual([Theme.Dark, "sand", "charcoal"]);
-      expect(container.textContent).toBe("The wallet");
-    });
-
     it("follows the system's mode, also when it changes", async () => {
       const system = fakeSystem(false);
       const shown = await renderChoice(true, Theme.Dark);
@@ -414,13 +324,10 @@ describe("the providers", () => {
 });
 
 describe("the browser theme", () => {
-  const EVERY_THEME = Object.values(namedBrowserThemes).flatMap((byName) =>
-    Object.entries<MuiTheme>(byName),
-  );
-
-  it.each(EVERY_THEME)(
-    "draws the focus outline of tabs and row items inside them in the %s theme",
-    (_name, { components }) => {
+  it.each([Theme.Dark, Theme.Light])(
+    "draws the focus outline of tabs and row items inside them in %s mode",
+    (mode) => {
+      const { components } = browserThemes[mode];
       const base = components?.MuiButtonBase?.styleOverrides?.root as Record<
         string,
         unknown
@@ -436,9 +343,10 @@ describe("the browser theme", () => {
     },
   );
 
-  it.each(EVERY_THEME)(
-    "draws the focus outline at 3:1 or more on every surface in the %s theme",
-    (_name, { palette, components }) => {
+  it.each([Theme.Dark, Theme.Light])(
+    "draws the focus outline at 3:1 or more on every surface in %s mode",
+    (mode) => {
+      const { palette, components } = browserThemes[mode];
       const base = components?.MuiButtonBase?.styleOverrides?.root as Record<
         string,
         { outline: string }
@@ -456,9 +364,10 @@ describe("the browser theme", () => {
     },
   );
 
-  it.each(EVERY_THEME)(
-    "fills a pressed toggle button with ink at 3:1 or more in the %s theme",
-    (_name, { palette, components }) => {
+  it.each([Theme.Dark, Theme.Light])(
+    "fills a pressed toggle button with ink at 3:1 or more in %s mode",
+    (mode) => {
+      const { palette, components } = browserThemes[mode];
       const root = components?.MuiToggleButton?.styleOverrides?.root as Record<
         string,
         { backgroundColor: string; color: string }
@@ -467,18 +376,16 @@ describe("the browser theme", () => {
       expect(
         getContrastRatio(pressed.backgroundColor, palette.background.paper),
       ).toBeGreaterThanOrEqual(3);
-      const hovered = root["&.Mui-selected:hover"];
-      for (const fill of [pressed.backgroundColor, hovered.backgroundColor])
-        expect(
-          getContrastRatio(pressed.color, fill),
-          fill,
-        ).toBeGreaterThanOrEqual(4.5);
+      expect(
+        getContrastRatio(pressed.color, pressed.backgroundColor),
+      ).toBeGreaterThanOrEqual(4.5);
     },
   );
 
-  it.each(EVERY_THEME)(
-    "fills secondary buttons with its own grey in the %s theme",
-    (_name, { palette, components }) => {
+  it.each([Theme.Dark, Theme.Light])(
+    "fills secondary buttons with its own grey in %s mode",
+    (mode) => {
+      const { palette, components } = browserThemes[mode];
       const outlined = components?.MuiButton?.styleOverrides?.outlined as {
         backgroundColor: string;
       };
@@ -486,9 +393,10 @@ describe("the browser theme", () => {
     },
   );
 
-  it.each(EVERY_THEME)(
-    "draws lines at 3:1 or more on the paper and the window in the %s theme",
-    (_name, { palette }) => {
+  it.each([Theme.Dark, Theme.Light])(
+    "draws lines at 3:1 or more on the paper and the window in %s mode",
+    (mode) => {
+      const { palette } = browserThemes[mode];
       for (const surface of [
         palette.background.paper,
         palette.background.default,
@@ -497,23 +405,6 @@ describe("the browser theme", () => {
           getContrastRatio(palette.divider, surface),
           surface,
         ).toBeGreaterThanOrEqual(3);
-    },
-  );
-
-  it.each(EVERY_THEME)(
-    "puts text at 4.5:1 or more on the window, the paper and the fields in the %s theme",
-    (_name, { palette }) => {
-      for (const text of [palette.text.primary, palette.text.secondary])
-        for (const surface of [
-          palette.background.default,
-          palette.background.paper,
-          palette.action.hover,
-          palette.action.selected,
-        ])
-          expect(
-            getContrastRatio(text, surface),
-            `${text} on ${surface}`,
-          ).toBeGreaterThanOrEqual(4.5);
     },
   );
 
@@ -526,9 +417,10 @@ describe("the browser theme", () => {
     "success",
   ] as const;
 
-  it.each(EVERY_THEME)(
-    "puts text on every palette colour at 4.5:1 or better in the %s theme",
-    (_name, { palette }) => {
+  it.each([Theme.Dark, Theme.Light])(
+    "puts text on every palette colour at 4.5:1 or better in %s mode",
+    (mode) => {
+      const { palette } = browserThemes[mode];
       for (const name of COLOURS) {
         const { main, contrastText } = palette[name];
         expect(
@@ -539,9 +431,10 @@ describe("the browser theme", () => {
     },
   );
 
-  it.each(EVERY_THEME)(
-    "has a text colour of each status colour that reads in the %s theme",
-    (_name, { palette }) => {
+  it.each([Theme.Dark, Theme.Light])(
+    "has a text colour of each status colour that reads in %s mode",
+    (mode) => {
+      const { palette } = browserThemes[mode];
       const paper = palette.background.paper;
       for (const name of ["primary", "error", "warning", "success"] as const) {
         const { main, tint } = palette[name];

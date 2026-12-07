@@ -39,7 +39,6 @@ import {
   SettingsList,
 } from "./SettingRow";
 import UrlListField, { type UrlState } from "./UrlListField";
-import SyncAnimation from "./SyncAnimation";
 
 const MONERO_NODE_DATALIST_ID = "xmr-nodes";
 
@@ -68,7 +67,7 @@ export function BitcoinNodeSettings() {
         onChange={(value) => dispatch(setEsploraUrl(value))}
         badge={<AwaitingRestartBadge setting="esploraUrl" />}
         help={
-          <AfterRestart setting="esploraUrl">
+          <AfterRestart>
             Applied when the wallet is created, restored, or reopened.
           </AfterRestart>
         }
@@ -219,49 +218,44 @@ export function SyncServerSettings() {
   const field = useRef<{ focus(): void }>(null);
 
   return (
-    <>
-      <SyncAnimation />
-      <SettingsList>
-        <SettingRow
-          title={SETTING_NAMES.syncServers}
-          badges={
-            <>
-              {syncUrls.length === 0 ? (
-                <SettingBadge>None</SettingBadge>
-              ) : syncedCount === syncUrls.length ? (
-                <SettingBadge tone="success">Synced</SettingBadge>
-              ) : (
-                <SettingBadge>
-                  {syncedCount} of {syncUrls.length} synced
-                </SettingBadge>
-              )}
-              <AwaitingRestartBadge setting="syncServers" />
-            </>
+    <SettingsList>
+      <SettingRow
+        title={SETTING_NAMES.syncServers}
+        badges={
+          <>
+            {syncUrls.length === 0 ? (
+              <SettingBadge>None</SettingBadge>
+            ) : syncedCount === syncUrls.length ? (
+              <SettingBadge tone="success">Synced</SettingBadge>
+            ) : (
+              <SettingBadge>
+                {syncedCount} of {syncUrls.length} synced
+              </SettingBadge>
+            )}
+            <AwaitingRestartBadge setting="syncServers" />
+          </>
+        }
+        help={
+          <AfterRestart>
+            Applied when the wallet is created, restored, or reopened.
+          </AfterRestart>
+        }
+        reset={<ResetButton setting="syncServers" control={field} />}
+      >
+        <UrlListField
+          ref={field}
+          label={SETTING_NAMES.syncServers}
+          value={syncServers}
+          onChange={(value) => dispatch(setSyncServers(value))}
+          stateOf={(url) =>
+            syncServerSynced(url)
+              ? { tone: "success", word: "synced" }
+              : { tone: "error", word: "Not synced" }
           }
-          help={
-            <AfterRestart setting="syncServers">
-              Sync servers store the swap data of this wallet, encrypted end to
-              end. A wallet that you restore from the seed phrase gets its swaps
-              from them.
-            </AfterRestart>
-          }
-          reset={<ResetButton setting="syncServers" control={field} />}
-        >
-          <UrlListField
-            ref={field}
-            label={SETTING_NAMES.syncServers}
-            value={syncServers}
-            onChange={(value) => dispatch(setSyncServers(value))}
-            stateOf={(url) =>
-              syncServerSynced(url)
-                ? { tone: "success", word: "synced" }
-                : { tone: "error", word: "Not synced" }
-            }
-            testId="sync-server-urls"
-          />
-        </SettingRow>
-      </SettingsList>
-    </>
+          testId="sync-server-urls"
+        />
+      </SettingRow>
+    </SettingsList>
   );
 }
 
@@ -286,7 +280,7 @@ export function SwapSettings() {
           </>
         }
         help={
-          <AfterRestart setting="moneroLockConfirmations">
+          <AfterRestart>
             Confirmations on the maker&apos;s Monero lock before the swap
             continues. Applies after a restart.
           </AfterRestart>
@@ -333,7 +327,7 @@ export function SwapSettings() {
           </>
         }
         help={
-          <AfterRestart setting="onChainBackup">
+          <AfterRestart>
             The backup costs about $1.50 per swap. With it, the swap can be
             restored from the seed phrase alone. Applies to swaps started
             after a restart.
@@ -358,17 +352,7 @@ export function SwapSettings() {
   );
 }
 
-function AfterRestart({
-  setting,
-  children,
-}: {
-  setting: RestartSetting;
-  children: ReactNode;
-}) {
-  const awaiting = useBrowserSelector((state) =>
-    selectSettingsAwaitingRestart(state).includes(setting),
-  );
-  if (!awaiting) return children;
+function AfterRestart({ children }: { children: ReactNode }) {
   return (
     <>
       {children}{" "}
@@ -377,7 +361,7 @@ function AfterRestart({
         data-testid="settings-restart-link"
         sx={{ fontWeight: 700, textUnderlineOffset: 3, whiteSpace: "nowrap" }}
       >
-        Restart the engine to apply
+        Restart on the Engine tab
       </Link>
     </>
   );

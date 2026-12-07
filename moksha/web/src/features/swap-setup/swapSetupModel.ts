@@ -130,16 +130,19 @@ export function swapSetupModel({
       : null;
   const exactMinimumSats =
     minEstimate?.lock_sats === quote.min_quantity
-      ? minEstimate.entered_sats
+      ? Math.min(
+          minEstimate.lock_sats + 5 * minEstimate.fee_sats,
+          makerMaximum?.entered_sats ?? Infinity,
+        )
       : null;
   const roundMinimumSats =
     exactMinimumSats == null ? null : roundUpToThreeDigits(exactMinimumSats);
   const minimumSats =
-    roundMinimumSats != null &&
-    makerMaximum != null &&
-    roundMinimumSats <= makerMaximum.entered_sats
-      ? roundMinimumSats
-      : exactMinimumSats;
+    roundMinimumSats == null || makerMaximum == null
+      ? null
+      : roundMinimumSats <= makerMaximum.entered_sats
+        ? roundMinimumSats
+        : exactMinimumSats;
   const maxEstimate =
     walletStatus == null
       ? null
@@ -166,9 +169,9 @@ export function swapSetupModel({
       ? null
       : maxEstimate.lock_sats > 0
         ? maxEstimate
-        : minEstimate?.lock_sats === quote.min_quantity
-          ? minEstimate
-          : null;
+        : minimumSats == null
+          ? null
+          : minEstimate;
 
   return {
     enteredSats,

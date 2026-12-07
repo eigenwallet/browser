@@ -7,34 +7,19 @@ import {
 } from "@mui/material";
 import { ErrorOutlineRounded, WarningAmberRounded } from "@mui/icons-material";
 import { useEffect, type ReactNode } from "react";
-import {
-  StyledEngineProvider,
-  ThemeProvider,
-  type Theme as MuiTheme,
-} from "@mui/material/styles";
-import type { UnknownAction } from "@reduxjs/toolkit";
+import { StyledEngineProvider, ThemeProvider } from "@mui/material/styles";
 import {
   ErrorBoundary,
   GlobalSnackbarProvider,
   Theme as ThemeEnum,
 } from "gui-shared/components";
 import { setTheme, useAppDispatch, useSettings } from "gui-shared/store";
-import { browserThemes, namedBrowserThemes as themes } from "./theme";
+import { browserThemes as themes } from "./theme";
 import { WindowPage } from "./AppWindow";
 import ShellErrorBoundary from "./ShellErrorBoundary";
 import { writeThemeHint } from "./themeHint";
 import { useBrowserSelector } from "@/state/store";
-import {
-  selectDarkTheme,
-  selectLightTheme,
-  selectThemeFollowsSystem,
-  setDarkTheme,
-  setLightTheme,
-} from "@/state/browserSettingsSlice";
-import {
-  DEFAULT_DARK_THEME,
-  DEFAULT_LIGHT_THEME,
-} from "@/shared/lib/themeNames";
+import { selectThemeFollowsSystem } from "@/state/browserSettingsSlice";
 import { isWidget } from "@/extension/platform/extensionRole";
 import { PROMPT_WINDOW } from "@/extension/prompt/promptWindow";
 import "@fontsource/roboto";
@@ -76,57 +61,29 @@ export function Shell({ children }: { children: React.ReactNode }) {
 }
 
 function ConfiguredTheme({ children }: { children: React.ReactNode }) {
-  const shown = useShownTheme();
-  const theme = "theme" in shown ? shown.theme : null;
+  const theme = useShownTheme();
+  const valid = Object.hasOwn(themes, theme);
   useEffect(() => {
-    if (theme !== null && !isWidget)
-      writeThemeHint(theme.palette.mode, theme.palette.background.desk);
-  }, [theme]);
-  if ("invalid" in shown) return <InvalidTheme {...shown} />;
+    if (valid && !isWidget) writeThemeHint(themes[theme].palette.mode);
+  }, [valid, theme]);
+  if (!valid) return <InvalidTheme theme={theme} />;
 
   return (
-    <ThemeProvider theme={shown.theme}>
+    <ThemeProvider theme={themes[theme]}>
       <CssBaseline enableColorScheme />
       {children}
     </ThemeProvider>
   );
 }
 
-type ShownTheme =
-  { theme: MuiTheme } | { invalid: string; reset: UnknownAction };
-
-function useShownTheme(): ShownTheme {
+function useShownTheme(): ThemeEnum {
   const picked = useSettings((settings) => settings.theme);
   const followsSystem = useBrowserSelector(selectThemeFollowsSystem);
-  const lightName = useBrowserSelector(selectLightTheme);
-  const darkName = useBrowserSelector(selectDarkTheme);
   const systemDark = useMediaQuery("(prefers-color-scheme: dark)", {
     noSsr: true,
   });
-  const systemMode = systemDark ? ThemeEnum.Dark : ThemeEnum.Light;
-  const mode = followsSystem ? systemMode : picked;
-  if (mode === ThemeEnum.Light)
-    return themeNamed(
-      themes[ThemeEnum.Light],
-      lightName,
-      setLightTheme(DEFAULT_LIGHT_THEME),
-    );
-  if (mode === ThemeEnum.Dark)
-    return themeNamed(
-      themes[ThemeEnum.Dark],
-      darkName,
-      setDarkTheme(DEFAULT_DARK_THEME),
-    );
-  return { invalid: String(mode), reset: setTheme(ThemeEnum.Light) };
-}
-
-function themeNamed(
-  byName: Record<string, MuiTheme>,
-  name: string,
-  reset: UnknownAction,
-): ShownTheme {
-  if (!Object.hasOwn(byName, name)) return { invalid: name, reset };
-  return { theme: byName[name] };
+  if (!followsSystem) return picked;
+  return systemDark ? ThemeEnum.Dark : ThemeEnum.Light;
 }
 
 export function BlockedPage({
@@ -232,24 +189,18 @@ export function BlockedPage({
   );
 }
 
-function InvalidTheme({
-  invalid,
-  reset,
-}: {
-  invalid: string;
-  reset: UnknownAction;
-}) {
+function InvalidTheme({ theme }: { theme: unknown }) {
   const dispatch = useAppDispatch();
   return (
-    <ThemeProvider theme={browserThemes[ThemeEnum.Light]}>
+    <ThemeProvider theme={themes[ThemeEnum.Light]}>
       <CssBaseline enableColorScheme />
       <BlockedPage
         severity="warning"
         title="The saved theme is not valid"
         text={
           <>
-            This browser has a saved theme named “{invalid}”. A reset changes
-            only the theme.
+            This browser has a saved theme named “{String(theme)}”. A reset
+            changes only the theme.
           </>
         }
         action={
@@ -257,7 +208,7 @@ function InvalidTheme({
             variant="contained"
             size="large"
             data-testid="app-theme-reset"
-            onClick={() => dispatch(reset)}
+            onClick={() => dispatch(setTheme(ThemeEnum.Light))}
           >
             Reset theme
           </Button>

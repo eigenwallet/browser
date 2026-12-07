@@ -353,34 +353,18 @@ describe("Reset", () => {
 });
 
 describe("settings that apply after a restart", () => {
-  it.each<[string, ComponentType]>([
-    ["Bitcoin nodes", BitcoinNodeSettings],
-    ["Sync servers", SyncServerSettings],
-    ["Swap", SwapSettings],
-  ])("show no way to the restart on %s while nothing changed", async (_, Section) => {
+  it.each<[string, ComponentType, number]>([
+    ["Bitcoin nodes", BitcoinNodeSettings, 1],
+    ["Sync servers", SyncServerSettings, 1],
+    ["Swap", SwapSettings, 2],
+  ])("end the help of %s with the way to the Engine tab", async (_, Section, links) => {
     await show(Section);
-    expect(all("settings-restart-link")).toHaveLength(0);
-  });
-
-  it("ends the help of a changed setting with the way to the Engine tab", async () => {
-    const store = setUpStore(["https://a.example"]);
-    store.dispatch(setEsploraUrl("https://a.example"));
-    await show(BitcoinNodeSettings, store);
-    expect(all("settings-restart-link")).toHaveLength(0);
-    await act(async () =>
-      store.dispatch(setEsploraUrl("https://a.example\nhttps://b.example")),
-    );
     const restart = all("settings-restart-link");
-    expect(restart).toHaveLength(1);
-    expect(restart[0].textContent).toBe("Restart the engine to apply");
-    expect(restart[0].getAttribute("href")).toBe("#settings/engine");
-  });
-
-  it("says what sync servers are", async () => {
-    await show(SyncServerSettings);
-    expect(container.textContent).toContain(
-      "Sync servers store the swap data of this wallet, encrypted end to end.",
-    );
+    expect(restart).toHaveLength(links);
+    for (const link of restart) {
+      expect(link.textContent).toBe("Restart on the Engine tab");
+      expect(link.getAttribute("href")).toBe("#settings/engine");
+    }
   });
 
   function setUpStore(esploraUrls: string[]) {

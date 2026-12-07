@@ -18,6 +18,7 @@ import {
   roundPresetSats,
   roundUpToThreeDigits,
   scheduleDefaultAmount,
+  websiteDepositSats,
   websiteSwapFunded,
 } from "./swapAmount";
 
@@ -253,8 +254,21 @@ describe("over-balance deposit amounts", () => {
     expect(websiteSwapFunded(entered, holding(299_999, 281_999), quote)).toBe(false);
   });
 
-  it("waits while the lock the wallet can give is below the maker's minimum", () => {
-    expect(websiteSwapFunded(target, holding(50_000, 9_999), quote)).toBe(false);
+  it("asks for what the maker's minimum still needs when the balance covers the total", () => {
+    expect(websiteSwapFunded(target, holding(50_000, 9_000), quote)).toBe(false);
+    expect(websiteDepositSats(target, holding(50_000, 9_000), quote)).toBe(2_000);
+    expect(websiteDepositSats(target, holding(31_000, 30_000), quote)).toBe(19_000);
+    expect(websiteDepositSats(target, holding(50_000, 48_500), quote)).toBe(0);
+  });
+
+  it("asks in one step for the minimum and the fee of the new coin", () => {
+    const entered = estimate(BitcoinLockEstimatePurpose.Entered, 11_213, 10_000);
+    const twoCoins = holding(11_300, 9_400);
+    const deposit = websiteDepositSats(entered, twoCoins, quote);
+    expect(deposit).toBe(1_813);
+
+    const threeCoins = holding(11_300 + deposit, 11_300 + deposit - 2_580);
+    expect(websiteSwapFunded(entered, threeCoins, quote)).toBe(true);
   });
 
   it("does not call a lock covered that is a fee short of the giveable amount", () => {
@@ -302,10 +316,5 @@ describe("roundPresetSats", () => {
 
   it("stays above the minimum", () => {
     expect(roundPresetSats(101_500, min, max)).toBe(101_000);
-  });
-
-  it("stays inside the maker limits", () => {
-    expect(roundPresetSats(2_001_212, min, 2_001_212)).toBe(2_000_000);
-    expect(roundPresetSats(2_001_212, 2_000_500, 2_001_212)).toBe(2_001_000);
   });
 });

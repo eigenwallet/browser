@@ -252,8 +252,7 @@ describe("PastSwapHistory", () => {
     expect(empty).toContain(
       "No swaps yet. A swap that you start on a swap site shows here.",
     );
-    expect(empty).toContain('aria-label="Past swaps"');
-    expect(empty.match(/data-blank/g)).toHaveLength(3);
+    expect(empty).not.toContain('aria-label="Past swaps"');
   });
 
   it("shows the amounts as Bitcoin → Monero, and no Monero for a refund", async () => {
@@ -403,7 +402,7 @@ const running = (): BrowserSwapDriver => ({
 });
 
 const rowIds = () =>
-  [...document.querySelectorAll("tbody tr:not([data-blank])")].map((row) =>
+  [...document.querySelectorAll("tbody tr")].map((row) =>
     row.getAttribute("data-testid"),
   );
 const cells = (testId: string) =>

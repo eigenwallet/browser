@@ -1,4 +1,7 @@
 {
   "siteUrl": "https://demo-mainnet.eigenwallet.org/",
-  "syncServerUrls": ["https://demo-mainnet.eigenwallet.org/sync"]
+  "syncServerUrls": [
+    "https://sync.eigenwallet.org",
+    "https://atomic.orangefren.com/sync"
+  ]
 }

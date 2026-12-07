@@ -14,13 +14,9 @@ import {
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Theme } from "gui-shared/components";
 import { setTheme, settingsReducer } from "gui-shared/store";
-import {
-  browserSettingsSlice,
-  setDarkTheme,
-} from "@/state/browserSettingsSlice";
-import AppWindow from "./AppWindow";
+import { browserSettingsSlice } from "@/state/browserSettingsSlice";
 import { Shell } from "./Shell";
-import { browserThemes, namedBrowserThemes } from "./theme";
+import { browserThemes } from "./theme";
 
 let container: HTMLDivElement;
 let root: Root;
@@ -116,32 +112,4 @@ it("gives the wallet page's HTML the light colour scheme without a stored mode",
   document.documentElement.dataset.theme = "dark";
   expect(scheme()).toBe("dark");
   delete document.documentElement.dataset.theme;
-});
-
-it("puts the wallet window on the desk of the chosen theme", async () => {
-  const store = configureStore({
-    reducer: {
-      settings: settingsReducer,
-      browserSettings: browserSettingsSlice.reducer,
-    },
-  });
-  store.dispatch(setTheme(Theme.Dark));
-  store.dispatch(setDarkTheme("midnight"));
-  await act(async () =>
-    root.render(
-      <Provider store={store}>
-        <Shell>
-          <AppWindow />
-        </Shell>
-      </Provider>,
-    ),
-  );
-  const desk = container.querySelector('[data-testid="app-desk"]')!;
-  const expected = rgb(
-    namedBrowserThemes[Theme.Dark].midnight.palette.background.desk,
-  );
-  expect([
-    getComputedStyle(desk).backgroundColor,
-    getComputedStyle(document.documentElement).backgroundColor,
-  ]).toEqual([expected, expected]);
 });

@@ -96,7 +96,6 @@ export function exactAmount(base: number, decimals: number): string {
 
 export const SWAP_TRANSACTION_LABEL: Record<SwapTransactionKind, string> = {
   [SwapTransactionKind.BitcoinLock]: "Bitcoin lock",
-  [SwapTransactionKind.BitcoinApollo]: "Bitcoin backup",
   [SwapTransactionKind.MoneroLock]: "Monero lock",
   [SwapTransactionKind.MoneroRedeem]: "Monero redeem",
   [SwapTransactionKind.BitcoinCancel]: "Bitcoin cancel",
@@ -556,7 +555,6 @@ function PastSwapTable({
           label: "Loading past swaps",
           testId: "past-swaps-loading",
         }}
-        emptyRows={3}
         narrowColumns="minmax(0, 1fr) auto auto"
       />
       {details && (
@@ -624,7 +622,7 @@ export function PastSwapHistory({
           No swaps yet. A swap that you start on a swap site shows here.
         </Typography>
       )}
-      {(rows.length > 0 || loading || empty) && (
+      {(rows.length > 0 || loading) && (
         <PastSwapTable
           rows={rows}
           loadingRows={loading ? (rows.length === 0 ? 3 : 1) : 0}

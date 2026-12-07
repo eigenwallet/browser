@@ -196,8 +196,8 @@ export default function BrowserTakerPage() {
         settings={{
           appearance: (
             <Box sx={{ display: "grid", gap: 3 }}>
-              <AppearanceSettings />
               <SetupTips settings={setupTips} />
+              <AppearanceSettings />
             </Box>
           ),
           bitcoin: <BitcoinNodeSettings />,

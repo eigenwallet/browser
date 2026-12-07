@@ -1,6 +1,7 @@
 import { extensionCaptchas } from "@/extension/captcha/connectedCaptcha";
 import {
   BitcoinLockEstimatePurpose,
+  type BitcoinLockAmountEstimate,
   type BitcoinWalletStatus,
   type Command,
   type WalletReady,
@@ -293,6 +294,12 @@ export function createWidgetHost({
         const current = lock.bitcoinLockEstimates[Entered];
         return current?.entered_sats === enteredSats ? current : null;
       };
+      const lockToSend = (
+        answer: BitcoinLockAmountEstimate,
+        status: BitcoinWalletStatus,
+      ) => Math.min(answer.lock_sats, status.max_giveable_sats);
+      let asked = false;
+      let ownRequest: string | null = null;
       await awaitWebsiteStart({
         origin,
         privateWindow,
@@ -303,12 +310,23 @@ export function createWidgetHost({
           const status = current.wallet.bitcoin;
           if (status === null) return null;
           const lock = current.bitcoinLock;
+          const slot = lock.bitcoinLockEstimateStatus[Entered];
+          const foreign =
+            slot.type === "pending" &&
+            ownRequest !== null &&
+            slot.request_id !== ownRequest;
           if (
+            !asked ||
+            foreign ||
             !sameEstimateInput(lock.bitcoinLockEstimateInputs[Entered], totalInput)
           ) {
+            asked = true;
+            ownRequest = null;
             dispatch(
               bitcoinLockEstimateWanted({ purpose: Entered, input: totalInput }),
             );
+            const own = state().bitcoinLock.bitcoinLockEstimateStatus[Entered];
+            ownRequest = own.type === "pending" ? own.request_id : null;
             return null;
           }
           if (lock.bitcoinLockEstimateStatus[Entered].type === "failed")
@@ -316,13 +334,23 @@ export function createWidgetHost({
           const answer = estimate();
           if (answer === null) return null;
           const quote = current.maker.quotes[makerPeer];
-          return quote !== undefined && websiteSwapFunded(answer, status, quote);
+          if (quote === undefined) return null;
+          return websiteSwapFunded(answer, status, quote);
         },
         checkAmount: () => {
           const answer = estimate();
           if (answer === null)
             throw new Error("The network fee of the swap is not estimated");
-          checkMakerAmount(routes, answer.lock_sats, state().maker.quotes);
+          const { wallet, maker } = state();
+          const status = wallet.bitcoin;
+          const quote = maker.quotes[makerPeer];
+          const lock =
+            status !== null &&
+            quote !== undefined &&
+            websiteSwapFunded(answer, status, quote)
+              ? lockToSend(answer, status)
+              : answer.lock_sats;
+          checkMakerAmount(routes, lock, maker.quotes);
         },
         addresses: swapAddresses,
         start: async (addresses) => {
@@ -334,7 +362,7 @@ export function createWidgetHost({
             cmd: command.cmd,
             args: {
               ...command.args,
-              btc_sats: Math.min(answer.lock_sats, status.max_giveable_sats),
+              btc_sats: lockToSend(answer, status),
               ...addresses,
               website_origin: origin,
             },

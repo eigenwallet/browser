@@ -3,6 +3,7 @@ import type { MouseEvent, ReactNode } from "react";
 import { BOLD_LINE } from "@/shared/ui/lines";
 import PageBackground from "@/shared/ui/PageBackground";
 import { GUTTER } from "./ContentFrame";
+import { WALLET_DESK } from "./theme";
 import { WalletWindowTheme } from "./walletWindowTheme";
 
 const WINDOW_WIDTH = 1000;
@@ -36,10 +37,10 @@ export default function AppWindow({
         placeItems: "center",
         p: { xs: 0, sm: 2 },
         overflow: "hidden",
-        bgcolor: "background.desk",
+        bgcolor: (theme) => WALLET_DESK[theme.palette.mode],
       }}
     >
-      <PageBackground color={(theme) => theme.palette.background.desk} />
+      <PageBackground color={(theme) => WALLET_DESK[theme.palette.mode]} />
       <WalletWindowTheme>
         <Box
           data-testid="browser-app"

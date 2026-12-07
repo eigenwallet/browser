@@ -176,7 +176,21 @@ export default function ConnectedSites({
     },
   ];
   return (
-    <SettingRow title="Swap sites" help={intro}>
+    <SettingRow
+      title="Swap sites"
+      help={intro}
+      control={
+        <Button
+          variant="contained"
+          startIcon={<AddOutlined />}
+          data-testid="add-swap-site"
+          disabled={pending !== null}
+          onClick={() => setAdding(true)}
+        >
+          Add a website from an open tab
+        </Button>
+      }
+    >
       <Box sx={{ display: "grid", gap: 1.5 }}>
         {error && (
           <Typography role="alert" color="error.main">
@@ -197,16 +211,6 @@ export default function ConnectedSites({
             narrowColumns="auto minmax(0, 1fr) auto"
           />
         )}
-        <Button
-          variant="contained"
-          startIcon={<AddOutlined />}
-          data-testid="add-swap-site"
-          disabled={pending !== null}
-          onClick={() => setAdding(true)}
-          sx={{ justifySelf: "end" }}
-        >
-          Add a website from an open tab
-        </Button>
       </Box>
       {adding && (
         <AddWebsiteDialog

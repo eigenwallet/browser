@@ -60,6 +60,7 @@ import {
   bitcoinDepositSats,
   bitcoinDepositUri,
   formatSatsForBtcInput,
+  websiteDepositSats,
   websiteSwapFunded,
 } from "@/features/swap-setup/swapAmount";
 import { walletIsSyncing } from "@/features/wallet/walletOperationViews";
@@ -457,7 +458,10 @@ function OpenWebsiteDeposit({
       onBack={back}
       onClose={close}
       deposit={{
-        depositSats: bitcoinDepositSats(enteredSats, status),
+        depositSats:
+          quote === undefined
+            ? bitcoinDepositSats(enteredSats, status)
+            : websiteDepositSats(estimate, status, quote),
         balanceSats: status.confirmed_sats + status.pending_sats,
         pendingSats: status.pending_sats,
         lockSats: estimate.lock_sats,

@@ -2,126 +2,20 @@ import {
   createTheme,
   type PaletteColor,
   type PaletteMode,
-  type Theme as MuiTheme,
 } from "@mui/material/styles";
 import { Theme, themes } from "gui-shared/components";
 import { BOLD_LINE, INSET_FOCUS } from "@/shared/ui/lines";
-import {
-  DEFAULT_DARK_THEME,
-  DEFAULT_LIGHT_THEME,
-  type DarkThemeName,
-  type LightThemeName,
-} from "@/shared/lib/themeNames";
 
-declare module "@mui/material/styles" {
-  interface TypeBackground {
-    desk: string;
-  }
-}
-
-interface Surfaces {
-  window: string;
-  paper: string;
-  ink: string;
-  inkHover: string;
-  secondary: string;
-  divider: string;
-  field: string;
-  fieldHover: string;
-  rowHover: string;
-  desk: string;
-}
-
-const LIGHT_SURFACES: Record<LightThemeName, Surfaces> = {
-  paper: {
-    window: "#f1f1f1",
-    paper: "#ffffff",
-    ink: "#000000",
-    inkHover: "#333333",
-    secondary: "#404040",
-    divider: "#888888",
-    field: "#ebebeb",
-    fieldHover: "#dcdcdc",
-    rowHover: "#f7f7f7",
-    desk: "#cfd3d8",
-  },
-  sand: {
-    window: "#f3efe8",
-    paper: "#fffdf9",
-    ink: "#1c1814",
-    inkHover: "#3d362e",
-    secondary: "#453f36",
-    divider: "#8a8377",
-    field: "#ece6dc",
-    fieldHover: "#ded6c9",
-    rowHover: "#f8f4ee",
-    desk: "#d8d0c4",
-  },
-  mist: {
-    window: "#eef1f5",
-    paper: "#ffffff",
-    ink: "#0d1117",
-    inkHover: "#2f3742",
-    secondary: "#3a424d",
-    divider: "#7f8894",
-    field: "#e6eaf0",
-    fieldHover: "#d6dce5",
-    rowHover: "#f5f7fa",
-    desk: "#c9d1dc",
-  },
-};
-
-const DARK_SURFACES: Record<DarkThemeName, Surfaces> = {
-  charcoal: {
-    window: "#1b1b1b",
-    paper: "#252525",
-    ink: "#ffffff",
-    inkHover: "#e2e2e2",
-    secondary: "#c4c4c4",
-    divider: "#767676",
-    field: "#363636",
-    fieldHover: "#454545",
-    rowHover: "#2c2c2c",
-    desk: "#0b0b0c",
-  },
-  midnight: {
-    window: "#10141c",
-    paper: "#1a202b",
-    ink: "#ffffff",
-    inkHover: "#e2e2e2",
-    secondary: "#c0c8d4",
-    divider: "#6f7b8c",
-    field: "#2a3240",
-    fieldHover: "#38414f",
-    rowHover: "#202735",
-    desk: "#05070b",
-  },
-  black: {
-    window: "#000000",
-    paper: "#111111",
-    ink: "#ffffff",
-    inkHover: "#e2e2e2",
-    secondary: "#bdbdbd",
-    divider: "#6e6e6e",
-    field: "#242424",
-    fieldHover: "#333333",
-    rowHover: "#181818",
-    desk: "#000000",
-  },
-};
-
-function createBrowserTheme(mode: Theme, surfaces: Surfaces) {
+function createBrowserTheme(mode: Theme) {
   const dark = mode === Theme.Dark;
-  const {
-    ink,
-    inkHover,
-    paper,
-    secondary,
-    divider,
-    field,
-    fieldHover,
-    rowHover,
-  } = surfaces;
+  const ink = dark ? "#ffffff" : "#000000";
+  const inkHover = dark ? "#e2e2e2" : "#333333";
+  const paper = dark ? "#252525" : "#ffffff";
+  const secondary = dark ? "#c4c4c4" : "#404040";
+  const divider = dark ? "#767676" : "#888888";
+  const field = dark ? "#363636" : "#ebebeb";
+  const fieldHover = dark ? "#454545" : "#dcdcdc";
+  const rowHover = dark ? "#2c2c2c" : "#f7f7f7";
   const toast = "#262626";
   const shared = themes[mode];
   const amber = "#ffc043";
@@ -140,7 +34,7 @@ function createBrowserTheme(mode: Theme, surfaces: Surfaces) {
 
   return createTheme(shared, {
     palette: {
-      background: { default: surfaces.window, paper, desk: surfaces.desk },
+      background: { default: dark ? "#1b1b1b" : "#f1f1f1", paper },
       text: { primary: ink, secondary },
       divider,
       action: { hover: field, selected: fieldHover },
@@ -450,25 +344,17 @@ function createBrowserTheme(mode: Theme, surfaces: Surfaces) {
 
 const insetFocus = { "&&.Mui-focusVisible": { outlineOffset: -BOLD_LINE } };
 
+export const WALLET_DESK: Record<PaletteMode, string> = {
+  dark: "#0b0b0c",
+  light: "#cfd3d8",
+};
+
 export const WIDGET_FRAME_BACKGROUND: Record<PaletteMode, string> = {
   dark: "#000000",
   light: "#ffffff",
 };
 
-export const namedBrowserThemes = {
-  [Theme.Light]: {
-    paper: createBrowserTheme(Theme.Light, LIGHT_SURFACES.paper),
-    sand: createBrowserTheme(Theme.Light, LIGHT_SURFACES.sand),
-    mist: createBrowserTheme(Theme.Light, LIGHT_SURFACES.mist),
-  } satisfies Record<LightThemeName, MuiTheme>,
-  [Theme.Dark]: {
-    charcoal: createBrowserTheme(Theme.Dark, DARK_SURFACES.charcoal),
-    midnight: createBrowserTheme(Theme.Dark, DARK_SURFACES.midnight),
-    black: createBrowserTheme(Theme.Dark, DARK_SURFACES.black),
-  } satisfies Record<DarkThemeName, MuiTheme>,
-};
-
 export const browserThemes = {
-  [Theme.Light]: namedBrowserThemes[Theme.Light][DEFAULT_LIGHT_THEME],
-  [Theme.Dark]: namedBrowserThemes[Theme.Dark][DEFAULT_DARK_THEME],
+  [Theme.Light]: createBrowserTheme(Theme.Light),
+  [Theme.Dark]: createBrowserTheme(Theme.Dark),
 };

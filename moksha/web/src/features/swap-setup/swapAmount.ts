@@ -200,6 +200,19 @@ export function websiteSwapFunded(
   );
 }
 
+export function websiteDepositSats(
+  estimate: BitcoinLockAmountEstimate,
+  status: BitcoinWalletStatus,
+  quote: BidQuote,
+): number {
+  if (websiteSwapFunded(estimate, status, quote)) return 0;
+  const lockFee = estimate.fee_sats - (estimate.apollo_fee_sats ?? 0);
+  return Math.max(
+    bitcoinDepositSats(estimate.entered_sats, status),
+    quote.min_quantity - status.max_giveable_sats + lockFee,
+  );
+}
+
 export function bitcoinDepositUri(address: string, sats: number): string {
   const uri = `bitcoin:${address}`;
   return sats === 0 ? uri : `${uri}?amount=${formatSatsForBtcInput(sats)}`;

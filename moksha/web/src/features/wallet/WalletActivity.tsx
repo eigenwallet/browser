@@ -34,10 +34,6 @@ const SWAP_ROW: Record<SwapTransactionKind, { title: string; tile: Tile }> = {
     title: "Bitcoin locked for a swap",
     tile: "swap",
   },
-  [SwapTransactionKind.BitcoinApollo]: {
-    title: "Swap data backed up on-chain",
-    tile: "swap",
-  },
   [SwapTransactionKind.BitcoinRefund]: {
     title: "Swap refunded",
     tile: "refund",
@@ -328,9 +324,7 @@ function EntryCell({ entry }: { entry: ActivityEntry }) {
           }}
         >
           {title}
-          {swap !== undefined && (
-            <Tag tone="swap">Swap {swap.swap_id.slice(0, 5)}</Tag>
-          )}
+          {swap !== undefined && <Tag tone="swap">Swap</Tag>}
         </Typography>
         <Typography
           component="div"
@@ -543,7 +537,6 @@ export function WalletActivity({
   const shown = activityEntries(transactions);
   const { show, details } = useRowDetails(shown, (entry) => entry.txid);
   const loading = status.type === "pending" && transactions.length === 0;
-  const empty = !loading && status.type !== "failed" && shown.length === 0;
 
   return (
     <Box
@@ -556,12 +549,12 @@ export function WalletActivity({
         onRetry={onRetry}
         engineDied={engineDied}
       />
-      {empty && (
+      {!loading && status.type !== "failed" && shown.length === 0 && (
         <Typography variant="body2" color="text.secondary">
           No transactions yet. Bitcoin sent to your wallet address shows here.
         </Typography>
       )}
-      {(loading || shown.length > 0 || empty) && (
+      {(loading || shown.length > 0) && (
         <DataTable
           label="Transactions"
           columns={activityColumns(now, show)}
@@ -574,7 +567,6 @@ export function WalletActivity({
             label: "Loading transactions",
             testId: "wallet-activity-loading",
           }}
-          emptyRows={3}
           narrowColumns="minmax(0, 1fr) auto auto"
         />
       )}

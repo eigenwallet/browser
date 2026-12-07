@@ -85,16 +85,21 @@ export async function awaitWebsiteStart<Addresses>({
 
   const stops = new Set<() => void>();
   const until = (ready: () => boolean) =>
-    new Promise<void>((resolve) => {
-      if (ready()) {
-        resolve();
-        return;
-      }
+    new Promise<void>((resolve, reject) => {
+      const settled = () => {
+        try {
+          if (!ready()) return false;
+          resolve();
+        } catch (error) {
+          reject(error);
+        }
+        return true;
+      };
+      if (settled()) return;
       const stop = subscribe(() => {
-        if (!ready()) return;
+        if (!settled()) return;
         stop();
         stops.delete(stop);
-        resolve();
       });
       stops.add(stop);
     });
@@ -144,7 +149,11 @@ export async function awaitWebsiteStart<Addresses>({
         checkAmount();
         showStep("deposit");
         const back = await Promise.race([
-          until(() => funded() === true).then(() => false),
+          until(() => {
+            const ready = funded();
+            if (ready === false) checkAmount();
+            return ready === true;
+          }).then(() => false),
           wentBack(),
           ended,
         ]);

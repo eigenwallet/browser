@@ -7,7 +7,7 @@ export const RESTART_ENGINE_HELP =
   "Applies changed Bitcoin nodes, sync servers, lock confirmations and the on-chain backup, and reopens the selected wallet. Running swaps continue when the wallet is open again.";
 
 export const CLOSE_WALLET_HELP =
-  "Unfinished swaps do not continue while the wallet is closed. This can cause problems, because a swap must be resumed before its timelocks expire.";
+  "Restarts the engine without opening a wallet, so you can restore a backup or choose another wallet. Unfinished swaps pause until you open this wallet again, and their refund deadlines keep running.";
 
 export function RestartEngineButton({
   variant = "outlined",

@@ -269,7 +269,7 @@ describe("browser app shell", () => {
       );
       expect(item(`settings-tab-${tab}`)?.querySelector("svg")).not.toBeNull();
     }
-    expect(item("settings-tab-sync")?.textContent).toBe("State sync");
+    expect(item("settings-tab-sync")?.textContent).toBe("Sync servers");
     const tabs = [...document.querySelectorAll('[role="tab"]')];
     expect(tabs.at(-1)).toBe(item("settings-tab-engine"));
     expect(item("settings-tab-engine")?.textContent).toBe("Engine");

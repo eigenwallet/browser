@@ -186,9 +186,9 @@ it("marks the missing fields and says what is missing when the start is pressed"
   }
 });
 
-it("fills in the round total of the maker's minimum, by default and on a tap", async () => {
-  const store = form();
+function engineAnswers(store: ReturnType<typeof form>, holdMaximum = false) {
   const feeSats = 1_234;
+  const heldMaximum: (() => void)[] = [];
   vi.mocked(requestBitcoinLockEstimate).mockImplementation(
     (purpose: BitcoinLockEstimatePurpose, input: BitcoinLockAmountInput) => {
       const query_id = crypto.randomUUID();
@@ -200,20 +200,30 @@ it("fills in the round total of the maker's minimum, by default and on a tap", a
         input.type === "Locked"
           ? input.content.lock_sats
           : input.content.entered_sats - feeSats;
-      store.dispatch(
-        engineEvent({
-          channelName: "BitcoinLockAmountEstimate",
-          event: {
-            query_id,
-            purpose,
-            entered_sats: lock_sats + feeSats,
-            lock_sats,
-            fee_sats: feeSats,
-          },
-        }),
-      );
+      const answer = () =>
+        store.dispatch(
+          engineEvent({
+            channelName: "BitcoinLockAmountEstimate",
+            event: {
+              query_id,
+              purpose,
+              entered_sats: lock_sats + feeSats,
+              lock_sats,
+              fee_sats: feeSats,
+            },
+          }),
+        );
+      if (holdMaximum && purpose === BitcoinLockEstimatePurpose.Max)
+        heldMaximum.push(answer);
+      else answer();
     },
   );
+  return () => heldMaximum.splice(0).forEach((answer) => answer());
+}
+
+it("fills in the round total of the maker's minimum, by default and on a tap", async () => {
+  const store = form();
+  engineAnswers(store);
   const page = await render(
     store,
     <SwapSetupWidget engine={engine} quote={quote} />,
@@ -221,16 +231,35 @@ it("fills in the round total of the maker's minimum, by default and on a tap", a
   try {
     const amount = () => page.byTestId<HTMLInputElement>("swap-sats")!;
     const chip = () => page.byTestId<HTMLButtonElement>("swap-amount-min")!;
-    expect(chip().textContent).toBe("0.000113 BTC");
-    expect(amount().value).toBe("0.000113");
+    expect(chip().textContent).toBe("0.000162 BTC");
+    expect(amount().value).toBe("0.000162");
     expect(amount().getAttribute("aria-invalid")).toBe("false");
 
     await act(async () => store.dispatch(setBitcoinAmountInput("0.0005")));
     await act(async () => chip().click());
 
-    expect(amount().value).toBe("0.000113");
+    expect(amount().value).toBe("0.000162");
     expect(amount().getAttribute("aria-invalid")).toBe("false");
     expect(chip().getAttribute("aria-pressed")).toBe("true");
+  } finally {
+    vi.mocked(requestBitcoinLockEstimate).mockReset();
+    await page.stop();
+  }
+});
+
+it("starts an empty wallet at the round minimum when the maximum answers last", async () => {
+  const store = form();
+  const answerMaximum = engineAnswers(store, true);
+  const page = await render(
+    store,
+    <SwapSetupWidget engine={engine} quote={quote} />,
+  );
+  try {
+    const amount = () => page.byTestId<HTMLInputElement>("swap-sats")!;
+    expect(amount().value).toBe("");
+
+    await act(async () => answerMaximum());
+    expect(amount().value).toBe("0.000162");
   } finally {
     vi.mocked(requestBitcoinLockEstimate).mockReset();
     await page.stop();

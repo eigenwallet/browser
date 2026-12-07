@@ -192,7 +192,7 @@ describe("WalletActivity", () => {
 
     const lock = row("aa".repeat(32)).textContent;
     expect(lock).toContain("Bitcoin locked for a swap");
-    expect(lock).toContain("Bitcoin locked for a swapSwap swap-→");
+    expect(lock).toContain("Swap");
     expect(lock).toContain("→ 141671940000 piconero");
     expect(lock).toContain("−0.00111000 BTC");
     expect(lock).not.toContain("Pending");
@@ -202,34 +202,6 @@ describe("WalletActivity", () => {
     expect(row("sent").textContent).toContain("Sent");
     expect(row("sent").textContent).toContain("to bc1qxg37…jqzsa");
     expect(row("sent").textContent).toContain("−0.00050200 BTC");
-  });
-
-  it("names the on-chain backup of a swap and tags its swap", async () => {
-    const backupTxid = "bb".repeat(32);
-    await render([
-      {
-        txid: backupTxid,
-        received_sats: 0,
-        sent_sats: 1_000,
-        fee_sats: 1_000,
-        confirmation: {
-          type: "Confirmed",
-          content: { height: 12, time: seconds(new Date(2026, 9, 30, 11, 50)) },
-        },
-        swap: {
-          ...swap,
-          kind: SwapTransactionKind.BitcoinApollo,
-          transactions: [
-            ...swap.transactions,
-            { kind: SwapTransactionKind.BitcoinApollo, txid: backupTxid },
-          ],
-        },
-      },
-    ]);
-
-    const backup = row(backupTxid).textContent;
-    expect(backup).toContain("Swap data backed up on-chainSwap swap-");
-    expect(backup).toContain("−0.00001000 BTC");
   });
 
   it("keeps a confirmed transaction with an unusable time", async () => {
@@ -315,13 +287,9 @@ describe("WalletActivity", () => {
 
   it("says where Bitcoin arrives while there are no transactions", async () => {
     await render([]);
-    expect(
-      document.querySelector('[data-testid="wallet-activity"] > p')!
-        .textContent,
-    ).toBe(
+    expect(document.body.textContent).toBe(
       "No transactions yet. Bitcoin sent to your wallet address shows here.",
     );
-    expect(document.querySelectorAll("tbody tr[data-blank]")).toHaveLength(3);
   });
 
   it("shows no fee on a deposit, as the sender paid it", async () => {

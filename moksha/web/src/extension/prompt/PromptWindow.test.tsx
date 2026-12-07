@@ -18,13 +18,20 @@ import { engineSlice, engineDeathReceived } from "@/state/engineSlice";
 import { websiteStartChanged, websitesSlice } from "@/state/websitesSlice";
 import { makerSlice } from "@/state/makerSlice";
 import { captchaSlice } from "@/state/captchaSlice";
-import { bitcoinLockSlice } from "@/state/bitcoinLockSlice";
+import {
+  bitcoinLockEstimateRequested,
+  bitcoinLockSlice,
+} from "@/state/bitcoinLockSlice";
 import { engineEvent } from "@/protocol/engineEvent";
 import { walletReady, walletSlice } from "@/state/walletSlice";
 import { widgetSlice } from "@/state/widgetSlice";
 import { swapCardsSlice } from "@/state/swapCardsSlice";
 import { swapsSlice } from "@/state/swapsSlice";
-import { SwapDriverKind, SwapSetupErrorKind } from "gui-shared/models";
+import {
+  BitcoinLockEstimatePurpose,
+  SwapDriverKind,
+  SwapSetupErrorKind,
+} from "gui-shared/models";
 import { SWAP_SETUP_ERROR_COPY } from "@/protocol/swapSetupErrors";
 import BrowserTakerPage from "@/app/BrowserTakerPage";
 import { connectWalletUi } from "@/extension/wallet-ui/walletUiClient";
@@ -565,6 +572,61 @@ it("shows a CAPTCHA only when a swap start waits for it", async () => {
 
   await act(async () => waitForOffer(store));
   expect(testId("maker-captcha-modal")).not.toBeNull();
+});
+
+it("asks for what the maker's minimum still needs when the balance covers the total", async () => {
+  stubBrowser();
+  const store = makeStore();
+  holdWebsiteStart(store, "deposit");
+  store.dispatch(
+    engineEvent({
+      channelName: "BitcoinWalletStatus",
+      event: {
+        confirmed_sats: 100_000,
+        pending_sats: 0,
+        max_giveable_sats: 900,
+        max_giveable_fee_sats: 99_100,
+        address: "tb1qwallet",
+        chain_height: 100,
+      },
+    }),
+  );
+  store.dispatch(
+    engineEvent({
+      channelName: "MakerQuote",
+      event: {
+        peer_id: "12D3KooWSiteMaker",
+        quote: {
+          price: 1,
+          min_quantity: 1_000,
+          max_quantity: 1_000_000,
+          refund_policy: { type: "FullRefund" },
+        },
+      },
+    }),
+  );
+  store.dispatch(
+    bitcoinLockEstimateRequested({
+      purpose: BitcoinLockEstimatePurpose.Entered,
+      request_id: "total",
+    }),
+  );
+  store.dispatch(
+    engineEvent({
+      channelName: "BitcoinLockAmountEstimate",
+      event: {
+        query_id: "total",
+        purpose: BitcoinLockEstimatePurpose.Entered,
+        entered_sats: 100_000,
+        lock_sats: 99_000,
+        fee_sats: 1_000,
+      },
+    }),
+  );
+  await render(store);
+
+  expect(testId("swap-deposit-amount")?.textContent).toBe("0.000011 BTC");
+  expect(testId("swap-deposit-missing")?.textContent).toContain("0.000011 BTC");
 });
 
 it("focuses a wallet tab that is already open", async () => {
