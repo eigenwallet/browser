@@ -59,6 +59,7 @@ async function worker(startupPanic = false) {
   try {
     await vm.runInContext(`(async () => { ${source} })()`, context);
   } catch {
+    expect(startupPanic).toBe(true);
   } finally {
     Error.stackTraceLimit = stackTraceLimit;
   }

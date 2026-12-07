@@ -147,6 +147,7 @@ e2e-headless-shard shard total:
 			failed+=("$name")
 			tail -n 60 "$logs/$name.log" || true
 		fi
+		rm -f "{{ root }}/target/debug/deps/$name"-????????????????
 		elapsed=$((SECONDS - start))
 		echo "$result $name (${elapsed}s)"
 		if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then

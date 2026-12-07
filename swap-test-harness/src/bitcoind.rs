@@ -80,7 +80,7 @@ impl IntoIterator for BitcoindArgs {
             format!("-rpcuser={}", RPC_USER),
             format!("-rpcpassword={}", RPC_PASSWORD),
             "-printtoconsole".to_string(),
-            "-fallbackfee=0.0002".to_string(),
+            "-fallbackfee=0.00001".to_string(),
             format!("-datadir={}", DATADIR),
             format!("-rpcport={}", RPC_PORT),
             format!("-port={}", PORT),
