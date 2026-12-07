@@ -8,14 +8,14 @@ import { BOLD_LINE, INSET_FOCUS } from "@/shared/ui/lines";
 
 function createBrowserTheme(mode: Theme) {
   const dark = mode === Theme.Dark;
-  const ink = dark ? "#ffffff" : "#000000";
-  const inkHover = dark ? "#e2e2e2" : "#333333";
-  const paper = dark ? "#252525" : "#ffffff";
-  const secondary = dark ? "#c4c4c4" : "#404040";
-  const divider = dark ? "#767676" : "#888888";
-  const field = dark ? "#363636" : "#ebebeb";
-  const fieldHover = dark ? "#454545" : "#dcdcdc";
-  const rowHover = dark ? "#2c2c2c" : "#f7f7f7";
+  const ink = dark ? "#ffffff" : "#1c1814";
+  const inkHover = dark ? "#e2e2e2" : "#3d362e";
+  const paper = dark ? "#252525" : "#fffdf9";
+  const secondary = dark ? "#c4c4c4" : "#453f36";
+  const divider = dark ? "#767676" : "#8a8377";
+  const field = dark ? "#363636" : "#ece6dc";
+  const fieldHover = dark ? "#454545" : "#ded6c9";
+  const rowHover = dark ? "#2c2c2c" : "#f8f4ee";
   const toast = "#262626";
   const shared = themes[mode];
   const amber = "#ffc043";
@@ -34,7 +34,7 @@ function createBrowserTheme(mode: Theme) {
 
   return createTheme(shared, {
     palette: {
-      background: { default: dark ? "#1b1b1b" : "#f1f1f1", paper },
+      background: { default: dark ? "#1b1b1b" : "#f3efe8", paper },
       text: { primary: ink, secondary },
       divider,
       action: { hover: field, selected: fieldHover },
@@ -79,7 +79,9 @@ function createBrowserTheme(mode: Theme) {
           },
           ".notistack-MuiContent .MuiIconButton-root": { color: "#ffffff" },
           "@media (prefers-reduced-motion: reduce)": {
-            ".MuiSkeleton-root, .MuiSkeleton-root::after": { animation: "none" },
+            ".MuiSkeleton-root, .MuiSkeleton-root::after": {
+              animation: "none",
+            },
             ".MuiLinearProgress-dashed": { animation: "none" },
             ".MuiTabs-indicator": { transition: "none" },
           },
@@ -346,11 +348,11 @@ const insetFocus = { "&&.Mui-focusVisible": { outlineOffset: -BOLD_LINE } };
 
 export const WALLET_DESK: Record<PaletteMode, string> = {
   dark: "#0b0b0c",
-  light: "#cfd3d8",
+  light: "#d8d0c4",
 };
 
 export const WIDGET_FRAME_BACKGROUND: Record<PaletteMode, string> = {
-  dark: "#000000",
+  dark: "#151515",
   light: "#ffffff",
 };
 

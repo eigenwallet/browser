@@ -9,10 +9,7 @@ import {
 import { CircularProgressWithSubtitle } from "gui-shared/components";
 import { type SwapSetupErrorKind } from "gui-shared/models";
 import { useAppDispatch } from "gui-shared/store";
-import {
-  captchaReopened,
-  selectCaptchaChallenges,
-} from "@/state/captchaSlice";
+import { captchaReopened, selectCaptchaChallenges } from "@/state/captchaSlice";
 import { makerSubscriptionRetryRequested } from "@/state/makerSlice";
 import {
   selectWebsiteStartError,
@@ -24,7 +21,7 @@ import { selectMakerOfferView } from "@/features/swap-setup/makerOffer";
 import { useBrowserSelector } from "@/state/store";
 import { EngineState } from "@/engine-client/useEngine";
 import SwapTutorial from "@/features/swap-setup/SwapTutorial.tsx";
-import SwapFlowCard, { SWAP_FLOW_MAX_WIDTH } from "@/shared/ui/SwapFlowCard";
+import SwapFlowCard from "@/shared/ui/SwapFlowCard";
 import {
   SwapSetupOverlay,
   SwapSetupSkeleton,
@@ -46,9 +43,8 @@ export function SwapPage({ engine }: { engine: EngineState }) {
   const offerView = useBrowserSelector(selectMakerOfferView);
   const captchaChallenge = useBrowserSelector(
     (state) =>
-      selectCaptchaChallenges(state).find(
-        (challenge) => challenge.required,
-      ) ?? null,
+      selectCaptchaChallenges(state).find((challenge) => challenge.required) ??
+      null,
   );
   const startView =
     offerView.type === "starting" || offerView.type === "approving"
@@ -71,6 +67,7 @@ export function SwapPage({ engine }: { engine: EngineState }) {
     ) : null;
   const setupBox = (
     <SwapFlowCard
+      fullWidth
       disabledReason={
         offerView.type === "quoted" && offerView.quote.max_quantity === 0
           ? "This maker has no available funds right now. Check back in a few hours"
@@ -158,8 +155,6 @@ export function SwapPage({ engine }: { engine: EngineState }) {
       <Box
         sx={{
           width: "100%",
-          maxWidth: SWAP_FLOW_MAX_WIDTH,
-          mx: "auto",
           display: "flex",
           flexDirection: "column",
         }}
