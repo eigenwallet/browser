@@ -38,12 +38,21 @@ export const swapFlowActionSx = {
 export default function SwapFlowCard({
   children,
   disabledReason,
+  fullWidth = false,
 }: {
   children: ReactNode;
   disabledReason?: string;
+  fullWidth?: boolean;
 }) {
   return (
-    <Paper variant="outlined" sx={{ ...swapFlowCardSx, position: "relative" }}>
+    <Paper
+      variant="outlined"
+      sx={{
+        ...swapFlowCardSx,
+        ...(fullWidth && { maxWidth: "none" }),
+        position: "relative",
+      }}
+    >
       <Box
         aria-disabled={disabledReason != null || undefined}
         inert={disabledReason != null}

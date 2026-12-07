@@ -20,7 +20,8 @@ import {
 } from "@/widgetProtocol";
 
 export type WidgetConnection =
-  { state: "connected" } | { state: "closed"; detail: string };
+  | { state: "connected" }
+  | { state: "closed"; detail: string };
 
 export const WIDGET_CLOSED =
   "The connection to the Eigenwallet extension closed.";
@@ -124,6 +125,12 @@ class WidgetTransport implements WidgetChannel {
         throw new Error("The wallet did not start with the widget handshake");
       site = {
         maker: { address: String(message.maker.address) },
+        ...(message.amount !== undefined
+          ? { amount: String(message.amount) }
+          : {}),
+        ...(message.background !== undefined
+          ? { background: String(message.background) }
+          : {}),
         captchaUrl: String(message.captchaUrl),
       };
       const { accept } = this.handshake;

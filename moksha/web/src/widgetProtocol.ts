@@ -24,6 +24,8 @@ export const CAPTCHA_TOKEN_LIMIT = 16_384;
 
 export interface WidgetSite {
   maker: Pick<SiteMaker, "address">;
+  amount?: string;
+  background?: string;
   captchaUrl: string;
 }
 

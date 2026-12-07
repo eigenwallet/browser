@@ -10,7 +10,7 @@ async function start() {
   const { site, engine } = await connectWidget(nonce);
   widgetMakerReceived(site.maker);
   const { renderWidget } = await import("./widgetApp");
-  renderWidget(document.getElementById("root")!, engine);
+  renderWidget(document.getElementById("root")!, engine, site);
 }
 
 if (extensionRole === "widget" && WIDGET_NONCE.test(nonce))

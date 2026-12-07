@@ -17,12 +17,19 @@
   const GAVE_UP = "Eigenwallet did not show its swap widget here.";
 
   type State =
-    "registering" | "waiting" | "loading" | "live" | "lost" | "stopped";
+    | "registering"
+    | "waiting"
+    | "loading"
+    | "live"
+    | "lost"
+    | "stopped";
 
   interface Mount {
     readonly tag: Element;
     readonly root: ShadowRoot;
     readonly maker: string | null;
+    readonly amount: string | null;
+    readonly background: string | null;
     state: State;
     nonce: string | null;
     frame: HTMLIFrameElement | null;
@@ -85,6 +92,8 @@
         type: "moksha-widget-register",
         network,
         maker: mount.maker,
+        ...(mount.amount !== null ? { amount: mount.amount } : {}),
+        ...(mount.background !== null ? { background: mount.background } : {}),
       })
       .then((reply) => {
         if (!current()) return;
@@ -159,6 +168,8 @@
       tag,
       root,
       maker: tag.getAttribute("maker"),
+      amount: tag.getAttribute("amount"),
+      background: tag.getAttribute("background"),
       state: "registering",
       nonce: null,
       frame: null,

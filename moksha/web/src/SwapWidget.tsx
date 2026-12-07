@@ -1,4 +1,4 @@
-import { Box } from "@mui/material";
+import { Box, type Theme } from "@mui/material";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { useAppDispatch } from "gui-shared/store";
 import { selectEndpoints } from "@/state/browserSettingsSlice";
@@ -111,7 +111,11 @@ function useMakerSubscription(engine: EngineState, connected: boolean) {
 
 const WIDGET_MIN_HEIGHT = 640;
 
-export function SwapWidget() {
+export function SwapWidget({
+  background,
+}: {
+  background?: string;
+}) {
   const connection = useSyncExternalStore(
     subscribeWidgetConnection,
     widgetConnectionSnapshot,
@@ -160,6 +164,8 @@ export function SwapWidget() {
         <SwapPage engine={engine} />
       </>
     );
+  const frameColor = (theme: Theme) =>
+    background ?? WIDGET_FRAME_BACKGROUND[theme.palette.mode];
   return (
     <Box
       ref={content}
@@ -168,16 +174,15 @@ export function SwapWidget() {
         position: "relative",
         boxSizing: "border-box",
         minHeight: formVisible ? WIDGET_MIN_HEIGHT : undefined,
-        p: 0.5,
+        px: 0,
+        py: 0.5,
         display: "flex",
         flexDirection: "column",
         gap: 2,
-        bgcolor: (theme) => WIDGET_FRAME_BACKGROUND[theme.palette.mode],
+        bgcolor: frameColor,
       }}
     >
-      <PageBackground
-        color={(theme) => WIDGET_FRAME_BACKGROUND[theme.palette.mode]}
-      />
+      <PageBackground color={frameColor} />
       {body}
       <WidgetVerifyScan />
     </Box>

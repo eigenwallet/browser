@@ -60,6 +60,8 @@ export interface WidgetRegistration {
   tabId: number;
   network: string;
   maker: SiteMaker;
+  amount?: string;
+  background?: string;
   captchaUrl: string;
 }
 
@@ -290,7 +292,9 @@ export function createWidgetHost({
         const lock = state().bitcoinLock;
         const status = lock.bitcoinLockEstimateStatus[Entered];
         if (status.type === "failed")
-          throw new Error(`Could not estimate the network fee: ${status.error}`);
+          throw new Error(
+            `Could not estimate the network fee: ${status.error}`,
+          );
         const current = lock.bitcoinLockEstimates[Entered];
         return current?.entered_sats === enteredSats ? current : null;
       };
@@ -318,12 +322,18 @@ export function createWidgetHost({
           if (
             !asked ||
             foreign ||
-            !sameEstimateInput(lock.bitcoinLockEstimateInputs[Entered], totalInput)
+            !sameEstimateInput(
+              lock.bitcoinLockEstimateInputs[Entered],
+              totalInput,
+            )
           ) {
             asked = true;
             ownRequest = null;
             dispatch(
-              bitcoinLockEstimateWanted({ purpose: Entered, input: totalInput }),
+              bitcoinLockEstimateWanted({
+                purpose: Entered,
+                input: totalInput,
+              }),
             );
             const own = state().bitcoinLock.bitcoinLockEstimateStatus[Entered];
             ownRequest = own.type === "pending" ? own.request_id : null;
@@ -357,7 +367,9 @@ export function createWidgetHost({
           const answer = estimate();
           const status = state().wallet.bitcoin;
           if (answer === null || status === null)
-            throw new Error("The wallet or the fee estimate changed at the start");
+            throw new Error(
+              "The wallet or the fee estimate changed at the start",
+            );
           await startSwap({
             cmd: command.cmd,
             args: {
@@ -518,6 +530,12 @@ export function createWidgetHost({
     send({
       type: "ready",
       maker: { address: maker.address },
+      ...(registration.amount !== undefined
+        ? { amount: registration.amount }
+        : {}),
+      ...(registration.background !== undefined
+        ? { background: registration.background }
+        : {}),
       captchaUrl: registration.captchaUrl,
     });
     captchaSite.connect();

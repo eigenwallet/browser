@@ -573,6 +573,36 @@ export function installSiteAccess(
     return { ok: true };
   }
 
+  const WIDGET_BTC_AMOUNT = /^\d{1,8}(?:\.\d{1,8})?$/;
+  const MAX_WIDGET_BTC_AMOUNT = 21_000_000;
+
+  function parseWidgetAmount(raw: unknown): string | undefined {
+    if (raw === undefined || raw === null) return undefined;
+    if (typeof raw !== "string")
+      throw new Error("The swap tag's amount must be a BTC decimal string");
+    const trimmed = raw.trim();
+    if (!trimmed) return undefined;
+    if (!WIDGET_BTC_AMOUNT.test(trimmed))
+      throw new Error("The swap tag's amount is not a valid BTC amount");
+    const value = Number(trimmed);
+    if (!Number.isFinite(value) || value <= 0 || value > MAX_WIDGET_BTC_AMOUNT)
+      throw new Error("The swap tag's amount is out of range");
+    return trimmed;
+  }
+
+  const WIDGET_HEX_COLOR = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
+
+  function parseWidgetBackground(raw: unknown): string | undefined {
+    if (raw === undefined || raw === null) return undefined;
+    if (typeof raw !== "string")
+      throw new Error("The swap tag's background must be a hex colour string");
+    const trimmed = raw.trim();
+    if (!trimmed) return undefined;
+    if (!WIDGET_HEX_COLOR.test(trimmed))
+      throw new Error("The swap tag's background is not a hex colour");
+    return trimmed;
+  }
+
   async function registerWidget(
     message: Record<string, unknown>,
     sender: ExtensionSender,
@@ -595,12 +625,16 @@ export function installSiteAccess(
       throw new Error(
         "Website access is disabled. Enable it in the extension Settings.",
       );
+    const amount = parseWidgetAmount(message.amount);
+    const background = parseWidgetBackground(message.background);
     const registered = registry.register({
       origin,
       privateWindow,
       tabId: tab.id,
       network,
       maker: parseWidgetMaker(message.maker, development),
+      ...(amount !== undefined ? { amount } : {}),
+      ...(background !== undefined ? { background } : {}),
       captchaUrl: new URL("captcha.html", origin + page.pathname).href,
     });
     return { session: backgroundSession, ...registered };

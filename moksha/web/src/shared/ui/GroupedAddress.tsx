@@ -14,7 +14,7 @@ export default function GroupedAddress({ address }: { address: string }) {
       key={index}
       component="span"
       sx={{
-        opacity: index % 2 === 0 ? 1 : 0.55,
+        opacity: index % 2 === 0 ? 1 : 0.62,
         mr: index < groups.length - 1 ? "0.4ch" : 0,
       }}
     >
