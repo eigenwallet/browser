@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Add the matching Mozilla-signed extension to the website.
 
-    fetch-signed-extension.py SITE_DIR PACKAGE_DIR NETWORK REPOSITORY TOKEN_FILE
+    fetch-signed-extension.py SITE_DIR PACKAGE_DIR NETWORK REPOSITORY TOKEN_FILE SIGNING_KEY_FILE
 
 The signed package is the release asset `eigenwallet-<network>-<version>.xpi` of
 the tag `moksha-<version>`. It must contain exactly the files of the package
@@ -10,20 +10,79 @@ reproducible across hosts, so any other difference means the release does not
 belong to this source, and the build fails.
 
 The site also serves the maintainer's detached PGP signature
-`eigenwallet-<network>-<version>.xpi.asc` from the same release, so people can
-check the file by hand. `deploy.py publish` makes it and `deploy.py verify`
-checks it.
+`eigenwallet-<network>-<version>.xpi.asc` from the same release, verified with
+`gpgv` against `SIGNING_KEY_FILE` before either file is written to the site.
 """
+import base64
 import io
 import json
+import os
 import pathlib
+import subprocess
 import sys
+import tempfile
 import urllib.request
 import zipfile
 
 
 def fail(message):
     sys.exit(f"fetch-signed-extension.py: {message}")
+
+
+def dearmor_pgp_key(armored):
+    """Convert an ASCII-armored OpenPGP public key into binary keyring bytes."""
+    lines = armored.splitlines()
+    try:
+        start = next(i for i, line in enumerate(lines) if line.startswith("-----BEGIN PGP PUBLIC KEY BLOCK-----"))
+        end = next(i for i in range(start + 1, len(lines)) if lines[i].startswith("-----END PGP PUBLIC KEY BLOCK-----"))
+    except StopIteration:
+        fail("signing key file is not an ASCII-armored PGP public key")
+    body = []
+    in_body = False
+    for line in lines[start + 1 : end]:
+        if not in_body:
+            if not line.strip():
+                in_body = True
+            continue
+        if line.startswith("="):
+            break
+        body.append(line.strip())
+    if not body:
+        fail("signing key file contains no key data")
+    try:
+        return base64.b64decode("".join(body), validate=True)
+    except ValueError as error:
+        fail(f"signing key file has invalid base64: {error}")
+
+
+def verify_pgp_signature(payload, signature, key_file):
+    key_bytes = dearmor_pgp_key(pathlib.Path(key_file).read_text())
+    with tempfile.TemporaryDirectory() as directory:
+        root = pathlib.Path(directory)
+        keyring = root / "trusted.gpg"
+        data_path = root / "payload.bin"
+        sig_path = root / "payload.bin.asc"
+        keyring.write_bytes(key_bytes)
+        data_path.write_bytes(payload)
+        sig_path.write_bytes(signature)
+        env = os.environ.copy()
+        env["GNUPGHOME"] = str(root)
+        result = subprocess.run(
+            ["gpgv", "--status-fd", "1", "--keyring", str(keyring), str(sig_path), str(data_path)],
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+    if result.returncode:
+        fail("PGP signature verification failed: " + result.stderr.strip())
+    status = [fields for line in result.stdout.splitlines() if line.startswith("[GNUPG:] ") and (fields := line.split()[1:])]
+    stale = {"SIGEXPIRED", "EXPSIG", "EXPKEYSIG", "REVKEYSIG"} & {f[0] for f in status}
+    if stale:
+        fail("PGP signature or signing key is revoked or expired: " + ", ".join(sorted(stale)))
+    good = [f for f in status if f[0] == "GOODSIG"]
+    valid = [f for f in status if f[0] == "VALIDSIG"]
+    if len(good) != 1 or len(valid) != 1:
+        fail("PGP signature must have exactly one valid signature")
 
 
 class DropAuthOnRedirect(urllib.request.HTTPRedirectHandler):
@@ -59,7 +118,7 @@ def contents(data):
         }
 
 
-def main(site, packages, network, repository, token_file):
+def main(site, packages, network, repository, token_file, signing_key_file):
     if network not in {"mainnet", "testnet"}:
         fail("network must be mainnet or testnet")
     site = pathlib.Path(site)
@@ -77,7 +136,7 @@ def main(site, packages, network, repository, token_file):
         fail(f"release {tag} has no {signed_name}; sign this version before deploying it")
     signature_asset = next((a for a in release["assets"] if a["name"] == signed_name + ".asc"), None)
     if signature_asset is None:
-        fail(f"release {tag} has no {signed_name}.asc; publish it with deploy.py publish")
+        fail(f"release {tag} has no {signed_name}.asc; publish it with deploy.py release")
     signed = get(asset["url"], token, "application/octet-stream")
 
     built, release_files = contents(unsigned.read_bytes()), contents(signed)
@@ -96,9 +155,10 @@ def main(site, packages, network, repository, token_file):
             fail(f"{name} in {signed_name} differs from this build")
 
     signature = get(signature_asset["url"], token, "application/octet-stream")
+    verify_pgp_signature(signed, signature, signing_key_file)
     (site / signed_name).write_bytes(signed)
     (site / (signed_name + ".asc")).write_bytes(signature)
-    print(f"Serving {signed_name} from {tag}, verified against this build")
+    print(f"Serving {signed_name} from {tag}, verified against this build and PGP key")
 
 
 if __name__ == "__main__":

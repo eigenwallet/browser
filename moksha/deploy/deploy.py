@@ -1,32 +1,62 @@
 #!/usr/bin/env python3
-"""Mirror, publish, and verify a Moksha release; run with uv run."""
+"""Build, sign, tag, publish, and verify a Moksha release; run with uv run."""
 import argparse
+import gzip
 import hashlib
 import importlib.util
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
+import tarfile
 import tempfile
 import urllib.error
 import urllib.request
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
+NETWORKS = ("mainnet", "testnet")
+ORCHESTRATOR_TARGET = "x86_64-unknown-linux-gnu"
 
 
-def git(*args):
-    return subprocess.check_output(["git", *args], cwd=ROOT, text=True).strip()
+def load_module(path, name):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
-def run(args):
-    subprocess.run(args, cwd=ROOT, check=True)
+def git(*args, cwd=ROOT):
+    return subprocess.check_output(["git", *args], cwd=cwd, text=True).strip()
+
+
+def run(args, cwd=ROOT):
+    subprocess.run(args, cwd=cwd, check=True)
 
 
 def fingerprint(value):
     if not re.fullmatch("[0-9A-F]{40}", value):
         raise argparse.ArgumentTypeError("use the full 40-character uppercase key fingerprint")
+    return value
+
+
+def semver(value):
+    if not re.fullmatch(r"\d+\.\d+\.\d+", value):
+        raise argparse.ArgumentTypeError("version must be in X.Y.Z format")
+    return value
+
+
+def commit_hash(value):
+    if not re.fullmatch(r"[0-9a-f]{40}", value):
+        raise argparse.ArgumentTypeError("commit must be a 40-character lowercase hex hash")
+    return value
+
+
+def repository_slug(value):
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", value):
+        raise argparse.ArgumentTypeError("repository must be OWNER/REPO")
     return value
 
 
@@ -42,8 +72,8 @@ def check_signature(path, signature, key):
                             capture_output=True, text=True)
     if result.returncode:
         raise RuntimeError("Release signature is not valid: " + result.stderr.strip())
-    status = [line.split()[1:] for line in result.stdout.splitlines() if line.startswith("[GNUPG:] ")]
-    stale = {"KEYREVOKED", "KEYEXPIRED", "SIGEXPIRED", "EXPSIG", "EXPKEYSIG", "REVKEYSIG"} & {fields[0] for fields in status}
+    status = [fields for line in result.stdout.splitlines() if line.startswith("[GNUPG:] ") and (fields := line.split()[1:])]
+    stale = {"SIGEXPIRED", "EXPSIG", "EXPKEYSIG", "REVKEYSIG"} & {fields[0] for fields in status}
     if stale:
         raise RuntimeError("Release signature key or signature is revoked or expired: " + ", ".join(sorted(stale)))
     good = [fields for fields in status if fields[0] == "GOODSIG"]
@@ -54,86 +84,234 @@ def check_signature(path, signature, key):
         raise RuntimeError("Release signature is from another key: " + valid[0][-1])
 
 
-def identity():
-    if git("status", "--porcelain"):
-        raise RuntimeError("Use a clean release checkout")
-    version = json.loads((ROOT / "moksha/web/package.json").read_text())["version"]
-    return version, git("rev-parse", "HEAD")
+def check_repo_version(source, expected_version):
+    """Verify all Moksha manifests in source agree on expected_version."""
+    package_version = json.loads((source / "moksha/web/package.json").read_text())["version"]
+    if package_version != expected_version:
+        raise RuntimeError(
+            f"Release repository is at version {package_version}, expected {expected_version}; "
+            "wait for sync before releasing"
+        )
+    result = subprocess.run(
+        ["python3", str(source / "moksha/deploy/release.py"), "check"],
+        cwd=source,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode or result.stdout.strip() != expected_version:
+        raise RuntimeError("Moksha versions in release repository do not agree: " + (result.stderr or result.stdout).strip())
 
 
-def mirror(version, commit, source_repository, repository):
-    source = git("ls-remote", "https://github.com/" + source_repository + ".git", "refs/heads/master").split()[0]
-    if source != commit:
-        raise RuntimeError("Merge the release into source master and check out that exact commit first")
-    remote = "https://github.com/" + repository + ".git"
-    previous = git("ls-remote", remote, "refs/heads/master").split()[0]
-    tag = f"moksha-{version}"
-    existing = git("ls-remote", remote, f"refs/tags/{tag}", f"refs/tags/{tag}^{{}}")
-    if existing:
-        raise RuntimeError("The release tag already exists; verify it instead of overwriting a release")
-    if git("tag", "--list", tag):
-        if git("rev-parse", tag + "^{commit}") != commit:
-            raise RuntimeError("Local release tag points to another commit")
-    else:
-        run(["git", "tag", tag, commit])
-    run(["git", "push", "--atomic", f"--force-with-lease=refs/heads/master:{previous}", remote,
-         f"{commit}:refs/heads/master", f"refs/tags/{tag}:refs/tags/{tag}"])
+def commit_notes(source, version, commit):
+    """Build release notes from git commits since the nearest ancestor moksha-* tag."""
+    tags = git("tag", "--list", "moksha-*", "--merged", commit, "--sort=-v:refname", cwd=source).splitlines()
+    previous = next((t for t in tags if t != f"moksha-{version}"), None)
+    rev_range = f"{previous}..{commit}" if previous else commit
+    log_output = git("log", "--no-merges", "--format=- %s (%h)", rev_range, cwd=source)
+    lines = [f"Moksha {version}", "", f"Commit: `{commit}`"]
+    if log_output:
+        header = f"Changes since {previous}:" if previous else "Commits:"
+        lines.extend(["", header, "", log_output])
+    return "\n".join(lines) + "\n"
 
 
-def publish(args, version, commit):
-    if args.signed is None:
-        raise ValueError("--signed is required")
-    if args.signing_key is None:
-        raise ValueError("--signing-key is required")
-    spec = importlib.util.spec_from_file_location("signed_package", Path(__file__).with_name("fetch-signed-extension.py"))
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    unsigned = args.output / f"moksha-{args.network}-{version}-unsigned.xpi"
-    with zipfile.ZipFile(args.signed) as archive:
+def verify_signed_against_unsigned(source, unsigned, signed, version, commit):
+    fetch_signed = load_module(source / "moksha/deploy/fetch-signed-extension.py", "fetch_signed_extension")
+    with zipfile.ZipFile(signed) as archive:
         if "META-INF/cose.sig" not in archive.namelist():
             raise ValueError("Signed package is missing the Mozilla signature")
         if json.loads(archive.read("build-info.json")) != {"version": version, "commit": commit}:
             raise ValueError("Signed package has the wrong build identity")
-    built, signed = module.contents(unsigned.read_bytes()), module.contents(args.signed.read_bytes())
-    if built.keys() != signed.keys():
+    built, signed_files = fetch_signed.contents(unsigned.read_bytes()), fetch_signed.contents(signed.read_bytes())
+    if built.keys() != signed_files.keys():
         raise ValueError("Signed package has different files")
     for name in built:
-        same = json.loads(built[name]) == json.loads(signed[name]) if name == "manifest.json" else built[name] == signed[name]
+        same = json.loads(built[name]) == json.loads(signed_files[name]) if name == "manifest.json" else built[name] == signed_files[name]
         if not same:
             raise ValueError("Signed file differs: " + name)
-    destination = args.output / f"eigenwallet-{args.network}-{version}.xpi"
-    destination.write_bytes(args.signed.read_bytes())
-    signature = sign_detached(destination, args.signing_key)
+
+
+def build_extension(source, output, network, version, commit):
+    artifact = output / f"artifact-{network}"
+    if artifact.exists():
+        shutil.rmtree(artifact)
+    run([
+        "docker", "buildx", "build", "-f", "Dockerfile.wasm", "--target", "artifact",
+        "--build-arg", f"VITE_NETWORK={network}",
+        "--build-arg", f"VITE_GIT_COMMIT={commit}",
+        "--build-arg", "VITE_SITE_URL=https://swap.example.org/",
+        "--build-arg", f"VITE_{network.upper()}_SYNC_SERVER_URLS=https://swap.example.org/sync",
+        "--output", f"type=local,dest={artifact}",
+        ".",
+    ], cwd=source)
+    unsigned = artifact / "packages" / f"moksha-{network}-{version}-unsigned.xpi"
+    if not unsigned.is_file():
+        raise RuntimeError(f"Expected unsigned package {unsigned} was not produced")
+    destination = output / unsigned.name
+    shutil.copy2(unsigned, destination)
+    return destination
+
+
+def _normalize_tarinfo(info):
+    info.uid = 0
+    info.gid = 0
+    info.uname = ""
+    info.gname = ""
+    info.mtime = 0
+    info.mode = 0o755
+    return info
+
+
+def build_orchestrator(source, output, version, commit):
+    dist = output / "dist"
+    if dist.exists():
+        shutil.rmtree(dist)
+    dist.mkdir(parents=True)
+    run([
+        "docker", "buildx", "build", "--platform", "linux/amd64",
+        "-f", "Dockerfile.wasm", "--target", "orchestrator",
+        "--build-arg", f"VITE_GIT_COMMIT={commit}",
+        "--build-arg", f"MOKSHA_VERSION={version}",
+        "--output", f"type=local,dest={dist}",
+        ".",
+    ], cwd=source)
+    binary = dist / "moksha-orchestrator"
+    if not binary.is_file():
+        raise RuntimeError("Expected moksha-orchestrator binary was not produced")
+    archive = output / f"moksha-orchestrator-{version}-{ORCHESTRATOR_TARGET}.tar.gz"
+    with archive.open("wb") as raw, gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as gz:
+        with tarfile.open(fileobj=gz, mode="w") as tar:
+            tar.add(binary, arcname="moksha-orchestrator", filter=_normalize_tarinfo)
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    checksum = archive.with_name(archive.name + ".sha256")
+    checksum.write_text(f"{digest}  {archive.name}\n")
+    return archive, checksum
+
+
+def prepare_source(repository, commit, output):
+    source = output / "source"
+    remote = f"https://github.com/{repository}.git"
+    if source.exists():
+        shutil.rmtree(source)
+    run(["git", "clone", "--branch", "master", remote, str(source)], cwd=output)
+    run(["git", "merge-base", "--is-ancestor", commit, "origin/master"], cwd=source)
+    run(["git", "checkout", "--detach", commit], cwd=source)
+    if git("rev-parse", "HEAD", cwd=source) != commit or git("status", "--porcelain", cwd=source):
+        raise RuntimeError("Cloned release source does not match requested commit cleanly")
+    return source
+
+
+def check_release_state(repository, tag, commit):
+    """Ensure tag/release can be created or resumed safely without overwriting a published release."""
+    remote = f"https://github.com/{repository}.git"
+    refs = git("ls-remote", remote, f"refs/tags/{tag}", f"refs/tags/{tag}^{{}}")
+    tag_exists = False
+    if refs:
+        tagged_commit = refs.splitlines()[-1].split()[0]
+        if tagged_commit != commit:
+            raise RuntimeError(f"Tag {tag} already points to {tagged_commit}, not {commit}")
+        tag_exists = True
+
+    existing = subprocess.run(
+        ["gh", "release", "view", tag, "-R", repository, "--json", "isDraft"],
+        capture_output=True,
+        text=True,
+    )
+    draft_exists = False
+    if existing.returncode == 0:
+        if not json.loads(existing.stdout)["isDraft"]:
+            raise RuntimeError(f"Release {tag} on {repository} is already published; do not replace its assets")
+        draft_exists = True
+    elif "release not found" not in existing.stderr.lower():
+        raise RuntimeError("Could not check release status: " + existing.stderr.strip())
+    return tag_exists, draft_exists
+
+
+def preflight(source, signing_key):
+    """Fail fast on auth/key issues before burning an AMO version number."""
+    run(["gh", "auth", "status"], cwd=source)
+    listing = subprocess.run(
+        ["gpg", "--batch", "--with-colons", "--list-secret-keys", signing_key],
+        capture_output=True, text=True,
+    )
+    if listing.returncode or f"fpr:::::::::{signing_key}:" not in listing.stdout:
+        raise RuntimeError(f"Secret GPG key {signing_key} is not available in the local keyring")
+
+
+def release(args):
+    args.output.mkdir(parents=True, exist_ok=True)
+    tag = f"moksha-{args.version}"
+    tag_exists, draft_exists = check_release_state(args.repository, tag, args.commit)
+
+    source = prepare_source(args.repository, args.commit, args.output)
+    check_repo_version(source, args.version)
+    preflight(source, args.signing_key)
+
+    web_ext = ROOT / "node_modules/.bin/web-ext"
+    if not web_ext.is_file():
+        raise RuntimeError(f"{web_ext} is missing; run yarn install first")
+
+    unsigned_by_network = {
+        network: build_extension(source, args.output, network, args.version, args.commit)
+        for network in NETWORKS
+    }
+    archive, checksum = build_orchestrator(source, args.output, args.version, args.commit)
+
+    sign_module = load_module(source / "moksha/deploy/sign.py", "moksha_sign")
+    for network, unsigned in unsigned_by_network.items():
+        with zipfile.ZipFile(unsigned) as pkg:
+            manifest = json.loads(pkg.read("manifest.json"))
+            expected_id = sign_module.EXTENSION_IDS[network]
+            if manifest["version"] != args.version or manifest["browser_specific_settings"]["gecko"]["id"] != expected_id:
+                raise ValueError(f"Unsigned {network} package has unexpected version or extension ID")
+            if json.loads(pkg.read("build-info.json")) != {"version": args.version, "commit": args.commit}:
+                raise ValueError(f"Unsigned {network} package build identity does not match {args.version} ({args.commit})")
+
+    assets = []
+    for network in NETWORKS:
+        unsigned = unsigned_by_network[network]
+        destination = args.output / f"eigenwallet-{network}-{args.version}.xpi"
+        if destination.is_file():
+            verify_signed_against_unsigned(source, unsigned, destination, args.version, args.commit)
+        else:
+            signed = sign_module.sign(
+                unsigned, args.output / "signing", args.commit, network, "unlisted",
+                repo_root=source, require_tag=False, web_ext=web_ext,
+            )
+            verify_signed_against_unsigned(source, unsigned, signed, args.version, args.commit)
+            shutil.copy2(signed, destination)
+        signature = sign_detached(destination, args.signing_key)
+        assets.extend([destination, signature])
+
+    archive_signature = sign_detached(archive, args.signing_key)
+    assets.extend([archive, checksum, archive_signature])
+
     notes = args.output / "release-notes.md"
-    notes.write_text(subprocess.check_output(["uv", "run", "moksha/deploy/release.py", "notes", version], cwd=ROOT, text=True))
-    archive = args.output / f"moksha-orchestrator-{version}-x86_64-unknown-linux-gnu.tar.gz"
-    tag = f"moksha-{version}"
-    refs = git("ls-remote", "https://github.com/" + args.repository + ".git", "refs/tags/" + tag, "refs/tags/" + tag + "^{}")
-    if not refs or refs.splitlines()[-1].split()[0] != commit:
-        raise RuntimeError("Published release tag does not match this checkout")
-    existing = subprocess.run(["gh", "api", f"repos/{args.repository}/releases/tags/{tag}"], capture_output=True, text=True)
-    if existing.returncode:
-        if "HTTP 404" not in existing.stderr:
-            raise RuntimeError("Could not check the release status")
-        run(["gh", "release", "create", tag, "-R", args.repository, "--verify-tag", "--draft", "--title", "Moksha " + version,
-             "--notes-file", str(notes)])
-    elif not json.loads(existing.stdout)["draft"]:
-        raise RuntimeError("Release is already published; do not replace its assets")
-    run(["gh", "release", "upload", tag, "-R", args.repository, "--clobber", str(destination), str(signature), str(archive), str(archive) + ".sha256"])
-    run(["gh", "release", "edit", tag, "-R", args.repository, "--draft=false", "--latest"])
+    notes.write_text(commit_notes(source, args.version, args.commit))
+
+    if not tag_exists:
+        run(["git", "tag", "-s", "-u", args.signing_key, tag, "-m", f"Moksha {args.version}", args.commit], cwd=source)
+        run(["git", "push", "origin", f"refs/tags/{tag}"], cwd=source)
+
+    if not draft_exists:
+        run([
+            "gh", "release", "create", tag, "-R", args.repository, "--verify-tag",
+            "--draft", "--title", f"Moksha {args.version}", "--notes-file", str(notes),
+        ], cwd=source)
+    run(["gh", "release", "upload", tag, "-R", args.repository, "--clobber", *(str(p) for p in assets)], cwd=source)
+    run(["gh", "release", "edit", tag, "-R", args.repository, "--notes-file", str(notes), "--draft=false", "--latest"], cwd=source)
+    print(f"Published {tag} ({args.commit}) to {args.repository}")
 
 
-def verify(args, version, commit):
-    if args.signing_key is None:
-        raise ValueError("--signing-key is required")
-
+def verify(args):
     def get(path):
         request = urllib.request.Request(args.site_url.rstrip("/") + path, headers={"User-Agent": "Mozilla/5.0"})
         with urllib.request.urlopen(request, timeout=60) as response:
             return response.read()
-    if json.loads(get("/build-info.json?release=" + version)) != {"commit": commit, "version": version}:
+
+    if json.loads(get("/build-info.json?release=" + args.version)) != {"commit": args.commit, "version": args.version}:
         raise RuntimeError("Public site serves a different release")
-    name = f"eigenwallet-{args.network}-{version}.xpi"
+    name = f"eigenwallet-{args.network}-{args.version}.xpi"
     digest = hashlib.sha256((args.output / name).read_bytes()).hexdigest()
     if hashlib.sha256(get("/" + name)).hexdigest() != digest:
         raise RuntimeError("Public signed extension checksum differs")
@@ -141,7 +319,7 @@ def verify(args, version, commit):
         signature = Path(directory) / (name + ".asc")
         signature.write_bytes(get("/" + name + ".asc"))
         check_signature(args.output / name, signature, args.signing_key)
-    for path, status in [(f"/moksha-{args.network}-{version}-unsigned.xpi", 404), ("/agent-bridge.js", 404), ("/sync/v1/not-a-peer/list", 400)]:
+    for path, status in [(f"/moksha-{args.network}-{args.version}-unsigned.xpi", 404), ("/agent-bridge.js", 404), ("/sync/v1/not-a-peer/list", 400)]:
         try:
             get(path)
         except urllib.error.HTTPError as error:
@@ -150,32 +328,43 @@ def verify(args, version, commit):
         else:
             raise RuntimeError("Unexpected response from " + path)
     get("/")
-    report = {"site": args.site_url, "version": version, "commit": commit, "signed_sha256": digest,
-              "signing_key": args.signing_key}
-    (args.output / "verification.json").write_text(json.dumps(report, indent=2) + "\n")
+    report = {
+        "site": args.site_url,
+        "version": args.version,
+        "commit": args.commit,
+        "signed_sha256": digest,
+        "signing_key": args.signing_key,
+    }
+    (args.output / f"verification-{args.network}.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report, indent=2))
 
 
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("phase", choices=["mirror", "publish", "verify"])
-    parser.add_argument("--source-repository", required=True, help="GitHub owner/repository for source master")
-    parser.add_argument("--repository", required=True, help="GitHub owner/repository for releases")
-    parser.add_argument("--site-url", required=True)
-    parser.add_argument("--network", choices=["mainnet", "testnet"], required=True)
-    parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--signed", type=Path)
-    parser.add_argument("--signing-key", type=fingerprint, help="PGP fingerprint that signs the extension")
+    commands = parser.add_subparsers(dest="phase", required=True)
+
+    rel = commands.add_parser("release")
+    rel.add_argument("--repository", type=repository_slug, required=True, help="GitHub OWNER/REPO for releases")
+    rel.add_argument("--version", type=semver, required=True)
+    rel.add_argument("--commit", type=commit_hash, required=True, help="Exact 40-char commit in the release repository")
+    rel.add_argument("--signing-key", type=fingerprint, required=True, help="PGP fingerprint that signs tags and artifacts")
+    rel.add_argument("--output", type=Path, required=True)
+
+    ver = commands.add_parser("verify")
+    ver.add_argument("--version", type=semver, required=True)
+    ver.add_argument("--commit", type=commit_hash, required=True)
+    ver.add_argument("--network", choices=NETWORKS, required=True)
+    ver.add_argument("--site-url", required=True)
+    ver.add_argument("--signing-key", type=fingerprint, required=True)
+    ver.add_argument("--output", type=Path, required=True)
+
     args = parser.parse_args()
     args.output = args.output.resolve()
-    version, commit = identity()
-    if args.phase == "mirror":
-        mirror(version, commit, args.source_repository, args.repository)
-    elif args.phase == "publish":
-        publish(args, version, commit)
+    if args.phase == "release":
+        release(args)
     else:
-        verify(args, version, commit)
+        verify(args)
 
 
 if __name__ == "__main__":

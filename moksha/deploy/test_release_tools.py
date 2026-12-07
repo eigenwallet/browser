@@ -61,17 +61,18 @@ class AmoMetadataTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.listing = Path(temporary.name) / "amo-listing.json"
-        self.policy = Path(temporary.name) / "amo-privacy-policy.md"
-        self.write({"summary": {"en-US": "Swap"}, "categories": {"firefox": ["privacy-security"]},
-                    "version": {"license": "GPL-3.0-only"}}, "# Privacy policy\n")
-        for name, path in [("LISTING", self.listing), ("PRIVACY_POLICY", self.policy)]:
-            replacement = patch.object(sign, name, path)
-            replacement.start()
-            self.addCleanup(replacement.stop)
+        self.write({
+            "summary": {"en-US": "Swap"},
+            "categories": {"firefox": ["privacy-security"]},
+            "version": {"license": "GPL-3.0-only"},
+            "privacy_policy": {"en-US": "# Privacy policy\n"},
+        })
+        replacement = patch.object(sign, "LISTING", self.listing)
+        replacement.start()
+        self.addCleanup(replacement.stop)
 
-    def write(self, listing, policy):
+    def write(self, listing):
         self.listing.write_text(json.dumps(listing))
-        self.policy.write_text(policy)
 
     def test_unlisted_sends_only_the_approval_notes(self):
         for network in ["mainnet", "testnet"]:
@@ -79,28 +80,31 @@ class AmoMetadataTests(unittest.TestCase):
             self.assertEqual(list(metadata), ["version"])
             self.assertEqual(list(metadata["version"]), ["approval_notes"])
             self.assertLessEqual(len(metadata["version"]["approval_notes"]), 3000)
+            self.assertNotIn("CHANGELOG.md", metadata["version"]["approval_notes"])
 
-    def test_listed_merges_the_listing_and_keeps_its_version_fields(self):
+    def test_listed_merges_the_listing_and_omits_privacy_policy(self):
         metadata = sign.amo_metadata("1.2.3", "listed", "mainnet")
         self.assertEqual(metadata["summary"], {"en-US": "Swap"})
         self.assertEqual(metadata["categories"], {"firefox": ["privacy-security"]})
         self.assertEqual(metadata["version"]["license"], "GPL-3.0-only")
-        self.assertIn("1.2.3 section", metadata["version"]["approval_notes"])
+        self.assertNotIn("privacy_policy", metadata)
 
     def test_listed_testnet_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "mainnet"):
             sign.amo_metadata("1.2.3", "listed", "testnet")
 
-    def test_listed_refuses_a_todo_in_the_listing_or_the_policy(self):
-        for listing, policy in [({"support_email": {"en-US": "TODO: support email"}}, "# Policy\n"),
-                                ({"categories": {"firefox": ["TODO"]}}, "# Policy\n"),
-                                ({"summary": {"en-US": "Swap"}}, "## Contact\n\nTODO: contact address\n")]:
-            self.write(listing, policy)
-            with self.subTest(listing=listing, policy=policy), self.assertRaisesRegex(ValueError, "TODO"):
+    def test_listed_refuses_a_todo_in_the_listing_or_policy(self):
+        for listing in [
+            {"support_email": {"en-US": "TODO: support email"}, "privacy_policy": {"en-US": "# Policy\n"}},
+            {"categories": {"firefox": ["TODO"]}, "privacy_policy": {"en-US": "# Policy\n"}},
+            {"summary": {"en-US": "Swap"}, "privacy_policy": {"en-US": "## Contact\n\nTODO\n"}},
+        ]:
+            self.write(listing)
+            with self.subTest(listing=listing), self.assertRaisesRegex(ValueError, "TODO"):
                 sign.amo_metadata("1.2.3", "listed", "mainnet")
 
     def test_bad_listing_stops_signing_before_git_and_amo(self):
-        self.write({"support_url": {"en-US": "TODO"}}, "# Policy\n")
+        self.write({"support_url": {"en-US": "TODO"}, "privacy_policy": {"en-US": "# Policy\n"}})
         with patch.object(sign.subprocess, "check_output") as check_output, \
                 patch.object(sign, "keychain_credentials") as keychain, self.assertRaises(ValueError):
             sign.sign(Path("unused.xpi"), Path("unused"), "a" * 40, "mainnet", "listed")
@@ -126,29 +130,9 @@ class AmoMetadataTests(unittest.TestCase):
         self.assertTrue(request.get_header("Authorization").startswith("JWT "))
         self.assertEqual(json.loads(request.data), {"privacy_policy": {"en-US": "# Privacy policy\n"}})
 
-
-class MirrorTests(unittest.TestCase):
-    def test_refuses_a_checkout_that_is_not_source_master(self):
-        with patch.object(deploy, "git", return_value="b" * 40 + "\trefs/heads/master"), patch.object(deploy, "run") as run, self.assertRaises(RuntimeError):
-            deploy.mirror("1.2.3", "a" * 40, "owner/source", "owner/releases")
-        run.assert_not_called()
-
-    def test_push_is_atomic_and_uses_explicit_lease(self):
-        head, old = "a" * 40, "b" * 40
-        with patch.object(deploy, "git", side_effect=[head + "\trefs/heads/master", old + "\trefs/heads/master", "", ""]), patch.object(deploy, "run") as run:
-            deploy.mirror("1.2.3", head, "owner/source", "owner/releases")
-        command = run.call_args.args[0]
-        self.assertIn("--atomic", command)
-        self.assertIn("--force-with-lease=refs/heads/master:" + old, command)
-        self.assertIn(head + ":refs/heads/master", command)
-        self.assertIn("refs/tags/moksha-1.2.3:refs/tags/moksha-1.2.3", command)
-        self.assertNotIn("--force", command)
-
-    def test_existing_release_tag_is_not_overwritten(self):
-        head = "a" * 40
-        with patch.object(deploy, "git", side_effect=[head, "b" * 40, head + "\trefs/tags/moksha-1.2.3"]), patch.object(deploy, "run") as run, self.assertRaises(RuntimeError):
-            deploy.mirror("1.2.3", head, "owner/source", "owner/releases")
-        run.assert_not_called()
+    def test_extension_ids_match_network(self):
+        self.assertEqual(sign.EXTENSION_IDS["mainnet"], "moksha@eigenwallet.org")
+        self.assertEqual(sign.EXTENSION_IDS["testnet"], "moksha-testnet@eigenwallet.org")
 
 
 class SignatureTests(unittest.TestCase):
@@ -233,38 +217,79 @@ class SignatureTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "revoked or expired"):
             deploy.check_signature(path, signature, expired)
 
-    def publish(self, key):
+    def test_release_builds_signs_tags_and_publishes_both_networks(self):
         version, commit = "1.2.3", "a" * 40
-        files = {"manifest.json": json.dumps({"version": version}), "build-info.json": json.dumps({"version": version, "commit": commit})}
-        self.package(f"moksha-mainnet-{version}-unsigned.xpi", files)
-        signed = self.package("signed.xpi", files | {"META-INF/cose.sig": "signature"})
-        args = argparse.Namespace(signed=signed, signing_key=key, output=self.output, network="mainnet", repository="owner/releases")
-        real = subprocess.run
+        source = self.root / "source"
+        source.mkdir()
+        args = argparse.Namespace(repository="owner/releases", version=version, commit=commit, signing_key=self.key, output=self.output)
         commands = []
+        real_run = subprocess.run
 
-        def fake(command, **kwargs):
+        def fake_build_ext(src, out, network, ver, sha):
+            files = {
+                "manifest.json": json.dumps({"version": ver, "browser_specific_settings": {"gecko": {"id": sign.EXTENSION_IDS[network]}}}),
+                "build-info.json": json.dumps({"version": ver, "commit": sha}),
+            }
+            return self.package(f"moksha-{network}-{ver}-unsigned.xpi", files)
+
+        def fake_sign(pkg, out, sha, network, channel, **kwargs):
+            self.assertEqual(channel, "unlisted")
+            files = {
+                "manifest.json": json.dumps({"version": version, "browser_specific_settings": {"gecko": {"id": sign.EXTENSION_IDS[network]}}}),
+                "build-info.json": json.dumps({"version": version, "commit": sha}),
+                "META-INF/cose.sig": "sig",
+            }
+            return self.package(f"amo-{network}.xpi", files)
+
+        def fake_orch(src, out, ver, sha):
+            arc = out / f"moksha-orchestrator-{ver}-{deploy.ORCHESTRATOR_TARGET}.tar.gz"
+            arc.write_bytes(b"tar")
+            chk = out / (arc.name + ".sha256")
+            chk.write_text("00  " + arc.name + "\n")
+            return arc, chk
+
+        def fake_run(command, **kwargs):
             if command[0] == "gpg":
-                return real(command, **kwargs)
+                return real_run(command, **kwargs)
             commands.append(command)
-            return subprocess.CompletedProcess(command, 0, json.dumps({"draft": True}), "")
-        with patch.object(deploy, "git", return_value=commit + "\trefs/tags/moksha-1.2.3"), \
-                patch.object(deploy.subprocess, "check_output", return_value="notes"), \
-                patch.object(deploy.subprocess, "run", side_effect=fake):
-            deploy.publish(args, version, commit)
-        return commands
+            return subprocess.CompletedProcess(command, 0)
 
-    def test_publish_uploads_signature_with_package(self):
-        commands = self.publish(self.key)
-        package = self.output / "eigenwallet-mainnet-1.2.3.xpi"
-        upload = next(command for command in commands if command[:3] == ["gh", "release", "upload"])
-        self.assertIn(str(package), upload)
-        self.assertIn(str(package) + ".asc", upload)
-        deploy.check_signature(package, Path(str(package) + ".asc"), self.key)
+        fake_sign_mod = argparse.Namespace(sign=fake_sign, EXTENSION_IDS=sign.EXTENSION_IDS)
+        fetch_mod = deploy.load_module(Path(__file__).with_name("fetch-signed-extension.py"), "fetch_signed_extension")
 
-    def test_publish_without_the_requested_secret_key_uploads_nothing(self):
-        with self.assertRaises(subprocess.CalledProcessError):
-            self.publish("0" * 40)
-        self.assertFalse((self.output / "eigenwallet-mainnet-1.2.3.xpi.asc").exists())
+        def load_side_effect(path, name):
+            return fake_sign_mod if name == "moksha_sign" else fetch_mod
+
+        with patch.object(deploy, "check_release_state", return_value=(False, False)), \
+             patch.object(deploy, "git", side_effect=["", "- feat: thing (aaaaaaa)"]), \
+             patch.object(deploy, "prepare_source", return_value=source), \
+             patch.object(deploy, "check_repo_version"), \
+             patch.object(deploy, "preflight"), \
+             patch.object(deploy, "load_module", side_effect=load_side_effect), \
+             patch.object(deploy, "build_extension", side_effect=fake_build_ext), \
+             patch.object(deploy, "build_orchestrator", side_effect=fake_orch), \
+             patch.object(deploy.Path, "is_file", side_effect=lambda p: p.name == "web-ext", autospec=True), \
+             patch.object(deploy.subprocess, "run", side_effect=fake_run), \
+             contextlib.redirect_stdout(io.StringIO()):
+            deploy.release(args)
+
+        tag_cmd = next(c for c in commands if c[:2] == ["git", "tag"])
+        self.assertIn("-s", tag_cmd)
+        self.assertIn(self.key, tag_cmd)
+        upload = next(c for c in commands if c[:3] == ["gh", "release", "upload"])
+        for net in ("mainnet", "testnet"):
+            self.assertIn(str(self.output / f"eigenwallet-{net}-{version}.xpi"), upload)
+            self.assertIn(str(self.output / f"eigenwallet-{net}-{version}.xpi.asc"), upload)
+        orch = str(self.output / f"moksha-orchestrator-{version}-{deploy.ORCHESTRATOR_TARGET}.tar.gz")
+        self.assertIn(orch, upload)
+        self.assertIn(orch + ".asc", upload)
+        self.assertIn("- feat: thing (aaaaaaa)", (self.output / "release-notes.md").read_text())
+
+    def test_release_fails_fast_when_tag_points_to_other_commit(self):
+        args = argparse.Namespace(repository="owner/releases", version="1.2.3", commit="a" * 40, signing_key=self.key, output=self.output)
+        with patch.object(deploy, "git", return_value="b" * 40 + "\trefs/tags/moksha-1.2.3"), \
+             self.assertRaisesRegex(RuntimeError, "already points to"):
+            deploy.release(args)
 
     def verify(self, signature):
         name = "eigenwallet-mainnet-1.2.3.xpi"
@@ -277,19 +302,20 @@ class SignatureTests(unittest.TestCase):
             if path not in site:
                 raise urllib.error.HTTPError(request.full_url, 400 if path.startswith("/sync/") else 404, "", {}, None)
             return contextlib.nullcontext(io.BytesIO(site[path]))
-        args = argparse.Namespace(site_url="https://site.invalid", network="mainnet", output=self.output, signing_key=self.key)
+        args = argparse.Namespace(version="1.2.3", commit="a" * 40, site_url="https://site.invalid",
+                                  network="mainnet", output=self.output, signing_key=self.key)
         with patch.object(deploy.urllib.request, "urlopen", side_effect=urlopen), contextlib.redirect_stdout(io.StringIO()):
-            deploy.verify(args, "1.2.3", "a" * 40)
+            deploy.verify(args)
 
     def test_verify_checks_the_public_signature(self):
         self.verify(lambda package: deploy.sign_detached(package, self.key).read_bytes())
-        self.assertEqual(json.loads((self.output / "verification.json").read_text())["signing_key"], self.key)
+        self.assertEqual(json.loads((self.output / "verification-mainnet.json").read_text())["signing_key"], self.key)
 
     def test_verify_rejects_a_public_signature_over_other_bytes(self):
         other = self.package("other.xpi", {"wallet.js": "other wallet"})
         with self.assertRaisesRegex(RuntimeError, "not valid"):
             self.verify(lambda package: deploy.sign_detached(other, self.key).read_bytes())
-        self.assertFalse((self.output / "verification.json").exists())
+        self.assertFalse((self.output / "verification-mainnet.json").exists())
 
 
 if __name__ == "__main__":

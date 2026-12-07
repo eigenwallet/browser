@@ -19,10 +19,12 @@ import zipfile
 SERVICE = "org.eigenwallet.moksha.amo"
 ACCOUNT = "release-signing"
 ROOT = Path(__file__).resolve().parents[2]
-EXTENSION_ID = "moksha@eigenwallet.org"
+EXTENSION_IDS = {
+    "mainnet": "moksha@eigenwallet.org",
+    "testnet": "moksha-testnet@eigenwallet.org",
+}
 AMO_API = "https://addons.mozilla.org/api/v5/"
 LISTING = Path(__file__).with_name("amo-listing.json")
-PRIVACY_POLICY = Path(__file__).with_name("amo-privacy-policy.md")
 
 
 def credentials(text):
@@ -70,15 +72,24 @@ def contains_todo(value):
     return isinstance(value, str) and "TODO" in value
 
 
-def amo_metadata(version, channel, network):
-    notes = f"Eigenwallet is a Bitcoin–Monero atomic-swap wallet. All executable code and the Rust/WASM engine are bundled. The attached source contains build-for-review.sh and REVIEWER-BUILD.md. Test without funds by creating an empty wallet. The release notes are in the {version} section of moksha/CHANGELOG.md in the attached source."
+def amo_metadata(version, channel, network, listing_path=None):
+    notes = (
+        f"Eigenwallet {version} ({network}) is a Bitcoin–Monero atomic-swap wallet. "
+        "All executable code and the Rust/WASM engine are bundled. "
+        "The attached source contains build-for-review.sh and REVIEWER-BUILD.md. "
+        "Test without funds by creating an empty wallet."
+    )
     if channel == "unlisted":
         return {"version": {"approval_notes": notes}}
     if network != "mainnet":
         raise ValueError("Only the mainnet extension can be listed")
-    listing = json.loads(LISTING.read_text())
-    if contains_todo(listing) or "TODO" in PRIVACY_POLICY.read_text():
-        raise ValueError(f"Replace every TODO in {LISTING.name} and {PRIVACY_POLICY.name} first")
+    path = LISTING if listing_path is None else Path(listing_path)
+    listing = json.loads(path.read_text())
+    if contains_todo(listing):
+        raise ValueError(f"Replace every TODO in {path.name} first")
+    if "privacy_policy" not in listing:
+        raise ValueError(f"Missing privacy_policy in {path.name}")
+    listing.pop("privacy_policy")
     return listing | {"version": listing.get("version", {}) | {"approval_notes": notes}}
 
 
@@ -92,28 +103,38 @@ def amo_token(keys):
     return (message + b"." + base64.urlsafe_b64encode(signature).rstrip(b"=")).decode()
 
 
-def set_privacy_policy(keys):
-    url = AMO_API + f"addons/addon/{urllib.parse.quote(EXTENSION_ID)}/eula_policy/"
-    body = json.dumps({"privacy_policy": {"en-US": PRIVACY_POLICY.read_text()}}).encode()
+def set_privacy_policy(keys, network="mainnet", listing_path=None):
+    path = LISTING if listing_path is None else Path(listing_path)
+    listing = json.loads(path.read_text())
+    policy = listing.get("privacy_policy")
+    if not policy or contains_todo(policy):
+        raise ValueError(f"Missing or incomplete privacy_policy in {path.name}")
+    url = AMO_API + f"addons/addon/{urllib.parse.quote(EXTENSION_IDS[network])}/eula_policy/"
+    body = json.dumps({"privacy_policy": policy}).encode()
     request = urllib.request.Request(url, data=body, method="PATCH", headers={
         "Authorization": "JWT " + amo_token(keys), "Content-Type": "application/json"})
     with urllib.request.urlopen(request, timeout=60):
         pass
 
 
-def sign(package, output, commit, network, channel):
+def sign(package, output, commit, network, channel, *, repo_root=ROOT, require_tag=True, web_ext=None):
+    if network not in EXTENSION_IDS:
+        raise ValueError(f"Unsupported network: {network}")
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise ValueError("A full release commit is required")
-    version = json.loads((ROOT / "moksha/web/package.json").read_text())["version"]
-    metadata_json = amo_metadata(version, channel, network)
-    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
-    if head != commit or subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT):
+    version = json.loads((repo_root / "moksha/web/package.json").read_text())["version"]
+    listing_path = LISTING if repo_root == ROOT else repo_root / "moksha/deploy/amo-listing.json"
+    metadata_json = amo_metadata(version, channel, network, listing_path=listing_path)
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo_root, text=True).strip()
+    if head != commit or subprocess.check_output(["git", "status", "--porcelain"], cwd=repo_root):
         raise RuntimeError("Sign only from a clean checkout of the release commit")
-    tag_commit = subprocess.check_output(["git", "rev-parse", f"moksha-{version}^{{commit}}"], cwd=ROOT, text=True).strip()
-    if tag_commit != commit:
-        raise RuntimeError("The release tag does not match the checkout")
+    if require_tag:
+        tag_commit = subprocess.check_output(["git", "rev-parse", f"moksha-{version}^{{commit}}"], cwd=repo_root, text=True).strip()
+        if tag_commit != commit:
+            raise RuntimeError("The release tag does not match the checkout")
     output.mkdir(parents=True, exist_ok=True)
-    attempt = Path(tempfile.mkdtemp(prefix="sign-", dir=output))
+    attempt = Path(tempfile.mkdtemp(prefix=f"sign-{network}-", dir=output))
+    expected_id = EXTENSION_IDS[network]
     with zipfile.ZipFile(package) as archive:
         names = archive.namelist()
         if len(names) != len(set(names)) or any(Path(n).is_absolute() or ".." in Path(n).parts for n in names):
@@ -121,11 +142,11 @@ def sign(package, output, commit, network, channel):
         manifest = json.loads(archive.read("manifest.json"))
         if json.loads(archive.read("build-info.json")) != {"version": version, "commit": commit}:
             raise ValueError("Package build identity does not match the release")
-        if manifest["version"] != version or manifest["browser_specific_settings"]["gecko"]["id"] != EXTENSION_ID:
+        if manifest["version"] != version or manifest["browser_specific_settings"]["gecko"]["id"] != expected_id:
             raise ValueError("Unexpected extension version or ID")
         archive.extractall(attempt / "extension")
     source = attempt / "source.zip"
-    subprocess.run(["git", "archive", "--format=zip", f"--output={source}", commit], cwd=ROOT, check=True)
+    subprocess.run(["git", "archive", "--format=zip", f"--output={source}", commit], cwd=repo_root, check=True)
     sha = hashlib.sha256(package.read_bytes()).hexdigest()
     build = f'''#!/bin/sh
 set -eu
@@ -142,16 +163,17 @@ echo '{sha}  out/packages/moksha-{network}-{version}-unsigned.xpi' | sha256sum -
         if {"build-for-review.sh", "REVIEWER-BUILD.md"} & set(archive.namelist()):
             raise RuntimeError("Reviewer instructions would overwrite release source files")
         archive.writestr("build-for-review.sh", build)
-        archive.writestr("REVIEWER-BUILD.md", f"# Rebuild Eigenwallet {version}\n\nSource commit: {commit}.\nRun `sh build-for-review.sh` with Docker BuildKit on Linux.\nNetwork access is required for pinned dependencies; credentials are not required.\nThe extension uses committed release-settings.json, independent of website deployment settings.\n")
+        archive.writestr("REVIEWER-BUILD.md", f"# Rebuild Eigenwallet {version} ({network})\n\nSource commit: {commit}.\nRun `sh build-for-review.sh` with Docker BuildKit on Linux.\nNetwork access is required for pinned dependencies; credentials are not required.\nThe extension uses committed release-settings.json, independent of website deployment settings.\n")
     metadata = attempt / "metadata.json"
     metadata.write_text(json.dumps(metadata_json))
     keys = keychain_credentials()
     if channel == "listed":
-        set_privacy_policy(keys)
+        set_privacy_policy(keys, network, listing_path=listing_path)
     env = os.environ.copy()
     env.update(WEB_EXT_API_KEY=keys["jwt_issuer"], WEB_EXT_API_SECRET=keys["jwt_secret"])
     approval_timeout = "900000" if channel == "unlisted" else "0"
-    command = [str(ROOT / "node_modules/.bin/web-ext"), "sign", "--channel", channel,
+    web_ext_bin = Path(web_ext) if web_ext is not None else ROOT / "node_modules/.bin/web-ext"
+    command = [str(web_ext_bin), "sign", "--channel", channel,
                "--source-dir", str(attempt / "extension"), "--artifacts-dir", str(attempt / "signed"),
                "--upload-source-code", str(source), "--amo-metadata", str(metadata),
                "--no-input", "--no-config-discovery", "--timeout", "900000", "--approval-timeout", approval_timeout]
@@ -168,8 +190,12 @@ echo '{sha}  out/packages/moksha-{network}-{version}-unsigned.xpi' | sha256sum -
         raise RuntimeError("Signing did not complete; inspect the log before retrying the same version")
     if channel == "listed":
         print("Submitted for review. Download the signed package from the AMO version page after approval.")
-        return
-    print(f"Signed package directory: {attempt / 'signed'}")
+        return None
+    signed_files = sorted((attempt / "signed").glob("*.xpi"))
+    if len(signed_files) != 1:
+        raise RuntimeError(f"Expected 1 signed XPI in {attempt / 'signed'}, found {len(signed_files)}")
+    print(f"Signed package: {signed_files[0]}")
+    return signed_files[0]
 
 
 def main():
