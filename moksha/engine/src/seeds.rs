@@ -3,7 +3,7 @@ use anyhow::{bail, Context, Result};
 use automerge::{transaction::Transactable, ActorId, ReadDoc, ScalarValue, Value, ROOT};
 use bip39::Mnemonic;
 use bitcoin::Network;
-use moksha_protocol::{DocumentDiagnostics, DocumentRole};
+use moksha_protocol::{DocumentDiagnostics, DocumentRole, RememberedWallet};
 use moksha_store::document::Document;
 use serde::{Deserialize, Serialize};
 use std::{cell::RefCell, collections::BTreeSet};
@@ -12,12 +12,6 @@ const SEEDS_FILE: &str = "eigenwallet-seeds.automerge";
 
 thread_local! {
     static SEEDS: RefCell<Option<SeedStore>> = const { RefCell::new(None) };
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct RememberedSeed {
-    pub(crate) id: String,
-    pub(crate) created_at_ms: f64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -77,7 +71,7 @@ impl SeedStore {
             .context("Could not remember this wallet's seed")
     }
 
-    fn list(&self, network: Network) -> Result<Vec<RememberedSeed>> {
+    fn list(&self, network: Network) -> Result<Vec<RememberedWallet>> {
         let mut wallets = self.document.read(|document| {
             let mut wallets = Vec::new();
             for encoded_key in document.keys(ROOT) {
@@ -100,7 +94,7 @@ impl SeedStore {
                     .parse::<Mnemonic>()
                     .context("A remembered wallet's stored seed is not a valid seed phrase")?;
                 wallets.push((
-                    RememberedSeed {
+                    RememberedWallet {
                         id: fingerprint(&mnemonic),
                         created_at_ms: stored.created_at_ms,
                     },
@@ -170,7 +164,7 @@ pub async fn remember(network: Network, mnemonic: &Mnemonic) -> Result<()> {
         .await
 }
 
-pub async fn list(network: Network) -> Result<Vec<RememberedSeed>> {
+pub async fn list(network: Network) -> Result<Vec<RememberedWallet>> {
     store().await?.list(network)
 }
 

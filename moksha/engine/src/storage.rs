@@ -49,12 +49,6 @@ pub(crate) fn swap_database() -> Result<AutomergeDatabase> {
     Ok(AutomergeDatabase::new(active_wallet()?)?)
 }
 
-pub(crate) async fn finished_swap_count(network: Network, fingerprint: &str) -> Result<u32> {
-    let actor = crate::seeds::actor_id().await?;
-    let document = open_wallet_document(network, fingerprint, actor).await?;
-    Ok(AutomergeDatabase::new(document)?.finished_swap_count()?)
-}
-
 fn wallet_file(network: Network, fingerprint: &str) -> Result<String> {
     Ok(format!(
         "eigenwallet-browser-swaps-{}-{fingerprint}.automerge",

@@ -1,6 +1,6 @@
 [package]
 name = "moksha-engine"
-version = "0.14.0"
+version = "1.0.1"
 edition = "2021"
 publish = false
 description = "A browser-based taker (Bob), compiled to WebAssembly"

@@ -3,10 +3,11 @@ use super::{
     seed_details_transition, seed_for, seed_resolution_transition, seed_route_transition,
     SeedResolution, SetupFlow,
 };
-use crate::seeds::RememberedSeed;
 use bitcoin::Network;
 use moksha_bitcoin_wallet::SeedOrigin;
-use moksha_protocol::{SeedChoiceError, WalletSetupChoice, WalletSetupResponse, WalletSetupRoute};
+use moksha_protocol::{
+    RememberedWallet, SeedChoiceError, WalletSetupChoice, WalletSetupResponse, WalletSetupRoute,
+};
 
 #[wasm_bindgen_test::wasm_bindgen_test]
 async fn an_invalid_phrase_is_a_typed_rejection_with_its_context() {
@@ -40,11 +41,11 @@ async fn an_invalid_phrase_is_a_typed_rejection_with_its_context() {
 #[wasm_bindgen_test::wasm_bindgen_test]
 fn reopening_a_named_wallet_opens_it_or_asks_without_generating_a_seed() {
     let remembered = [
-        RememberedSeed {
+        RememberedWallet {
             id: "other".to_owned(),
             created_at_ms: 1.0,
         },
-        RememberedSeed {
+        RememberedWallet {
             id: "remembered".to_owned(),
             created_at_ms: 2.0,
         },

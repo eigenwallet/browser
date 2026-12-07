@@ -49,7 +49,14 @@ COPY . .
 COPY --from=wasm-builder /build/core/moksha/engine moksha/engine
 COPY --from=wasm-builder /build/core/src-gui-shared/src/models/tauriModel.ts src-gui-shared/src/models/
 
-RUN apt-get update && apt-get install -y --no-install-recommends python3 && rm -rf /var/lib/apt/lists/*
+RUN sed -i \
+        -e 's|https\?://deb.debian.org/debian-security|http://snapshot.debian.org/archive/debian-security/20251020T000000Z|' \
+        -e 's|https\?://deb.debian.org/debian|http://snapshot.debian.org/archive/debian/20251020T000000Z|' \
+        /etc/apt/sources.list.d/debian.sources && \
+    grep -q 'snapshot.debian.org' /etc/apt/sources.list.d/debian.sources && \
+    apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 update && \
+    apt-get -o Acquire::Retries=5 install --yes --no-install-recommends python3 gpgv && \
+    rm -rf /var/lib/apt/lists/*
 RUN corepack enable && corepack install
 RUN yarn install --immutable
 
@@ -70,9 +77,26 @@ COPY --from=web-builder /build/www /www
 COPY --from=web-builder /build/packages /packages
 
 FROM web-builder AS signed
-ARG MOKSHA_RELEASE_REPOSITORY=eigenwallet/core-wasm-deploy
+ARG MOKSHA_RELEASE_REPOSITORY=eigenwallet/moksha
+ARG MOKSHA_SIGNED_NONCE=""
 RUN --mount=type=secret,id=github_token,required=true \
-    python3 moksha/deploy/fetch-signed-extension.py /build/www-server /build/packages "$VITE_NETWORK" "$MOKSHA_RELEASE_REPOSITORY" /run/secrets/github_token
+    : "$MOKSHA_SIGNED_NONCE" && \
+    python3 moksha/deploy/fetch-signed-extension.py /build/www-server /build/packages "$VITE_NETWORK" "$MOKSHA_RELEASE_REPOSITORY" /run/secrets/github_token utils/gpg_keys/binarybaron.asc
+
+FROM rust:1.97.1-bookworm@sha256:14bc9c5966e7b3a385794b3d5389a8765668342025fbcc7b2e3d2866ac4bd8c3 AS orchestrator-builder
+WORKDIR /build/core
+COPY . .
+ARG VITE_GIT_COMMIT
+ARG MOKSHA_VERSION
+RUN set -eu; \
+    test -n "$VITE_GIT_COMMIT"; \
+    test -n "$MOKSHA_VERSION"; \
+    VERGEN_GIT_SHA="$VITE_GIT_COMMIT" cargo test --locked -p moksha-orchestrator; \
+    VERGEN_GIT_SHA="$VITE_GIT_COMMIT" cargo build --locked --release -p moksha-orchestrator; \
+    test "$(target/release/moksha-orchestrator --version)" = "moksha-orchestrator $MOKSHA_VERSION ($VITE_GIT_COMMIT)"
+
+FROM scratch AS orchestrator
+COPY --from=orchestrator-builder /build/core/target/release/moksha-orchestrator /moksha-orchestrator
 
 FROM --platform=$BUILDPLATFORM nginxinc/nginx-unprivileged@sha256:9b87ad3dd9f431c733f19dfb278c7eb3dba9dca381942c79818bb42f1a566a83 AS server
 COPY --from=signed /build/www-server /usr/share/nginx/html

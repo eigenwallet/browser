@@ -179,6 +179,12 @@ async function engineWasmHash(bytes) {
     .slice(0, 16);
 }
 
+function noHttpCache() {
+  const fetchWithCache = globalThis.fetch.bind(globalThis);
+  globalThis.fetch = (input, init) =>
+    fetchWithCache(input, { cache: "no-store", ...init });
+}
+
 let send;
 try {
   console.info?.("Engine worker loading WebAssembly module");
@@ -189,6 +195,7 @@ try {
   postMessage(JSON.stringify({ engineWasmHash: await engineWasmHash(bytes) }));
   postLoad({ phase: "starting" });
   await init({ module_or_path: compilationResponse });
+  noHttpCache();
   start();
   console.info?.("Engine worker started");
 } catch (err) {

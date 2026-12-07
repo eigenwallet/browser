@@ -190,12 +190,24 @@ pub async fn estimate_lock_amount(
     match input {
         BitcoinLockAmountInput::Entered { entered_sats } => {
             let entered = Amount::from_sat(entered_sats);
-            let lock_fee =
-                estimate_fee_for_target(wallet, FEE_TARGET_BLOCK, weight, Some(entered)).await?;
-            let fee = lock_fee.checked_add(backup).context("The fees overflow")?;
-            let lock = entered
-                .checked_sub(fee)
+            let budget = entered
+                .checked_sub(backup)
                 .context("The estimated fees exceed the entered amount")?;
+            let fee_rate = status_fee_rate(wallet).await?;
+            let lock_fee = |lock: u64| -> Result<u64> {
+                let fee = estimate_fee(
+                    weight,
+                    Some(Amount::from_sat(lock)),
+                    fee_rate,
+                    FeeRate::BROADCAST_MIN,
+                )?;
+                Ok(fee.to_sat())
+            };
+            let smallest = bitcoin_wallet::DUST_AMOUNT.to_sat() + 1;
+            let lock = Amount::from_sat(largest_lock(budget.to_sat(), smallest, lock_fee)?);
+            let fee = entered
+                .checked_sub(lock)
+                .context("The lock exceeds the entered amount")?;
 
             Ok(LockAmountEstimate {
                 entered,
@@ -222,3 +234,48 @@ pub async fn estimate_lock_amount(
         }
     }
 }
+
+const LARGEST_LOCK_ROUNDS: usize = 8;
+
+fn largest_lock(budget: u64, smallest: u64, fee: impl Fn(u64) -> Result<u64>) -> Result<u64> {
+    let fits = |lock: u64| -> Result<bool> {
+        let total = lock
+            .checked_add(fee(lock)?)
+            .context("The lock and its fee overflow")?;
+        Ok(total <= budget)
+    };
+    if budget < smallest {
+        bail!("The estimated fees exceed the entered amount");
+    }
+
+    let mut hi = budget;
+    for _ in 0..LARGEST_LOCK_ROUNDS {
+        if fits(hi)? {
+            return Ok(hi);
+        }
+        let lo = budget.saturating_sub(fee(hi)?).max(smallest);
+        if !fits(lo)? {
+            if lo == smallest {
+                bail!("The estimated fees exceed the entered amount");
+            }
+            hi = lo;
+            continue;
+        }
+
+        let mut lo = lo;
+        while hi - lo > 1 {
+            let mid = lo + (hi - lo) / 2;
+            if fits(mid)? {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        return Ok(lo);
+    }
+
+    bail!("The lock for the entered amount did not settle after {LARGEST_LOCK_ROUNDS} rounds")
+}
+
+#[cfg(test)]
+mod tests;

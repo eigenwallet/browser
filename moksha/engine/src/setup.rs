@@ -1,13 +1,12 @@
 use crate::channel::pending::await_setup_response;
 use crate::open_wallet::WalletSettings;
-use crate::seeds::RememberedSeed;
 use anyhow::{Context as _, Result};
 use bip39::{Language, Mnemonic};
 use bitcoin::Network;
 use moksha_bitcoin_wallet::SeedOrigin;
 use moksha_protocol::{
-    Emitter, FinishedSwapCount, RememberedWallet, SeedChoiceError, WalletSetupChoice,
-    WalletSetupResponse, WalletSetupRoute, WalletSetupStep,
+    Emitter, SeedChoiceError, WalletSetupChoice, WalletSetupResponse, WalletSetupRoute,
+    WalletSetupStep,
 };
 
 enum SetupFlow {
@@ -63,7 +62,7 @@ async fn initial_flow(network: Network, remembered_wallet: Option<&str>) -> Resu
 }
 
 fn initial_flow_transition(
-    wallets: &[RememberedSeed],
+    wallets: &[moksha_protocol::RememberedWallet],
     remembered_wallet: Option<&str>,
 ) -> SetupFlow {
     if let Some(id) = remembered_wallet {
@@ -179,7 +178,7 @@ fn introduction_transition(response: WalletSetupResponse) -> Result<SetupFlow> {
 }
 
 async fn request_seed_route(network: Network, emitter: &impl Emitter) -> Result<SetupFlow> {
-    let wallets = remembered_wallets(network).await?;
+    let wallets = crate::seeds::list(network).await?;
     let step = WalletSetupStep::ChooseSeed { wallets };
     let response = await_setup_response(emitter, step, None).await?;
 
@@ -200,7 +199,7 @@ async fn request_seed_details(
     route: WalletSetupRoute,
     error: Option<SeedChoiceError>,
 ) -> Result<SetupFlow> {
-    let wallets = remembered_wallets(network).await?;
+    let wallets = crate::seeds::list(network).await?;
     let step = WalletSetupStep::SeedDetails {
         route,
         error,
@@ -243,30 +242,6 @@ fn choice_matches_route(route: WalletSetupRoute, choice: &WalletSetupChoice) -> 
                 WalletSetupChoice::ExistingSeed { .. }
             )
     )
-}
-
-async fn remembered_wallets(network: Network) -> Result<Vec<RememberedWallet>> {
-    let mut wallets = Vec::new();
-    for RememberedSeed { id, created_at_ms } in crate::seeds::list(network).await? {
-        let finished_swaps = match crate::storage::finished_swap_count(network, &id).await {
-            Ok(count) => FinishedSwapCount::Counted(count),
-            Err(error) => {
-                let error = format!("{error:#}");
-                tracing::warn!(
-                    wallet = %id,
-                    error = %error,
-                    "Could not count the swaps of a wallet"
-                );
-                FinishedSwapCount::Unreadable(error)
-            }
-        };
-        wallets.push(RememberedWallet {
-            id,
-            created_at_ms,
-            finished_swaps,
-        });
-    }
-    Ok(wallets)
 }
 
 async fn request_seed_backup(

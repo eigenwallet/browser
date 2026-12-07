@@ -57,8 +57,8 @@ pub use wallet::{
     WalletTransaction, WalletTransactionConfirmation, WalletTransactionSwap,
 };
 pub use wallet_setup::{
-    FinishedSwapCount, RememberedWallet, SeedChoiceError, WalletSetupChoice, WalletSetupRequest,
-    WalletSetupResponse, WalletSetupRoute, WalletSetupStep,
+    RememberedWallet, SeedChoiceError, WalletSetupChoice, WalletSetupRequest, WalletSetupResponse,
+    WalletSetupRoute, WalletSetupStep,
 };
 
 #[cfg(test)]

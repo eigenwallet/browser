@@ -8,9 +8,7 @@ use self::apollo::{after_stored_stamp, apollo_progress_in, apollo_swap_ids, put_
 use self::conflict_policy::{
     observe_membership, observe_stamped, resolve_membership, resolve_write_once, StampedValue,
 };
-use self::history::{
-    is_finished_taker_swap, paginate_finished_records, past_swap_rows, wallet_transaction_swaps,
-};
+use self::history::{paginate_finished_records, past_swap_rows, wallet_transaction_swaps};
 use self::resumable::{resumable_entries, resumable_swap_scan};
 use self::scan::{
     auto_resume_scan, blocks, fail_blocked_swap, monero_address_scan, peer_address_scan,
@@ -216,10 +214,6 @@ impl AutomergeDatabase {
         parse_monero_address(&address, swap_id)
     }
 
-    fn apollo_progress(&self, swap_id: Uuid) -> Result<Option<ApolloProgress>, SwapDbError> {
-        self.read(|document| apollo_progress_in(document, swap_id))
-    }
-
     fn peer(&self, swap_id: Uuid) -> Result<Option<PeerId>, SwapDbError> {
         let scan = self.read(|document| peer_scan(document, swap_id))?;
         fail_blocked_swap(&scan.issues, swap_id)?;
@@ -324,11 +318,7 @@ impl AutomergeDatabase {
     fn past_swaps_page(&self, limit: u32, offset: u32) -> Result<PastSwapsPage, SwapDbError> {
         let (finished, next_offset) =
             paginate_finished_records(self.ordered_swap_records()?, limit, offset)?;
-        let swaps = past_swap_rows(
-            finished,
-            |id| self.monero_redeem_address(id),
-            |id| self.apollo_progress(id),
-        );
+        let swaps = past_swap_rows(finished, |id| self.monero_redeem_address(id));
 
         Ok(PastSwapsPage {
             swaps,
@@ -444,26 +434,11 @@ impl AutomergeDatabase {
         self.past_swaps_page(limit, offset)
     }
 
-    pub fn finished_swap_count(&self) -> Result<u32, SwapDbError> {
-        let records = self.ordered_swap_records()?;
-        let count = records
-            .iter()
-            .filter(|record| is_finished_taker_swap(record))
-            .count();
-        u32::try_from(count).map_err(|_| {
-            SwapDbError::InvalidData("The number of finished swaps is too large".to_owned())
-        })
-    }
-
     pub fn swaps_by_bitcoin_txid(
         &self,
     ) -> Result<HashMap<String, WalletTransactionSwap>, SwapDbError> {
         let records = self.ordered_swap_records()?;
-        wallet_transaction_swaps(
-            records,
-            |id| self.monero_redeem_address(id),
-            |id| self.apollo_progress(id),
-        )
+        wallet_transaction_swaps(records, |id| self.monero_redeem_address(id))
     }
 
     pub async fn auto_resumable_swap_ids(&self) -> Result<Vec<Uuid>, SwapDbError> {
@@ -753,7 +728,7 @@ impl Database for AutomergeDatabase {
     }
 
     async fn get_apollo_progress(&self, swap_id: Uuid) -> anyhow::Result<Option<ApolloProgress>> {
-        Ok(self.apollo_progress(swap_id)?)
+        Ok(self.read(|document| apollo_progress_in(document, swap_id))?)
     }
 
     async fn insert_apollo_if_absent(

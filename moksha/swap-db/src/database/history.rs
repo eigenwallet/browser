@@ -8,11 +8,11 @@ use monero_address::MoneroAddress;
 use std::collections::HashMap;
 use swap_core::bitcoin::{CancelTimelock, PunishTimelock, TxLock};
 use swap_core::monero::TxHash;
-use swap_machine::bob::{ApolloProgress, BobState, State6};
+use swap_machine::bob::{BobState, State6};
 use swap_machine::common::State;
 use uuid::Uuid;
 
-pub(super) fn is_finished_taker_swap(record: &SwapRecord) -> bool {
+fn is_finished_taker_swap(record: &SwapRecord) -> bool {
     let State::Bob(state) = &record.last_state else {
         return false;
     };
@@ -59,13 +59,12 @@ pub(super) fn paginate_finished_records(
 pub(super) fn past_swap_rows(
     records: Vec<SwapRecord>,
     address_of: impl Fn(Uuid) -> Result<MoneroAddress, SwapDbError>,
-    apollo_of: impl Fn(Uuid) -> Result<Option<ApolloProgress>, SwapDbError>,
 ) -> Vec<PastSwapRow> {
     let mut rows = Vec::new();
     for record in records {
         let swap_id = record.swap_id;
         let finished_at_micros = record.last_order.micros();
-        match past_swap_row(record, &address_of, &apollo_of) {
+        match past_swap_row(record, &address_of) {
             Ok(swap) => rows.push(PastSwapRow::Readable(swap)),
             Err(error) => {
                 let error = error.to_string();
@@ -88,7 +87,6 @@ pub(super) fn past_swap_rows(
 fn past_swap_row(
     record: SwapRecord,
     address_of: impl Fn(Uuid) -> Result<MoneroAddress, SwapDbError>,
-    apollo_of: impl Fn(Uuid) -> Result<Option<ApolloProgress>, SwapDbError>,
 ) -> Result<PastSwap, SwapDbError> {
     let State::Bob(last_state) = &record.last_state else {
         return Err(SwapDbError::InvalidData(format!(
@@ -103,8 +101,7 @@ fn past_swap_row(
             record.swap_id
         ))
     })?;
-    let apollo = apollo_of(record.swap_id)?;
-    let transactions = swap_transactions(&states, last_state, apollo.as_ref())?;
+    let transactions = swap_transactions(&states, last_state)?;
 
     Ok(PastSwap {
         swap_id: record.swap_id.to_string(),
@@ -175,7 +172,6 @@ fn agreed_amounts(states: &[BobState]) -> Option<(u64, u64)> {
 pub(super) fn wallet_transaction_swaps(
     records: Vec<SwapRecord>,
     address_of: impl Fn(Uuid) -> Result<MoneroAddress, SwapDbError>,
-    apollo_of: impl Fn(Uuid) -> Result<Option<ApolloProgress>, SwapDbError>,
 ) -> Result<HashMap<String, WalletTransactionSwap>, SwapDbError> {
     let mut swaps = HashMap::new();
     for record in records {
@@ -186,8 +182,7 @@ pub(super) fn wallet_transaction_swaps(
         let Some((btc_amount, xmr_amount)) = agreed_amounts(&states) else {
             continue;
         };
-        let apollo = apollo_of(record.swap_id)?;
-        let transactions = swap_transactions(&states, last_state, apollo.as_ref())?;
+        let transactions = swap_transactions(&states, last_state)?;
         let monero_receive_address = address_of(record.swap_id)?.to_string();
         let finished_at_micros =
             swap_machine::bob::is_swap_complete(last_state).then(|| record.last_order.micros());
@@ -224,16 +219,12 @@ fn swap_transaction(kind: SwapTransactionKind, txid: impl ToString) -> SwapTrans
 fn swap_transactions(
     states: &[BobState],
     last_state: &BobState,
-    apollo: Option<&ApolloProgress>,
 ) -> Result<Vec<SwapTransaction>, SwapDbError> {
     use SwapTransactionKind as Kind;
 
     let mut transactions = Vec::new();
     if let Some(terms) = agreed_terms(states) {
         transactions.push(swap_transaction(Kind::BitcoinLock, terms.tx_lock.txid()));
-    }
-    if let Some(ApolloProgress::Published(tx) | ApolloProgress::Confirmed(tx)) = apollo {
-        transactions.push(swap_transaction(Kind::BitcoinApollo, tx.compute_txid()));
     }
     if let Some(proof) = states.iter().find_map(|state| match state {
         BobState::XmrLockTransactionSeen {
@@ -311,7 +302,7 @@ fn swap_transactions(
                     ))
                 })?
                 .txid(),
-            Kind::BitcoinLock | Kind::BitcoinApollo | Kind::MoneroLock | Kind::MoneroRedeem => {
+            Kind::BitcoinLock | Kind::MoneroLock | Kind::MoneroRedeem => {
                 return Err(SwapDbError::InvalidData(format!(
                     "A {kind:?} transaction is not rebuilt from the cancel state"
                 )));
