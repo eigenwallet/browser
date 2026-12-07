@@ -30,14 +30,19 @@ RESULT = re.compile(r"test ([\w:]+) \.\.\. (ok|FAILED|ignored)\b")
 SUMMARY = re.compile(r"test result: (\w+)\. (\d+) passed; (\d+) failed; (\d+) ignored.*?finished in ([\d.]+)s")
 BINARY = re.compile(r"^\s+Running ")
 FAILURE_HEADER = re.compile(r"^---- (\S+) (?:stdout|output) ----")
+COLOR_CODE = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def read_plain(path):
+    return COLOR_CODE.sub("", open(path, errors="replace").read())
 
 
 def parse(log):
-    text = open(log, errors="replace").read()
+    text = read_plain(log)
     lines = text.splitlines()
     cargo_log = log[: -len(".log")] + ".cargo.log"
     try:
-        binaries = sum(1 for line in open(cargo_log, errors="replace") if BINARY.match(line))
+        binaries = sum(1 for line in read_plain(cargo_log).splitlines() if BINARY.match(line))
     except OSError:
         binaries = 0
     results = OrderedDict()
