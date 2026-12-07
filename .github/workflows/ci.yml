@@ -98,7 +98,7 @@ jobs:
           VITE_SITE_URL: https://moksha.ci.invalid/
           MOKSHA_MAINNET_SYNC_SERVER_URLS: https://sync.ci.invalid
           MOKSHA_TESTNET_SYNC_SERVER_URLS: https://sync.ci.invalid
-        run: just moksha engine
+        run: just bindings && just moksha engine
       - name: Build regtest engine for UI E2E
         run: just moksha test e2e-engine
       - name: Upload UI E2E engine Wasm
