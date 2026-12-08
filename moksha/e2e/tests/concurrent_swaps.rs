@@ -41,7 +41,7 @@ async fn concurrent_swaps() {
 
         steps::wait_until_spent(&ctx.esplora_url(), &deposit, LOCK).await?;
         steps::wait_for_balance(firefox, tabs, btc * 2..=btc * 9).await?;
-        widget_keeps_form(firefox, tabs).await?;
+        widget_says_started(firefox, tabs).await?;
 
         let second_address = ctx
             .bob_donation_monero_wallet
@@ -108,22 +108,33 @@ fn locked_monero(swap: &alice::Swap) -> Result<monero::Amount> {
     Ok(state3.xmr)
 }
 
-async fn widget_keeps_form(firefox: &Firefox, tabs: &Tabs) -> Result<()> {
+async fn widget_says_started(firefox: &Firefox, tabs: &Tabs) -> Result<()> {
     firefox.switch_to(&tabs.site).await?;
     firefox.enter_widget(PAGE).await?;
     let cards = firefox
         .wait_until(
-            "the widget to show the swap form while the first swap runs",
+            "the widget to say that the first swap started",
             PAGE,
-            "if (!document.querySelector('[data-testid=\"swap-sats\"]')) return null;
+            "if (!document.querySelector('[data-testid=\"widget-swap-started\"]')) return null;
              return { cards: document.querySelectorAll('[data-testid^=\"swap-card-\"]').length };",
             json!([]),
         )
         .await?;
     ensure!(
         cards == json!({ "cards": 0 }),
-        "The widget shows swap cards beside its form: {cards}"
+        "The widget shows swap cards: {cards}"
     );
+    firefox.screenshot("widget-swap-started").await?;
+    firefox.click("widget-start-next", PAGE).await?;
+    firefox
+        .wait_until(
+            "the widget to show the swap form again",
+            PAGE,
+            "const sats = document.querySelector('[data-testid=\"swap-sats\"]');
+             return !!sats && !sats.closest('[inert]');",
+            json!([]),
+        )
+        .await?;
     firefox.screenshot("widget-form-beside-swap").await
 }
 
