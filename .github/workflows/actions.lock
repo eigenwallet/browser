@@ -47,6 +47,9 @@ workflows:
         - 'actions/github-script@v7.1.0'
     '.github/workflows/moksha-release.yml':
         - 'actions/checkout@v4.4.0'
+    '.github/workflows/moksha-website.yml':
+        - 'actions/checkout@v4.4.0'
+        - 'actions/setup-node@v4.4.0'
     '.github/workflows/preview-release.yml':
         - 'actionhippie/swap-space@v1.1.0'
         - 'actions/checkout@v4.1.7'
