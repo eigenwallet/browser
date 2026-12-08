@@ -27,10 +27,7 @@ import { historySlice } from "@/state/historySlice";
 import { swapsSlice } from "@/state/swapsSlice";
 import { swapCardsSlice } from "@/state/swapCardsSlice";
 import { websitesSlice } from "@/state/websitesSlice";
-import {
-  browserSettingsSlice,
-  swapTutorialFinished,
-} from "@/state/browserSettingsSlice";
+import { browserSettingsSlice } from "@/state/browserSettingsSlice";
 import {
   bitcoinLockSlice,
   bitcoinQuickAmountSelected,
@@ -44,7 +41,7 @@ import {
   resumeSwap,
   sendCommand,
 } from "@/engine-client/engine";
-import { openWallet } from "@/widgetTransport";
+import { openWallet, openWidgetSwap, verifyWidget } from "@/widgetTransport";
 
 vi.mock("@/state/store", async () => ({
   useBrowserSelector: (await import("react-redux")).useSelector,
@@ -77,6 +74,7 @@ const setVerifying = (active: boolean) => {
 vi.mock("@/widgetTransport", () => ({
   cancelWidgetSetup: vi.fn(),
   openWallet: vi.fn(),
+  openWidgetSwap: vi.fn(),
   reportWidgetHeight: vi.fn(),
   subscribeWidgetConnection: () => () => {},
   verifyWidget: vi.fn(),
@@ -88,8 +86,6 @@ vi.mock("@/widgetTransport", () => ({
   widgetVerifyingSnapshot: () => verifying.active,
   widgetSite: () => ({ captchaUrl: "https://site.test/captcha.html" }),
 }));
-vi.mock("./SwapTutorial.tsx", () => ({ default: () => null }));
-
 const MAKER =
   "/dns4/maker.test/tcp/443/wss/p2p/12D3KooWDtaNYVx22f9ZdqxMMDV9G2irvXocLpcnGTN4y84uQDSP";
 const PEER = MAKER.split("/p2p/")[1];
@@ -103,8 +99,12 @@ const OPEN_WALLET: WidgetState = {
   },
 };
 
-function makeStore(widget: WidgetState = { wallet: null, bitcoin: null }) {
+function makeStore(
+  widget: WidgetState = { wallet: null, bitcoin: null },
+  captcha: Partial<ReturnType<typeof captchaSlice.getInitialState>> = {},
+) {
   const initial = engineSlice.reducer(undefined, { type: "init" });
+
   return configureStore({
     reducer: {
       engine: engineSlice.reducer,
@@ -128,6 +128,7 @@ function makeStore(widget: WidgetState = { wallet: null, bitcoin: null }) {
     },
     preloadedState: {
       engine: { ...initial, lifecycle: { phase: "ready" as const } },
+      captcha: { ...captchaSlice.getInitialState(), ...captcha },
       widget,
     },
   });
@@ -153,7 +154,6 @@ function readyToStart(store: ReturnType<typeof makeStore>) {
       },
     } as never),
   );
-  store.dispatch(swapTutorialFinished());
   store.dispatch(
     bitcoinQuickAmountSelected({
       input: "0.0081",
@@ -278,6 +278,10 @@ it("moves nothing in the verification mark when the person asks for reduced moti
 it("leads to the wallet when there is none yet", async () => {
   await render(makeStore());
   expect(find("widget-notice")?.textContent).toContain("Wallet required");
+  expect(find("swap-widget")!.querySelector("[inert]")).not.toBeNull();
+  expect(find("swap-start")).toBeNull();
+  await act(async () => find("widget-verify")!.click());
+  expect(verifyWidget).toHaveBeenCalledOnce();
   await act(async () => find("widget-open-wallet")!.click());
   expect(openWallet).toHaveBeenCalledOnce();
   expect(sendCommand).not.toHaveBeenCalled();
@@ -407,4 +411,134 @@ it("keeps the swap widget in the background behind a setup failure dialog", asyn
     "The swap could not start",
   );
   expect(find("swap-start")).not.toBeNull();
+});
+
+const startStep = (step: "Starting" | "Run") =>
+  engineEvent({
+    channelName: "SwapStart",
+    event: {
+      flow_id: "flow-1",
+      step: { type: step, content: { swap_id: "started" } },
+      answered: false,
+    },
+  } as never);
+
+it("says that a swap started once it runs, until the user starts the next one", async () => {
+  const store = makeStore(OPEN_WALLET);
+  readyToStart(store);
+  await render(store);
+
+  await act(async () => store.dispatch(startStep("Starting")));
+  expect(find("widget-setup-overlay")?.textContent).toContain(
+    "Continue in Eigenwallet",
+  );
+  expect(find("widget-swap-started")).toBeNull();
+
+  await act(async () => store.dispatch(startStep("Run")));
+  expect(find("widget-setup-overlay")).toBeNull();
+  expect(find("widget-swap-started")?.textContent).toContain(
+    "Swap has been started",
+  );
+  expect(find("swap-start")!.closest("[inert]")).not.toBeNull();
+
+  await act(async () => find("widget-view-swap")!.click());
+  expect(openWidgetSwap).toHaveBeenCalledOnce();
+  expect(openWidgetSwap).toHaveBeenCalledWith("started");
+
+  await act(async () => find("widget-start-next")!.click());
+  expect(find("widget-swap-started")).toBeNull();
+  expect(find("swap-start")!.closest("[inert]")).toBeNull();
+});
+
+it("says nothing started when the start ends before the swap runs", async () => {
+  const store = makeStore(OPEN_WALLET);
+  readyToStart(store);
+  await render(store);
+
+  await act(async () => store.dispatch(startStep("Starting")));
+  await act(async () =>
+    store.dispatch(
+      engineEvent({
+        channelName: "SwapDriverTransition",
+        event: {
+          swap_id: "started",
+          kind: SwapDriverKind.Start,
+          flow_id: "flow-1",
+          transition: { type: "Cancelled" },
+        },
+      } as never),
+    ),
+  );
+  expect(find("widget-setup-overlay")).toBeNull();
+  expect(find("widget-swap-started")).toBeNull();
+});
+
+it("keeps room for the CAPTCHA dialog only while there can be one", async () => {
+  const minHeight = () => getComputedStyle(find("swap-widget")!).minHeight;
+  await render(makeStore(OPEN_WALLET));
+  expect(minHeight()).toBe("");
+  await act(async () => unmount());
+
+  await render(
+    makeStore(OPEN_WALLET, {
+      captchaChallenges: [
+        {
+          request_id: "captcha-1",
+          site_key: "site-key",
+          timeout_secs: 300,
+          required: false,
+          received_at_ms: Date.now(),
+        },
+      ],
+      captchaAside: { request_id: "captcha-1", starts: [] },
+    }),
+  );
+  expect(minHeight()).toBe("640px");
+});
+
+const driverEnded = (transition: object) =>
+  engineEvent({
+    channelName: "SwapDriverTransition",
+    event: {
+      swap_id: "started",
+      kind: SwapDriverKind.Start,
+      flow_id: "flow-1",
+      transition,
+    },
+  } as never);
+
+it.each([
+  [
+    "stops before its lock",
+    { type: "StoppedBeforeLock", content: { kind: SwapSetupErrorKind.Other } },
+  ],
+  ["ends in setup with nothing to show", { type: "Cancelled" }],
+])("takes back that a swap started when it %s", async (_name, transition) => {
+  const store = makeStore(OPEN_WALLET);
+  readyToStart(store);
+  await render(store);
+  await act(async () => store.dispatch(startStep("Starting")));
+  await act(async () => store.dispatch(startStep("Run")));
+  expect(find("widget-swap-started")).not.toBeNull();
+
+  await act(async () => store.dispatch(driverEnded(transition)));
+  expect(find("widget-swap-started")).toBeNull();
+});
+
+it("still says that a swap started once it ended after its lock", async () => {
+  const store = makeStore(OPEN_WALLET);
+  readyToStart(store);
+  await render(store);
+  await act(async () => store.dispatch(startStep("Starting")));
+  await act(async () => store.dispatch(startStep("Run")));
+  await act(async () =>
+    store.dispatch(
+      engineEvent({
+        channelName: "SwapProgress",
+        event: { swap_id: "started", event: { type: "BtcLockPublishInflight" } },
+      } as never),
+    ),
+  );
+  await act(async () => store.dispatch(driverEnded({ type: "Completed" })));
+  expect(find("widget-swap-started")).not.toBeNull();
 });

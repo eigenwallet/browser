@@ -59,11 +59,11 @@ export function extensionApi() {
         tabs: {
           query(query: {
             url: string;
-          }): Promise<{ id: number; windowId: number }[]>;
+          }): Promise<{ id: number; windowId: number; url?: string }[]>;
           create(options: {
             url: string;
             active: boolean;
-          }): Promise<{ id: number; windowId: number }>;
+          }): Promise<{ id: number; windowId: number; url?: string }>;
           update(
             tabId: number,
             options: { url?: string; active?: boolean },

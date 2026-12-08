@@ -35,10 +35,7 @@ import { makerSlice } from "@/state/makerSlice";
 import { captchaSetAside, captchaSlice } from "@/state/captchaSlice";
 import { walletSlice } from "@/state/walletSlice";
 import { widgetSlice } from "@/state/widgetSlice";
-import {
-  browserSettingsSlice,
-  swapTutorialFinished,
-} from "@/state/browserSettingsSlice";
+import { browserSettingsSlice } from "@/state/browserSettingsSlice";
 import { sendCommand } from "@/engine-client/engine";
 import { EngineCommandError } from "@/protocol/swapSetupErrors";
 import { useEngine } from "@/engine-client/useEngine";
@@ -66,8 +63,6 @@ vi.mock("@/widgetTransport", async (original) => ({
   ...(await original<typeof import("@/widgetTransport")>()),
   openWallet: vi.fn(),
 }));
-
-vi.mock("@/features/swap-setup/SwapTutorial.tsx", () => ({ default: () => null }));
 
 const MAKER =
   "/dns4/maker.test/tcp/443/wss/p2p/12D3KooWDtaNYVx22f9ZdqxMMDV9G2irvXocLpcnGTN4y84uQDSP";
@@ -131,7 +126,6 @@ function shop() {
       },
     } as never),
   );
-  store.dispatch(swapTutorialFinished());
   store.dispatch(
     bitcoinQuickAmountSelected({ input: "0.0081", estimate } as never),
   );

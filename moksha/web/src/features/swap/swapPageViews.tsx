@@ -1,26 +1,21 @@
-import {
-  Alert,
-  AlertTitle,
-  Box,
-  Button,
-  Paper,
-  Typography,
-} from "@mui/material";
+import { Alert, AlertTitle, Box, Button, Typography } from "@mui/material";
+import { useState } from "react";
 import { CircularProgressWithSubtitle } from "gui-shared/components";
 import { type SwapSetupErrorKind } from "gui-shared/models";
 import { useAppDispatch } from "gui-shared/store";
 import { captchaReopened, selectCaptchaChallenges } from "@/state/captchaSlice";
 import { makerSubscriptionRetryRequested } from "@/state/makerSlice";
 import {
+  selectStoppedSetups,
   selectWebsiteStartError,
   selectWebsiteStartHeld,
   swapStartErrorChanged,
 } from "@/state/swapCardsSlice";
+import { runsStartFlow, selectPreRunStartFlows } from "@/state/swapsSlice";
 import MakerRedialCountdown from "./MakerRedialCountdown";
 import { selectMakerOfferView } from "@/features/swap-setup/makerOffer";
 import { useBrowserSelector } from "@/state/store";
 import { EngineState } from "@/engine-client/useEngine";
-import SwapTutorial from "@/features/swap-setup/SwapTutorial.tsx";
 import SwapFlowCard from "@/shared/ui/SwapFlowCard";
 import {
   SwapSetupOverlay,
@@ -28,12 +23,77 @@ import {
   SwapSetupWidget,
 } from "@/features/swap-setup/swapSetupViews";
 import { BOLD_LINE } from "@/shared/ui/lines";
+import { SwapDriverRegistryFailure, SwapSetupErrors } from "./swapStatusViews";
 import {
-  SwapDriverRegistryFailure,
-  AutoResumeFailure,
-  SwapSetupErrors,
-} from "./swapStatusViews";
-import { openWallet, cancelWidgetSetup, verifyWidget } from "@/widgetTransport";
+  cancelWidgetSetup,
+  openWallet,
+  openWidgetSwap,
+  verifyWidget,
+} from "@/widgetTransport";
+import { WidgetCard, WidgetOverlay } from "@/WidgetCard";
+
+function useStartedSwap() {
+  const preRunSwaps = useBrowserSelector(selectPreRunStartFlows).map(
+    ({ swap_id }) => swap_id,
+  );
+  const [watched, setWatched] = useState<readonly string[]>([]);
+  const [started, setStarted] = useState<string | null>(null);
+  const ran = useBrowserSelector(
+    (state) =>
+      watched.find(
+        (swapId) =>
+          !preRunSwaps.includes(swapId) && runsStartFlow(state.swaps, swapId),
+      ) ?? null,
+  );
+  const startedStopped = useBrowserSelector(
+    (state) =>
+      started !== null &&
+      (selectStoppedSetups(state).some(({ swapId }) => swapId === started) ||
+        !(
+          runsStartFlow(state.swaps, started) ||
+          Object.hasOwn(state.swaps.drivers, started) ||
+          Object.hasOwn(state.swaps.progress, started)
+        )),
+  );
+  if (preRunSwaps.join() !== watched.join()) setWatched(preRunSwaps);
+  if (ran !== null) setStarted(ran);
+  else if (startedStopped) setStarted(null);
+  return { started, startNext: () => setStarted(null) };
+}
+
+export function VerifyTab() {
+  return (
+    <Box sx={{ display: "flex", justifyContent: "flex-end", pr: 2 }}>
+      <Button
+        size="small"
+        color="inherit"
+        data-testid="widget-verify"
+        onClick={verifyWidget}
+        sx={{
+          minHeight: 0,
+          minWidth: 0,
+          px: 1.25,
+          py: 0.375,
+          fontSize: "0.75rem",
+          lineHeight: 1.4,
+          textTransform: "none",
+          color: "text.secondary",
+          bgcolor: "background.paper",
+          border: `${BOLD_LINE}px solid`,
+          borderColor: "divider",
+          borderBottom: 0,
+          borderRadius: "8px 8px 0 0",
+          "&:hover": {
+            color: "text.primary",
+            bgcolor: "action.hover",
+          },
+        }}
+      >
+        Verify
+      </Button>
+    </Box>
+  );
+}
 
 export function SwapPage({ engine }: { engine: EngineState }) {
   const dispatch = useAppDispatch();
@@ -74,27 +134,12 @@ export function SwapPage({ engine }: { engine: EngineState }) {
           : undefined
       }
     >
-      {offerView.type === "quoted" &&
-      engine.walletOpen &&
-      captchaChallenge == null ? (
+      {offerView.type === "quoted" && captchaChallenge == null ? (
         <SwapSetupWidget engine={engine} quote={offerView.quote} />
       ) : (
         <SwapSetupOverlay
           content={
-            !engine.walletOpen ? (
-              <Alert
-                severity="info"
-                action={
-                  <Button color="inherit" size="small" onClick={openWallet}>
-                    Open wallet
-                  </Button>
-                }
-              >
-                <AlertTitle>Wallet required</AlertTitle>
-                Create or restore a wallet before choosing an amount or
-                requesting a quote.
-              </Alert>
-            ) : captchaPane != null ? (
+            captchaPane != null ? (
               captchaPane
             ) : offerView.type === "requesting" ? (
               <CircularProgressWithSubtitle description="Connected, requesting quote…" />
@@ -141,6 +186,8 @@ export function SwapPage({ engine }: { engine: EngineState }) {
 
   const held = useBrowserSelector(selectWebsiteStartHeld);
   const setupInPopup = held || startView != null;
+  const { started, startNext } = useStartedSwap();
+  const covered = setupInPopup || started !== null;
 
   return (
     <Box
@@ -159,115 +206,81 @@ export function SwapPage({ engine }: { engine: EngineState }) {
           flexDirection: "column",
         }}
       >
-        <Box sx={{ display: "flex", justifyContent: "flex-end", pr: 2 }}>
-          <Button
-            size="small"
-            color="inherit"
-            data-testid="widget-verify"
-            onClick={verifyWidget}
-            sx={{
-              minHeight: 0,
-              minWidth: 0,
-              px: 1.25,
-              py: 0.375,
-              fontSize: "0.75rem",
-              lineHeight: 1.4,
-              textTransform: "none",
-              color: "text.secondary",
-              bgcolor: "background.paper",
-              border: `${BOLD_LINE}px solid`,
-              borderColor: "divider",
-              borderBottom: 0,
-              borderRadius: "8px 8px 0 0",
-              "&:hover": {
-                color: "text.primary",
-                bgcolor: "action.hover",
-              },
-            }}
-          >
-            Verify
-          </Button>
-        </Box>
+        <VerifyTab />
         <Box sx={{ position: "relative" }}>
           <Box
-            aria-hidden={setupInPopup || undefined}
+            aria-hidden={covered || undefined}
+            inert={covered}
             sx={{
-              pointerEvents: setupInPopup ? "none" : undefined,
-              userSelect: setupInPopup ? "none" : undefined,
+              pointerEvents: covered ? "none" : undefined,
+              userSelect: covered ? "none" : undefined,
             }}
           >
             {setupBox}
           </Box>
-          {setupInPopup && (
-            <Box
-              data-testid="widget-setup-overlay"
-              sx={{
-                position: "absolute",
-                inset: 0,
-                zIndex: 2,
-                borderRadius: 3,
-                bgcolor: "rgba(0, 0, 0, 0.72)",
-                backdropFilter: "blur(3px)",
-                display: "grid",
-                placeItems: "center",
-                p: 2.5,
-              }}
-            >
-              <Paper
-                variant="outlined"
-                sx={{
-                  width: "100%",
-                  maxWidth: 340,
-                  p: 3,
-                  borderRadius: 3,
-                  display: "grid",
-                  justifyItems: "center",
-                  textAlign: "center",
-                  gap: 1.5,
-                }}
+          {setupInPopup ? (
+            <WidgetOverlay testId="widget-setup-overlay">
+              <WidgetCard
+                title="Continue in Eigenwallet"
+                badge="waiting"
+                actions={
+                  <>
+                    <Button
+                      variant="outlined"
+                      color="inherit"
+                      data-testid="widget-setup-cancel"
+                      onClick={cancelWidgetSetup}
+                    >
+                      Cancel
+                    </Button>
+                    <Button
+                      variant="contained"
+                      data-testid="widget-setup-open"
+                      onClick={openWallet}
+                    >
+                      Open extension
+                    </Button>
+                  </>
+                }
               >
-                <Typography component="h2" variant="h6" fontSize="1.05rem">
-                  Continue in Eigenwallet
-                </Typography>
-                <Typography variant="body2" color="text.secondary">
-                  Finish this swap in the extension popup.
-                </Typography>
-                <Box
-                  sx={{
-                    mt: 0.5,
-                    width: "100%",
-                    display: "flex",
-                    gap: 1,
-                    justifyContent: "center",
-                  }}
-                >
-                  <Button
-                    variant="outlined"
-                    color="inherit"
-                    data-testid="widget-setup-cancel"
-                    onClick={cancelWidgetSetup}
-                  >
-                    Cancel
-                  </Button>
-                  <Button
-                    variant="contained"
-                    data-testid="widget-setup-open"
-                    onClick={openWallet}
-                  >
-                    Open extension
-                  </Button>
-                </Box>
-              </Paper>
-            </Box>
-          )}
+                Finish this swap in the extension popup.
+              </WidgetCard>
+            </WidgetOverlay>
+          ) : started !== null ? (
+            <WidgetOverlay testId="widget-swap-started">
+              <WidgetCard
+                title="Swap has been started"
+                badge="done"
+                actions={
+                  <>
+                    <Button
+                      variant="outlined"
+                      color="inherit"
+                      data-testid="widget-start-next"
+                      onClick={startNext}
+                    >
+                      Start next swap
+                    </Button>
+                    <Button
+                      variant="contained"
+                      data-testid="widget-view-swap"
+                      onClick={() => openWidgetSwap(started)}
+                    >
+                      View in extension
+                    </Button>
+                  </>
+                }
+              >
+                View it any time in the extension.
+              </WidgetCard>
+            </WidgetOverlay>
+          ) : null}
         </Box>
       </Box>
-      <SwapTutorial active={engine.walletOpen} />
       <SwapSetupErrors
         startError={startError}
         onStartErrorClosed={() => setStartError(null)}
       />
-      <AutoResumeFailure />
       <SwapDriverRegistryFailure />
     </Box>
   );

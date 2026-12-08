@@ -92,6 +92,7 @@ export function createWidgetHost({
   reportFailure,
   focusPrompt,
   openWallet,
+  openSwap,
   cancelSetup,
   verifyWidget,
   swapAddresses,
@@ -109,6 +110,7 @@ export function createWidgetHost({
   reportFailure: (origin: string | null, error: unknown) => void;
   focusPrompt: () => Promise<unknown>;
   openWallet: () => Promise<unknown>;
+  openSwap: (swapId: string) => Promise<unknown>;
   cancelSetup: (origin: string, privateWindow: boolean) => Promise<unknown>;
   verifyWidget: (
     widget: WidgetVerification,
@@ -512,6 +514,18 @@ export function createWidgetHost({
           return receiveHeight(message.height);
         case "open-wallet":
           openWallet().catch((error: unknown) =>
+            reportFailure(privateWindow ? null : origin, error),
+          );
+          return;
+        case "open-swap":
+          if (
+            typeof message.swap_id !== "string" ||
+            !origins.startedOn(message.swap_id, origin, privateWindow)
+          ) {
+            close(true);
+            return;
+          }
+          openSwap(message.swap_id).catch((error: unknown) =>
             reportFailure(privateWindow ? null : origin, error),
           );
           return;

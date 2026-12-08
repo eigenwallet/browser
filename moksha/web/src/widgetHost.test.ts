@@ -130,6 +130,7 @@ function fixture(moneroNodes = ["https://configured-node.test"]) {
   const reportFailure = vi.fn();
   const focus = vi.fn(async () => ({ ok: true }));
   const openWallet = vi.fn(async () => undefined);
+  const openSwap = vi.fn(async (_swapId: string) => undefined);
   const swapAddresses = vi.fn(() => ({
     monero_receive_address: "extension-monero",
     bitcoin_refund_address: undefined as string | undefined,
@@ -155,6 +156,7 @@ function fixture(moneroNodes = ["https://configured-node.test"]) {
     reportFailure,
     focusPrompt: focus,
     openWallet,
+    openSwap,
     cancelSetup: vi.fn(async () => {}),
     verifyWidget,
     state: () => {
@@ -255,6 +257,7 @@ function fixture(moneroNodes = ["https://configured-node.test"]) {
     publish,
     focus,
     openWallet,
+    openSwap,
     swapAddresses,
     host,
     sendMessage,
@@ -1148,6 +1151,29 @@ it("opens the wallet when the widget asks", () => {
   const f = fixture();
   f.serve().receive({ type: "open-wallet" });
   expect(f.openWallet).toHaveBeenCalledOnce();
+});
+
+it("shows a swap in the extension tab only for the swap site that started it", () => {
+  const f = fixture();
+  f.recorded.set("orange-swap", "https://orange.test");
+  f.recorded.set("lemon-swap", "https://lemon.test");
+  const site = f.serve();
+  site.receive({ type: "open-swap", swap_id: "orange-swap" });
+  expect(f.openSwap).toHaveBeenCalledOnce();
+  expect(f.openSwap).toHaveBeenCalledWith("orange-swap");
+  expect(site.port.disconnect).not.toHaveBeenCalled();
+
+  site.receive({ type: "open-swap", swap_id: "lemon-swap" });
+  expect(site.port.disconnect).toHaveBeenCalled();
+  expect(f.openSwap).toHaveBeenCalledOnce();
+});
+
+it("closes the port on an open-swap without a swap ID", () => {
+  const f = fixture();
+  const site = f.serve();
+  site.receive({ type: "open-swap" });
+  expect(site.port.disconnect).toHaveBeenCalled();
+  expect(f.openSwap).not.toHaveBeenCalled();
 });
 
 const verifyStates = (site: Site) =>

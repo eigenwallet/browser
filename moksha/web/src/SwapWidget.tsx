@@ -1,5 +1,5 @@
 import { Box, type Theme } from "@mui/material";
-import { useEffect, useRef, useSyncExternalStore } from "react";
+import { type ReactNode, useEffect, useRef, useSyncExternalStore } from "react";
 import { useAppDispatch } from "gui-shared/store";
 import { selectEndpoints } from "@/state/browserSettingsSlice";
 import {
@@ -11,15 +11,22 @@ import {
   selectMakerSubscription,
 } from "@/state/makerSlice";
 import { selectWidgetWallet } from "@/state/widgetSlice";
+import {
+  selectCaptchaChallenges,
+  selectCaptchaError,
+} from "@/state/captchaSlice";
 import { useBrowserSelector } from "@/state/store";
 import { sendCommand } from "@/engine-client/engine";
 import { type EngineState, useEngine } from "@/engine-client/useEngine";
 import { BUILD_NETWORK } from "@/shared/lib/buildNetwork";
 import CaptchaDialogs from "@/features/captcha/CaptchaDialogs";
 import { ENGINE_STOPPED_TITLE } from "@/features/engine-status/engineStopped";
-import { SwapPage } from "@/features/swap/swapPageViews";
+import { SwapPage, VerifyTab } from "@/features/swap/swapPageViews";
 import { WebsiteStartSync } from "@/extension/website-control/WebsiteStartSync";
 import WidgetNotice from "@/WidgetNotice";
+import { WidgetOverlay } from "@/WidgetCard";
+import SwapFlowCard from "@/shared/ui/SwapFlowCard";
+import { SwapSetupSkeleton } from "@/features/swap-setup/swapSetupViews";
 import { WIDGET_FRAME_BACKGROUND } from "@/app/theme";
 import { WidgetVerifyScan } from "@/WidgetVerifyScan";
 import PageBackground from "@/shared/ui/PageBackground";
@@ -109,7 +116,45 @@ function useMakerSubscription(engine: EngineState, connected: boolean) {
   ]);
 }
 
-const WIDGET_MIN_HEIGHT = 640;
+const CAPTCHA_MIN_HEIGHT = 640;
+
+function FormNotice({
+  title,
+  children,
+  action = true,
+  verify = true,
+}: {
+  title: string;
+  children: ReactNode;
+  action?: boolean;
+  verify?: boolean;
+}) {
+  return (
+    <Box
+      sx={{
+        width: "100%",
+        display: "flex",
+        flexDirection: "column",
+      }}
+    >
+      <Box sx={{ visibility: verify ? undefined : "hidden" }}>
+        <VerifyTab />
+      </Box>
+      <Box sx={{ position: "relative" }}>
+        <Box aria-hidden inert sx={{ pointerEvents: "none" }}>
+          <SwapFlowCard fullWidth>
+            <SwapSetupSkeleton />
+          </SwapFlowCard>
+        </Box>
+        <WidgetOverlay>
+          <WidgetNotice title={title} action={action}>
+            {children}
+          </WidgetNotice>
+        </WidgetOverlay>
+      </Box>
+    </Box>
+  );
+}
 
 export function SwapWidget({
   background,
@@ -135,33 +180,43 @@ export function SwapWidget({
     return () => observer.disconnect();
   }, [connected]);
 
+  const wallet = useBrowserSelector(selectWidgetWallet);
   const { lifecycle } = engine;
   const formVisible =
     connection.state === "connected" &&
     lifecycle.phase === "ready" &&
     engine.walletOpen;
+  const captchaCanShow = useBrowserSelector(
+    (state) =>
+      selectCaptchaChallenges(state).length > 0 ||
+      selectCaptchaError(state) !== null,
+  );
   const body =
     connection.state === "closed" ? (
-      <WidgetNotice title="Eigenwallet disconnected" action={false}>
+      <FormNotice
+        title="Eigenwallet disconnected"
+        action={false}
+        verify={false}
+      >
         {connection.detail}
-      </WidgetNotice>
+      </FormNotice>
     ) : lifecycle.phase === "dead" ? (
-      <WidgetNotice title={ENGINE_STOPPED_TITLE}>
+      <FormNotice title={ENGINE_STOPPED_TITLE}>
         Open Eigenwallet to see what happened and to restart the wallet.
-      </WidgetNotice>
+      </FormNotice>
     ) : lifecycle.phase !== "ready" ? (
-      <WidgetNotice title="Eigenwallet is starting">
+      <FormNotice title="Eigenwallet is starting">
         The wallet is loading. This form shows when it is ready.
-      </WidgetNotice>
+      </FormNotice>
     ) : !engine.walletOpen ? (
-      <WidgetNotice title="Wallet required">
+      <FormNotice title="Wallet required">
         Create or open your wallet in Eigenwallet to start swapping.
-      </WidgetNotice>
+      </FormNotice>
     ) : (
       <>
         <CaptchaDialogs />
         <WebsiteStartSync engine={engine} />
-        <SwapPage engine={engine} />
+        <SwapPage key={wallet} engine={engine} />
       </>
     );
   const frameColor = (theme: Theme) =>
@@ -173,7 +228,8 @@ export function SwapWidget({
       sx={{
         position: "relative",
         boxSizing: "border-box",
-        minHeight: formVisible ? WIDGET_MIN_HEIGHT : undefined,
+        minHeight:
+          formVisible && captchaCanShow ? CAPTCHA_MIN_HEIGHT : undefined,
         px: 0,
         py: 0.5,
         display: "flex",

@@ -22,15 +22,12 @@ import {
   setSyncServers,
   setThemeFollowsSystem,
   settingReset,
-  swapTutorialFinished,
-  swapTutorialPostponed,
   walletSetupSent,
 } from "./browserSettingsSlice";
 import { setupWalletCommand, walletReady } from "./walletSlice";
 import { widgetSnapshot } from "./widgetSnapshot";
 import { store } from "./store";
 import { engineDeathReceived } from "./engineSlice";
-import { SWAP_TUTORIAL_POSTPONE_MS } from "./swapTutorial";
 
 const reduce = browserSettingsSlice.reducer;
 
@@ -235,22 +232,6 @@ describe("browserSettingsSlice", () => {
     },
   );
 
-  it("owes the tutorial until it is postponed or finished", () => {
-    const initial = reduce(undefined, { type: "init" });
-    expect(initial.swapTutorial).toEqual({ status: "pending" });
-    const postponed = reduce(
-      initial,
-      swapTutorialPostponed({ nowMs: 5_000 }),
-    );
-    expect(postponed.swapTutorial).toEqual({
-      status: "postponed",
-      showAfterMs: 5_000 + SWAP_TUTORIAL_POSTPONE_MS,
-    });
-    expect(
-      reduce(postponed, swapTutorialFinished()).swapTutorial,
-    ).toEqual({ status: "finished" });
-  });
-
   it("selects the wallet that opened, and forgets it only when told", () => {
     let state = reduce(
       undefined,
@@ -317,7 +298,6 @@ describe("saved settings", () => {
     first.store.dispatch(setSyncServers("https://sync.example"));
     first.store.dispatch(setOnChainBackup(false));
     first.store.dispatch(setThemeFollowsSystem(true));
-    first.store.dispatch(swapTutorialFinished());
     first.store.dispatch(
       walletReady({
         fingerprint: "opened",
@@ -340,7 +320,6 @@ describe("saved settings", () => {
     expect(state.syncServers[BUILD_NETWORK]).toBe("https://sync.example");
     expect(state.onChainBackup).toBe(false);
     expect(state.themeFollowsSystem).toBe(true);
-    expect(state.swapTutorial).toEqual({ status: "finished" });
     expect(state.activeWallet).toBe("opened");
     expect(state.moneroNodeSuggestions).toEqual({
       [BitcoinNetwork.Mainnet]: [],

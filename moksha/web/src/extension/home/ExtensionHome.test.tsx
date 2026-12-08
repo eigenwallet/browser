@@ -704,7 +704,7 @@ const renderHome = (
       <Provider store={store}>
         <ExtensionHome swaps={swaps} setup={null} />
         {dialogPurpose && (
-          <Dialog open data-dialog-purpose={dialogPurpose}>
+          <Dialog open>
             <DialogTitle>{dialogPurpose}</DialogTitle>
           </Dialog>
         )}

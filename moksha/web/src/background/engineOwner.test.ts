@@ -120,8 +120,10 @@ async function startOwner() {
   const engine = await ownerEngine();
   const { store } = await import("@/state/store");
   const focusWallet = vi.fn(async () => undefined);
+  const focusSwaps = vi.fn(async () => undefined);
   const hosts = await engine.startEngineOwner({
     focusWallet,
+    focusSwaps,
     focusPrompt: focusWallet,
     verifyWidget: vi.fn(async () => {}),
   });
@@ -138,7 +140,16 @@ async function startOwner() {
       event: { request_id: request.request_id, command: cmd },
     });
   };
-  return { store, emit, sent, complete, focusWallet, hosts, worker };
+  return {
+    store,
+    emit,
+    sent,
+    complete,
+    focusWallet,
+    focusSwaps,
+    hosts,
+    worker,
+  };
 }
 
 async function settingsHydrated() {
@@ -311,6 +322,7 @@ it("brings the popup window forward for a wallet tab while a website's start wai
   const focusPrompt = vi.fn(async () => undefined);
   const hosts = await engine.startEngineOwner({
     focusWallet,
+    focusSwaps: focusWallet,
     focusPrompt,
     verifyWidget: vi.fn(async () => {}),
   });
@@ -586,9 +598,10 @@ it("leaves a step that the closed window did not show", async () => {
   await closing;
 });
 
-function pressWidgetCancel(
+function sendFromWidget(
   hosts: Awaited<ReturnType<typeof startOwner>>["hosts"],
   origin: string,
+  message: object,
 ) {
   let receive: ((message: ExtensionMessage) => void) | undefined;
   const port: ExtensionPort = {
@@ -611,8 +624,34 @@ function pressWidgetCancel(
     },
     captchaUrl: `${origin}/captcha.html`,
   });
-  receive!({ type: "cancel-setup" } as ExtensionMessage);
+  receive!(message as ExtensionMessage);
+  return port;
 }
+
+function pressWidgetCancel(
+  hosts: Awaited<ReturnType<typeof startOwner>>["hosts"],
+  origin: string,
+) {
+  sendFromWidget(hosts, origin, { type: "cancel-setup" });
+}
+
+it("opens the swap card of a swap in the extension tab for the widget of its swap site", async () => {
+  vi.mocked(browser.storage.local.get).mockResolvedValue({
+    "moksha-swap-origins": { "site-swap": "https://swap.example" },
+  });
+  persisted({});
+  const owner = await startOwner();
+  owner.emit({ engineLoad: { phase: "ready" } });
+
+  sendFromWidget(owner.hosts, "https://swap.example", {
+    type: "open-swap",
+    swap_id: "site-swap",
+  });
+  await vi.waitFor(() => expect(owner.focusSwaps).toHaveBeenCalledOnce());
+  expect(owner.store.getState().swapCards.expandedCards).toEqual({
+    "site-swap": true,
+  });
+});
 
 it("ends only the waiting steps of its own website for a widget's Cancel", async () => {
   const site = "https://swap.example";

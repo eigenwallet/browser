@@ -236,6 +236,10 @@ export function openWallet(): void {
   widgetTransport().post({ type: "open-wallet" });
 }
 
+export function openWidgetSwap(swapId: string): void {
+  widgetTransport().post({ type: "open-swap", swap_id: swapId });
+}
+
 export function cancelWidgetSetup(): void {
   widgetTransport().post({ type: "cancel-setup" });
 }

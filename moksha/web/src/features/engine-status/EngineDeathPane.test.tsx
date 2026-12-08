@@ -44,10 +44,6 @@ vi.mock("@/engine-client/engine", () => ({
   loadOlderPastSwaps: vi.fn(),
   requestBitcoinLockEstimate: vi.fn(),
 }));
-vi.mock("@/features/swap-setup/SwapTutorial.tsx", () => ({
-  default: () => null,
-}));
-
 function makeStore() {
   return configureStore({
     reducer: {
