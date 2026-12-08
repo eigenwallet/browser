@@ -1,0 +1,20 @@
+{
+  "name": "moksha-website",
+  "private": true,
+  "type": "module",
+  "//": "Only for the build. Node runs the .ts scripts as they are; the build compiles src/ with TypeScript and type-checks itself, so every package is a build dependency. The page loads OpenPGP.js from node_modules through build.ts. This folder is not in the root yarn workspace and has its own lockfile.",
+  "scripts": {
+    "build": "node build.ts",
+    "check": "tsc --project tsconfig.json && tsc --project tsconfig.browser.json",
+    "serve": "node serve.ts",
+    "fetch-release": "node fetch-release.ts",
+    "fetch-desktop": "node fetch-desktop.ts"
+  },
+  "dependencies": {
+    "@openpgp/web-stream-tools": "0.3.1",
+    "@types/node": "22.20.7",
+    "marked": "18.4.0",
+    "openpgp": "6.3.3",
+    "typescript": "6.0.3"
+  }
+}

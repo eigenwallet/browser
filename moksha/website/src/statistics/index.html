@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+  <head>
+{{HEAD}}
+    <title>eigenwallet statistics</title>
+    <meta name="description" content="The Bitcoin that market makers offer for Monero atomic swaps, the price and the open offers." />
+    <link rel="stylesheet" href="../pages.css" />
+  </head>
+  <body>
+{{ICONS}}
+
+{{HEADER}}
+
+    <main class="wrap doc">
+      <h1>Statistics</h1>
+
+      <div class="charts stats">
+        <figure>
+          <figcaption>Average swap TTC (time to completion)</figcaption>
+          <b>28 min</b>
+          <svg class="chart hist" viewBox="0 0 600 120" role="img" aria-label="Share of swaps by time to completion in minutes: 10 to 20, 13.3%; 20 to 30, 53.3%; 30 to 40, 20%; 40 to 50, 13.3%"><rect class="bar" x="0.0" y="78.0" width="142.5" height="20.0"/><text class="tick mid" x="71.2" y="73.0">13.3%</text><text class="tick mid" x="71.2" y="114">10-20</text><rect class="bar" x="152.5" y="18.0" width="142.5" height="80.0"/><text class="tick mid" x="223.8" y="13.0">53.3%</text><text class="tick mid" x="223.8" y="114">20-30</text><rect class="bar" x="305.0" y="68.0" width="142.5" height="30.0"/><text class="tick mid" x="376.2" y="63.0">20%</text><text class="tick mid" x="376.2" y="114">30-40</text><rect class="bar" x="457.5" y="78.0" width="142.5" height="20.0"/><text class="tick mid" x="528.8" y="73.0">13.3%</text><text class="tick mid" x="528.8" y="114">40-50</text><line class="base" x1="0" x2="600" y1="98" y2="98"/></svg>
+        </figure>
+        <figure>
+          <figcaption>Percentage of swaps that are successful</figcaption>
+          <b>98.6%</b>
+          <div class="split" aria-hidden="true"><i></i></div>
+          <p><span>98.6% completed</span><span>1.4% refunded</span></p>
+        </figure>
+      </div>
+
+      <div class="charts">
+        <figure>
+          <figcaption>Network liquidity</figcaption>
+          {{LIQUIDITY_CHART}}
+        </figure>
+        <figure>
+          <figcaption>Average price, BTC per XMR</figcaption>
+          {{PRICE_CHART}}
+        </figure>
+      </div>
+
+      <h2>Offers <small>{{OFFER_COUNT}}</small></h2>
+      <div class="scroll">
+        <table class="dl liq">
+          <thead>
+            <tr><th scope="col">Market maker</th><th scope="col" class="num">You get</th><th scope="col" class="num">You pay</th><th scope="col" class="num">BTC per XMR</th></tr>
+          </thead>
+          <tbody>
+{{OFFER_ROWS}}
+          </tbody>
+        </table>
+      </div>
+    </main>
+
+{{FOOTER}}
+  </body>
+</html>
