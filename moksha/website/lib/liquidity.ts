@@ -13,7 +13,7 @@ interface Point {
 }
 
 interface Offer {
-  readonly address: string;
+  readonly peerId: string;
   readonly price: number;
   readonly min: number;
   readonly max: number;
@@ -45,7 +45,7 @@ export function readLiquidity(files: Readonly<Record<Endpoint, string>>): Liquid
       if (typeof testnet !== "boolean") throw new Error(`${where}.testnet is not true or false`);
       const offer = {
         testnet,
-        address: text(item["multiAddr"], `${where}.multiAddr`),
+        peerId: peerIdOf(item["peerId"], `${where}.peerId`),
         price: number(item["price"], `${where}.price`),
         min: number(item["minSwapAmount"], `${where}.minSwapAmount`),
         max: number(item["maxSwapAmount"], `${where}.maxSwapAmount`),
@@ -66,17 +66,16 @@ export function readLiquidity(files: Readonly<Record<Endpoint, string>>): Liquid
 }
 
 function offerRow(offer: Offer): string {
-  return `<tr><td>${address(offer.address)}</td>${cell("You get", `${xmr(offer.min / offer.price)} – <b>${xmr(offer.max / offer.price)} XMR</b>`)}${cell("You pay", `${btc(offer.min)} – ${btc(offer.max)} BTC`)}${cell("BTC per XMR", (offer.price / SATS).toFixed(6))}</tr>`;
+  return `<tr><td><code class="peer">${escapeHtml(offer.peerId)}</code></td>${cell("You get", `${xmr(offer.min / offer.price)} – <b>${xmr(offer.max / offer.price)} XMR</b>`)}${cell("You pay", `${btc(offer.min)} – ${btc(offer.max)} BTC`)}${cell("BTC per XMR", (offer.price / SATS).toFixed(6))}</tr>`;
 }
 
 function cell(label: string, html: string): string {
   return `<td class="num" data-label="${escapeHtml(label)}"><span>${html}</span></td>`;
 }
 
-function address(multiaddr: string): string {
-  const [, , host] = multiaddr.split("/");
-  const name = host === undefined || host === "" ? multiaddr : host.length > 28 ? `${host.slice(0, 12)}…${host.slice(-8)}` : host;
-  return `<span class="host">${escapeHtml(name)}</span><code class="addr">${escapeHtml(multiaddr)}</code>`;
+function peerIdOf(value: unknown, where: string): string {
+  if (typeof value !== "string" || !/^[A-Za-z0-9]{40,70}$/.test(value)) throw new Error(`${where} is not a peer id`);
+  return value;
 }
 
 function btc(sats: number): string {
@@ -132,10 +131,5 @@ function record(value: unknown, where: string): Record<string, unknown> {
 
 function number(value: unknown, where: string): number {
   if (typeof value !== "number" || !Number.isFinite(value) || value < 0) throw new Error(`${where} is not a number from 0`);
-  return value;
-}
-
-function text(value: unknown, where: string): string {
-  if (typeof value !== "string" || value === "" || value.length > 300) throw new Error(`${where} is not a text of 1 to 300 characters`);
   return value;
 }

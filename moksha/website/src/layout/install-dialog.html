@@ -1,4 +1,4 @@
-    <div id="install" popover class="modal">
+    <div id="install" popover class="modal" data-version="{{VERSION}}">
       <div class="modal-bar">
         <span>Add to Firefox</span>
         <button class="close" popovertarget="install" popovertargetaction="hide" aria-label="Close"><svg class="ic" aria-hidden="true"><use href="#close"/></svg></button>
@@ -9,6 +9,7 @@
             <img src="{{ROOT}}favicon.svg" alt="" class="logo" />
             <b class="big">eigenwallet {{VERSION}}</b>
             <a class="m" href="https://github.com/eigenwallet/browser/releases/tag/moksha-{{VERSION}}">GitHub release moksha-{{VERSION}}</a>
+            <span class="m" id="installed-version" hidden></span>
           </div>
           <div class="actions-bottom">
             <a class="btn primary block" id="verify" href="{{ROOT}}eigenwallet-mainnet-{{VERSION}}.xpi" data-verified-label="Install (and check signature here)"><svg class="ic" aria-hidden="true"><use href="#download"/></svg><span>Install</span></a>

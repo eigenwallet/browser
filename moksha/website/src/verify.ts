@@ -84,7 +84,7 @@ for (const opener of document.querySelectorAll("a[data-install]")) {
   opener.addEventListener("click", (event) => {
     event.preventDefault();
     dialog.showPopover();
-    if (document.documentElement.getAttribute("data-eigenwallet-extension-network") === "mainnet") return;
+    if (dialog.dataset.installed === "current") return;
     button.click();
   });
 }
