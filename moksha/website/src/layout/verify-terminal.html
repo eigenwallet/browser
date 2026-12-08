@@ -1,0 +1,9 @@
+          <p>Download the files.</p>
+          <pre><code>curl -LO https://github.com/eigenwallet/browser/releases/download/moksha-{{VERSION}}/eigenwallet-mainnet-{{VERSION}}.xpi
+curl -LO https://github.com/eigenwallet/browser/releases/download/moksha-{{VERSION}}/eigenwallet-mainnet-{{VERSION}}.xpi.asc
+curl -O https://raw.githubusercontent.com/eigenwallet/core/master/utils/gpg_keys/binarybaron.asc</code></pre>
+          <p>Check the signature.</p>
+          <pre><code>gpg --import binarybaron.asc
+gpg --verify eigenwallet-mainnet-{{VERSION}}.xpi.asc eigenwallet-mainnet-{{VERSION}}.xpi</code></pre>
+          <p>The output must show a good signature from this fingerprint.</p>
+          <pre><code>35A8 44D7 F4B5 5BC4 4E18  0FF1 99B7 5D3E 1476 A26E</code></pre>

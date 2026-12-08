@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+  <head>
+{{HEAD}}
+    <title>Eigenwallet in the browser</title>
+    <meta
+      name="description"
+      content="A Firefox extension that swaps Bitcoin for Monero with atomic swaps. The wallets and the swaps run in the extension."
+    />
+    <link rel="stylesheet" href="architecture.css" />
+{{INSTALL_HEAD}}
+  </head>
+  <body>
+{{ICONS}}
+
+{{HEADER}}
+
+    <main>
+      <section class="hero wrap">
+        <div class="hero-copy">
+          <h1><span><img src="favicon.svg" alt="" />Eigenwallet</span><small>in Firefox<i class="ic-firefox"></i> / Tor Browser<i class="ic-tor"></i></small></h1>
+          <ul class="tlist">
+            <li><svg class="ic" aria-hidden="true"><use href="#lock"/></svg><p><b>Non-custodial.</b> Control of coins is never surrendered.</p></li>
+            <li><svg class="ic" aria-hidden="true"><use href="#swap"/></svg><p><b>Atomic.</b> Swaps either complete or refund. Theft is not possible.</p></li>
+            <li><svg class="ic" aria-hidden="true"><use href="#window"/></svg><p><b>In Firefox.</b> You need no account and no desktop app.</p></li>
+            <li><span class="ic ic-tor" aria-hidden="true"></span><p><b>Privacy.</b> Pretty good when used with Tor browser</p></li>
+          </ul>
+          <div class="actions">
+            <button class="btn primary" popovertarget="install" data-install-label><svg class="ic" aria-hidden="true"><use href="#download"/></svg><span>Add to Firefox</span></button>
+            <a class="btn" href="https://firefox.docs.eigenwallet.org/">Read the docs</a>
+            <a class="btn round" href="https://github.com/eigenwallet/browser/tree/master/moksha" aria-label="Source code on GitHub" title="Source code on GitHub"><svg class="ic" aria-hidden="true"><use href="#github"/></svg></a>
+          </div>
+        </div>
+
+        <div class="shots">
+          <input type="checkbox" id="shot-dark" aria-label="Show the extension in the dark theme" />
+          <label for="shot-dark" title="Light or dark theme"><svg class="ic sun" aria-hidden="true"><use href="#sun"/></svg><svg class="ic moon" aria-hidden="true"><use href="#moon"/></svg></label>
+          <img class="shot light" src="extension-swap.svg" width="1000" height="760" alt="The Swap tab of the Eigenwallet extension" />
+          <img class="shot dark" src="extension-swap-dark.svg" width="1000" height="760" alt="The Swap tab of the Eigenwallet extension, in the dark theme" loading="lazy" />
+        </div>
+      </section>
+
+      <section id="about" class="wrap section">
+        <ul class="cards">
+          <li><svg class="ic" aria-hidden="true"><use href="#check"/></svg><b>Battle Tested</b><p>Running on Bitcoin and Monero mainnet since 2022. Around 9000 BTC swapped this year.</p></li>
+          <li><svg class="ic" aria-hidden="true"><use href="#window"/></svg><b>In Your Browser</b><p>Swaps used to need the desktop app. The extension does the same in Firefox and Tor Browser.</p></li>
+          <li><svg class="ic" aria-hidden="true"><use href="#monitor"/></svg><b>Same Guarantees</b><p>The same protocol as the desktop app, with the same security.</p></li>
+          <li><svg class="ic" aria-hidden="true"><use href="#lock"/></svg><b>No Frozen Funds</b><p>Adaptor signatures and Bitcoin timelocks enforce every swap. Nobody can hold your coins.</p></li>
+          <li><svg class="ic" aria-hidden="true"><use href="#globe"/></svg><b>Start on a Swap Site</b><p>Open a swap site, for example <a href="https://atomic.orangefren.com">atomic.orangefren.com</a>. The swap starts there and runs in the extension.</p></li>
+          <li><svg class="ic" aria-hidden="true"><use href="#download"/></svg><b>Install Safely</b><p>Install the extension only from GitHub or from this website.</p></li>
+        </ul>
+      </section>
+
+      <section id="architecture" class="wrap section">
+        <div class="arch-fit">
+          <div class="arch">
+            <div class="frame f-ff"><div class="chrome"><div class="tabs"><span><i class="ic-firefox"></i>Firefox</span><b>+</b></div><div class="toolbar"><i>‹</i><i>›</i><i class="url"></i><img src="favicon.svg" alt=""></div></div></div>
+            <div class="frame f-ext"><span><img src="favicon.svg" alt="">Eigenwallet extension</span></div>
+
+            <div class="node n-site">Swap website<div class="mini"><i class="h"></i><div class="tag"><i></i><i></i><i class="b"></i></div></div></div>
+            <div class="e-site"><div class="edge one"><span>1. Offers a price</span></div><div class="edge one"><span>2. Sends Bitcoin amount</span></div><div class="edge"><span>3. Swap started</span></div></div>
+
+            <div class="node n-ui">Extension UI<div class="mini"><i class="h"></i><i></i><i></i><i class="b"></i></div></div>
+            <div class="node n-key"><svg class="ic" aria-hidden="true"><use href="#key"/></svg><div>Key storage</div></div>
+            <div class="node n-btc"><img src="icons/bitcoin.svg" alt=""><div>Bitcoin wallet<small>holds funds</small></div></div>
+            <div class="node n-xmr"><img src="icons/monero.svg" alt=""><div>Monero logic</div></div>
+            <div class="node n-data"><svg class="ic" aria-hidden="true"><use href="#database"/></svg><div>Data storage</div></div>
+            <div class="node n-p2p"><svg class="ic" aria-hidden="true"><use href="#network"/></svg><div>Peer to Peer Network</div></div>
+
+            <div class="edge dot e4"><span>encrypted<br />swap data</span></div>
+            <div class="edge dot e2"><span>locks BTC</span></div>
+            <div class="edge dot e3"><span>redeems XMR</span></div>
+            <div class="edge v dot e1"><span>Websocket</span></div>
+            <div class="elbow"><span>sends XMR</span></div>
+
+            <div class="group g4"><b><svg class="ic" aria-hidden="true"><use href="#store"/></svg>Market maker</b><small>sells Monero</small></div>
+            <div class="group g2"><div class="row"><b><img src="icons/bitcoin.svg" alt="">Bitcoin nodes</b><span><i></i><i></i><i></i></span></div><small><i class="on"></i>mempool.space/api</small><small><i class="on"></i>blockstream.info/api</small></div>
+            <div class="group g3"><div class="row"><b><img src="icons/monero.svg" alt="">Monero nodes</b><span><i></i><i></i><i></i></span></div><small><i class="on"></i>node.monerodevs.org:18089</small><small><i class="on"></i>xmr-node.cakewallet.com:18081</small></div>
+            <div class="group g5">Your Monero wallet<small><img src="icons/feather.png" alt="">Feather Wallet<img src="icons/cake.png" alt="">Cake Wallet</small></div>
+            <div class="group g1">Sync servers<span><i></i><i></i></span></div>
+          </div>
+        </div>
+      </section>
+
+      <section id="faq" class="wrap section duo">
+        <div id="compare">
+          <h2>Comparison</h2>
+          <table class="cmp">
+            <thead>
+              <tr><td></td><th>Atomic swap</th><th>Instant exchanger</th></tr>
+            </thead>
+            <tbody>
+              <tr><th>Non-custodial?</th><td class="win">Yes</td><td>No</td></tr>
+              <tr><th>Can steal?</th><td class="win">No</td><td>Yes</td></tr>
+              <tr><th>Can pay out less?</th><td class="win">No</td><td>Yes</td></tr>
+              <tr><th>Can freeze and ask for ID?</th><td class="win">No</td><td>Yes</td></tr>
+              <tr><th>Swap fails?</th><td class="win">Guaranteed refund</td><td>You ask support for a refund</td></tr>
+              <tr><th>Your responsibilities</th><td>Keep Firefox running until it is done</td><td class="win">Nothing</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div>
+          <h2>Questions</h2>
+          <div class="faq">
+            <details>
+              <summary>How does a swap work?</summary>
+              <p>You lock Bitcoin in an output that needs a signature from you and from the maker. The maker then locks Monero to an address that needs a key from each of you. When the maker takes the Bitcoin, that transaction reveals the key that gives you the Monero.</p><p>The swap has two outcomes: both sides get the other coin, or both get their own coins back. The two chains enforce this, so you do not have to trust the maker.</p>
+            </details>
+            <details>
+              <summary>How long does a swap take?</summary>
+              <p>About 40 minutes when both sides stay online. Most of that time is waiting for confirmations on the two chains.</p>
+            </details>
+            <details>
+              <summary>What does a swap cost?</summary>
+              <p>The maker sets the rate and the minimum and maximum amount in its quote. You also pay the Bitcoin network fees, and the amount you enter already includes them. The extension takes no fee.</p>
+            </details>
+            <details>
+              <summary>What happens if the maker stops responding?</summary>
+              <p>The Bitcoin lock has a timelock of 30 blocks, about 5 hours. After that the extension cancels the swap and takes your Bitcoin back. The maker does not have to cooperate.</p><p>Firefox must run for the refund. You can close the wallet tab, but if you close Firefox, start it again soon. The maker can take the Bitcoin 144 blocks (about 24 hours) after the cancel if you did not refund by then.</p>
+            </details>
+            <details>
+              <summary>Where are my keys?</summary>
+              <p>The extension creates the seed and stores it in its own storage in Firefox. A website has no access to seeds, keys or backups. To back the wallet up, write down the 12 words or download the backup file. The backup file is not encrypted.</p>
+            </details>
+            <details>
+              <summary>Can I continue a swap in another browser?</summary>
+              <p>Yes. The extension encrypts the swap state end to end and copies it to sync servers. A wallet that you restore from the same seed in another Firefox gets its swaps back and continues them.</p>
+            </details>
+            <details>
+              <summary>Which browsers does it run in?</summary>
+              <p>Firefox 140 or newer on a desktop computer. Firefox for Android is not supported. Chrome is not supported: a swap must keep running after you close the tab, and the extension uses a persistent background page for that, which Chrome no longer allows.</p>
+            </details>
+            <details>
+              <summary>Does it collect data?</summary>
+              <p>The extension has no analytics and no tracking. A maker can ask for a CAPTCHA before a swap as protection against abuse, and that loads hCaptcha.</p>
+            </details>
+            <details>
+              <summary>Is the code public?</summary>
+              <p>Yes, under GPL-3.0. The engine is the swap protocol of the eigenwallet desktop app, in Rust, compiled to WebAssembly.</p>
+            </details>
+          </div>
+        </div>
+      </section>
+    </main>
+
+{{FOOTER}}
+
+{{INSTALL_DIALOG}}
+  </body>
+</html>

@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+  <head>
+{{HEAD}}
+    <title>Download eigenwallet</title>
+    <meta name="description" content="Download the eigenwallet Firefox extension {{VERSION}} and the desktop app {{DESKTOP_VERSION}} for Linux, macOS and Windows, with the PGP signature of each file." />
+    <link rel="stylesheet" href="../pages.css" />
+{{INSTALL_HEAD}}
+  </head>
+  <body>
+{{ICONS}}
+
+{{HEADER}}
+
+    <main class="wrap doc">
+      <h1>Download</h1>
+
+      <section id="browser" class="product">
+        <h2>Browser</h2>
+        <p class="meta"><span>Firefox extension {{VERSION}}</span><a href="https://github.com/eigenwallet/browser/releases/tag/moksha-{{VERSION}}">GitHub release moksha-{{VERSION}}</a></p>
+        <table class="dl">
+          <thead>
+            <tr><th scope="col">Network</th><th scope="col">File</th><th scope="col">Signature</th><th scope="col">Size</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><span class="arch">mainnet</span><span class="kind">Firefox</span></td>
+              <td><a class="file" href="../eigenwallet-mainnet-{{VERSION}}.xpi"><svg class="ic" aria-hidden="true"><use href="#download"/></svg><code>eigenwallet-mainnet-{{VERSION}}.xpi</code></a></td>
+              <td><a class="sig" href="../eigenwallet-mainnet-{{VERSION}}.xpi.asc">.asc</a></td>
+              <td class="size">{{XPI_SIZE}}</td>
+            </tr>
+          </tbody>
+        </table>
+        <p class="after actions"><a class="btn primary" data-install data-install-label href="../eigenwallet-mainnet-{{VERSION}}.xpi"><svg class="ic" aria-hidden="true"><use href="#download"/></svg><span>Install</span></a><button class="btn" popovertarget="install"><svg class="ic" aria-hidden="true"><use href="#check"/></svg><span>Verify signature</span></button></p>
+      </section>
+
+      <section id="desktop" class="product">
+        <h2>Desktop</h2>
+        <p class="meta">
+          <span>eigenwallet {{DESKTOP_VERSION}}</span>
+          <span>Released {{DESKTOP_DATE}}</span>
+          <a href="{{DESKTOP_RELEASE_URL}}">GitHub release {{DESKTOP_TAG}}</a>
+        </p>
+        <p class="lede">Allows you to store, send and receive Monero in a non-custodial way. It is a fully fledged Monero wallet and can serve as an alternative to Feather Wallet. It has built-in support for exchanging Bitcoin → Monero using Atomic Swaps. Comes bundled with Tor.</p>
+
+        <table class="dl">
+          <thead>
+            <tr><th scope="col">Architecture</th><th scope="col">File</th><th scope="col">Signature</th><th scope="col">Size</th></tr>
+          </thead>
+          {{DOWNLOAD_ROWS}}
+        </table>
+        <p class="after"><a href="https://docs.eigenwallet.org/getting_started/install_instructions#verifying-release-binaries">How do I verify signatures?</a></p>
+
+        <div id="flatpak" class="flatpak">
+          <h3>Flatpak</h3>
+          <p>For Linux systems with Flatpak support, you can install <em>eigenwallet</em> directly from our Flatpak repository. Using the Flatpak may help if you have glibc-related issues running the binary release. It needs <a href="https://flatpak.org/setup/">Flatpak 1.0 or newer</a> and x86_64.</p>
+          <h4>Install</h4>
+          <pre><code>flatpak remote-add --if-not-exists eigenwallet https://eigenwallet.github.io/core/eigenwallet.flatpakrepo
+flatpak install flathub org.gnome.Platform//47
+flatpak install eigenwallet org.eigenwallet.app</code></pre>
+          <h4>Run</h4>
+          <pre><code>flatpak run org.eigenwallet.app</code></pre>
+          <h4>Update</h4>
+          <pre><code>flatpak update org.eigenwallet.app</code></pre>
+        </div>
+      </section>
+    </main>
+
+{{FOOTER}}
+
+{{INSTALL_DIALOG}}
+    <script type="module" src="download.js"></script>
+  </body>
+</html>

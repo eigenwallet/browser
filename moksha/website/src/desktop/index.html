@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+  <head>
+{{HEAD}}
+    <title>eigenwallet desktop app</title>
+    <meta name="description" content="The eigenwallet desktop app for Linux, macOS and Windows: a Monero wallet with atomic swaps from Bitcoin to Monero." />
+    <link rel="stylesheet" href="../pages.css" />
+    <noscript>
+      <style>
+        .carousel .ctl { display: none; }
+      </style>
+    </noscript>
+  </head>
+  <body>
+{{ICONS}}
+
+{{HEADER}}
+
+    <main>
+      <section class="hero wrap">
+        <div class="hero-copy">
+          <h1><span><img src="../favicon.svg" alt="" />Eigenwallet</span><small>Desktop App</small></h1>
+          <ul class="tlist">
+            <li><svg class="ic" aria-hidden="true"><use href="#swap"/></svg><p><b>Atomic swaps.</b> Protocol guaranteed safety.</p></li>
+            <li><img class="ic" src="../icons/monero.svg" alt="" /><p><b>Monero wallet.</b> Store, send and receive Monero.</p></li>
+            <li><span class="ic ic-tor" aria-hidden="true"></span><p><b>Network privacy.</b> Everything runs over Tor.</p></li>
+            <li><svg class="ic" aria-hidden="true"><use href="#monitor"/></svg><p><b>Cross-platform.</b> Available for Linux, macOS and Windows.</p></li>
+          </ul>
+          <div class="actions">
+            <a class="btn primary" href="../download/"><svg class="ic" aria-hidden="true"><use href="#download"/></svg><span>Download</span></a>
+            <a class="btn" href="https://docs.eigenwallet.org/">Read the docs</a>
+          </div>
+        </div>
+
+        <div class="carousel" aria-roledescription="carousel" aria-label="Screenshots of the desktop app">
+          <div class="slides">
+            <figure><img src="swap.webp" width="960" height="840" alt="The Swap page: the Bitcoin deposit address and the makers" /></figure>
+            <figure><img src="wallet.webp" width="960" height="840" alt="The Monero wallet: the balance and the transactions" /></figure>
+            <figure><img src="settings.webp" width="960" height="840" alt="The Settings page: the log and the health of the Monero nodes" /></figure>
+            <figure><img src="history.webp" width="800" height="700" alt="The History page: six finished swaps" /></figure>
+          </div>
+          <button class="ctl step prev" type="button" data-step="-1" aria-label="Previous screenshot"><svg class="ic" aria-hidden="true"><use href="#back"/></svg></button>
+          <button class="ctl step next" type="button" data-step="1" aria-label="Next screenshot"><svg class="ic" aria-hidden="true"><use href="#arrow-right"/></svg></button>
+          <div class="ctl dots">
+            <button type="button" data-index="0" aria-label="Screenshot 1"></button>
+            <button type="button" data-index="1" aria-label="Screenshot 2"></button>
+            <button type="button" data-index="2" aria-label="Screenshot 3"></button>
+            <button type="button" data-index="3" aria-label="Screenshot 4"></button>
+          </div>
+        </div>
+      </section>
+    </main>
+
+{{FOOTER}}
+    <script type="module" src="carousel.js"></script>
+  </body>
+</html>

@@ -1,0 +1,27 @@
+# Response headers for Cloudflare Pages. build.ts fills in the style hashes; serve.ts applies the same headers locally.
+# A request gets the headers of every rule that matches. A header that two rules set is joined with a comma,
+# so a later rule removes it with "! Name" before it sets it again.
+
+# The CSP allows: the site's own files, the inline <noscript> styles of the pages by hash, and the two hosts of the public key.
+# It applies to every page. The download links to GitHub are plain navigations, which the CSP does not limit.
+# The OpenPGP.js module is a file of the page, so 'self' covers its dynamic import.
+# Files without a version in their name must be checked again on each load, so a deploy is visible at once.
+/*
+  Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self' {{STYLE_HASHES}}; img-src 'self'; connect-src 'self' https://raw.githubusercontent.com https://keys.openpgp.org; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+  X-Content-Type-Options: nosniff
+  Cache-Control: public, max-age=0, must-revalidate
+
+# Firefox installs an extension from a link only if the file has this type.
+# A release file never changes, and its name has the version, so it can be cached for a year.
+/*.xpi
+  Content-Type: application/x-xpinstall
+  ! Cache-Control
+  Cache-Control: public, max-age=31536000, immutable
+
+/*.xpi.asc
+  ! Cache-Control
+  Cache-Control: public, max-age=31536000, immutable
+
+# A module script must have a JavaScript type, because nosniff is on.
+/*.mjs
+  Content-Type: text/javascript; charset=utf-8

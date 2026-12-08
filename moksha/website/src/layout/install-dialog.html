@@ -1,0 +1,101 @@
+    <div id="install" popover class="modal">
+      <div class="modal-bar">
+        <span>Add to Firefox</span>
+        <button class="close" popovertarget="install" popovertargetaction="hide" aria-label="Close"><svg class="ic" aria-hidden="true"><use href="#close"/></svg></button>
+      </div>
+      <div class="modal-body">
+        <div data-page="start" class="ask">
+          <div class="ctr">
+            <img src="{{ROOT}}favicon.svg" alt="" class="logo" />
+            <b class="big">eigenwallet {{VERSION}}</b>
+            <a class="m" href="https://github.com/eigenwallet/browser/releases/tag/moksha-{{VERSION}}">GitHub release moksha-{{VERSION}}</a>
+          </div>
+          <div class="actions-bottom">
+            <a class="btn primary block" id="verify" href="{{ROOT}}eigenwallet-mainnet-{{VERSION}}.xpi" data-verified-label="Install (and check signature here)"><svg class="ic" aria-hidden="true"><use href="#download"/></svg><span>Install</span></a>
+            <button class="btn block" disabled><span class="ic ic-firefox" aria-hidden="true"></span>Install from Firefox Marketplace</button>
+            <a class="btn block" href="#page-external" data-go="external"><svg class="ic" aria-hidden="true"><use href="#globe"/></svg>Check signature on external webpage</a>
+            <a class="btn block" href="#page-terminal" data-go="terminal"><svg class="ic" aria-hidden="true"><use href="#terminal"/></svg>Check signature in terminal</a>
+            <p class="m" id="verify-status" role="status"></p>
+          </div>
+        </div>
+
+        <div data-page="external" id="page-external" class="ask" hidden>
+          <div class="page-head"><button class="close" data-go="back" aria-label="Back"><svg class="ic" aria-hidden="true"><use href="#back"/></svg></button><h3><svg class="ic" aria-hidden="true"><use href="#globe"/></svg>Check signature on external webpage</h3></div>
+          <p>Download these three files and upload them to a PGP signature check page, for example <a href="https://www.toolsley.com/verify.html" target="_blank" rel="noopener noreferrer">toolsley.com</a>.</p>
+          <ul class="files">
+            <li><a href="{{ROOT}}eigenwallet-mainnet-{{VERSION}}.xpi" download><svg class="ic" aria-hidden="true"><use href="#download"/></svg><span>eigenwallet-mainnet-{{VERSION}}.xpi</span><em>Extension</em></a></li>
+            <li><a href="{{ROOT}}eigenwallet-mainnet-{{VERSION}}.xpi.asc" download><svg class="ic" aria-hidden="true"><use href="#download"/></svg><span>eigenwallet-mainnet-{{VERSION}}.xpi.asc</span><em>Signature</em></a></li>
+            <li><a href="https://raw.githubusercontent.com/eigenwallet/core/master/utils/gpg_keys/binarybaron.asc" data-save="binarybaron.asc"><svg class="ic" aria-hidden="true"><use href="#download"/></svg><span>binarybaron.asc</span><em>Public key</em></a></li>
+          </ul>
+          <div class="notch"><a href="https://raw.githubusercontent.com/eigenwallet/core/master/utils/gpg_keys/binarybaron.asc" data-save="binarybaron.asc"><svg class="ic" aria-hidden="true"><use href="#download"/></svg>GitHub</a><a href="https://keys.openpgp.org/vks/v1/by-fingerprint/35A844D7F4B55BC44E180FF199B75D3E1476A26E" data-save="binarybaron.asc"><svg class="ic" aria-hidden="true"><use href="#download"/></svg>keys.openpgp.org</a></div>
+          <p>The page must show a good signature from this fingerprint.</p>
+          <pre><code>35A8 44D7 F4B5 5BC4 4E18  0FF1 99B7 5D3E 1476 A26E</code></pre>
+          <p class="question">Was the signature check successful?</p>
+          <div class="answer">
+            <button class="btn grey" data-go="invalid">No</button>
+            <button class="btn primary" data-go="file"><svg class="ic" aria-hidden="true"><use href="#check"/></svg>I got a valid signature!</button>
+          </div>
+        </div>
+
+        <div data-page="terminal" id="page-terminal" class="ask" hidden>
+          <div class="page-head"><button class="close" data-go="back" aria-label="Back"><svg class="ic" aria-hidden="true"><use href="#back"/></svg></button><h3><svg class="ic" aria-hidden="true"><use href="#terminal"/></svg>Check signature in terminal</h3></div>
+{{VERIFY_TERMINAL}}
+          <p class="question">Was the signature check successful?</p>
+          <div class="answer">
+            <button class="btn grey" data-go="invalid">No</button>
+            <button class="btn primary" data-go="file"><svg class="ic" aria-hidden="true"><use href="#check"/></svg>I got a valid signature!</button>
+          </div>
+        </div>
+
+        <div data-page="file" hidden>
+          <div class="page-head"><button class="close" data-go="back" aria-label="Back"><svg class="ic" aria-hidden="true"><use href="#back"/></svg></button><h3><svg class="ic" aria-hidden="true"><use href="#download"/></svg>Install the file</h3></div>
+          <div class="fx" aria-hidden="true">
+            <div class="fx-tabs"><span class="fx-tab"><svg class="fx-ic" aria-hidden="true"><use href="#puzzle"/></svg>Add-ons Manager</span><span class="fx-plus">+</span></div>
+            <div class="fx-bar"><span class="fx-nav">‹</span><span class="fx-nav">›</span><span class="fx-url"><svg class="fx-ic" aria-hidden="true"><use href="#puzzle"/></svg><em>Firefox</em>about:addons</span></div>
+            <div class="fx-page">
+              <div class="fx-side"><span>Recommendations</span><span class="on">Extensions</span><span>Themes</span><span>Plugins</span></div>
+              <div class="fx-main">
+                <b class="fx-h">Manage Your Extensions</b>
+                <span class="fx-label">Enabled</span>
+                <div class="fx-card fx-new"><img src="{{ROOT}}favicon.svg" alt=""><b>Eigenwallet</b><i class="fx-toggle"></i></div>
+                <div class="fx-card"><span class="fx-dot"></span><b>uBlock Origin</b><i class="fx-toggle"></i></div>
+              </div>
+            </div>
+            <div class="fx-door">
+              <div><img src="{{ROOT}}favicon.svg" alt=""><b>Add Eigenwallet?</b></div>
+              <p>This extension will have permission to access your data for some websites.</p>
+              <div class="fx-btns"><span>Cancel</span><span class="fx-add">Add</span></div>
+            </div>
+            <div class="fx-file"><svg class="ic" aria-hidden="true"><use href="#file"/></svg><span>.xpi</span></div>
+          </div>
+          <p class="sr">Open about:addons in Firefox, drag the file onto the page, and click Add.</p>
+          <div class="caption" aria-hidden="true">
+            <span>Open <code>about:addons</code></span>
+            <span>Drag the file onto the page</span>
+            <span>Click Add</span>
+          </div>
+          <div class="dots" aria-hidden="true"><i></i><i></i><i></i></div>
+          <p class="quiet"><code>mv eigenwallet-mainnet-{{VERSION}}.xpi ~/Desktop/</code></p>
+        </div>
+
+        <div data-page="invalid" hidden>
+          <div class="page-head"><button class="close" data-go="back" aria-label="Back"><svg class="ic" aria-hidden="true"><use href="#back"/></svg></button><h3><svg class="ic" aria-hidden="true"><use href="#warning"/></svg>Do not install this file</h3></div>
+          <div class="stop">
+            <svg class="ic" aria-hidden="true"><use href="#warning"/></svg>
+            <b>The signature is not valid.</b>
+            <p>The file is not the one that the maintainer signed. Delete it and do not open it in Firefox.</p>
+          </div>
+          <p>Download the three files again and repeat the check. If it fails a second time, tell us in the <a href="https://matrix.to/#/%23unstoppableswap-space:matrix.org">Matrix room</a>.</p>
+        </div>
+
+        <div data-page="installed" hidden>
+          <div class="done">
+            <svg class="ic" aria-hidden="true"><use href="#check"/></svg>
+            <b>Eigenwallet is installed</b>
+          </div>
+        </div>
+      </div>
+    </div>
+    <script type="module" src="{{ROOT}}wizard.js"></script>
+    <script type="module" src="{{ROOT}}verify.js"></script>
+    <script type="module" src="{{ROOT}}detect.js"></script>
