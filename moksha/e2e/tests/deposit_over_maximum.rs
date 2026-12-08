@@ -73,9 +73,6 @@ async fn press_start_on_too_much(
             json!([]),
         )
         .await?;
-    if firefox.present("swap-tutorial-skip").await? {
-        firefox.click("swap-tutorial-skip", NOTICE).await?;
-    }
     firefox
         .fill("swap-sats", &format!("{:.8}", over.to_btc()), NOTICE)
         .await?;

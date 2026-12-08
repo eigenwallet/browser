@@ -548,7 +548,7 @@ pub async fn wait_for_widget_form(firefox: &Firefox, tabs: &Tabs) -> Result<()> 
             STEP,
             "const start = document.querySelector('[data-testid=\"swap-start\"]');
              return !!document.querySelector('[data-testid=\"swap-sats\"]')
-                 && !!start && !start.disabled;",
+                 && !!start && !start.disabled && !start.closest('[inert]');",
             json!([]),
         )
         .await?;
@@ -567,8 +567,8 @@ async fn fill_swap_form(firefox: &Firefox, tabs: &Tabs, btc: bitcoin::Amount) ->
         )
         .await?;
 
-    if firefox.present("swap-tutorial-skip").await? {
-        firefox.click("swap-tutorial-skip", STEP).await?;
+    if firefox.present("widget-swap-started").await? {
+        firefox.click("widget-start-next", STEP).await?;
     }
 
     firefox
