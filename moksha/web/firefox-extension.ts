@@ -156,7 +156,8 @@ export function firefoxExtension(engineDirectory: string): Plugin {
         type: "asset",
         fileName: "content.js",
         source: (await extensionScript("firefox/content.ts"))
-          .replace("__MOKSHA_NETWORK__", mainnet ? "mainnet" : "testnet"),
+          .replace("__MOKSHA_NETWORK__", mainnet ? "mainnet" : "testnet")
+          .replace("__MOKSHA_VERSION__", packageJson.version),
       });
       this.emitFile({
         type: "asset",
