@@ -5,6 +5,10 @@
   if (scope[marker]) return;
   scope[marker] = true;
 
+  const root = document.documentElement;
+  root?.setAttribute("data-eigenwallet-extension", "__MOKSHA_VERSION__");
+  root?.setAttribute("data-eigenwallet-extension-network", network);
+
   const SELECTOR = `eigenwallet-swap[v="1"][network="${network}"]`;
   const INITIAL_HEIGHT = 480;
   const MIN_HEIGHT = 120;
