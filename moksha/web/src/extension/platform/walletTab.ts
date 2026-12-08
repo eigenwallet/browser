@@ -4,7 +4,7 @@ export const PROMPT_PAGE = "index.html?prompt";
 export const PROMPT_IDLE = "moksha-prompt-idle";
 export const PROMPT_SHOWN = "moksha-prompt-shown";
 
-export function fromWalletTab(
+export function fromWalletUi(
   sender: ExtensionPort["sender"],
   api: { runtime: { id: string; getURL(path: string): string } },
 ) {

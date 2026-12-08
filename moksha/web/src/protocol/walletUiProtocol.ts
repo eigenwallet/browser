@@ -2,7 +2,7 @@ import { createAction, type UnknownAction } from "@reduxjs/toolkit";
 
 export const WALLET_UI_PORT = "moksha-wallet-ui";
 
-export type WalletUiOwnerMessage =
+export type WalletUiHostMessage =
   | {
       type: "state";
       slices: Record<string, string>;

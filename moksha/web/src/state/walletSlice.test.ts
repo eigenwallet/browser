@@ -215,7 +215,7 @@ describe("walletSlice", () => {
 
 describe("wallet tabs", () => {
   const tabs = (state: WalletState) =>
-    walletSlice.selectors.selectWalletTabsEnabled({ wallet: state });
+    walletSlice.selectors.selectWalletScreensEnabled({ wallet: state });
   const setup = {
     request_id: "setup-request",
     answered: false,

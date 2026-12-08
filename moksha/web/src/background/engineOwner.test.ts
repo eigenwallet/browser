@@ -120,7 +120,7 @@ async function startOwner() {
   const engine = await ownerEngine();
   const { store } = await import("@/state/store");
   const focusWallet = vi.fn(async () => undefined);
-  const hosts = await engine.startExtensionOwner({
+  const hosts = await engine.startEngineOwner({
     focusWallet,
     focusPrompt: focusWallet,
     verifyWidget: vi.fn(async () => {}),
@@ -309,7 +309,7 @@ it("brings the popup window forward for a wallet tab while a website's start wai
   const { WALLET_UI_PORT } = await import("@/protocol/walletUiProtocol");
   const focusWallet = vi.fn(async () => undefined);
   const focusPrompt = vi.fn(async () => undefined);
-  const hosts = await engine.startExtensionOwner({
+  const hosts = await engine.startEngineOwner({
     focusWallet,
     focusPrompt,
     verifyWidget: vi.fn(async () => {}),

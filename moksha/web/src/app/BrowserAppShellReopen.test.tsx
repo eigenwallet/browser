@@ -18,7 +18,7 @@ it("keeps the page during automatic reopen and leaves setup after a manual open"
         <BrowserAppShell
           walletReady={walletReady}
           reopeningWallet={reopeningWallet}
-          walletTabsEnabled={walletReady}
+          walletScreensEnabled={walletReady}
           notices={null}
           setup={null}
           history={null}

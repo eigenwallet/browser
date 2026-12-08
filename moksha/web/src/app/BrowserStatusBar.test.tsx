@@ -68,14 +68,14 @@ describe("status bar", () => {
   const render = (
     store: ReturnType<typeof makeStore>,
     walletOpen: boolean,
-    walletTabsEnabled: boolean,
+    walletScreensEnabled: boolean,
   ) =>
     act(async () => {
       root.render(
         <Provider store={store}>
           <BrowserStatusBar
             engine={engine(walletOpen)}
-            walletTabsEnabled={walletTabsEnabled}
+            walletScreensEnabled={walletScreensEnabled}
             balance="21 sats"
           />
         </Provider>,

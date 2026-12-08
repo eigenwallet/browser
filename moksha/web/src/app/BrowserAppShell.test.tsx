@@ -26,7 +26,7 @@ describe("browser app shell", () => {
   });
 
   const render = (
-    walletTabsEnabled = true,
+    walletScreensEnabled = true,
     tipsOpen = false,
     setup: ((shown: boolean) => ReactNode) | null = null,
     notices: ReactNode = null,
@@ -34,8 +34,8 @@ describe("browser app shell", () => {
     act(async () => {
       root.render(
         <BrowserAppShell
-          walletReady={walletTabsEnabled}
-          walletTabsEnabled={walletTabsEnabled}
+          walletReady={walletScreensEnabled}
+          walletScreensEnabled={walletScreensEnabled}
           notices={notices}
           setup={setup}
           history={<span>history tools</span>}

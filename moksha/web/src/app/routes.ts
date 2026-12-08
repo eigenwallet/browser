@@ -114,10 +114,10 @@ export const WALLET: Route = { page: "wallet" };
 
 export function shownRoute(
   route: Route,
-  walletTabsEnabled: boolean,
+  walletScreensEnabled: boolean,
   setupOpen: boolean,
 ): Route {
   if (route.page === "settings" || route.page === "diagnostics") return route;
   if (setupOpen) return WALLET;
-  return PAGES[route.page].needsWallet && !walletTabsEnabled ? HOME : route;
+  return PAGES[route.page].needsWallet && !walletScreensEnabled ? HOME : route;
 }

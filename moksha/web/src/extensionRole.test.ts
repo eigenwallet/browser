@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { documentRole, isBackgroundView } from "@/extension/platform/extensionRole";
+import { documentRole, isBackgroundPage } from "@/extension/platform/extensionRole";
 
 it.each([
   ["/widget.html", true, false, "widget"],
@@ -18,8 +18,8 @@ it("takes the background view from the browser, never from the address", () => {
   const api = (page: unknown) => ({
     extension: { getBackgroundPage: () => page },
   });
-  expect(isBackgroundView(api(view), view)).toBe(true);
-  expect(isBackgroundView(api({}), view)).toBe(false);
-  expect(isBackgroundView(api(null), view)).toBe(false);
-  expect(isBackgroundView(undefined, view)).toBe(false);
+  expect(isBackgroundPage(api(view), view)).toBe(true);
+  expect(isBackgroundPage(api({}), view)).toBe(false);
+  expect(isBackgroundPage(api(null), view)).toBe(false);
+  expect(isBackgroundPage(undefined, view)).toBe(false);
 });

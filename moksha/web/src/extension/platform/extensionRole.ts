@@ -1,6 +1,6 @@
 export type ExtensionRole = "owner" | "ui" | "widget" | "rejected" | null;
 
-export function isBackgroundView(
+export function isBackgroundPage(
   api: { extension?: { getBackgroundPage?: () => unknown } } | undefined,
   view: unknown,
 ): boolean {
@@ -21,12 +21,12 @@ export function documentRole(
 function role(): ExtensionRole {
   if (import.meta.env.VITE_FIREFOX_EXTENSION !== true) return null;
   const api = (
-    globalThis as { browser?: Parameters<typeof isBackgroundView>[0] }
+    globalThis as { browser?: Parameters<typeof isBackgroundPage>[0] }
   ).browser;
   return documentRole(
     location.pathname,
     window.top !== window,
-    isBackgroundView(api, window),
+    isBackgroundPage(api, window),
   );
 }
 

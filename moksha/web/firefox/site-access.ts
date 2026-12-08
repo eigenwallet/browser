@@ -1,6 +1,6 @@
 import { parseWidgetMaker } from "../src/makerConfig";
 import {
-  fromWalletTab,
+  fromWalletUi,
   PROMPT_PAGE,
 } from "../src/extension/platform/walletTab";
 import type { SiteFilter, WidgetRegistration } from "../src/widgetHost";
@@ -229,7 +229,7 @@ export function installSiteAccess(
     );
     return result;
   };
-  const fromWallet = (sender: ExtensionSender) => fromWalletTab(sender, api);
+  const fromWallet = (sender: ExtensionSender) => fromWalletUi(sender, api);
   const siteIs =
     (origin: string, privateWindow: boolean) =>
     (tabOrigin: string, tabPrivate: boolean) =>
@@ -693,7 +693,7 @@ export function installSiteAccess(
   }
 
   function watchSites(port: ExtensionPort) {
-    if (!fromWalletTab(port.sender, api)) {
+    if (!fromWalletUi(port.sender, api)) {
       port.disconnect();
       return;
     }

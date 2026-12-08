@@ -10,7 +10,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { EngineState } from "@/engine-client/useEngine";
 import { engineEvent } from "@/protocol/engineEvent";
 import { walletReady, walletSlice } from "@/state/walletSlice";
-import { WalletSettings, WalletTab } from "./walletPageViews";
+import { WalletSettings, WalletScreen } from "./walletPageViews";
 
 vi.mock("@/engine-client/engine", () => ({}));
 vi.mock("gui-shared/components", async (importOriginal) => ({
@@ -76,7 +76,7 @@ const renderTab = (engine: EngineState, store = openWallet()) =>
     root.render(
       <Provider store={store}>
         <SnackbarProvider>
-          <WalletTab engine={engine} />
+          <WalletScreen engine={engine} />
         </SnackbarProvider>
       </Provider>,
     ),

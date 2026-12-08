@@ -51,7 +51,7 @@ import { BUILD_NETWORK } from "@/shared/lib/buildNetwork";
 
 const FAUCET_URL = "https://testnet-services.invalid/faucet";
 
-export function WalletTab({ engine }: { engine: EngineState }) {
+export function WalletScreen({ engine }: { engine: EngineState }) {
   const wallet = useBrowserSelector(selectWallet);
 
   return (

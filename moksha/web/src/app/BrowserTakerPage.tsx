@@ -54,7 +54,7 @@ import {
   GetBitcoinButton,
   PastSwaps,
   WalletActivityPane,
-  WalletTab,
+  WalletScreen,
   WalletSettings,
 } from "@/features/wallet/walletPageViews";
 import { WalletRecoveryView } from "@/features/wallet/walletRecoveryViews";
@@ -69,7 +69,7 @@ import {
   selectWalletSetupShown,
   selectWalletSetup,
   selectWalletOperations,
-  selectWalletTabsEnabled,
+  selectWalletScreensEnabled,
 } from "@/state/walletSlice";
 
 export default function BrowserTakerPage() {
@@ -97,7 +97,7 @@ export default function BrowserTakerPage() {
       selectWalletSetup(state) === null &&
       !selectWalletSetupInProgress(state),
   );
-  const walletTabsEnabled = useBrowserSelector(selectWalletTabsEnabled);
+  const walletScreensEnabled = useBrowserSelector(selectWalletScreensEnabled);
   const restart = useReloadEngine();
   const recovering = useBrowserSelector(selectRecoveryMode);
   const setupShown =
@@ -138,7 +138,7 @@ export default function BrowserTakerPage() {
       <BrowserAppShell
         walletReady={engine.walletOpen}
         reopeningWallet={reopeningWallet}
-        walletTabsEnabled={walletTabsEnabled}
+        walletScreensEnabled={walletScreensEnabled}
         headerNotice={
           <>
             <WalletSyncStatus
@@ -189,7 +189,7 @@ export default function BrowserTakerPage() {
         }
         history={<PastSwaps engine={engine} />}
         transactions={<WalletActivityPane engine={engine} />}
-        wallet={<WalletTab engine={engine} />}
+        wallet={<WalletScreen engine={engine} />}
         recovery={<WalletRecoveryView />}
         engineState={enginePhase(lifecycle)}
         setupTipsOpen={setupTipsOpen(setupTips)}
@@ -233,7 +233,7 @@ export default function BrowserTakerPage() {
         statusBar={
           <BrowserStatusBar
             engine={engine}
-            walletTabsEnabled={walletTabsEnabled}
+            walletScreensEnabled={walletScreensEnabled}
             balance={balance}
           />
         }
