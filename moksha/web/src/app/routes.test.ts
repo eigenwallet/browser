@@ -71,8 +71,8 @@ describe("browser app navigation", () => {
     ],
   ])(
     "shows %o with wallet tabs %s as %o",
-    (route, walletTabsEnabled, shown) => {
-      expect(shownRoute(route, walletTabsEnabled, false)).toEqual(shown);
+    (route, walletScreensEnabled, shown) => {
+      expect(shownRoute(route, walletScreensEnabled, false)).toEqual(shown);
     },
   );
 

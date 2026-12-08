@@ -1,5 +1,5 @@
 import { extensionApi } from "@/shared/lib/extensionApi";
-import { fromWalletTab } from "@/extension/platform/walletTab";
+import { fromWalletUi } from "@/extension/platform/walletTab";
 
 export type BootstrapStatus =
   | { state: "starting" }
@@ -30,7 +30,7 @@ export function installBootstrap(
   );
   api.runtime.onMessage.addListener((message, sender) => {
     if (message?.type !== STATUS && message?.type !== RETRY) return undefined;
-    if (!fromWalletTab(sender, api))
+    if (!fromWalletUi(sender, api))
       return Promise.reject(
         new Error("Only the extension's wallet tab may ask about its startup"),
       );

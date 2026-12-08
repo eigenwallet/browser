@@ -44,11 +44,11 @@ export const STATUS_BAR_SX = {
 
 export default function BrowserStatusBar({
   engine,
-  walletTabsEnabled,
+  walletScreensEnabled,
   balance,
 }: {
   engine: EngineState;
-  walletTabsEnabled: boolean;
+  walletScreensEnabled: boolean;
   balance: ReactNode;
 }) {
   const { esploraUrl, moneroNode } = useBrowserSelector(selectEndpoints);
@@ -86,8 +86,8 @@ export default function BrowserStatusBar({
         data-testid="app-wallet-open"
         className={INSET_FOCUS}
         component="a"
-        href={walletTabsEnabled ? routeHash({ page: "wallet" }) : undefined}
-        disabled={!walletTabsEnabled}
+        href={walletScreensEnabled ? routeHash({ page: "wallet" }) : undefined}
+        disabled={!walletScreensEnabled}
         sx={[ITEM_SX, { pl: 1.5 }]}
       >
         <AccountBalanceWalletOutlined
@@ -98,7 +98,7 @@ export default function BrowserStatusBar({
         />
         <span style={VISUALLY_HIDDEN}>Wallet: </span>
         <Box component="span" sx={{ fontWeight: 700 }}>
-          {walletTabsEnabled ? balance : "No wallet"}
+          {walletScreensEnabled ? balance : "No wallet"}
         </Box>
       </ButtonBase>
       <OpenSwapsNotice

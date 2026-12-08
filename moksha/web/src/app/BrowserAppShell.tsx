@@ -80,7 +80,7 @@ const NODE_TABS: Partial<
 interface BrowserAppShellProps {
   walletReady: boolean;
   reopeningWallet?: boolean;
-  walletTabsEnabled: boolean;
+  walletScreensEnabled: boolean;
   headerNotice?: ReactNode;
   notices: ReactNode;
   setup: ((shown: boolean) => ReactNode) | null;
@@ -141,7 +141,7 @@ export function StartingAppShell() {
 export default function BrowserAppShell({
   walletReady,
   reopeningWallet = false,
-  walletTabsEnabled,
+  walletScreensEnabled,
   headerNotice = null,
   notices,
   setup,
@@ -159,7 +159,7 @@ export default function BrowserAppShell({
   const { shown, shownHash, back, open, navigate } = useHashRoute({
     walletReady,
     reopeningWallet,
-    walletTabsEnabled,
+    walletScreensEnabled,
     setupOpen: setup !== null,
   });
   const mainScrollRef = useRef<HTMLElement>(null);
@@ -211,7 +211,7 @@ export default function BrowserAppShell({
     return (
       <MainTabs
         current={shown.page}
-        walletTabsEnabled={walletTabsEnabled}
+        walletScreensEnabled={walletScreensEnabled}
         setupShown={setupShown}
         open={open}
       />
@@ -470,19 +470,19 @@ function TabRow({
 
 function MainTabs({
   current,
-  walletTabsEnabled,
+  walletScreensEnabled,
   setupShown,
   open,
 }: {
   current: AppPage;
-  walletTabsEnabled: boolean;
+  walletScreensEnabled: boolean;
   setupShown: boolean;
   open: (route: Route) => void;
 }) {
   const disabled = (page: PlainPage) =>
     setupShown
       ? page !== "wallet"
-      : PAGES[page].needsWallet === true && !walletTabsEnabled;
+      : PAGES[page].needsWallet === true && !walletScreensEnabled;
   return (
     <Tabs
       value={current}

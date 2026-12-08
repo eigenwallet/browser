@@ -1,5 +1,5 @@
 import { extensionApi } from "@/shared/lib/extensionApi";
-import { fromWalletTab } from "@/extension/platform/walletTab";
+import { fromWalletUi } from "@/extension/platform/walletTab";
 import { appendLogs, RETAINED_LINES } from "./logArchive";
 
 export type JsLogContext = "background" | "worker" | "ui";
@@ -228,7 +228,7 @@ export function installJsLogReceiver(
 ): void {
   api.runtime.onMessage.addListener((message, sender) => {
     if (message?.type !== APPEND_JS_LOGS_TYPE) return undefined;
-    if (!fromWalletTab(sender, api)) {
+    if (!fromWalletUi(sender, api)) {
       return Promise.reject(
         new Error("Only the extension's wallet tab may append JS logs"),
       );

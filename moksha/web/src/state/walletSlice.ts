@@ -173,7 +173,7 @@ export const walletSlice = createSlice({
     selectLastKnownBalance: (slice) => slice.lastKnownBalance,
     selectWalletSetup: (slice) => slice.walletSetup,
     selectWalletSetupInProgress: (slice) => slice.walletSetupInProgress,
-    selectWalletTabsEnabled: (slice) =>
+    selectWalletScreensEnabled: (slice) =>
       slice.wallet !== null &&
       slice.walletSetup === null &&
       !slice.walletSetupInProgress,
@@ -207,7 +207,7 @@ export const {
   selectLastKnownBalance,
   selectWalletSetup,
   selectWalletSetupInProgress,
-  selectWalletTabsEnabled,
+  selectWalletScreensEnabled,
   selectWalletSetupError,
   selectWalletSetupShown,
   selectWalletOperations,

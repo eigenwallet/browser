@@ -1,10 +1,10 @@
 import type { UnknownAction } from "@reduxjs/toolkit";
 import { extensionApi, type ExtensionPort } from "@/shared/lib/extensionApi";
-import { fromWalletTab } from "@/extension/platform/walletTab";
+import { fromWalletUi } from "@/extension/platform/walletTab";
 import {
   WALLET_UI_PORT,
   type WalletUiClientMessage,
-  type WalletUiOwnerMessage,
+  type WalletUiHostMessage,
 } from "@/protocol/walletUiProtocol";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -16,7 +16,7 @@ export function installWalletUiPort(
 ) {
   api.runtime.onConnect.addListener((port) => {
     if (port.name !== WALLET_UI_PORT) return;
-    if (!fromWalletTab(port.sender, api)) {
+    if (!fromWalletUi(port.sender, api)) {
       port.disconnect();
       return;
     }
@@ -57,7 +57,7 @@ export function createWalletUiHost({
     let sent: Record<string, unknown> = {};
     let queued = false;
     let stateInFlight = false;
-    const post = (message: WalletUiOwnerMessage) => {
+    const post = (message: WalletUiHostMessage) => {
       if (closed) return;
       try {
         port.postMessage(message);

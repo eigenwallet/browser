@@ -1,11 +1,11 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { isBackgroundView } from "@/extension/platform/extensionRole";
+import { isBackgroundPage } from "@/extension/platform/extensionRole";
 import type { ExtensionPort } from "@/shared/lib/extensionApi";
 import { WALLET_UI_PORT } from "@/protocol/walletUiProtocol";
 import { WIDGET_PORT } from "@/widgetProtocol";
 import { createWalletUiHost } from "./walletUiHost";
 
-const startExtensionOwner = vi.hoisted(() => vi.fn());
+const startEngineOwner = vi.hoisted(() => vi.fn());
 const installBackground = vi.hoisted(() => vi.fn());
 const role = vi.hoisted(() => ({ current: "rejected" }));
 vi.mock("@/extension/platform/extensionRole", async (original) => ({
@@ -18,7 +18,7 @@ vi.mock("./engineOwner", () => ({
   promptPending: vi.fn(),
   promptQuestionsWaiting: vi.fn(),
   cancelPromptQuestions: vi.fn(),
-  startExtensionOwner,
+  startEngineOwner,
 }));
 vi.mock("../../firefox/background", () => ({
   installBackground,
@@ -47,15 +47,15 @@ afterEach(() => {
 it("recognises only the browser's own background view", () => {
   const view = {};
   expect(
-    isBackgroundView({ extension: { getBackgroundPage: () => view } }, view),
+    isBackgroundPage({ extension: { getBackgroundPage: () => view } }, view),
   ).toBe(true);
   expect(
-    isBackgroundView({ extension: { getBackgroundPage: () => ({}) } }, view),
+    isBackgroundPage({ extension: { getBackgroundPage: () => ({}) } }, view),
   ).toBe(false);
   expect(
-    isBackgroundView({ extension: { getBackgroundPage: () => null } }, view),
+    isBackgroundPage({ extension: { getBackgroundPage: () => null } }, view),
   ).toBe(false);
-  expect(isBackgroundView(undefined, view)).toBe(false);
+  expect(isBackgroundPage(undefined, view)).toBe(false);
 });
 
 it("starts nothing when background.html is opened manually in a tab", async () => {
@@ -66,7 +66,7 @@ it("starts nothing when background.html is opened manually in a tab", async () =
   await expect(import("./background")).rejects.toThrow(
     "not the extension's background view",
   );
-  expect(startExtensionOwner).not.toHaveBeenCalled();
+  expect(startEngineOwner).not.toHaveBeenCalled();
   expect(installBackground).not.toHaveBeenCalled();
   expect(addListener).not.toHaveBeenCalled();
   expect(body.textContent).toContain("cannot be opened in a tab");
@@ -132,7 +132,7 @@ async function startingBackground() {
   );
   let finish!: (hosts: object) => void;
   let fail!: (error: Error) => void;
-  startExtensionOwner.mockReturnValueOnce(
+  startEngineOwner.mockReturnValueOnce(
     new Promise((resolve, reject) => {
       finish = resolve;
       fail = reject;

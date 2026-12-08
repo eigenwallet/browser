@@ -11,18 +11,18 @@ import {
 export function useHashRoute({
   walletReady,
   reopeningWallet,
-  walletTabsEnabled,
+  walletScreensEnabled,
   setupOpen,
 }: {
   walletReady: boolean;
   reopeningWallet: boolean;
-  walletTabsEnabled: boolean;
+  walletScreensEnabled: boolean;
   setupOpen: boolean;
 }) {
   const [route, setRoute] = useState<Route>(() =>
     routeFromHash(window.location.hash),
   );
-  const shown = shownRoute(route, walletTabsEnabled, setupOpen);
+  const shown = shownRoute(route, walletScreensEnabled, setupOpen);
   const shownHash = routeHash(shown);
   const [lastShown, setLastShown] = useState(shown);
   const [diagnosticsBack, setDiagnosticsBack] = useState<Route>(HOME);

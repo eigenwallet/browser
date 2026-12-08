@@ -37,14 +37,14 @@ const started = engineOwner.then(
     promptPending,
     promptQuestionsWaiting,
     cancelPromptQuestions,
-    startExtensionOwner,
+    startEngineOwner,
   }) => {
     setPromptQuestions({
       pending: promptPending,
       waiting: promptQuestionsWaiting,
       cancel: cancelPromptQuestions,
     });
-    return startExtensionOwner({
+    return startEngineOwner({
       focusWallet,
       focusPrompt,
       verifyWidget: openVerifyWidget,

@@ -27,8 +27,8 @@ vi.mock("./walletUiClient", () => ({
 it("forwards a refresh intent to the background page and sends no command itself", async () => {
   vi.stubGlobal("browser", { runtime: {}, storage: { session: {} } });
   const engine = await import("@/engine-client/engine");
-  const { connectWalletTab } = await import("./engineConnection");
-  engine.installEngineConnection(connectWalletTab());
+  const { connectWalletUiEngine } = await import("./engineConnection");
+  engine.installEngineConnection(connectWalletUiEngine());
   const { store } = await import("@/state/store");
   const { engineQueryWanted } = await import("@/state/listeners");
 

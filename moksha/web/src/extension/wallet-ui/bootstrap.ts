@@ -6,11 +6,11 @@ export function start(): Promise<void> {
   installJsLogCapture("ui", forwardUiJsLogs);
   expectWalletUiForwarding();
   return startApplication(async () => {
-    const [{ installEngineConnection }, { connectWalletTab }] =
+    const [{ installEngineConnection }, { connectWalletUiEngine }] =
       await Promise.all([
         import("@/engine-client/engine"),
         import("./engineConnection"),
       ]);
-    installEngineConnection(connectWalletTab());
+    installEngineConnection(connectWalletUiEngine());
   });
 }

@@ -7,7 +7,7 @@ import {
 } from "@/background/backgroundBootstrap";
 import { connectWalletUi } from "./walletUiClient";
 
-export function connectWalletTab(): EngineDelegate {
+export function connectWalletUiEngine(): EngineDelegate {
   const client = connectWalletUi({
     runtime: extensionApi().runtime,
     dispatch: store.dispatch,

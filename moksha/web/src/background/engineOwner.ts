@@ -397,7 +397,7 @@ export function promptPending(): boolean {
   );
 }
 
-export async function startExtensionOwner({
+export async function startEngineOwner({
   focusWallet,
   focusPrompt,
   verifyWidget,

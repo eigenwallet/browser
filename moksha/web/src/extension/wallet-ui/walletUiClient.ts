@@ -11,7 +11,7 @@ import {
   WALLET_UI_PORT,
   walletUiStateReceived,
   type WalletUiClientMessage,
-  type WalletUiOwnerMessage,
+  type WalletUiHostMessage,
 } from "@/protocol/walletUiProtocol";
 
 const CONNECT_DEADLINE_MS = 15_000;
@@ -72,7 +72,7 @@ export function connectWalletUi({
     port.postMessage(message);
   }
 
-  function receive(message: WalletUiOwnerMessage) {
+  function receive(message: WalletUiHostMessage) {
     if (message.type === "state") {
       if (!connected) {
         connected = true;
@@ -120,7 +120,7 @@ export function connectWalletUi({
     const current = runtime.connect({ name: WALLET_UI_PORT });
     port = current;
     current.onMessage.addListener((message) => {
-      if (port === current) receive(message as unknown as WalletUiOwnerMessage);
+      if (port === current) receive(message as unknown as WalletUiHostMessage);
     });
     current.onDisconnect.addListener(() => {
       if (port !== current) return;
