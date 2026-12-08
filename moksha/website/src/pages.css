@@ -95,9 +95,19 @@
 .stats { margin-bottom: 0; }
 .stats + .charts { margin-top: 24px; }
 .stats b { display: block; font-size: 44px; letter-spacing: -0.03em; line-height: 1.1; }
-.stats .split { height: 8px; margin-top: 14px; border-radius: 2px; background: var(--ink); overflow: hidden; }
-.stats .split i { display: block; width: 1.4%; min-width: 4px; height: 100%; margin-left: auto; background: var(--accent); }
-.stats p { display: flex; justify-content: space-between; gap: 12px; margin: 8px 0 4px; font: 12px var(--mono); color: var(--muted); }
+.stats .say { display: block; margin: 14px 0 0; font: 400 17px/1.45 var(--sans); color: var(--muted); }
+.stats .say b { display: inline; font-size: inherit; letter-spacing: 0; line-height: inherit; color: var(--ink); }
+.stats .months { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 7px; font: 12px var(--mono); color: var(--muted); }
+.stats .months li { display: grid; grid-template-columns: 3ch 1fr 6ch; align-items: center; gap: 10px; }
+.stats .months li span:last-child { text-align: right; color: var(--ink); }
+.stats .split { height: 8px; border-radius: 2px; background: var(--ink); overflow: hidden; }
+.stats .split i { display: block; height: 100%; margin-left: auto; background: var(--accent); }
+.stats .split .w12-5 { width: 12.5%; } .stats .split .w10-4 { width: 10.4%; } .stats .split .w5-3 { width: 5.3%; } .stats .split .w1-3 { width: 1.3%; min-width: 4px; } .stats .split .w3-1 { width: 3.1%; } .stats .split .w2-7 { width: 2.7%; }
+.stats .months .total { align-items: start; margin-top: 8px; font-weight: 500; color: var(--ink); }
+.stats .months .total > span { line-height: 16px; }
+.stats .months .total .split { height: 16px; }
+.stats .months p { display: flex; justify-content: space-between; gap: 12px; margin: 6px 0 0; }
+.stats .months p span:last-child { color: var(--accent); }
 .chart { display: block; width: 100%; height: auto; }
 .chart .line { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; }
 .chart .area { fill: var(--accent); opacity: 0.12; }
@@ -105,16 +115,12 @@
 .chart .base { stroke: var(--line); }
 .chart .tick { font: 11px var(--mono); fill: var(--muted); }
 .chart .tick.end { text-anchor: end; }
-.chart .tick.mid { text-anchor: middle; }
-.chart .bar { fill: var(--ink); }
-.hist { margin-top: 10px; }
 .doc h2 small { margin-left: 8px; font: 400 14px var(--mono); color: var(--muted); }
 .charts ~ h2 { margin: 40px 0 12px; }
 .scroll { overflow-x: auto; }
 .liq .num { text-align: right; font: 13px var(--mono); white-space: nowrap; }
 .liq thead .num { font: inherit; font-weight: 500; }
-.liq .host { display: block; font-weight: 500; }
-.liq .addr { display: block; max-width: 44ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--muted); }
+.liq .peer { font-size: 12px; overflow-wrap: anywhere; }
 @media (max-width: 760px) {
   .charts { grid-template-columns: minmax(0, 1fr); }
 }
