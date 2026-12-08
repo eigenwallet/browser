@@ -11,6 +11,7 @@ import {
   CircularProgress,
   Paper,
   Popover,
+  Skeleton,
   TextField,
   Tooltip,
   Typography,
@@ -68,7 +69,7 @@ import {
 } from "./swapAmount";
 import ExpandableErrorDetails from "@/shared/ui/ExpandableErrorDetails";
 import { endpointUrls } from "@/shared/lib/endpoints";
-import { swapTutorialAnchor, type SwapTutorialTarget } from "@/state/swapTutorial";
+import { setupFormAnchor, type SetupFormTarget } from "./setupFormFocus";
 import { isWidget } from "@/extension/platform/extensionRole";
 import { openWallet } from "@/widgetTransport";
 import { swapFlowActionSx } from "@/shared/ui/SwapFlowCard";
@@ -161,6 +162,8 @@ export function SwapSetupWidget({
   );
 }
 
+const QUICK_AMOUNT_HEIGHT = 30;
+
 export function SwapSetupSkeleton() {
   const held = useBrowserSelector(selectWebsiteStartHeld);
 
@@ -168,9 +171,10 @@ export function SwapSetupSkeleton() {
     <SwapSetupForm>
       <SwapSetupHeader />
       <Box sx={{ display: "flex", flexDirection: "column", gap: 1 }}>
-        <AssetPanel tutorialTarget="amount">
+        <AssetPanel>
           <AssetLabel>You pay</AssetLabel>
           <BitcoinAmountField value="0.00" tooltip="" error={false} />
+          <Box sx={{ minHeight: QUICK_AMOUNT_HEIGHT }} />
         </AssetPanel>
         <ReceivePanel piconero={null} />
         {!isWidget && (
@@ -182,7 +186,11 @@ export function SwapSetupSkeleton() {
           />
         )}
       </Box>
-      <SwapSetupNotes />
+      <SwapSetupNotes>
+        <LockFeeRow>
+          <Skeleton width={72} />
+        </LockFeeRow>
+      </SwapSetupNotes>
       <StartArea>
         {held ? (
           <HeldStartButton />
@@ -314,7 +322,7 @@ function AmountSection({
 
   return (
     <>
-      <AssetPanel tutorialTarget="amount">
+      <AssetPanel focusTarget="amount">
         <AssetLabel>You pay</AssetLabel>
         <BitcoinAmountField
           value={bitcoinAmountInput}
@@ -330,7 +338,9 @@ function AmountSection({
         {amountEstimateError != null && (
           <ExpandableErrorDetails error={amountEstimateError} />
         )}
-        {walletStatus != null && (
+        {walletStatus == null ? (
+          <Box sx={{ minHeight: QUICK_AMOUNT_HEIGHT }} />
+        ) : (
           <QuickAmountButtons
             quote={quote}
             walletStatus={walletStatus}
@@ -390,16 +400,30 @@ function AddressSection({
 function LockFee({ quote }: { quote: BidQuote }) {
   const { amountEstimate } = useSwapSetupModel(quote);
   return (
-    <Box
-      data-testid="swap-lock-fee"
-      sx={{ display: "flex", justifyContent: "space-between", gap: 1 }}
-    >
-      <span>Bitcoin Network fee, included in &quot;You pay&quot;</span>
+    <LockFeeRow testId="swap-lock-fee">
       {amountEstimate != null ? (
         <SatsAmount amount={amountEstimate.fee_sats} />
       ) : (
         <span>Estimating…</span>
       )}
+    </LockFeeRow>
+  );
+}
+
+function LockFeeRow({
+  children,
+  testId,
+}: {
+  children: React.ReactNode;
+  testId?: string;
+}) {
+  return (
+    <Box
+      data-testid={testId}
+      sx={{ display: "flex", justifyContent: "space-between", gap: 1 }}
+    >
+      <span>Bitcoin Network fee, included in &quot;You pay&quot;</span>
+      {children}
     </Box>
   );
 }
@@ -464,7 +488,7 @@ function StartButton({
 
   return (
     <>
-      <StartArea>
+      <StartArea focusTarget>
         {!formIsValid && !startPending ? (
           <Button
             variant="contained"
@@ -671,7 +695,7 @@ function BitcoinAmountField({
 
 function ReceivePanel({ piconero }: { piconero: number | null }) {
   return (
-    <AssetPanel tutorialTarget="receive">
+    <AssetPanel>
       <AssetLabel>You receive</AssetLabel>
       <Box
         sx={{
@@ -745,7 +769,6 @@ function AddressFields({
         To this address
       </Typography>
       <TextField
-        {...swapTutorialAnchor("monero-address")}
         fullWidth
         hiddenLabel
         placeholder="Monero payout address"
@@ -829,10 +852,16 @@ function SwapSetupNotes({ children }: { children?: React.ReactNode }) {
   );
 }
 
-function StartArea({ children }: { children: React.ReactNode }) {
+function StartArea({
+  children,
+  focusTarget = false,
+}: {
+  children: React.ReactNode;
+  focusTarget?: boolean;
+}) {
   return (
     <Box
-      {...swapTutorialAnchor("start")}
+      {...(focusTarget ? setupFormAnchor("start") : {})}
       sx={{
         mt: "auto",
         "& .MuiButton-root": swapFlowActionSx,
@@ -912,14 +941,14 @@ function SwapSetupForm({ children }: { children: React.ReactNode }) {
 
 function AssetPanel({
   children,
-  tutorialTarget,
+  focusTarget,
 }: {
   children: React.ReactNode;
-  tutorialTarget?: SwapTutorialTarget;
+  focusTarget?: SetupFormTarget;
 }) {
   return (
     <Box
-      {...(tutorialTarget == null ? {} : swapTutorialAnchor(tutorialTarget))}
+      {...(focusTarget == null ? {} : setupFormAnchor(focusTarget))}
       sx={{
         minWidth: 0,
         display: "flex",
@@ -1013,7 +1042,14 @@ function QuickAmountButtons({
     walletStatus.max_giveable_sats + walletStatus.max_giveable_fee_sats;
   const seen = new Set<number>();
   return (
-    <Box sx={{ display: "flex", flexWrap: "wrap", gap: 0.75 }}>
+    <Box
+      sx={{
+        display: "flex",
+        flexWrap: "wrap",
+        gap: 0.75,
+        minHeight: QUICK_AMOUNT_HEIGHT,
+      }}
+    >
       {presets.map(({ testId, sats, estimate }) => {
         if (
           sats == null ||
@@ -1045,7 +1081,7 @@ function QuickAmountButtons({
             }
             sx={{
               minWidth: 0,
-              minHeight: 30,
+              minHeight: QUICK_AMOUNT_HEIGHT,
               borderRadius: 999,
               px: 1.25,
               py: 0.25,

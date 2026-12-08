@@ -1,5 +1,6 @@
 import {
   openMoksha,
+  openMokshaSwaps,
   PROMPT_IDLE,
   PROMPT_PAGE,
   PROMPT_SHOWN,
@@ -8,7 +9,7 @@ import type { VerifyPopup, WidgetVerification } from "../src/widgetHost";
 import { VERIFY_GREEN } from "../src/widgetProtocol";
 import { installSiteAccess, type SiteAccessConfig } from "./site-access";
 
-export { openMoksha };
+export { openMoksha, openMokshaSwaps };
 
 const PROMPT_WIDTH = 420;
 const PROMPT_HEIGHT = 760;

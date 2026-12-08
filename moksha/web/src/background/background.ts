@@ -2,6 +2,7 @@ import siteConfig from "virtual:moksha-site-config";
 import {
   installBackground,
   openMoksha,
+  openMokshaSwaps,
   openPrompt,
   openVerifyWidget,
   setPromptQuestions,
@@ -26,6 +27,7 @@ installJsLogReceiver();
 console.info("Extension background page starting");
 
 const focusWallet = () => openMoksha(true) as Promise<unknown>;
+const focusSwaps = () => openMokshaSwaps() as Promise<unknown>;
 const focusPrompt = async () => {
   await openMoksha(false);
   await openPrompt();
@@ -46,6 +48,7 @@ const started = engineOwner.then(
     });
     return startEngineOwner({
       focusWallet,
+      focusSwaps,
       focusPrompt,
       verifyWidget: openVerifyWidget,
     });

@@ -9,10 +9,6 @@ import { endpointUrls } from "@/shared/lib/endpoints";
 import { deploymentMaker } from "@/shared/lib/siteMaker";
 import { walletReady } from "./walletSlice";
 import { engineDeathReceived } from "./engineSlice";
-import {
-  SWAP_TUTORIAL_POSTPONE_MS,
-  type SwapTutorialRecord,
-} from "./swapTutorial";
 
 const initialSharedSettings = {
   ...settingsReducer(undefined, { type: "" }),
@@ -58,7 +54,6 @@ export interface BrowserSettingsState {
   onChainBackup: boolean;
   preferredSwapSite: string | null;
   themeFollowsSystem: boolean;
-  swapTutorial: SwapTutorialRecord;
   activeWallet: string | null;
   moneroNodeSuggestions: Record<BitcoinNetwork, string[]>;
   setupSent: RestartValues | null;
@@ -89,7 +84,6 @@ const initialState: BrowserSettingsState = {
   onChainBackup: true,
   preferredSwapSite: null,
   themeFollowsSystem: false,
-  swapTutorial: { status: "pending" },
   activeWallet: null,
   moneroNodeSuggestions: {
     [BitcoinNetwork.Mainnet]: [],
@@ -125,7 +119,6 @@ const RESTART_SETTINGS: readonly RestartSetting[] = [
 export const PERSISTED_SETTINGS_FIELDS = [
   "endpoints",
   "syncServers",
-  "swapTutorial",
   "moneroLockConfirmations",
   "onChainBackup",
   "preferredSwapSite",
@@ -199,15 +192,6 @@ export const browserSettingsSlice = createSlice({
       slice.endpoints[BUILD_NETWORK].bitcoinRefundAddress =
         action.payload.replace(/\s/g, "");
     },
-    swapTutorialPostponed(slice, action: PayloadAction<{ nowMs: number }>) {
-      slice.swapTutorial = {
-        status: "postponed",
-        showAfterMs: action.payload.nowMs + SWAP_TUTORIAL_POSTPONE_MS,
-      };
-    },
-    swapTutorialFinished(slice) {
-      slice.swapTutorial = { status: "finished" };
-    },
     moneroNodeSuggestionsLoaded(
       slice,
       action: PayloadAction<typeof defaultMoneroNodes>,
@@ -267,7 +251,6 @@ export const browserSettingsSlice = createSlice({
     selectOnChainBackup: (slice) => slice.onChainBackup,
     selectPreferredSwapSite: (slice) => slice.preferredSwapSite,
     selectThemeFollowsSystem: (slice) => slice.themeFollowsSystem,
-    selectSwapTutorial: (slice) => slice.swapTutorial,
     selectActiveWallet: (slice) => slice.activeWallet,
     selectMoneroNodeSuggestions: (slice) =>
       slice.moneroNodeSuggestions[BUILD_NETWORK],
@@ -314,8 +297,6 @@ export const {
   setMoneroNode,
   setMoneroAddress,
   setBitcoinRefundAddress,
-  swapTutorialPostponed,
-  swapTutorialFinished,
   moneroNodeSuggestionsLoaded,
   walletSetupSent,
   activeWalletCleared,
@@ -331,7 +312,6 @@ export const {
   selectOnChainBackup,
   selectPreferredSwapSite,
   selectThemeFollowsSystem,
-  selectSwapTutorial,
   selectActiveWallet,
   selectMoneroNodeSuggestions,
   selectSettingIsDefault,

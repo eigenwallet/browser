@@ -35,6 +35,7 @@ export type WidgetMessage =
   | { type: "command"; id: string; command: unknown }
   | { type: "captcha-result"; result: WebsiteCaptchaResult }
   | { type: "open-wallet" }
+  | { type: "open-swap"; swap_id: string }
   | { type: "cancel-setup" }
   | { type: "verify-widget" }
   | { type: "resize"; height: number };

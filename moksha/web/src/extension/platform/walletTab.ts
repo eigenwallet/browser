@@ -27,6 +27,16 @@ async function openWalletTab(focus: boolean) {
 }
 
 let opening: ReturnType<typeof openWalletTab> | null = null;
+
+export async function openMokshaSwaps() {
+  const tab = await openMoksha(true);
+  if (tab.url?.includes("#")) {
+    const { runtime, tabs } = extensionApi();
+    await tabs.update(tab.id, { url: `${runtime.getURL("index.html")}#` });
+  }
+  return tab;
+}
+
 export async function openMoksha(focus = true) {
   if (opening === null)
     opening = openWalletTab(focus).finally(() => {

@@ -5,7 +5,6 @@ import { type EngineState } from "@/engine-client/useEngine";
 import { useBrowserSelector } from "@/state/store";
 import { selectEndpoints } from "@/state/browserSettingsSlice";
 import { selectSyncSummary } from "@/state/walletSyncSlice";
-import { swapTutorialAnchor } from "@/state/swapTutorial";
 import { useEndpointProbes } from "@/features/settings/useEndpointProbes";
 import { endpointReachability } from "@/shared/lib/endpoints";
 import { routeHash, settingsHash } from "./routes";
@@ -82,7 +81,6 @@ export default function BrowserStatusBar({
       }}
     >
       <ButtonBase
-        {...swapTutorialAnchor("wallet")}
         data-testid="app-wallet-open"
         className={INSET_FOCUS}
         component="a"

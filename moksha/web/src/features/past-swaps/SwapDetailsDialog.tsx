@@ -172,7 +172,6 @@ export function DetailsDialogFrame({
       maxWidth="sm"
       aria-labelledby={titleId}
       data-testid={testId}
-      data-dialog-purpose="details"
     >
       <DialogTitle
         id={titleId}

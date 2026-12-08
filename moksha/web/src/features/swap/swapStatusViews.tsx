@@ -18,10 +18,7 @@ import { EngineQueryFailureAlert } from "@/shared/ui/EngineQueryFailureAlert";
 import { ResumableSwapRows } from "./ResumableSwapRows";
 import { EngineState } from "@/engine-client/useEngine";
 import { endpointUrls } from "@/shared/lib/endpoints";
-import {
-  swapTutorialAnchorSelector,
-  type SwapTutorialTarget,
-} from "@/state/swapTutorial";
+import { focusSetupFormTarget } from "@/features/swap-setup/setupFormFocus";
 import SwapSetupFailureDialog from "@/features/swap-setup/SwapSetupFailureDialog";
 import { Waiting, Empty, EngineButton } from "@/shared/ui/takerCommonViews";
 import { selectEngineLifecycle } from "@/state/engineSlice";
@@ -173,23 +170,10 @@ export function SwapSetupErrors({
         isWidget
           ? (action) => {
               if (action === "open-extension") return openWallet();
-              focusSwapTutorialTarget(action);
+              focusSetupFormTarget(action);
             }
           : undefined
       }
     />
   );
-}
-
-function focusSwapTutorialTarget(target: SwapTutorialTarget) {
-  window.requestAnimationFrame(() => {
-    const anchor = document.querySelector<HTMLElement>(
-      swapTutorialAnchorSelector(target),
-    );
-    const control =
-      anchor?.matches("input, button") === true
-        ? anchor
-        : anchor?.querySelector<HTMLElement>("input, button");
-    control?.focus();
-  });
 }

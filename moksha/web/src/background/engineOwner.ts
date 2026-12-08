@@ -35,7 +35,10 @@ import {
 import { formatJsLog, makeJsLog } from "@/engine-client/jsLog";
 import { appendLogs, readLogStorageStats } from "@/engine-client/logArchive";
 import { selectStartBeforeLock, selectStartFlows } from "@/state/swapsSlice";
-import { selectFirstSwapSetupError } from "@/state/swapCardsSlice";
+import {
+  selectFirstSwapSetupError,
+  swapCardCollapsedChanged,
+} from "@/state/swapCardsSlice";
 import {
   recoveryModeStarted,
   selectEngineLifecycle,
@@ -399,10 +402,12 @@ export function promptPending(): boolean {
 
 export async function startEngineOwner({
   focusWallet,
+  focusSwaps,
   focusPrompt,
   verifyWidget,
 }: {
   focusWallet: () => Promise<unknown>;
+  focusSwaps: () => Promise<unknown>;
   focusPrompt: () => Promise<unknown>;
   verifyWidget: (
     info: WidgetVerification & { wallet: string | null },
@@ -442,6 +447,10 @@ export async function startEngineOwner({
     reportFailure: reportWebsiteFailure,
     focusPrompt,
     openWallet,
+    openSwap: (swapId) => {
+      store.dispatch(swapCardCollapsedChanged({ swapId, collapsed: false }));
+      return focusSwaps();
+    },
     cancelSetup: (origin, privateWindow) =>
       cancelQuestionsWhere(
         siteQuestions(origin, privateWindow, (swapId) =>

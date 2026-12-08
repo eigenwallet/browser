@@ -59,10 +59,6 @@ vi.mock("@/engine-client/engine", () => ({
   resolveSetup: vi.fn(async () => {}),
   getSetupSeed: vi.fn(async () => SEED),
 }));
-vi.mock("@/features/swap-setup/SwapTutorial.tsx", () => ({
-  default: () => null,
-}));
-
 function makeStore() {
   return configureStore({
     reducer: {
