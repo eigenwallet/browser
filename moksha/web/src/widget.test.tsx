@@ -66,6 +66,7 @@ const READY: WidgetSnapshot = {
   captcha: {
     captchaChallenges: [],
     captchaError: null,
+    captchaErrorRequest: null,
     captchaRequest: { type: "idle" },
   },
   maker: { quotes: {}, nextRedialAttemptAtMs: {} },
@@ -130,7 +131,7 @@ it("installs its port as the engine channel, listens, and shows the form for a r
   });
   await vi.waitFor(() => expect(commands()).toContain("subscribe_maker"));
   const { store } = await import("@/state/store");
-  expect(store.getState().settings.theme).toBe("dark");
+  expect(store.getState().settings.theme).toBe("light");
   expect(localStorage.getItem(THEME_HINT_KEY)).toBeNull();
 
   for (const listener of port.disconnectListeners) listener();

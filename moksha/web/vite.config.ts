@@ -79,20 +79,7 @@ const escapeAttribute = (value: string) =>
 
 function swapSitePage(): Plugin {
   const network = process.env.VITE_NETWORK === "mainnet" ? "mainnet" : "testnet";
-  const unsigned = unsignedSetting === "1";
-  const values: Record<string, string> = {
-    MOKSHA_NETWORK: network,
-    MOKSHA_XPI: unsigned
-      ? `moksha-${network}-${MOKSHA_VERSION}-unsigned.xpi`
-      : `eigenwallet-${network}-${MOKSHA_VERSION}.xpi`,
-    MOKSHA_XPI_DOWNLOAD: unsigned ? "download" : "",
-    MOKSHA_INSTALL_LABEL: unsigned ? "Download extension" : "Install extension",
-    MOKSHA_INSTALL_STEPS: unsigned
-      ? "<li>Use Firefox Developer Edition. Open <code>about:config</code> and set <code>xpinstall.signatures.required</code> to <code>false</code>.</li>" +
-        "<li>Open <code>about:addons</code>. In the gear menu, select <strong>Install Add-on From File…</strong> and choose the downloaded file.</li>"
-      : "<li>In Firefox’s installation prompt, select <strong>Continue to Installation</strong>.</li>" +
-        "<li>Check the permissions, then select <strong>Add</strong>.</li>",
-  };
+  const values: Record<string, string> = { MOKSHA_NETWORK: network };
   return {
     name: "swap-site-page",
     configureServer(server) {
@@ -106,15 +93,6 @@ function swapSitePage(): Plugin {
           name.endsWith(".svg") ? "image/svg+xml" : "image/png",
         );
         fs.createReadStream(file).pipe(res);
-      });
-      const devXpi = path.resolve(
-        __dirname,
-        `../../target/moksha-firefox-dev/${network}/moksha-${network}-${MOKSHA_VERSION}-unsigned.xpi`,
-      );
-      server.middlewares.use(`/${values.MOKSHA_XPI}`, (_req, res, next) => {
-        if (!fs.existsSync(devXpi)) return next();
-        res.setHeader("Content-Type", "application/x-xpinstall");
-        fs.createReadStream(devXpi).pipe(res);
       });
     },
     transformIndexHtml: {

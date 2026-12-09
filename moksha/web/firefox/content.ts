@@ -76,7 +76,7 @@
     const frame = document.createElement("iframe");
     frame.src = `${browser.runtime.getURL("widget.html")}#${nonce}`;
     frame.title = "Eigenwallet swap";
-    frame.style.cssText = `display:block;width:100%;height:${INITIAL_HEIGHT}px;border:0;color-scheme:dark`;
+    frame.style.cssText = `display:block;width:100%;height:${INITIAL_HEIGHT}px;border:0;color-scheme:light`;
     let loads = 0;
     frame.addEventListener("load", () => {
       loads += 1;

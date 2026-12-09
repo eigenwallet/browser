@@ -133,7 +133,7 @@ function shop() {
 }
 
 function Page() {
-  return <SwapPage engine={useEngine()} />;
+  return <SwapPage engine={useEngine()} captchaSlot={() => {}} />;
 }
 
 async function page(store: ReturnType<typeof shop>, ui: ReactNode) {

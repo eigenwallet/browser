@@ -295,6 +295,7 @@ describe("captchaSlice", () => {
     expect(dead).toEqual({
       ...reduce(undefined, { type: "init" }),
       captchaError: "lease rejected",
+      captchaErrorRequest: "failed",
     });
 
     const reconnected = reduce(state, extensionReconnected());
@@ -342,6 +343,7 @@ it("gives a widget the open challenges, the failure and the request, and keeps i
         ].map(({ other_methods_running: _, ...open }) => open),
         captchaOtherMethodsRunning: ["other"],
         captchaError: "/home/user/secret failed",
+        captchaErrorRequest: "open",
         captchaRequest: { type: "failed", error: "/home/user/secret failed" },
         captchaAside: { request_id: "open", starts: ["flow"] },
         delegatedChallenges: {
@@ -376,6 +378,7 @@ it("gives a widget the open challenges, the failure and the request, and keeps i
     ],
     captchaError:
       "The operation failed. Open the extension's logs for details.",
+    captchaErrorRequest: "open",
     captchaRequest: {
       type: "failed",
       error: "The operation failed. Open the extension's logs for details.",

@@ -122,6 +122,7 @@ function filled(): WidgetSource & {
       ],
       captchaOtherMethodsRunning: ["elsewhere"],
       captchaError: `/home/${SECRET} failed`,
+      captchaErrorRequest: "open",
       captchaRequest: withFutureField({
         type: "failed" as const,
         error: `/home/${SECRET} failed`,
@@ -271,6 +272,7 @@ it("gives a widget exactly these fields", () => {
         { request_id: "open", site_key: "site-key", required: true },
       ],
       captchaError: PRIVATE_ENGINE_ERROR,
+      captchaErrorRequest: "open",
       captchaRequest: { type: "failed", error: PRIVATE_ENGINE_ERROR },
     },
     maker: {

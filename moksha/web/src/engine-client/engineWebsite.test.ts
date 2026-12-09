@@ -50,6 +50,7 @@ function snapshot(): WidgetSnapshot {
     captcha: {
       captchaChallenges: [],
       captchaError: null,
+      captchaErrorRequest: null,
       captchaRequest: { type: "idle" },
     },
     maker: { quotes: {}, nextRedialAttemptAtMs: {} },
@@ -120,30 +121,36 @@ it.each([
     bitcoin.max_giveable_sats,
     bitcoin.max_giveable_fee_sats,
   ],
-])("invalidates a widget's selected fee estimate when %s", async (_, max, fee) => {
-  const { store, transport, engineEvent } = await loadWidget();
+])(
+  "invalidates a widget's selected fee estimate when %s",
+  async (_, max, fee) => {
+    const { store, transport, engineEvent } = await loadWidget();
 
-  const changed = snapshot();
-  changed.wallet.bitcoin = {
-    revision: 2,
-    max_giveable_sats: max,
-    max_giveable_fee_sats: fee,
-  };
-  transport.receive({ widgetSnapshot: changed });
+    const changed = snapshot();
+    changed.wallet.bitcoin = {
+      revision: 2,
+      max_giveable_sats: max,
+      max_giveable_fee_sats: fee,
+    };
+    transport.receive({ widgetSnapshot: changed });
 
-  expect(store.getState().widget.bitcoin).toEqual(changed.wallet.bitcoin);
-  const state = store.getState().bitcoinLock;
-  expect(state.bitcoinAmountInput).toBe("0.0012");
-  expect(state.selectedBitcoinLockAmount).toBeNull();
-  expect(state.bitcoinLockEstimates).toEqual({});
-  expect(state.bitcoinLockEstimateStatus[estimate.purpose]).toEqual({
-    type: "idle",
-  });
-  store.dispatch(
-    engineEvent({ channelName: "BitcoinLockAmountEstimate", event: estimate }),
-  );
-  expect(store.getState().bitcoinLock.bitcoinLockEstimates).toEqual({});
-});
+    expect(store.getState().widget.bitcoin).toEqual(changed.wallet.bitcoin);
+    const state = store.getState().bitcoinLock;
+    expect(state.bitcoinAmountInput).toBe("0.0012");
+    expect(state.selectedBitcoinLockAmount).toBeNull();
+    expect(state.bitcoinLockEstimates).toEqual({});
+    expect(state.bitcoinLockEstimateStatus[estimate.purpose]).toEqual({
+      type: "idle",
+    });
+    store.dispatch(
+      engineEvent({
+        channelName: "BitcoinLockAmountEstimate",
+        event: estimate,
+      }),
+    );
+    expect(store.getState().bitcoinLock.bitcoinLockEstimates).toEqual({});
+  },
+);
 
 it("preserves fee estimates and wallet identity during unrelated pushes", async () => {
   const { store, transport } = await loadWidget();
@@ -239,24 +246,27 @@ describe("a widget whose port breaks the protocol", () => {
       message: { type: "ready" },
       reason: "The wallet sent a second widget handshake",
     },
-  ])("closes the port with the reason of $name", async ({ message, reason }) => {
-    const widget = await loadPortWidget();
-    const lifecycle = widget.store.getState().engine.lifecycle;
+  ])(
+    "closes the port with the reason of $name",
+    async ({ message, reason }) => {
+      const widget = await loadPortWidget();
+      const lifecycle = widget.store.getState().engine.lifecycle;
 
-    widget.host(message);
+      widget.host(message);
 
-    await expect(widget.pending).rejects.toMatchObject({
-      kind: "ExtensionDisconnected",
-    });
-    expect(widget.port.disconnect).toHaveBeenCalledOnce();
-    const connection = widget.transport.widgetConnectionSnapshot();
-    expect(connection.state).toBe("closed");
-    expect(connection.state === "closed" && connection.detail).toContain(
-      reason,
-    );
-    expect(widget.store.getState().engine.lifecycle).toBe(lifecycle);
-    expect(Object.keys(window.localStorage)).toEqual([]);
-  });
+      await expect(widget.pending).rejects.toMatchObject({
+        kind: "ExtensionDisconnected",
+      });
+      expect(widget.port.disconnect).toHaveBeenCalledOnce();
+      const connection = widget.transport.widgetConnectionSnapshot();
+      expect(connection.state).toBe("closed");
+      expect(connection.state === "closed" && connection.detail).toContain(
+        reason,
+      );
+      expect(widget.store.getState().engine.lifecycle).toBe(lifecycle);
+      expect(Object.keys(window.localStorage)).toEqual([]);
+    },
+  );
 
   it("closes the port when an answer comes after the engine's death", async () => {
     const widget = await loadPortWidget();

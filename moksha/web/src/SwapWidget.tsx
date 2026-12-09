@@ -1,5 +1,11 @@
 import { Box, type Theme } from "@mui/material";
-import { type ReactNode, useEffect, useRef, useSyncExternalStore } from "react";
+import {
+  type ReactNode,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { useAppDispatch } from "gui-shared/store";
 import { selectEndpoints } from "@/state/browserSettingsSlice";
 import {
@@ -11,10 +17,6 @@ import {
   selectMakerSubscription,
 } from "@/state/makerSlice";
 import { selectWidgetWallet } from "@/state/widgetSlice";
-import {
-  selectCaptchaChallenges,
-  selectCaptchaError,
-} from "@/state/captchaSlice";
 import { useBrowserSelector } from "@/state/store";
 import { sendCommand } from "@/engine-client/engine";
 import { type EngineState, useEngine } from "@/engine-client/useEngine";
@@ -116,8 +118,6 @@ function useMakerSubscription(engine: EngineState, connected: boolean) {
   ]);
 }
 
-const CAPTCHA_MIN_HEIGHT = 640;
-
 function FormNotice({
   title,
   children,
@@ -180,17 +180,10 @@ export function SwapWidget({
     return () => observer.disconnect();
   }, [connected]);
 
+  const [captchaSlot, setCaptchaSlot] = useState<HTMLElement | null>(null);
+
   const wallet = useBrowserSelector(selectWidgetWallet);
   const { lifecycle } = engine;
-  const formVisible =
-    connection.state === "connected" &&
-    lifecycle.phase === "ready" &&
-    engine.walletOpen;
-  const captchaCanShow = useBrowserSelector(
-    (state) =>
-      selectCaptchaChallenges(state).length > 0 ||
-      selectCaptchaError(state) !== null,
-  );
   const body =
     connection.state === "closed" ? (
       <FormNotice
@@ -214,9 +207,9 @@ export function SwapWidget({
       </FormNotice>
     ) : (
       <>
-        <CaptchaDialogs />
+        <CaptchaDialogs barSlot={captchaSlot} />
         <WebsiteStartSync engine={engine} />
-        <SwapPage key={wallet} engine={engine} />
+        <SwapPage key={wallet} engine={engine} captchaSlot={setCaptchaSlot} />
       </>
     );
   const frameColor = (theme: Theme) =>
@@ -228,8 +221,6 @@ export function SwapWidget({
       sx={{
         position: "relative",
         boxSizing: "border-box",
-        minHeight:
-          formVisible && captchaCanShow ? CAPTCHA_MIN_HEIGHT : undefined,
         px: 0,
         py: 0.5,
         display: "flex",

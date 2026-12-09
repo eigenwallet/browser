@@ -59,6 +59,7 @@ export interface WidgetSnapshot {
   captcha: {
     captchaChallenges: WidgetCaptchaChallenge[];
     captchaError: string | null;
+    captchaErrorRequest: string | null;
     captchaRequest: CaptchaRequest;
   };
   maker: {
@@ -238,6 +239,7 @@ export function widgetSnapshot(
         captcha.captchaError === null
           ? null
           : publicEngineError(captcha.captchaError),
+      captchaErrorRequest: captcha.captchaErrorRequest,
       captchaRequest: publicCaptchaRequest(captcha.captchaRequest),
     },
     maker: {

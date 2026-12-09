@@ -166,7 +166,7 @@ it.each([
   },
 );
 
-it("packages a content script that names its network and nothing of the build", async () => {
+it("packages a content script that names its network and fills every placeholder", async () => {
   vi.stubEnv("VITE_NETWORK", "mainnet");
   const { files } = await build();
   const script = String(files.get("content.js"));

@@ -21,6 +21,7 @@ export interface CaptchaState {
   captchaChallenges: BrowserCaptchaChallenge[];
   captchaOtherMethodsRunning: string[];
   captchaError: string | null;
+  captchaErrorRequest: string | null;
   captchaRequest: CaptchaRequest;
   captchaAside: CaptchaAside | null;
   delegatedChallenges: CaptchaStatuses;
@@ -28,17 +29,17 @@ export interface CaptchaState {
 }
 
 export type CaptchaRequest =
-  | { type: "idle" }
-  | { type: "pending" }
-  | { type: "failed"; error: string };
+  { type: "idle" } | { type: "pending" } | { type: "failed"; error: string };
 
 export interface CaptchaAside {
   request_id: string;
   starts: string[];
 }
 
-export interface BrowserCaptchaChallenge
-  extends Omit<CaptchaChallenge, "other_methods_running"> {
+export interface BrowserCaptchaChallenge extends Omit<
+  CaptchaChallenge,
+  "other_methods_running"
+> {
   received_at_ms: number;
 }
 
@@ -46,6 +47,7 @@ const initialState: CaptchaState = {
   captchaChallenges: [],
   captchaOtherMethodsRunning: [],
   captchaError: null,
+  captchaErrorRequest: null,
   captchaRequest: { type: "idle" },
   captchaAside: null,
   delegatedChallenges: {},
@@ -71,7 +73,10 @@ export const captchaSlice = createSlice({
     delegatedChallengesChanged(slice, action: PayloadAction<CaptchaStatuses>) {
       slice.delegatedChallenges = action.payload;
     },
-    websiteCaptchaDelivered(slice, action: PayloadAction<WebsiteCaptchaRequest>) {
+    websiteCaptchaDelivered(
+      slice,
+      action: PayloadAction<WebsiteCaptchaRequest>,
+    ) {
       slice.deliveredChallenges[action.payload.requestId] = action.payload;
     },
     websiteCaptchaDismissed(slice, action: PayloadAction<string>) {
@@ -99,12 +104,14 @@ export const captchaSlice = createSlice({
         slice.captchaChallenges = [];
         slice.captchaOtherMethodsRunning = [];
         slice.captchaError = null;
+        slice.captchaErrorRequest = null;
         slice.captchaAside = null;
       })
       .addMatcher(
         isAnyOf(makerSubscriptionRequested, makerSubscriptionRetryRequested),
         (slice) => {
           slice.captchaError = null;
+          slice.captchaErrorRequest = null;
         },
       )
       .addMatcher(onEngine("CaptchaChallenge"), (slice, action) => {
@@ -130,6 +137,7 @@ export const captchaSlice = createSlice({
           received_at_ms: action.meta.receivedAtMs,
         });
         slice.captchaError = null;
+        slice.captchaErrorRequest = null;
       })
       .addMatcher(onEngine("CaptchaFinished"), (slice, action) => {
         finish(slice, action.payload.event);
@@ -146,6 +154,7 @@ export const captchaSlice = createSlice({
             deploymentMaker(BUILD_NETWORK).address.split("/p2p/").at(-1)
         ) {
           slice.captchaError = null;
+          slice.captchaErrorRequest = null;
         }
       }),
   selectors: {
@@ -153,6 +162,7 @@ export const captchaSlice = createSlice({
     selectCaptchaOtherMethodsRunning: (slice) =>
       slice.captchaOtherMethodsRunning,
     selectCaptchaError: (slice) => slice.captchaError,
+    selectCaptchaErrorRequest: (slice) => slice.captchaErrorRequest,
     selectCaptchaRequest: (slice) => slice.captchaRequest,
     selectCaptchaAside: (slice) => slice.captchaAside,
     selectDelegatedChallenges: (slice) => slice.delegatedChallenges,
@@ -183,10 +193,12 @@ function finish(slice: CaptchaState, finished: CaptchaFinished) {
   }
   if (finished.resolution.type === "Verified") {
     slice.captchaError = null;
+    slice.captchaErrorRequest = null;
     slice.captchaAside = null;
     return;
   }
   slice.captchaError = finished.resolution.content;
+  slice.captchaErrorRequest = finished.request_id;
 }
 
 export const {
@@ -205,6 +217,7 @@ export const {
   selectCaptchaChallenges,
   selectCaptchaOtherMethodsRunning,
   selectCaptchaError,
+  selectCaptchaErrorRequest,
   selectCaptchaRequest,
   selectCaptchaAside,
   selectDelegatedChallenges,
