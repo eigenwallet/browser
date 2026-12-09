@@ -92,7 +92,7 @@ async fn open_site_on_localhost(firefox: &Firefox, tabs: &Tabs) -> Result<String
         .wait_until(
             "the site's fallback in its swap tag",
             PAGE,
-            "return !!document.querySelector('eigenwallet-swap #install-wizard');",
+            "return !!document.querySelector('eigenwallet-swap #install-extension');",
             json!([]),
         )
         .await?;
