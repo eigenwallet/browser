@@ -100,6 +100,12 @@ const scripts = await compileScripts();
 
 await prepareOut(out);
 await cp(SRC, out, { recursive: true, filter: (path) => isCopied(relativeToSrc(path)) });
+const stamp = `?v=${commit.slice(0, 9)}`;
+for (const file of await readdir(scripts, { recursive: true })) {
+  if (!file.endsWith(".js")) continue;
+  const path = join(scripts, file);
+  await writeFile(path, (await readFile(path, "utf8")).replace(/(\bfrom\s*|\bimport\()"(\.{1,2}\/[^"?]+\.m?js)"/g, `$1"$2${stamp}"`));
+}
 await cp(scripts, out, { recursive: true });
 await mkdir(join(out, "vendor"), { recursive: true });
 await cp(OPENPGP, join(out, "vendor/openpgp.min.mjs"));
@@ -137,7 +143,8 @@ for (const page of PAGES) {
     if (text === undefined) fail(`src/layout/${name}.html was not read`);
     parts[name.toUpperCase().replace("-", "_")] = fill(text, { ...values, ...own, ...parts }, `layout/${name}.html`);
   }
-  const html = fill(await readFile(join(SRC, page.path), "utf8"), { ...values, ...own, ...parts }, page.path);
+  const filled = fill(await readFile(join(SRC, page.path), "utf8"), { ...values, ...own, ...parts }, page.path);
+  const html = filled.replace(/\b(href|src)="(?![a-z]+:|#|\/\/)([^"?#]+\.(?:css|js|svg|png|webp))"/g, `$1="$2${stamp}"`);
   await mkdir(dirname(join(out, page.path)), { recursive: true });
   await writeFile(join(out, page.path), html);
   pages.push(html);
