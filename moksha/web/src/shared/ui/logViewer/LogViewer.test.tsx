@@ -115,16 +115,16 @@ async function closeMenu() {
   expect(document.querySelector('[role="menu"]')).toBeNull();
 }
 
-it("shows every level but TRACE at first, with the counts of the problems on the button", async () => {
+it("shows every level at first, with the counts of the problems on the button", async () => {
   await show();
   const levels = byTestId("log-levels")!;
-  expect(levels.textContent).toBe("4 levels23");
+  expect(levels.textContent).toBe("All levels23");
   expect(levels.getAttribute("aria-label")).toBe(
-    "Levels: 4 levels, 2 errors, 3 warnings",
+    "Levels: All levels, 2 errors, 3 warnings",
   );
   expect(byTestId("log-level-badge-ERROR")?.textContent).toBe("2");
   expect(byTestId("log-level-badge-WARN")?.textContent).toBe("3");
-  expect(shownLines()).toBe("Copy 7 shown lines");
+  expect(shownLines()).toBe("Copy 8 shown lines");
 
   await press(levels);
   expect(levels.getAttribute("aria-expanded")).toBe("true");
@@ -136,7 +136,7 @@ it("shows every level but TRACE at first, with the counts of the problems on the
     ["WRN3", "true"],
     ["INF1", "true"],
     ["DBG1", "true"],
-    ["TRC1", "false"],
+    ["TRC1", "true"],
   ]);
   expect(items.map((item) => item.getAttribute("aria-label"))).toEqual([
     "Errors, 2 lines",
@@ -151,6 +151,7 @@ it("toggles a level from the menu, as the chips did", async () => {
   await show();
   await act(async () => byTestId("log-levels")!.focus());
   await press(byTestId("log-levels"));
+  await press(byTestId("log-level-TRACE"));
   await press(byTestId("log-level-INFO"));
   await press(byTestId("log-level-DEBUG"));
   expect(byTestId("log-level-INFO")?.getAttribute("aria-checked")).toBe(
@@ -201,7 +202,7 @@ it("picks one origin from the menu", async () => {
   ).toEqual([true, false, false]);
   await press(byTestId("log-origin-engine"));
   expect(origin.textContent).toBe("Engine");
-  expect(shownLines()).toBe("Copy 6 shown lines");
+  expect(shownLines()).toBe("Copy 7 shown lines");
 });
 
 it("keeps folding repeats and following new lines as options", async () => {

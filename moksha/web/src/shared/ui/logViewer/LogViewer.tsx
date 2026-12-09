@@ -11,6 +11,7 @@ import { writeClipboard } from "@/shared/lib/clipboard";
 import LogList, { type Selecting } from "./LogList";
 import { LevelMenu, OptionToggle, OriginMenu } from "./LogFilters";
 import {
+  LEVELS,
   linesText,
   toLogLine,
   viewLines,
@@ -20,12 +21,7 @@ import {
   type SourceFilter,
 } from "./logLines";
 
-const DEFAULT_LEVELS: ReadonlySet<Level> = new Set([
-  "ERROR",
-  "WARN",
-  "INFO",
-  "DEBUG",
-]);
+const DEFAULT_LEVELS: ReadonlySet<Level> = new Set(LEVELS);
 const MIN_FILLING_HEIGHT = 320;
 const COPY_SHORTCUT = /Mac|iPhone|iPad/.test(navigator.userAgent)
   ? "⌘C"
@@ -155,13 +151,17 @@ export default function LogViewer({
         sx={{
           display: "flex",
           flexWrap: "wrap",
-          alignItems: "center",
+          alignItems: "stretch",
           columnGap: 1,
           rowGap: 1,
         }}
       >
         {heading !== undefined && (
-          <Box sx={{ flex: "none", mr: 1 }}>{heading}</Box>
+          <Box
+            sx={{ flex: "none", mr: 1, display: "flex", alignItems: "center" }}
+          >
+            {heading}
+          </Box>
         )}
         <Box
           sx={{
@@ -171,7 +171,6 @@ export default function LogViewer({
             alignItems: "center",
             gap: 1,
             px: 1.25,
-            height: 36,
             borderRadius: 2,
             bgcolor: "action.hover",
             "&:focus-within": { boxShadow: "inset 0 0 0 2px" },
@@ -186,7 +185,7 @@ export default function LogViewer({
               "aria-label": "Search log",
               "data-testid": "log-search",
             }}
-            sx={{ flex: 1, fontSize: "0.875rem" }}
+            sx={{ flex: 1, fontSize: "0.875rem", "& input": { py: 1 } }}
           />
         </Box>
         <Box
@@ -194,7 +193,7 @@ export default function LogViewer({
             minWidth: 0,
             display: "flex",
             flexWrap: "wrap",
-            alignItems: "center",
+            alignItems: "stretch",
             gap: 0.5,
           }}
         >
