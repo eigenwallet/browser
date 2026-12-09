@@ -331,6 +331,9 @@ def release(args):
     run(["gh", "release", "edit", tag, "-R", args.repository, "--notes-file", str(notes), "--draft=false", "--latest"], cwd=source)
     print(f"Published {tag} ({args.commit}) to {args.repository}")
 
+    run(["gh", "workflow", "run", "moksha-website.yml", "-R", args.website_repository, "--ref", "master"], cwd=source)
+    print(f"Started moksha-website.yml for {args.version} on {args.website_repository}")
+
 
 def verify(args):
     def get(path):
@@ -379,6 +382,8 @@ def main():
     rel.add_argument("--commit", type=commit_hash, required=True, help="Exact 40-char commit in the release repository")
     rel.add_argument("--signing-key", type=fingerprint, required=True, help="PGP fingerprint that signs tags and artifacts")
     rel.add_argument("--output", type=Path, required=True)
+    rel.add_argument("--website-repository", type=repository_slug, required=True,
+                     help="GitHub OWNER/REPO whose moksha-website.yml deploys the website")
 
     ver = commands.add_parser("verify")
     ver.add_argument("--version", type=semver, required=True)

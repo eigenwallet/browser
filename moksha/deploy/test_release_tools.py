@@ -221,7 +221,8 @@ class SignatureTests(unittest.TestCase):
         version, commit = "1.2.3", "a" * 40
         source = self.root / "source"
         source.mkdir()
-        args = argparse.Namespace(repository="owner/releases", version=version, commit=commit, signing_key=self.key, output=self.output)
+        args = argparse.Namespace(repository="owner/releases", version=version, commit=commit, signing_key=self.key, output=self.output,
+                                  website_repository="owner/releases")
         commands = []
         real_run = subprocess.run
 
@@ -288,6 +289,10 @@ class SignatureTests(unittest.TestCase):
         self.assertIn(orch, upload)
         self.assertIn(orch + ".asc", upload)
         self.assertIn("- feat: thing (aaaaaaa)", (self.output / "release-notes.md").read_text())
+        publish = next(i for i, c in enumerate(commands) if c[:3] == ["gh", "release", "edit"])
+        dispatch = next(i for i, c in enumerate(commands) if c[:3] == ["gh", "workflow", "run"])
+        self.assertLess(publish, dispatch)
+        self.assertEqual(commands[dispatch], ["gh", "workflow", "run", "moksha-website.yml", "-R", "owner/releases", "--ref", "master"])
 
     def test_release_fails_fast_when_tag_points_to_other_commit(self):
         args = argparse.Namespace(repository="owner/releases", version="1.2.3", commit="a" * 40, signing_key=self.key, output=self.output)
