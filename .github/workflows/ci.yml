@@ -166,6 +166,7 @@ jobs:
           - refund
           - refund_without_monero
           - restore_wallet
+          - small_amount_high_fee
           - wallet_receive
           - wallet_reload_mid_swap
     steps:
