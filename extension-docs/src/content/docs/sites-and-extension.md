@@ -121,4 +121,4 @@ Check the addresses and the offer in the popup window before you click **Start s
 
 To make sure that a form comes from the extension, click **Verify** above the form.
 The extension's toolbar icon then shows a green check mark.
-A window opens with **Authentic swap widget**, the site, the network, the maker that the site chose, and your wallet.
+A window opens with the site, the network, the maker that the site chose, and your wallet.
