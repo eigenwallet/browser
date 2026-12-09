@@ -31,7 +31,7 @@ export type UrlState =
 
 const MONOSPACE = { fontFamily: "monospace", fontSize: "0.9375rem" } as const;
 
-const FIELD_HIGH = { minHeight: 48 } as const;
+const FIELD_HIGH = { "&.MuiButton-root": { minHeight: 48 } } as const;
 
 export default function UrlListField({
   ref,
