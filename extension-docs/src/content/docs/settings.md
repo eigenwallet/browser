@@ -191,7 +191,7 @@ New lines show at the bottom, and the view follows them until you scroll up.
 
 - To search, type in **Search message, target, fields**.
 - To choose the levels, use the level menu. It shows how many errors and warnings the log has.
-  By default, it shows all levels except trace.
+  By default, it shows all levels.
 - To choose where the lines come from, use the origin menu: **All origins**, **Engine** or **JS**.
 - The two toggle buttons at the end of the row are **Fold repeats** and **Follow new lines**. Hold the pointer over a button to see its name.
   **Fold repeats** shows repeated lines as one row. **Follow new lines** scrolls to each new line.
