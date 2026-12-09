@@ -64,6 +64,7 @@ import {
   BITCOIN_DUST_SATS,
   lockWithinWalletBudget,
   formatSatsForBtcInput,
+  minimumLockSats,
   roundPresetSats,
   scheduleDefaultAmount,
 } from "./swapAmount";
@@ -254,12 +255,10 @@ function AmountSection({
         content: { entered_sats: enteredSats },
       });
     }
-    if (quote.min_quantity > BITCOIN_DUST_SATS) {
-      request(BitcoinLockEstimatePurpose.Min, {
-        type: "Locked",
-        content: { lock_sats: quote.min_quantity },
-      });
-    }
+    request(BitcoinLockEstimatePurpose.Min, {
+      type: "Locked",
+      content: { lock_sats: minimumLockSats(quote) },
+    });
     if (quote.max_quantity > BITCOIN_DUST_SATS) {
       request(BitcoinLockEstimatePurpose.Max, {
         type: "Locked",

@@ -5,6 +5,7 @@ import {
   type BitcoinLockAmountEstimate,
   type BitcoinWalletStatus,
 } from "gui-shared/models";
+import { minimumLockSats } from "./swapAmount";
 import { swapSetupModel, type SwapSetupInputs } from "./swapSetupModel";
 
 const quote: BidQuote = {
@@ -111,13 +112,46 @@ describe("swapSetupModel", () => {
       const model = swapSetupModel(
         inputs({
           bitcoinAmountInput,
-          enteredEstimateStatus: status as SwapSetupInputs["enteredEstimateStatus"],
+          enteredEstimateStatus:
+            status as SwapSetupInputs["enteredEstimateStatus"],
         }),
       );
 
       if (error === null) expect(model.amountValidationError).toBeNull();
       else expect(model.amountValidationError).toContain(error);
       expect(model.amountEstimateIsPending).toBe(pending);
+      expect(model.amountIsValid).toBe(false);
+    },
+  );
+
+  it.each([
+    [quote.min_quantity, "too small for the maker's minimum plus the Bitcoin"],
+    [0, "too small to pay the Bitcoin fees"],
+  ] as const)(
+    "names the bounds of an amount below the minimum total (maker minimum %i)",
+    (minQuantity, error) => {
+      const openQuote = { ...quote, min_quantity: minQuantity };
+      const model = swapSetupModel(
+        inputs({
+          quote: openQuote,
+          bitcoinAmountInput: "0.0002",
+          estimates: {
+            [BitcoinLockEstimatePurpose.Min]: estimate(
+              BitcoinLockEstimatePurpose.Min,
+              30_000,
+              minimumLockSats(openQuote),
+            ),
+          },
+          enteredEstimateStatus: {
+            type: "failed",
+            error:
+              "The operation failed. Open the extension's logs for details.",
+          },
+        }),
+      );
+
+      expect(model.amountValidationError).toContain(error);
+      expect(model.amountEstimateError).toBeNull();
       expect(model.amountIsValid).toBe(false);
     },
   );
