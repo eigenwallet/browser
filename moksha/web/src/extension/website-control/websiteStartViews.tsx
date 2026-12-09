@@ -5,6 +5,7 @@ import { selectWebsiteStart } from "@/state/websitesSlice";
 import useAddressValidation from "@/features/swap-setup/useAddressValidation";
 import useFocusedApproval, { approvalIsFocused } from "@/shared/lib/useFocusedApproval";
 import CheckCircleRounded from "@mui/icons-material/CheckCircleRounded";
+import CloseIcon from "@mui/icons-material/Close";
 import ContentCopyIcon from "@mui/icons-material/ContentCopy";
 import InfoOutlinedIcon from "@mui/icons-material/InfoOutlined";
 import SyncIcon from "@mui/icons-material/Sync";
@@ -54,6 +55,7 @@ import {
   confirmWebsiteStart,
 } from "@/engine-client/engine";
 import { useBrowserSelector } from "@/state/store";
+import { shallowEqual } from "react-redux";
 import { EngineState } from "@/engine-client/useEngine";
 import { useWalletAutoSync } from "@/features/wallet/useWalletAutoSync";
 import {
@@ -63,7 +65,16 @@ import {
   websiteDepositSats,
   websiteSwapFunded,
 } from "@/features/swap-setup/swapAmount";
-import { walletIsSyncing } from "@/features/wallet/walletOperationViews";
+import {
+  selectWalletSyncErrors,
+  walletIsSyncing,
+} from "@/features/wallet/walletOperationViews";
+import {
+  SYNC_FAILURE_NOTICE_MS,
+  shortSyncError,
+  useSyncFailureNotice,
+} from "@/features/wallet/useSyncFailureNotice";
+import { writeClipboard } from "@/shared/lib/clipboard";
 import SwapSetupLabel from "@/features/swap-setup/SwapSetupLabel";
 import QrCodeDialog from "@/shared/ui/QrCodeDialog";
 import { Waiting } from "@/shared/ui/takerCommonViews";
@@ -473,7 +484,7 @@ function OpenWebsiteDeposit({
   );
 }
 
-function SwapDepositPane({
+export function SwapDepositPane({
   engine,
   origin,
   onBack,
@@ -492,9 +503,57 @@ function SwapDepositPane({
     engine.walletOpen,
     engine.activeWalletOperation,
   );
-  const { enqueueSnackbar } = useSnackbar();
+  const { closeSnackbar, enqueueSnackbar } = useSnackbar();
   const [scanRequested, setScanRequested] = useState(false);
   const [scanHeld, setScanHeld] = useState(false);
+  const syncErrors = useBrowserSelector(selectWalletSyncErrors, shallowEqual);
+  const failureNotice = useSyncFailureNotice({
+    failure: syncErrors.length > 0 ? syncErrors.join("\n") : null,
+    syncing,
+  });
+
+  useEffect(() => {
+    if (failureNotice == null) return;
+    const { error } = failureNotice;
+    const key = `deposit-sync-failure-${failureNotice.round}`;
+    const copyAndClose = () => {
+      closeSnackbar(key);
+      writeClipboard(error).catch((reason: unknown) => {
+        enqueueSnackbar(`Could not copy the error: ${String(reason)}`, {
+          variant: "error",
+        });
+      });
+    };
+    enqueueSnackbar(
+      <Box
+        data-testid="swap-deposit-sync-failed"
+        onClick={copyAndClose}
+        sx={{ cursor: "pointer", pr: 3 }}
+      >
+        Could not scan for the deposit: {shortSyncError(error)}
+      </Box>,
+      {
+        key,
+        variant: "warning",
+        autoHideDuration: SYNC_FAILURE_NOTICE_MS,
+        anchorOrigin: { vertical: "bottom", horizontal: "center" },
+        action: (
+          <IconButton
+            size="small"
+            color="inherit"
+            aria-label="Close"
+            data-testid="swap-deposit-sync-failed-close"
+            onClick={() => closeSnackbar(key)}
+            sx={{ position: "absolute", top: 2, right: 2 }}
+          >
+            <CloseIcon fontSize="small" />
+          </IconButton>
+        ),
+      },
+    );
+    return () => closeSnackbar(key);
+  }, [closeSnackbar, enqueueSnackbar, failureNotice]);
+
   if (scanRequested && !scanHeld && !syncing) setScanRequested(false);
   const scan = async () => {
     setScanRequested(true);
