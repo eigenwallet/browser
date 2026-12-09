@@ -28,7 +28,10 @@ import { selectMakerOfferView, type MakerOfferView } from "@/features/swap-setup
 import { useBrowserSelector } from "@/state/store";
 import { useEngine, useReloadEngine } from "@/engine-client/useEngine";
 import { useWalletSyncRecovery } from "@/features/wallet/useWalletAutoSync";
-import { walletIsSyncing, walletSyncFailures } from "@/features/wallet/walletOperationViews";
+import {
+  selectWalletSyncErrors,
+  walletIsSyncing,
+} from "@/features/wallet/walletOperationViews";
 import BrowserAppShell, { StartingAppShell } from "./BrowserAppShell";
 import { BaseControls } from "./walletWindowTheme";
 import BrowserStatusBar from "./BrowserStatusBar";
@@ -64,24 +67,15 @@ import {
 } from "@/extension/prompt/promptWindowViews";
 import { ExtensionActivity } from "@/extension/home/ExtensionActivity";
 import {
-  selectWallet,
   selectWalletSetupInProgress,
   selectWalletSetupShown,
   selectWalletSetup,
-  selectWalletOperations,
   selectWalletScreensEnabled,
 } from "@/state/walletSlice";
 
 export default function BrowserTakerPage() {
   const engine = useEngine();
-  const syncErrors = useBrowserSelector(
-    (state) =>
-      walletSyncFailures(
-        selectWalletOperations(state),
-        selectWallet(state) != null,
-      ).map((failure) => failure.error),
-    shallowEqual,
-  );
+  const syncErrors = useBrowserSelector(selectWalletSyncErrors, shallowEqual);
   const [captchaBarSlot, setCaptchaBarSlot] = useState<HTMLElement | null>(
     null,
   );

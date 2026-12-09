@@ -2,6 +2,8 @@ import {
   WalletOperationKind,
   type WalletOperationOutcome,
 } from "gui-shared/models";
+import type { BrowserRootState } from "@/state/store";
+import { selectWallet, selectWalletOperations } from "@/state/walletSlice";
 
 export function walletIsSyncing(
   walletReady: boolean,
@@ -29,4 +31,11 @@ export function walletSyncFailures(
       ? [{ kind, error: outcome.content.error }]
       : [],
   );
+}
+
+export function selectWalletSyncErrors(state: BrowserRootState): string[] {
+  return walletSyncFailures(
+    selectWalletOperations(state),
+    selectWallet(state) != null,
+  ).map((failure) => failure.error);
 }
