@@ -9,19 +9,28 @@ import { hcaptchaAutoRetryDelayMs } from "@/features/captcha/hcaptchaApi";
 import { CAPTCHA_TOKEN_LIMIT } from "@/widgetProtocol";
 
 const CHECKBOX_HEIGHT = 96;
-const CHALLENGE_HEIGHT = 620;
+const COMPACT_CHECKBOX_HEIGHT = 160;
+export const CHALLENGE_HEIGHT = 512;
+const CHALLENGE_WIDTH = 324;
 export const PAGE_DEADLINE_MS = 15_000;
 
 export default function CaptchaFrame({
   url,
   siteKey,
   onToken,
+  onChallenge,
 }: {
   url: string;
   siteKey: string;
   onToken: (token: string) => void;
+  onChallenge?: (open: boolean) => void;
 }) {
   const frame = useRef<HTMLIFrameElement>(null);
+  const slot = useRef<HTMLDivElement>(null);
+  const [room, setRoom] = useState({
+    width: CHALLENGE_WIDTH,
+    height: CHALLENGE_HEIGHT,
+  });
   const [attempt, setAttempt] = useState(0);
   const [ready, setReady] = useState(false);
   const [rendered, setRendered] = useState(false);
@@ -31,8 +40,32 @@ export default function CaptchaFrame({
   const autoRetries = useRef(0);
   const onTokenRef = useRef(onToken);
   onTokenRef.current = onToken;
+  const onChallengeRef = useRef(onChallenge);
+  onChallengeRef.current = onChallenge;
+
+  useEffect(() => onChallengeRef.current?.(challengeOpen), [challengeOpen]);
+  useEffect(() => () => onChallengeRef.current?.(false), []);
+  useEffect(() => {
+    const element = slot.current;
+    if (element === null) return;
+    const measure = () => {
+      const { width, height } = element.getBoundingClientRect();
+      setRoom({ width, height: challengeOpen ? height : CHALLENGE_HEIGHT });
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [challengeOpen]);
+  const frameWidth = Math.max(room.width, CHALLENGE_WIDTH);
+  const scale = Math.min(
+    1,
+    room.height / CHALLENGE_HEIGHT,
+    room.width / CHALLENGE_WIDTH,
+  );
   const theme = useTheme().palette.mode;
   const compact = useMediaQuery("(max-width:359.95px)");
+  const checkboxHeight = compact ? COMPACT_CHECKBOX_HEIGHT : CHECKBOX_HEIGHT;
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const nonce = useMemo(() => crypto.randomUUID(), [attempt]);
 
@@ -94,10 +127,13 @@ export default function CaptchaFrame({
         case "challenge":
           return setChallengeOpen(data.open === true);
         case "expired":
+          setChallengeOpen(false);
           return setError("The CAPTCHA expired. Please solve it again.");
         case "error":
+          setChallengeOpen(false);
           return failed(String(data.error));
         case "token":
+          setChallengeOpen(false);
           if (
             typeof data.token === "string" &&
             data.token.length > 0 &&
@@ -118,7 +154,15 @@ export default function CaptchaFrame({
   }, [compact, nonce, siteKey, theme, url]);
 
   return (
-    <Box sx={{ display: "grid", justifyItems: "center", gap: 1.5 }}>
+    <Box
+      sx={{
+        display: "flex",
+        flexDirection: "column",
+        alignItems: "center",
+        gap: 1.5,
+        minHeight: challengeOpen ? 0 : undefined,
+      }}
+    >
       {(!rendered || retrying) && error === null ? (
         <CircularProgressWithSubtitle
           description={
@@ -127,19 +171,36 @@ export default function CaptchaFrame({
         />
       ) : null}
       <Box
-        component="iframe"
-        key={attempt}
-        ref={frame}
-        src={url}
-        title="CAPTCHA"
-        data-testid="captcha-frame"
+        ref={slot}
         sx={{
+          position: "relative",
           width: "100%",
-          height: challengeOpen ? CHALLENGE_HEIGHT : CHECKBOX_HEIGHT,
-          border: 0,
-          colorScheme: theme,
+          minHeight: 0,
+          flex: challengeOpen
+            ? `0 1 ${CHALLENGE_HEIGHT * Math.min(1, room.width / CHALLENGE_WIDTH)}px`
+            : `0 0 ${checkboxHeight}px`,
         }}
-      />
+      >
+        <Box
+          component="iframe"
+          key={attempt}
+          ref={frame}
+          src={url}
+          title="CAPTCHA"
+          data-testid="captcha-frame"
+          sx={{
+            position: "absolute",
+            top: 0,
+            left: challengeOpen ? (room.width - frameWidth) / 2 : 0,
+            width: challengeOpen ? frameWidth : "100%",
+            height: challengeOpen ? CHALLENGE_HEIGHT : checkboxHeight,
+            border: 0,
+            colorScheme: theme,
+            transformOrigin: "top center",
+            transform: challengeOpen ? `scale(${scale})` : undefined,
+          }}
+        />
+      </Box>
       {error === null ? null : (
         <Alert severity="error" sx={{ width: "100%" }}>
           {error}
@@ -148,6 +209,7 @@ export default function CaptchaFrame({
       {error === null ? null : (
         <Button
           variant="outlined"
+          sx={{ flex: "none" }}
           onClick={() => {
             autoRetries.current = 0;
             setError(null);

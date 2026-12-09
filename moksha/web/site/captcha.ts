@@ -19,6 +19,7 @@ window.addEventListener("message", (event: MessageEvent) => {
   const request = captchaRequest(event.data);
   if (request === null || started) return;
   started = true;
+  document.documentElement.style.colorScheme = request.theme;
   const answer = (message: CaptchaFrameAnswer) =>
     window.parent.postMessage(
       { nonce: request.nonce, ...message },

@@ -1,3 +1,4 @@
+import InfoOutlinedIcon from "@mui/icons-material/InfoOutlined";
 import { Alert, AlertTitle, Box, Button, Typography } from "@mui/material";
 import { useState } from "react";
 import { CircularProgressWithSubtitle } from "gui-shared/components";
@@ -22,7 +23,7 @@ import {
   SwapSetupSkeleton,
   SwapSetupWidget,
 } from "@/features/swap-setup/swapSetupViews";
-import { BOLD_LINE } from "@/shared/ui/lines";
+import { notchSx } from "@/shared/ui/notch";
 import { SwapDriverRegistryFailure, SwapSetupErrors } from "./swapStatusViews";
 import {
   cancelWidgetSetup,
@@ -61,41 +62,42 @@ function useStartedSwap() {
   return { started, startNext: () => setStarted(null) };
 }
 
-export function VerifyTab() {
+export function VerifyTab({
+  leftSlot,
+}: {
+  leftSlot?: (slot: HTMLElement | null) => void;
+}) {
   return (
-    <Box sx={{ display: "flex", justifyContent: "flex-end", pr: 2 }}>
+    <Box
+      sx={{
+        display: "flex",
+        justifyContent: "space-between",
+        alignItems: "flex-end",
+        px: 2,
+      }}
+    >
+      <Box ref={leftSlot} sx={{ display: "flex" }} />
       <Button
         size="small"
         color="inherit"
         data-testid="widget-verify"
         onClick={verifyWidget}
-        sx={{
-          minHeight: 0,
-          minWidth: 0,
-          px: 1.25,
-          py: 0.375,
-          fontSize: "0.75rem",
-          lineHeight: 1.4,
-          textTransform: "none",
-          color: "text.secondary",
-          bgcolor: "background.paper",
-          border: `${BOLD_LINE}px solid`,
-          borderColor: "divider",
-          borderBottom: 0,
-          borderRadius: "8px 8px 0 0",
-          "&:hover": {
-            color: "text.primary",
-            bgcolor: "action.hover",
-          },
-        }}
+        sx={notchSx}
       >
-        Verify
+        Eigenwallet
+        <InfoOutlinedIcon sx={{ ml: 0.5, fontSize: 14 }} />
       </Button>
     </Box>
   );
 }
 
-export function SwapPage({ engine }: { engine: EngineState }) {
+export function SwapPage({
+  engine,
+  captchaSlot,
+}: {
+  engine: EngineState;
+  captchaSlot: (slot: HTMLElement | null) => void;
+}) {
   const dispatch = useAppDispatch();
   const startError = useBrowserSelector(selectWebsiteStartError);
   const setStartError = (error: SwapSetupErrorKind | null) =>
@@ -206,7 +208,7 @@ export function SwapPage({ engine }: { engine: EngineState }) {
           flexDirection: "column",
         }}
       >
-        <VerifyTab />
+        <VerifyTab leftSlot={captchaSlot} />
         <Box sx={{ position: "relative" }}>
           <Box
             aria-hidden={covered || undefined}

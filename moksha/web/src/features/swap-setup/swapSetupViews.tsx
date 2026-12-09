@@ -3,6 +3,7 @@ import useAddressValidation, {
   type AddressValidation,
 } from "./useAddressValidation";
 import { swapSetupModel, type SwapSetupModel } from "./swapSetupModel";
+import ArrowForwardIcon from "@mui/icons-material/ArrowForward";
 import InfoOutlinedIcon from "@mui/icons-material/InfoOutlined";
 import {
   Alert,
@@ -80,6 +81,7 @@ import {
   type SpendableBitcoin,
 } from "@/state/walletSlice";
 import { BUILD_NETWORK } from "@/shared/lib/buildNetwork";
+import { BOLD_LINE } from "@/shared/ui/lines";
 
 const START_LABEL = isWidget ? "Continue in extension" : "Swap BTC for XMR";
 
@@ -609,7 +611,7 @@ function SwapSetupHeader() {
     <Box
       sx={{
         display: "flex",
-        alignItems: "baseline",
+        alignItems: "center",
         justifyContent: "space-between",
         px: 0.5,
       }}
@@ -617,9 +619,32 @@ function SwapSetupHeader() {
       <Typography component="h1" variant="h5" fontWeight={700}>
         Atomic Swap
       </Typography>
-      <Typography variant="body2" color="text.secondary">
-        Bitcoin to Monero
-      </Typography>
+      <Box
+        aria-label="Bitcoin to Monero"
+        sx={{
+          display: "flex",
+          alignItems: "center",
+          gap: 0.75,
+          pl: 0.5,
+          pr: 1.25,
+          py: 0.375,
+          border: `${BOLD_LINE}px solid`,
+          borderColor: "divider",
+          borderRadius: 999,
+          bgcolor: "background.paper",
+          whiteSpace: "nowrap",
+        }}
+      >
+        <BitcoinIcon sx={{ fontSize: 18, color: "#f7931a" }} />
+        <Typography variant="body2" fontWeight={500}>
+          Bitcoin
+        </Typography>
+        <ArrowForwardIcon sx={{ fontSize: 14, color: "text.secondary" }} />
+        <MoneroIcon sx={{ fontSize: 18, color: "primary.main" }} />
+        <Typography variant="body2" fontWeight={500}>
+          Monero
+        </Typography>
+      </Box>
     </Box>
   );
 }

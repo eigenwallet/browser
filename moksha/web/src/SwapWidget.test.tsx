@@ -381,7 +381,7 @@ it("shows the swap form and no running, retrying or saved swap", async () => {
       '[data-testid="swap-cards"], [data-testid^="swap-card-"], [data-testid^="swap-resume-"], [data-testid="swap-retry-alert"]',
     ),
   ).toBeNull();
-  expect(widget.textContent).not.toContain("Eigenwallet");
+  expect(widget.textContent).not.toContain("Open Eigenwallet");
   expectNoResume();
 });
 
@@ -473,7 +473,7 @@ it("says nothing started when the start ends before the swap runs", async () => 
   expect(find("widget-swap-started")).toBeNull();
 });
 
-it("keeps room for the CAPTCHA dialog only while there can be one", async () => {
+it("is as tall as its content, also while a CAPTCHA can show", async () => {
   const minHeight = () => getComputedStyle(find("swap-widget")!).minHeight;
   await render(makeStore(OPEN_WALLET));
   expect(minHeight()).toBe("");
@@ -493,7 +493,7 @@ it("keeps room for the CAPTCHA dialog only while there can be one", async () => 
       captchaAside: { request_id: "captcha-1", starts: [] },
     }),
   );
-  expect(minHeight()).toBe("640px");
+  expect(minHeight()).toBe("");
 });
 
 const driverEnded = (transition: object) =>

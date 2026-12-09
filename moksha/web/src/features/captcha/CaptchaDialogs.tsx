@@ -6,6 +6,7 @@ import {
   ButtonBase,
   Dialog,
   DialogContent,
+  GlobalStyles,
   Snackbar,
   Typography,
 } from "@mui/material";
@@ -28,6 +29,7 @@ import {
   selectCaptchaAside,
   selectCaptchaChallenges,
   selectCaptchaError,
+  selectCaptchaErrorRequest,
   selectCaptchaOtherMethodsRunning,
   selectCaptchaRequest,
   type BrowserCaptchaChallenge,
@@ -39,9 +41,11 @@ import HcaptchaChallenge, {
 } from "./HcaptchaChallenge";
 import { solveCaptcha } from "@/engine-client/engine";
 import { isWidget } from "@/extension/platform/extensionRole";
+import { notchSx } from "@/shared/ui/notch";
 import { BUILD_NETWORK } from "@/shared/lib/buildNetwork";
 
 const CAPTCHA_WAITING = "A maker is waiting for a CAPTCHA. Solve CAPTCHA";
+const AUTO_RETRY_SECONDS = 5;
 
 export default function CaptchaDialogs({
   onlyRequired = false,
@@ -66,11 +70,13 @@ export default function CaptchaDialogs({
     : challenges[0];
   const aside = useBrowserSelector(selectCaptchaAside);
   const error = useBrowserSelector(selectCaptchaError);
+  const errorRequest = useBrowserSelector(selectCaptchaErrorRequest);
   const captchaRequest = useBrowserSelector(selectCaptchaRequest);
   const dispatch = useAppDispatch();
   const [dismissed, setDismissed] = useState<string | null>(null);
   const [requestError, setRequestError] = useState<string | null>(null);
   const [awaitingRequest, setAwaitingRequest] = useState(false);
+  const [sawPending, setSawPending] = useState(false);
   const [shown, setShown] = useState<BrowserCaptchaChallenge | undefined>(
     undefined,
   );
@@ -95,6 +101,8 @@ export default function CaptchaDialogs({
       (sendFailure !== null && sendFailure.shownId === shown?.request_id
         ? sendFailure.error
         : null));
+  const [retryIn, setRetryIn] = useState<number | null>(null);
+  const [autoRetried, setAutoRetried] = useState(false);
   const reopenButton = useRef<HTMLButtonElement>(null);
   const focusBar = useRef(false);
 
@@ -103,10 +111,16 @@ export default function CaptchaDialogs({
     setDismissed(null);
     setRequestError(null);
   }
+  if (awaitingRequest && captchaRequest.type === "pending" && !sawPending)
+    setSawPending(true);
   if (awaitingRequest && captchaRequest.type !== "pending") {
     setAwaitingRequest(false);
+    setSawPending(false);
     if (captchaRequest.type === "failed") setRequestError(captchaRequest.error);
-    else setDismissed(error);
+    else {
+      setDismissed(error);
+      if (sawPending) setAutoRetried(false);
+    }
   }
   useEffect(() => {
     if (!challenge || isWidget) return;
@@ -131,15 +145,49 @@ export default function CaptchaDialogs({
     (!onlyRequired || starts.length > 0) &&
     !(shown !== undefined && keptAside(aside, starts, shown));
   const barOpen = challenge !== undefined && pending === undefined;
+  const lastShown = useRef<string | null>(null);
+  useEffect(() => {
+    const before = lastShown.current;
+    lastShown.current = challenge?.request_id ?? null;
+    if (before !== null && before !== lastShown.current && error === null)
+      setAutoRetried(false);
+  }, [challenge, error]);
+  const ownFailure =
+    errorRequest !== null && shown?.request_id === errorRequest;
+  const autoRetry =
+    failureOpen &&
+    !retrying &&
+    retryError === null &&
+    !autoRetried &&
+    ownFailure &&
+    captchaRequest.type !== "pending";
+  useEffect(() => {
+    if (!autoRetry) return;
+    let seconds = AUTO_RETRY_SECONDS;
+    setRetryIn(seconds);
+    const timer = setInterval(() => {
+      seconds -= 1;
+      if (seconds > 0) return setRetryIn(seconds);
+      clearInterval(timer);
+      setRetryIn(null);
+      if (document.hidden) return;
+      setAutoRetried(true);
+      startTransition(retry);
+    }, 1000);
+    return () => {
+      clearInterval(timer);
+      setRetryIn(null);
+    };
+  }, [autoRetry, error, retry]);
 
   useEffect(() => {
-    if (!barOpen || !focusBar.current) return;
+    if (!barOpen || !focusBar.current || barSlot === null) return;
     focusBar.current = false;
     if (reopenButton.current === null) {
       throw new Error("The CAPTCHA bar opened without its button");
     }
     reopenButton.current.focus();
-  }, [barOpen]);
+  }, [barOpen, barSlot]);
 
   const setAside = (check: BrowserCaptchaChallenge) => {
     focusBar.current = true;
@@ -157,56 +205,111 @@ export default function CaptchaDialogs({
       aria-label={CAPTCHA_WAITING}
       data-testid="captcha-reopen"
       onClick={() => dispatch(captchaReopened())}
-      sx={{
-        flex: "none",
-        height: 36,
-        px: { xs: 1.125, sm: 1.5 },
-        gap: 0.75,
-        borderRadius: 999,
-        bgcolor: "action.hover",
-        color: "text.primary",
-        fontFamily: "inherit",
-        fontSize: "0.875rem",
-        fontWeight: 500,
-        lineHeight: 1,
-        whiteSpace: "nowrap",
-        "&:hover": { bgcolor: "action.selected" },
-        "&.Mui-focusVisible": {
-          outline: "2px solid",
-          outlineColor: "text.primary",
-          outlineOffset: 2,
-        },
-      }}
+      sx={
+        isWidget
+          ?
+            [
+              notchSx,
+              {
+                gap: 0.5,
+                color: "text.primary",
+                whiteSpace: "nowrap",
+                "&.Mui-focusVisible": {
+                  outline: "2px solid",
+                  outlineColor: "text.primary",
+                  outlineOffset: -2,
+                },
+              },
+            ]
+          : {
+              flex: "none",
+              height: 36,
+              px: { xs: 1.125, sm: 1.5 },
+              gap: 0.75,
+              borderRadius: 999,
+              bgcolor: "action.hover",
+              color: "text.primary",
+              fontFamily: "inherit",
+              fontSize: "0.875rem",
+              fontWeight: 500,
+              lineHeight: 1,
+              whiteSpace: "nowrap",
+              "&:hover": { bgcolor: "action.selected" },
+              "&.Mui-focusVisible": {
+                outline: "2px solid",
+                outlineColor: "text.primary",
+                outlineOffset: 2,
+              },
+            }
+      }
     >
-      <ShieldOutlined sx={{ fontSize: 18, color: "primary.main" }} />
-      <Box component="span" sx={{ display: { xs: "none", sm: "inline" } }}>
+      <ShieldOutlined
+        sx={{ fontSize: isWidget ? 14 : 18, color: "primary.main" }}
+      />
+      <Box
+        component="span"
+        sx={{ display: isWidget ? "inline" : { xs: "none", sm: "inline" } }}
+      >
         Solve CAPTCHA
       </Box>
     </ButtonBase>
   );
 
+  const dialogOpen = pending !== undefined || failureOpen;
   return (
     <>
+      {isWidget && dialogOpen && (
+        <GlobalStyles
+          styles={{
+            '[data-testid="swap-widget"] > *': { filter: "brightness(0.6)" },
+          }}
+        />
+      )}
       <Dialog
-        open={pending !== undefined || failureOpen}
+        open={dialogOpen}
         onClose={close}
         disableEnforceFocus
         maxWidth={false}
         fullWidth
         aria-label={failureOpen ? "CAPTCHA failed" : "CAPTCHA"}
         data-testid="maker-captcha-modal"
+        sx={
+          isWidget
+            ? { "& .MuiDialog-container": { alignItems: "center" } }
+            : undefined
+        }
         slotProps={{
+          ...(isWidget && {
+            backdrop: { sx: { bgcolor: "transparent" } },
+          }),
           paper: {
             sx: {
               borderRadius: 4,
               maxWidth: 360,
               width: { xs: "calc(100% - 16px)", sm: "calc(100% - 64px)" },
               m: { xs: 1, sm: 4 },
+              ...(isWidget && {
+                "&&": {
+                  m: 1,
+                  width: "calc(100% - 16px)",
+                  maxWidth: "none",
+                  maxHeight: "calc(100% - 16px)",
+                  borderRadius: 4,
+                },
+              }),
             },
           },
         }}
       >
-        <DialogContent sx={{ p: { xs: 2, sm: 3 } }}>
+        <DialogContent
+          sx={{
+            p: { xs: 2, sm: 3 },
+            ...(isWidget && { px: { xs: 1.5, sm: 1.5 } }),
+            display: "flex",
+            flexDirection: "column",
+            minHeight: 0,
+          }}
+        >
           {!failureOpen && challenge !== undefined ? (
             <HcaptchaChallenge
               key={challenge.request_id}
@@ -226,6 +329,15 @@ export default function CaptchaDialogs({
                 CAPTCHA.
               </Typography>
               <Alert severity="error">{retryError ?? error}</Alert>
+              {autoRetry && retryIn !== null && (
+                <Typography
+                  variant="body2"
+                  color="text.secondary"
+                  data-testid="captcha-auto-retry"
+                >
+                  Retrying in {retryIn} s.
+                </Typography>
+              )}
               <Box sx={{ display: "flex", justifyContent: "flex-end", gap: 1 }}>
                 <Button disabled={retrying} onClick={() => setDismissed(error)}>
                   Close

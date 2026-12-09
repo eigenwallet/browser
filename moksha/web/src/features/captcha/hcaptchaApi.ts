@@ -17,6 +17,7 @@ export interface HcaptchaApi {
       "error-callback": (error: string) => void;
       "open-callback"?: () => void;
       "close-callback"?: () => void;
+      "chalexpired-callback"?: () => void;
     },
   ): string | number;
   reset(widgetId: string | number): void;
@@ -115,7 +116,11 @@ export function renderHcaptcha(
     },
     "error-callback": onError,
     ...(visibility
-      ? { "open-callback": visibility.open, "close-callback": visibility.close }
+      ? {
+          "open-callback": visibility.open,
+          "close-callback": visibility.close,
+          "chalexpired-callback": visibility.close,
+        }
       : {}),
   });
   return () => {

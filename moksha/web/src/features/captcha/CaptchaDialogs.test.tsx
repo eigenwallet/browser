@@ -46,6 +46,13 @@ const answers = vi.fn();
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
   container = document.createElement("div");
   document.body.appendChild(container);
   elsewhere = document.createElement("div");

@@ -1,7 +1,6 @@
 import { createSelector, createSlice, type PayloadAction } from "@reduxjs/toolkit";
 import { BitcoinNetwork, type Command } from "gui-shared/models";
 import { settingsReducer, Theme } from "gui-shared/store";
-import { isWidget } from "@/extension/platform/extensionRole";
 import defaultMoneroNodes from "../../../default-monero-nodes.json";
 import defaultEsploraUrls from "../../../default-esplora-urls.json";
 import { BUILD_NETWORK } from "@/shared/lib/buildNetwork";
@@ -12,7 +11,7 @@ import { engineDeathReceived } from "./engineSlice";
 
 const initialSharedSettings = {
   ...settingsReducer(undefined, { type: "" }),
-  theme: isWidget ? Theme.Dark : Theme.Light,
+  theme: Theme.Light,
 };
 export const sharedSettingsReducer: typeof settingsReducer = (
   state = initialSharedSettings,

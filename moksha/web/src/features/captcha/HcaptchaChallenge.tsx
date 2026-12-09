@@ -1,6 +1,6 @@
-import { Alert, Box, Button, Typography } from "@mui/material";
+import { Alert, Box, Button, GlobalStyles, Typography } from "@mui/material";
 import { CircularProgressWithSubtitle } from "gui-shared/components";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import {
   type BrowserCaptchaChallenge,
   selectDeliveredChallenges,
@@ -8,12 +8,13 @@ import {
 import { useBrowserSelector } from "@/state/store";
 import { isWidget } from "@/extension/platform/extensionRole";
 import { answerWebsiteCaptcha } from "@/website/websiteCaptcha";
-import CaptchaFrame from "@/CaptchaFrame";
+import CaptchaFrame, { CHALLENGE_HEIGHT } from "@/CaptchaFrame";
 import { widgetSite } from "@/widgetTransport";
 import { MakerConnectionRetryView } from "@/features/swap/MakerRedialCountdown";
 import ExtensionCaptchaPrompt from "@/extension/captcha/ExtensionCaptchaPrompt";
 
 export const CAPTCHA_EXPIRY_GRACE_SECS = 2;
+const CHALLENGE_DIALOG_CHROME = 140;
 export const CAPTCHA_EXPIRED_ERROR =
   "The CAPTCHA challenge expired before the maker confirmed it.";
 
@@ -32,12 +33,14 @@ export function HcaptchaChallengeView({
   submitting,
   error,
   widget,
+  challengeOpen = false,
   onCancel,
   onSetAside,
 }: {
   submitting: boolean;
   error: string | null;
   widget: ReactNode;
+  challengeOpen?: boolean;
   onCancel: () => void;
   onSetAside: () => void;
 }) {
@@ -49,9 +52,14 @@ export function HcaptchaChallengeView({
         flexDirection: "column",
         gap: 2,
         width: "100%",
+        minHeight: challengeOpen ? 0 : undefined,
+        flex: challengeOpen ? undefined : "none",
       }}
     >
-      <Box data-testid="captcha-heading" sx={{ display: "grid", gap: 0.5 }}>
+      <Box
+        data-testid="captcha-heading"
+        sx={{ display: challengeOpen ? "none" : "grid", gap: 0.5 }}
+      >
         <Typography component="h2" variant="h6">
           CAPTCHA
         </Typography>
@@ -68,14 +76,30 @@ export function HcaptchaChallengeView({
           <CircularProgressWithSubtitle description="Verifying the CAPTCHA with the maker…" />
         </Box>
       ) : (
-        <Box data-testid="captcha-challenge">{widget}</Box>
+        <Box
+          data-testid="captcha-challenge"
+          sx={{
+            display: "flex",
+            flexDirection: "column",
+            minHeight: challengeOpen ? 0 : undefined,
+          }}
+        >
+          {widget}
+        </Box>
       )}
       {error == null ? null : (
         <Alert severity="error" data-testid="captcha-submit-error">
           {error}
         </Alert>
       )}
-      <Box sx={{ display: "flex", justifyContent: "space-between", gap: 1 }}>
+      <Box
+        sx={{
+          flex: "none",
+          display: "flex",
+          justifyContent: "space-between",
+          gap: 1,
+        }}
+      >
         <Button
           color="inherit"
           data-testid="captcha-not-now"
@@ -140,25 +164,40 @@ function WidgetHcaptchaChallenge({
   const request = useBrowserSelector(
     (state) => selectDeliveredChallenges(state)[challenge.request_id],
   );
+  const [challengeOpen, setChallengeOpen] = useState(false);
   const submit = (token?: string) =>
     answerWebsiteCaptcha(challenge.request_id, token);
   if (!request)
     return (
       <CircularProgressWithSubtitle description="Waiting for the extension…" />
     );
+  const open = challengeOpen && !request.submitted;
   return (
-    <HcaptchaChallengeView
-      submitting={request.submitted}
-      error={request.error}
-      onCancel={() => submit()}
-      onSetAside={onSetAside}
-      widget={
-        <CaptchaFrame
-          url={widgetSite().captchaUrl}
-          siteKey={challenge.site_key}
-          onToken={submit}
+    <>
+      {open && (
+        <GlobalStyles
+          styles={{
+            '[data-testid="swap-widget"]': {
+              minHeight: CHALLENGE_HEIGHT + CHALLENGE_DIALOG_CHROME,
+            },
+          }}
         />
-      }
-    />
+      )}
+      <HcaptchaChallengeView
+        submitting={request.submitted}
+        error={request.error}
+        challengeOpen={open}
+        onCancel={() => submit()}
+        onSetAside={onSetAside}
+        widget={
+          <CaptchaFrame
+            url={widgetSite().captchaUrl}
+            siteKey={challenge.site_key}
+            onToken={submit}
+            onChallenge={setChallengeOpen}
+          />
+        }
+      />
+    </>
   );
 }
