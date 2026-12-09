@@ -13,6 +13,7 @@ pub enum Fault {
     CorruptBody,
     RejectPreflight,
     ForwardThenDrop,
+    Json { body: String },
 }
 
 impl Fault {
@@ -25,6 +26,7 @@ impl Fault {
             Fault::CorruptBody => "CorruptBody",
             Fault::RejectPreflight => "RejectPreflight",
             Fault::ForwardThenDrop => "ForwardThenDrop",
+            Fault::Json { .. } => "Json",
         }
     }
 }
@@ -367,6 +369,21 @@ async fn handle_connection(
                 Some(upstream_resp.status),
                 Some(fault_label),
             );
+        }
+        Fault::Json { body } => {
+            record(state, &req, false, None, Some(fault_label));
+            let response = format!(
+                "HTTP/1.1 200 OK\r\n\
+                 Content-Type: application/json\r\n\
+                 Access-Control-Allow-Origin: *\r\n\
+                 Content-Length: {}\r\n\
+                 Connection: close\r\n\
+                 \r\n\
+                 {body}",
+                body.len()
+            );
+            stream.write_all(response.as_bytes()).await?;
+            stream.flush().await?;
         }
         Fault::RejectPreflight => unreachable!("RejectPreflight only matches OPTIONS"),
     }
