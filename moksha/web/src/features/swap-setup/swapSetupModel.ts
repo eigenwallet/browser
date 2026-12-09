@@ -11,6 +11,7 @@ import {
   BITCOIN_DUST_SATS,
   fractionOfMaximum,
   maximumEstimate,
+  minimumLockSats,
   parseBtcToSats,
   roundPresetSats,
   roundUpToThreeDigits,
@@ -88,8 +89,24 @@ export function swapSetupModel({
       : enteredEstimate?.entered_sats === enteredSats
         ? enteredEstimate
         : null;
+  const minEstimate = estimates[BitcoinLockEstimatePurpose.Min] ?? null;
+  const minimumTotalSats =
+    minEstimate?.lock_sats === minimumLockSats(quote)
+      ? minEstimate.entered_sats
+      : null;
+  const amountBelowMinimumError =
+    amountEstimate == null &&
+    enteredSats != null &&
+    minimumTotalSats != null &&
+    enteredSats < minimumTotalSats
+      ? quote.min_quantity > BITCOIN_DUST_SATS
+        ? "Amount is too small for the maker's minimum plus the Bitcoin fees."
+        : "Amount is too small to pay the Bitcoin fees. Enter a larger amount."
+      : null;
   const amountEstimateError =
-    amountEstimate == null && enteredEstimateStatus.type === "failed"
+    amountEstimate == null &&
+    enteredEstimateStatus.type === "failed" &&
+    amountBelowMinimumError == null
       ? enteredEstimateStatus.error
       : null;
   const amountIsValid =
@@ -102,15 +119,17 @@ export function swapSetupModel({
         ? "Enter a plain BTC amount with no more than 8 decimal places."
         : enteredSats <= BITCOIN_DUST_SATS
           ? "Enter more than the Bitcoin dust amount."
-          : amountEstimateError != null
-            ? "Could not estimate Bitcoin fees."
-            : amountEstimate != null && walletStatus != null
-              ? amountEstimateValidationError(
-                  amountEstimate,
-                  quote,
-                  walletStatus,
-                )
-              : null;
+          : amountBelowMinimumError != null
+            ? amountBelowMinimumError
+            : amountEstimateError != null
+              ? "Could not estimate Bitcoin fees."
+              : amountEstimate != null && walletStatus != null
+                ? amountEstimateValidationError(
+                    amountEstimate,
+                    quote,
+                    walletStatus,
+                  )
+                : null;
   const amountEstimateIsPending =
     enteredSats != null &&
     enteredSats > BITCOIN_DUST_SATS &&
@@ -122,7 +141,6 @@ export function swapSetupModel({
     amountEstimate != null && quote.price > 0
       ? Math.floor((amountEstimate.lock_sats / quote.price) * 1_000_000_000_000)
       : null;
-  const minEstimate = estimates[BitcoinLockEstimatePurpose.Min] ?? null;
   const makerMaximumEstimate = estimates[BitcoinLockEstimatePurpose.Max];
   const makerMaximum =
     makerMaximumEstimate?.lock_sats === quote.max_quantity

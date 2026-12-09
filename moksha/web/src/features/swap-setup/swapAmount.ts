@@ -55,6 +55,10 @@ export function formatSatsForBtcInput(sats: number): string {
   return fraction === "" ? whole.toString() : `${whole}.${fraction}`;
 }
 
+export function minimumLockSats(quote: BidQuote): number {
+  return Math.max(quote.min_quantity, BITCOIN_DUST_SATS + 1);
+}
+
 export function walletMaximumEstimate(
   status: SpendableBitcoin,
 ): BitcoinLockAmountEstimate | null {
