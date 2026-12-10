@@ -7,7 +7,9 @@ use crate::endpoint::MakerMultiaddr;
 use crate::storage::StorageDiagnostics;
 use crate::swap_driver::{SwapDriverSnapshot, SwapDriverTransition};
 use crate::swap_record::{PastSwapsPage, ResumableSwap};
-use crate::swap_start::{LockBitcoinApproval, SwapSetupErrorKind, SwapStartRequest};
+use crate::swap_start::{
+    LockBitcoinApproval, SwapSetupErrorKind, SwapStartProgress, SwapStartRequest,
+};
 use crate::sync::SyncSummary;
 use crate::wallet::{
     BitcoinWalletStatus, SeedPhrase, WalletBackupExport, WalletOperationCompletion,
@@ -33,6 +35,10 @@ pub enum EngineEvent {
         error: Option<String>,
     },
     SwapStart(SwapStartRequest),
+    SwapStartProgress {
+        swap_id: String,
+        progress: SwapStartProgress,
+    },
     MakerSubscribed {
         maker: MakerMultiaddr,
         peer_id: String,
