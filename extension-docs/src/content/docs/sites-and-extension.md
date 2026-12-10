@@ -119,6 +119,6 @@ Check the addresses and the offer in the popup window before you click **Start s
 
 ## Verify the swap form
 
-To make sure that a form comes from the extension, click **Verify** above the form.
+To make sure that a form comes from the extension, click **Eigenwallet** above the form.
 The extension's toolbar icon then shows a green check mark.
 A window opens with the site, the network, the maker that the site chose, and your wallet.
