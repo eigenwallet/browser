@@ -114,6 +114,7 @@ it("installs its port as the engine channel, listens, and shows the form for a r
   host({
     type: "ready",
     maker: { address: MAKER },
+    theme: "dark",
     captchaUrl: "https://site.test/captcha.html",
   });
 
@@ -130,6 +131,9 @@ it("installs its port as the engine channel, listens, and shows the form for a r
     expect(notice()).toBeUndefined();
   });
   await vi.waitFor(() => expect(commands()).toContain("subscribe_maker"));
+  expect(getComputedStyle(document.documentElement).backgroundColor).toBe(
+    "rgb(21, 21, 21)",
+  );
   const { store } = await import("@/state/store");
   expect(store.getState().settings.theme).toBe("light");
   expect(localStorage.getItem(THEME_HINT_KEY)).toBeNull();

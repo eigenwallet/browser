@@ -34,6 +34,7 @@
     readonly maker: string | null;
     readonly amount: string | null;
     readonly background: string | null;
+    readonly theme: string | null;
     state: State;
     nonce: string | null;
     frame: HTMLIFrameElement | null;
@@ -98,6 +99,7 @@
         maker: mount.maker,
         ...(mount.amount !== null ? { amount: mount.amount } : {}),
         ...(mount.background !== null ? { background: mount.background } : {}),
+        ...(mount.theme !== null ? { theme: mount.theme } : {}),
       })
       .then((reply) => {
         if (!current()) return;
@@ -174,6 +176,7 @@
       maker: tag.getAttribute("maker"),
       amount: tag.getAttribute("amount"),
       background: tag.getAttribute("background"),
+      theme: tag.getAttribute("theme"),
       state: "registering",
       nonce: null,
       frame: null,

@@ -3,6 +3,7 @@ import type {
   WebsiteCaptchaResult,
 } from "@/protocol/captcha";
 import type { SiteMaker } from "@/makerConfig";
+import type { Theme } from "gui-shared/store";
 
 export const WIDGET_PORT = "moksha-widget";
 export const WIDGET_PAGE = "widget.html";
@@ -16,6 +17,12 @@ export const WIDGET_PORT_CLOSED = "moksha-widget-closed";
 
 export const VERIFY_GREEN = "#2e7d32";
 
+export const WIDGET_THEMES = [
+  "light",
+  "dark",
+] as const satisfies readonly `${Theme}`[];
+export type WidgetTheme = (typeof WIDGET_THEMES)[number];
+
 export const WIDGET_NONCE = /^[0-9a-f]{32}$/;
 
 export const WIDGET_PENDING_LIMIT = 32;
@@ -26,6 +33,7 @@ export interface WidgetSite {
   maker: Pick<SiteMaker, "address">;
   amount?: string;
   background?: string;
+  theme?: WidgetTheme;
   captchaUrl: string;
 }
 

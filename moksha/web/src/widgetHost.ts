@@ -46,6 +46,7 @@ import {
   WIDGET_PENDING_LIMIT,
   type WidgetHostMessage,
   type WidgetMessage,
+  type WidgetTheme,
 } from "@/widgetProtocol";
 
 export interface SiteFilter {
@@ -62,6 +63,7 @@ export interface WidgetRegistration {
   maker: SiteMaker;
   amount?: string;
   background?: string;
+  theme?: WidgetTheme;
   captchaUrl: string;
 }
 
@@ -549,6 +551,9 @@ export function createWidgetHost({
         : {}),
       ...(registration.background !== undefined
         ? { background: registration.background }
+        : {}),
+      ...(registration.theme !== undefined
+        ? { theme: registration.theme }
         : {}),
       captchaUrl: registration.captchaUrl,
     });
