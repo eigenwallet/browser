@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { Provider } from "react-redux";
 import { configureStore } from "@reduxjs/toolkit";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { Theme } from "gui-shared/components";
 import { setTheme, settingsReducer } from "gui-shared/store";
 import { browserSettingsSlice } from "@/state/browserSettingsSlice";
@@ -14,6 +14,10 @@ vi.mock("@/extension/prompt/promptWindow", () => ({
     return where.prompt;
   },
 }));
+
+beforeAll(async () => {
+  await import("./Shell");
+}, 20_000);
 
 let container: HTMLDivElement;
 beforeEach(() => {

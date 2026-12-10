@@ -46,11 +46,17 @@ export function loadFonts(): Promise<void> {
   return Promise.race([loaded, deadline]);
 }
 
-export function Shell({ children }: { children: React.ReactNode }) {
+export function Shell({
+  children,
+  theme,
+}: {
+  children: React.ReactNode;
+  theme?: `${ThemeEnum}`;
+}) {
   return (
     <ShellErrorBoundary>
       <StyledEngineProvider injectFirst>
-        <ConfiguredTheme>
+        <ConfiguredTheme fixed={theme}>
           <ErrorBoundary>
             <GlobalSnackbarProvider>{children}</GlobalSnackbarProvider>
           </ErrorBoundary>
@@ -60,8 +66,15 @@ export function Shell({ children }: { children: React.ReactNode }) {
   );
 }
 
-function ConfiguredTheme({ children }: { children: React.ReactNode }) {
-  const theme = useShownTheme();
+function ConfiguredTheme({
+  children,
+  fixed,
+}: {
+  children: React.ReactNode;
+  fixed: `${ThemeEnum}` | undefined;
+}) {
+  const shown = useShownTheme();
+  const theme = fixed ?? shown;
   const valid = Object.hasOwn(themes, theme);
   useEffect(() => {
     if (valid && !isWidget) writeThemeHint(themes[theme].palette.mode);

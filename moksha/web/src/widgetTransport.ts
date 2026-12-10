@@ -131,6 +131,7 @@ class WidgetTransport implements WidgetChannel {
         ...(message.background !== undefined
           ? { background: String(message.background) }
           : {}),
+        ...(message.theme !== undefined ? { theme: message.theme } : {}),
         captchaUrl: String(message.captchaUrl),
       };
       const { accept } = this.handshake;

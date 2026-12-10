@@ -13,14 +13,18 @@ import { store } from "@/state/store";
 export function renderWidget(
   container: HTMLElement,
   engine: WidgetChannel,
-  { amount, background }: Pick<WidgetSite, "amount" | "background">,
+  {
+    amount,
+    background,
+    theme,
+  }: Pick<WidgetSite, "amount" | "background" | "theme">,
 ) {
   if (amount !== undefined) store.dispatch(setBitcoinAmountInput(amount));
   installEngineConnection(engine);
   configureHost(browserHost);
   createRoot(container).render(
     <Provider store={store}>
-      <Shell>
+      <Shell theme={theme}>
         <FeedbackAvailability available={false}>
           <SwapWidget background={background} />
         </FeedbackAvailability>

@@ -11,6 +11,8 @@ import {
   WIDGET_REFUSED,
   WIDGET_REGISTER,
   WIDGET_RETRY,
+  WIDGET_THEMES,
+  type WidgetTheme,
 } from "../src/widgetProtocol";
 import {
   DISABLED_SITES_KEY,
@@ -603,6 +605,18 @@ export function installSiteAccess(
     return trimmed;
   }
 
+  function parseWidgetTheme(raw: unknown): WidgetTheme | undefined {
+    if (raw === undefined || raw === null) return undefined;
+    if (typeof raw !== "string")
+      throw new Error("The swap tag's theme must be a string");
+    const trimmed = raw.trim();
+    if (!trimmed) return undefined;
+    const theme = WIDGET_THEMES.find((name) => name === trimmed);
+    if (theme === undefined)
+      throw new Error("The swap tag's theme is not light or dark");
+    return theme;
+  }
+
   async function registerWidget(
     message: Record<string, unknown>,
     sender: ExtensionSender,
@@ -627,6 +641,7 @@ export function installSiteAccess(
       );
     const amount = parseWidgetAmount(message.amount);
     const background = parseWidgetBackground(message.background);
+    const theme = parseWidgetTheme(message.theme);
     const registered = registry.register({
       origin,
       privateWindow,
@@ -635,6 +650,7 @@ export function installSiteAccess(
       maker: parseWidgetMaker(message.maker, development),
       ...(amount !== undefined ? { amount } : {}),
       ...(background !== undefined ? { background } : {}),
+      ...(theme !== undefined ? { theme } : {}),
       captchaUrl: new URL("captcha.html", origin + page.pathname).href,
     });
     return { session: backgroundSession, ...registered };

@@ -1,5 +1,5 @@
 import type { CommandRequest } from "gui-shared/models";
-import { beforeEach, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, expect, it, vi } from "vitest";
 import type { ExtensionMessage, ExtensionPort } from "@/shared/lib/extensionApi";
 
 const NONCE = "0123456789abcdef0123456789abcdef";
@@ -7,6 +7,11 @@ const SITE = {
   maker: { address: "/dns4/maker.test/tcp/443/wss/p2p/peer" },
   captchaUrl: "https://site.test/captcha.html",
 };
+
+beforeAll(async () => {
+  await import("@/widgetTransport");
+  await import("@/state/store");
+}, 20_000);
 
 beforeEach(() => vi.resetModules());
 
