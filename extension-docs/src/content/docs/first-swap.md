@@ -129,7 +129,7 @@ See [backups](/wallet).
 ## Follow the swap
 
 The popup closes, and the swap shows on the **Swap** tab under **Your swaps**.
-The swap site shows only the swap form, not the swap.
+The swap site shows only **Swap has been started**, not the swap.
 
 The swap card shows the amounts and an estimate of the time left.
 Its steps are **You lock Bitcoin**, **Seller locks Monero**, **Seller redeems Bitcoin**, and **You redeem Monero**.

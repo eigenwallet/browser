@@ -29,7 +29,6 @@ The items of the status bar at the bottom of the window also open Settings:
 **System** follows the light or dark mode of your device.
 The default is **Light**.
 The theme applies to the extension window and its popup window.
-The swap form on websites stays dark.
 
 ### Setup tips
 
