@@ -23,6 +23,7 @@ import {
   SwapSetupSkeleton,
   SwapSetupWidget,
 } from "@/features/swap-setup/swapSetupViews";
+import EigenwalletMark from "@/shared/ui/EigenwalletMark";
 import { notchSx } from "@/shared/ui/notch";
 import { SwapDriverRegistryFailure, SwapSetupErrors } from "./swapStatusViews";
 import {
@@ -62,31 +63,58 @@ function useStartedSwap() {
   return { started, startNext: () => setStarted(null) };
 }
 
+const TABS_WITH_LABELS_WIDTH = 385;
+
 export function VerifyTab({
   leftSlot,
 }: {
   leftSlot?: (slot: HTMLElement | null) => void;
 }) {
+  const tabSx = [notchSx, { whiteSpace: "nowrap", gap: 0.5 }];
   return (
-    <Box
-      sx={{
-        display: "flex",
-        justifyContent: "space-between",
-        alignItems: "flex-end",
-        px: 2,
-      }}
-    >
-      <Box ref={leftSlot} sx={{ display: "flex" }} />
-      <Button
-        size="small"
-        color="inherit"
-        data-testid="widget-verify"
-        onClick={verifyWidget}
-        sx={notchSx}
+    <Box sx={{ containerType: "inline-size" }}>
+      <Box
+        sx={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "flex-end",
+          gap: 0.5,
+          px: 2,
+          [`@container (width < ${TABS_WITH_LABELS_WIDTH}px)`]: {
+            "&:has([data-captcha-slot]:not(:empty)) [data-tab-label]": {
+              display: "none",
+            },
+          },
+        }}
       >
-        Eigenwallet
-        <InfoOutlinedIcon sx={{ ml: 0.5, fontSize: 14 }} />
-      </Button>
+        <Box ref={leftSlot} data-captcha-slot sx={{ display: "flex" }} />
+        <Box sx={{ display: "flex", gap: 0.5 }}>
+          <Button
+            size="small"
+            color="inherit"
+            data-testid="widget-verify"
+            aria-label="Maker"
+            title="Maker"
+            onClick={verifyWidget}
+            sx={tabSx}
+          >
+            <span data-tab-label>Maker</span>
+            <InfoOutlinedIcon sx={{ fontSize: 14 }} />
+          </Button>
+          <Button
+            size="small"
+            color="inherit"
+            data-testid="widget-open-extension"
+            aria-label="Open Eigenwallet"
+            title="Open Eigenwallet"
+            onClick={openWallet}
+            sx={tabSx}
+          >
+            <span data-tab-label>Open Eigenwallet</span>
+            <EigenwalletMark size={14} />
+          </Button>
+        </Box>
+      </Box>
     </Box>
   );
 }

@@ -265,3 +265,123 @@ it("starts an empty wallet at the round minimum when the maximum answers last", 
     await page.stop();
   }
 });
+
+it("shows the refusal of an amount in the place of the label, once it stands", async () => {
+  const store = form();
+  engineAnswers(store);
+  const page = await render(
+    store,
+    <SwapSetupWidget engine={engine} quote={quote} />,
+  );
+  vi.useFakeTimers();
+  try {
+    const amount = page.byTestId<HTMLInputElement>("swap-sats")!;
+    const panel = amount.closest("[data-setup-target]")!;
+    expect(page.byTestId("swap-amount-message")).toBeNull();
+    expect(panel.textContent).toContain("You pay");
+    expect(amount.getAttribute("aria-describedby")).toBeNull();
+
+    await act(async () => store.dispatch(setBitcoinAmountInput("0.00005")));
+
+    expect(amount.getAttribute("aria-invalid")).toBe("true");
+    expect(page.byTestId("swap-amount-message")).toBeNull();
+
+    await act(async () => vi.advanceTimersByTime(500));
+
+    const message = page.byTestId("swap-amount-message")!;
+    const refusal = message.textContent;
+    expect(refusal).not.toBe("");
+    expect(panel.textContent).not.toContain("You pay");
+    const described = document.getElementById(
+      amount.getAttribute("aria-describedby")!,
+    )!;
+    expect(described.textContent).toBe(refusal);
+
+    vi.mocked(requestBitcoinLockEstimate).mockImplementation(
+      (purpose, input) => {
+        store.dispatch(bitcoinLockEstimateWanted({ purpose, input }));
+        store.dispatch(
+          bitcoinLockEstimateRequested({ purpose, request_id: "pending" }),
+        );
+      },
+    );
+    await act(async () => store.dispatch(setBitcoinAmountInput("0.0005")));
+    expect(
+      store.getState().bitcoinLock.bitcoinLockEstimateStatus[
+        BitcoinLockEstimatePurpose.Entered
+      ]?.type,
+    ).toBe("pending");
+    await act(async () => vi.advanceTimersByTime(499));
+    expect(page.byTestId("swap-amount-message")?.textContent).toBe(refusal);
+    expect(amount.getAttribute("aria-invalid")).toBe("true");
+
+    await act(async () => vi.advanceTimersByTime(1));
+    expect(page.byTestId("swap-amount-message")).toBeNull();
+    expect(amount.getAttribute("aria-invalid")).toBe("false");
+
+    for (const typed of ["0.0", "0.00", "0.000"]) {
+      await act(async () => store.dispatch(setBitcoinAmountInput(typed)));
+      await act(async () => vi.advanceTimersByTime(300));
+      expect(page.byTestId("swap-amount-message")).toBeNull();
+    }
+    await act(async () => vi.advanceTimersByTime(200));
+    expect(page.byTestId("swap-amount-message")).not.toBeNull();
+
+    engineAnswers(store);
+    await act(async () => store.dispatch(setBitcoinAmountInput("0.0006")));
+    expect(page.byTestId("swap-amount-message")).toBeNull();
+    expect(panel.textContent).toContain("You pay");
+
+    await act(async () => store.dispatch(setBitcoinAmountInput("0.002")));
+    expect(page.byTestId("swap-amount-message")).toBeNull();
+    await act(async () => vi.advanceTimersByTime(500));
+    const maximum = page.byTestId("swap-amount-message")?.textContent;
+    expect(maximum).toContain("maximum");
+
+    vi.mocked(requestBitcoinLockEstimate).mockImplementation(
+      (purpose, input) => {
+        store.dispatch(bitcoinLockEstimateWanted({ purpose, input }));
+        store.dispatch(
+          bitcoinLockEstimateRequested({ purpose, request_id: "again" }),
+        );
+      },
+    );
+    await act(async () =>
+      store.dispatch(
+        engineEvent({
+          channelName: "BitcoinWalletStatus",
+          event: {
+            confirmed_sats: 1,
+            pending_sats: 0,
+            max_giveable_sats: 0,
+            max_giveable_fee_sats: 0,
+            address: "tb1qwallet",
+            chain_height: 101,
+          },
+        }),
+      ),
+    );
+    expect(
+      store.getState().bitcoinLock.bitcoinLockEstimates[
+        BitcoinLockEstimatePurpose.Entered
+      ],
+    ).toBeUndefined();
+    await act(async () => vi.advanceTimersByTime(600));
+    expect(page.byTestId("swap-amount-message")?.textContent).toBe(maximum);
+
+    const setValue = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      "value",
+    )!.set!;
+    await act(async () => {
+      setValue.call(amount, "");
+      amount.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(amount.value).toBe("");
+    expect(page.byTestId("swap-amount-message")).toBeNull();
+  } finally {
+    vi.useRealTimers();
+    vi.mocked(requestBitcoinLockEstimate).mockReset();
+    await page.stop();
+  }
+});
