@@ -1,5 +1,5 @@
-use crate::channel::emit_swap_start_step;
 use crate::channel::pending::await_swap_start_approval;
+use crate::channel::{emit_swap_start_progress, emit_swap_start_step};
 use crate::open_wallet;
 use crate::swap_drivers::{DriverCancellation, DriverExit, SwapDriverHandle};
 use anyhow::{bail, ensure, Context, Result};
@@ -8,7 +8,8 @@ use futures::channel::{mpsc, oneshot};
 use futures::{FutureExt, StreamExt};
 use moksha_p2p::transport;
 use moksha_protocol::{
-    Emitter, EngineEvent, MakerMultiaddr, MoneroNodeUrl, SwapStartContext, SwapStartStep,
+    Emitter, EngineEvent, MakerMultiaddr, MoneroNodeUrl, SwapStartContext, SwapStartProgress,
+    SwapStartStep,
 };
 use moksha_swap_db::AutomergeDatabase;
 use new_swap::run_started_swap;
@@ -34,6 +35,7 @@ struct StartFlowEmitter<E> {
     context: SwapStartContext,
     initiation: InitiationFinisher,
     crossed_run: Arc<AtomicBool>,
+    approval_requested: Arc<AtomicBool>,
 }
 
 type FinishInitiationRequest = (Uuid, oneshot::Sender<Result<()>>);
@@ -57,6 +59,10 @@ impl InitiationFinisher {
 
 impl<E: Emitter> Emitter for StartFlowEmitter<E> {
     fn emit(&self, event: EngineEvent) {
+        let swap_start_report = matches!(event, EngineEvent::SwapStartProgress { .. });
+        if swap_start_report && self.approval_requested.load(Ordering::SeqCst) {
+            return;
+        }
         self.inner.emit(event);
     }
 }
@@ -71,6 +77,9 @@ where
         swap_id: Uuid,
         event: swap_bob::progress::TauriSwapProgressEvent,
     ) {
+        if let swap_bob::progress::TauriSwapProgressEvent::CheckingMoneroNodeConnectivity = event {
+            emit_swap_start_progress(self, swap_id, SwapStartProgress::CheckingMoneroNode);
+        }
         self.inner.emit_swap_progress_event(swap_id, event);
     }
 
@@ -80,6 +89,7 @@ where
         timeout_secs: u64,
     ) -> Result<bool> {
         let swap_id = details.swap_id;
+        self.approval_requested.store(true, Ordering::SeqCst);
         let accept = await_swap_start_approval(
             self,
             &self.flow_id,
@@ -366,6 +376,7 @@ where
         },
         initiation: initiation_finisher(driver_handle),
         crossed_run: crossed_run.clone(),
+        approval_requested: Arc::new(AtomicBool::new(false)),
     };
     let mut first = Some(FirstStartAttempt {
         maker_addrs,
