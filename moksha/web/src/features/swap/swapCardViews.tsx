@@ -23,7 +23,6 @@ import { startTransition, useActionState, useState } from "react";
 import { useSnackbar } from "notistack";
 import {
   BitcoinIcon,
-  SatsAmount,
   SwapStatePage,
   SwapContentBox,
   MoneroIcon,
@@ -75,6 +74,7 @@ import SwapDetailsDialog, {
 } from "@/features/past-swaps/SwapDetailsDialog";
 import SwapSetupStopped from "@/features/swap-setup/SwapSetupStopped";
 import SwapLogsDialog from "./SwapLogsDialog";
+import SwapStartChecklist from "@/features/swap-setup/SwapStartChecklist";
 import SwapSetupLabel, {
   swapSetupPhase,
 } from "@/features/swap-setup/SwapSetupLabel";
@@ -136,7 +136,7 @@ function SwapStartPane({
         context={step.type === "Approve" ? step.content.context : undefined}
       />
     ) : (
-      <SwapOfferWait flow={flow} state={state} driver={driver} />
+      <SwapOfferWait flow={flow} driver={driver} />
     );
   }
   let content = (
@@ -740,9 +740,7 @@ function SwapPane({
   if (flow != null || driver?.phase != null) {
     return (
       <Waiting
-        label={
-          <SwapSetupLabel phase={swapSetupPhase(flow?.request.step, state)} />
-        }
+        label={<SwapSetupLabel phase={swapSetupPhase(flow?.request.step)} />}
       />
     );
   }
@@ -756,21 +754,18 @@ function SwapPane({
 
 function SwapOfferWait({
   flow,
-  state,
   driver,
 }: {
   flow: BrowserStartFlow;
-  state: SwapState | null;
   driver: BrowserSwapDriver | null;
 }) {
   const { enqueueSnackbar } = useSnackbar();
+  const progress = useBrowserSelector(
+    (root) => root.swaps.startProgress[flow.swap_id],
+  );
   const { step } = flow.request;
   const accepted = step.type === "Approve" && step.content.answer === true;
   const stopping = driver?.phase === SwapDriverPhase.Stopping;
-  const lockSats =
-    state?.curr.type === "SwapSetupInflight"
-      ? state.curr.content.btc_lock_amount
-      : null;
   const cancel = () => {
     cancelSwap(flow.swap_id, true).catch((error: unknown) => {
       enqueueSnackbar(
@@ -810,17 +805,18 @@ function SwapOfferWait({
         </>
       }
     >
-      <SwapStepWait>
-        <SwapSetupLabel
-          phase={swapSetupPhase(step, state)}
-          amount={lockSats != null && <SatsAmount amount={lockSats} />}
-        />
-      </SwapStepWait>
+      {accepted ? (
+        <SwapStepWait>
+          <SwapSetupLabel phase="accepted" />
+        </SwapStepWait>
+      ) : (
+        <SwapStartChecklist progress={progress ?? null} />
+      )}
     </SwapStepFrame>
   );
 }
 
-export function SwapStepWait({ children }: { children: ReactNode }) {
+function SwapStepWait({ children }: { children: ReactNode }) {
   return (
     <Box
       sx={{

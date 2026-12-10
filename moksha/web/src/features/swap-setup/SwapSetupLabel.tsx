@@ -1,40 +1,28 @@
 import { Box } from "@mui/material";
-import type { SwapStartStep, SwapState } from "gui-shared/models";
+import type { SwapStartStep } from "gui-shared/models";
 import type { ReactNode } from "react";
 import { useCycle } from "@/shared/lib/useCycle";
 
 const LABEL_MS = 6_000;
 
-export type SwapSetupPhase = "preparing" | "negotiating" | "accepted";
+export type SwapSetupPhase = "preparing" | "accepted";
 
 export function swapSetupPhase(
   step: SwapStartStep | undefined,
-  state: SwapState | null,
 ): SwapSetupPhase {
-  if (
-    step?.type === "Run" ||
+  return step?.type === "Run" ||
     (step?.type === "Approve" && step.content.answer === true)
-  )
-    return "accepted";
-  return step?.type === "Approve" || state?.curr.type === "SwapSetupInflight"
-    ? "negotiating"
+    ? "accepted"
     : "preparing";
 }
 
-function labels(phase: SwapSetupPhase, amount: ReactNode): ReactNode[] {
-  const forAmount = amount != null && <> for {amount}</>;
+function labels(phase: SwapSetupPhase): ReactNode[] {
   switch (phase) {
     case "preparing":
       return [
         "Getting your swap ready",
         "Connecting to the maker",
         "Starting the swap",
-      ];
-    case "negotiating":
-      return [
-        <>Negotiating the final offer{forAmount}</>,
-        "Confirming the final Monero amount with the maker",
-        "Setting up the swap with the maker",
       ];
     case "accepted":
       return [
@@ -45,14 +33,8 @@ function labels(phase: SwapSetupPhase, amount: ReactNode): ReactNode[] {
   }
 }
 
-export default function SwapSetupLabel({
-  phase,
-  amount,
-}: {
-  phase: SwapSetupPhase;
-  amount?: ReactNode;
-}) {
-  return <CyclingLabel key={phase} labels={labels(phase, amount)} />;
+export default function SwapSetupLabel({ phase }: { phase: SwapSetupPhase }) {
+  return <CyclingLabel key={phase} labels={labels(phase)} />;
 }
 
 export function CyclingLabel({ labels }: { labels: ReactNode[] }) {

@@ -75,10 +75,9 @@ import {
   useSyncFailureNotice,
 } from "@/features/wallet/useSyncFailureNotice";
 import { writeClipboard } from "@/shared/lib/clipboard";
-import SwapSetupLabel from "@/features/swap-setup/SwapSetupLabel";
+import SwapStartChecklist from "@/features/swap-setup/SwapStartChecklist";
 import QrCodeDialog from "@/shared/ui/QrCodeDialog";
 import { Waiting } from "@/shared/ui/takerCommonViews";
-import { SwapStepWait } from "@/features/swap/swapCardViews";
 import { selectBitcoinStatus } from "@/state/walletSlice";
 import { BUILD_NETWORK } from "@/shared/lib/buildNetwork";
 
@@ -388,9 +387,7 @@ function WebsiteStartWait() {
         </>
       }
     >
-      <SwapStepWait>
-        <SwapSetupLabel phase="preparing" />
-      </SwapStepWait>
+      <SwapStartChecklist progress={null} />
     </SwapStepFrame>
   );
 }
