@@ -42,8 +42,8 @@ pub use swap_record::{
     SwapTransactionKind, UnreadablePastSwap,
 };
 pub use swap_start::{
-    LockBitcoinApproval, SwapSetupErrorKind, SwapStartContext, SwapStartRequest, SwapStartResponse,
-    SwapStartStep,
+    FailedMakerDial, LockBitcoinApproval, SwapSetupErrorKind, SwapStartContext, SwapStartProgress,
+    SwapStartRequest, SwapStartResponse, SwapStartStep,
 };
 pub use sync::{
     ConfiguredSyncSummary, SyncChangeset, SyncLastConfirmation, SyncLocalState,

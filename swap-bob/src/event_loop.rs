@@ -276,6 +276,12 @@ impl EventLoop {
                                 let _ = responder.respond(Ok(response));
                             }
                         }
+                        SwarmEvent::Behaviour(OutEvent::SwapSetupProgress { peer, swap_id, progress }) => {
+                            let awaited = self.inflight_swap_setup.get(&(peer, swap_id)).is_some_and(|(responder, _)| !responder.is_closed());
+                            if awaited {
+                                self.emitter.emit_swap_setup_progress(peer, swap_id, progress);
+                            }
+                        }
                         SwarmEvent::Behaviour(OutEvent::SwapSetupCompleted { peer, swap_id, result }) => {
                             if let Some((responder, span)) = self.inflight_swap_setup.remove(&(peer, swap_id)) {
                                 let _span_guard = span.enter();

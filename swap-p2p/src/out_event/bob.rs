@@ -28,6 +28,12 @@ pub enum OutEvent {
     },
     Observe(observe::Event),
     #[cfg(feature = "swap-setup")]
+    SwapSetupProgress {
+        peer: PeerId,
+        swap_id: uuid::Uuid,
+        progress: crate::protocols::swap_setup::bob::SwapSetupProgress,
+    },
+    #[cfg(feature = "swap-setup")]
     SwapSetupCompleted {
         peer: PeerId,
         swap_id: uuid::Uuid,

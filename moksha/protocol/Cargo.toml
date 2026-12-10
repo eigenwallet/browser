@@ -15,7 +15,7 @@ url = "2"
 anyhow = "1"
 uuid = { version = "1", features = ["serde"] }
 
-swap-p2p = { path = "../../swap-p2p", default-features = false }
+swap-p2p = { path = "../../swap-p2p", default-features = false, features = ["swap-setup"] }
 swap-bob = { path = "../../swap-bob", default-features = false }
 
 typeshare = "1"

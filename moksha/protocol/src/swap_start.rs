@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use swap_bob::progress::LockBitcoinDetails;
+use swap_p2p::protocols::swap_setup::bob::SwapSetupProgress;
 use typeshare::typeshare;
 
 #[typeshare]
@@ -33,6 +34,29 @@ pub enum SwapStartStep {
         answer: Option<bool>,
     },
     Run { swap_id: String },
+}
+
+#[typeshare]
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "type", content = "content")]
+pub enum SwapStartProgress {
+    ConnectingMoneroNode,
+    EstimatingBitcoinFee,
+    ConnectingMaker {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        failed_dial: Option<FailedMakerDial>,
+    },
+    CheckingMoneroNode,
+    SwapSetup(SwapSetupProgress),
+}
+
+#[typeshare]
+#[derive(Debug, Clone, Serialize)]
+pub struct FailedMakerDial {
+    pub error: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[typeshare(serialized_as = "Option<number>")]
+    pub next_dial_at_ms: Option<f64>,
 }
 
 #[typeshare]

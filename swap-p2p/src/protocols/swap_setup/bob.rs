@@ -6,6 +6,7 @@ use crate::protocols::swap_setup::{
 use anyhow::{Context, Result};
 use bitcoin_wallet::BitcoinWallet;
 use futures::SinkExt;
+use futures::channel::mpsc;
 use futures::future::BoxFuture;
 use futures::stream::FuturesUnordered;
 use futures::{FutureExt, StreamExt};
@@ -18,6 +19,7 @@ use libp2p::swarm::{
     ToSwarm,
 };
 use libp2p::{Multiaddr, PeerId};
+use serde::Serialize;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::task::Poll;
@@ -27,11 +29,21 @@ use swap_env::env;
 use swap_machine::bob::{State0, State2, SwapSecretKeys};
 use swap_machine::common::{Message1, Message3};
 use tracing::Instrument;
+use typeshare::typeshare;
 use uuid::Uuid;
 
 use super::{
     SetupStream, SpotPriceRequest, framed, read_cbor_message, write_cbor_error, write_cbor_message,
 };
+
+#[typeshare]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum SwapSetupProgress {
+    RequestingMoneroAmount,
+    ExchangingKeys,
+    BuildingLockTransaction,
+    ExchangingSignatures,
+}
 
 // TODO: This should use redial::Behaviour to keep connections alive for peers with queued requests
 // TODO: Do not use swap_id as key inside the ConnectionHandler, use another key
@@ -55,8 +67,7 @@ pub struct Behaviour {
     // Maintains the list of requests that we have sent to a connection handler but haven't yet received a response
     inflight_requests: HashMap<ConnectionId, HashSet<(Uuid, PeerId)>>,
 
-    // Queue of swap setup results that we want to notify the Swarm about
-    to_swarm: VecDeque<SwapSetupResult>,
+    to_swarm: VecDeque<Event>,
 
     // Queue of peers that we want to instruct the Swarm to dial
     to_dial: VecDeque<PeerId>,
@@ -96,7 +107,7 @@ impl Behaviour {
 
 impl NetworkBehaviour for Behaviour {
     type ConnectionHandler = Handler;
-    type ToSwarm = SwapSetupResult;
+    type ToSwarm = Event;
 
     fn handle_established_inbound_connection(
         &mut self,
@@ -177,39 +188,41 @@ impl NetworkBehaviour for Behaviour {
         connection_id: libp2p::swarm::ConnectionId,
         result: THandlerOutEvent<Self>,
     ) {
-        let (handler_swap_id, result) = result;
+        let (handler_swap_id, event) = result;
 
-        if self
-            .inflight_requests
-            .get_mut(&connection_id)
-            .map(|swap_ids| swap_ids.remove(&(handler_swap_id, event_peer_id)))
-            .unwrap_or(false)
-        {
-            self.to_swarm.push_back(SwapSetupResult {
-                peer: event_peer_id,
-                swap_id: handler_swap_id,
-                result,
-            });
-        } else {
-            debug_assert!(
-                false,
-                "Received a swap setup result from a connection handler for which we have no inflight request stored"
-            );
+        if let SwapSetupEvent::Completed(_) = event {
+            let inflight = self
+                .inflight_requests
+                .get_mut(&connection_id)
+                .map(|swap_ids| swap_ids.remove(&(handler_swap_id, event_peer_id)))
+                .unwrap_or(false);
+            if !inflight {
+                debug_assert!(
+                    false,
+                    "Received a swap setup result from a connection handler for which we have no inflight request stored"
+                );
+                return;
+            }
         }
+
+        self.to_swarm.push_back(Event {
+            peer: event_peer_id,
+            swap_id: handler_swap_id,
+            event,
+        });
     }
 
     fn poll(
         &mut self,
         _cx: &mut std::task::Context<'_>,
     ) -> Poll<ToSwarm<Self::ToSwarm, THandlerInEvent<Self>>> {
-        // Forward completed swaps from the connection handler to the swarm
-        if let Some(completed) = self.to_swarm.pop_front() {
+        if let Some(event) = self.to_swarm.pop_front() {
             tracing::trace!(
-                peer = %completed.peer,
-                "Forwarding completed swap setup from Behaviour to the Swarm",
+                peer = %event.peer,
+                "Forwarding swap setup event from Behaviour to the Swarm",
             );
 
-            return Poll::Ready(ToSwarm::GenerateEvent(completed));
+            return Poll::Ready(ToSwarm::GenerateEvent(event));
         }
 
         // Forward any peers that we want to dial to the Swarm
@@ -234,10 +247,10 @@ impl NetworkBehaviour for Behaviour {
             // If it did, we need to notify the swarm that the request failed
             if let Some(swap_ids) = self.inflight_requests.remove(&connection_id) {
                 for (swap_id, peer_id) in swap_ids {
-                    self.to_swarm.push_back(SwapSetupResult {
+                    self.to_swarm.push_back(Event {
                         peer: peer_id,
                         swap_id,
-                        result: Err(anyhow::anyhow!("Connection handler for peer died after we notified it of the swap setup request")),
+                        event: SwapSetupEvent::Completed(Err(anyhow::anyhow!("Connection handler for peer died after we notified it of the swap setup request"))),
                     });
                 }
             }
@@ -328,8 +341,10 @@ pub struct Handler {
     // Negotiated swap setups whose substream stays open until Bob commits or aborts
     pending_commits: FuturesUnordered<BoxFuture<'static, ()>>,
 
-    // Queue of swap setup results that we want to notify the Behaviour about
-    to_behaviour: VecDeque<(Uuid, Result<(State2, PendingCommit)>)>,
+    progress_sender: mpsc::UnboundedSender<(Uuid, SwapSetupProgress)>,
+    progress: mpsc::UnboundedReceiver<(Uuid, SwapSetupProgress)>,
+
+    to_behaviour: VecDeque<(Uuid, SwapSetupEvent)>,
 }
 
 impl Handler {
@@ -339,6 +354,8 @@ impl Handler {
         env_config: env::Config,
         bitcoin_wallet: Arc<dyn BitcoinWallet>,
     ) -> Self {
+        let (progress_sender, progress) = mpsc::unbounded();
+
         Self {
             peer_id,
             connection_id,
@@ -348,8 +365,17 @@ impl Handler {
             new_swaps: VecDeque::default(),
             outbound_streams: FuturesHashSet::default(),
             pending_commits: FuturesUnordered::default(),
+            progress_sender,
+            progress,
             to_behaviour: VecDeque::default(),
             inflight_substream_negotiations: HashSet::default(),
+        }
+    }
+
+    fn queue_progress(&mut self, cx: &mut std::task::Context<'_>) {
+        while let Poll::Ready(Some((swap_id, progress))) = self.progress.poll_next_unpin(cx) {
+            self.to_behaviour
+                .push_back((swap_id, SwapSetupEvent::Progress(progress)));
         }
     }
 }
@@ -368,10 +394,16 @@ pub struct NewSwap {
 }
 
 #[derive(Debug)]
-pub struct SwapSetupResult {
+pub struct Event {
     peer: PeerId,
     swap_id: Uuid,
-    result: Result<(State2, PendingCommit)>,
+    event: SwapSetupEvent,
+}
+
+#[derive(Debug)]
+pub enum SwapSetupEvent {
+    Progress(SwapSetupProgress),
+    Completed(Result<(State2, PendingCommit)>),
 }
 
 /// The swap setup substream stays open after the negotiation until Bob decides
@@ -410,7 +442,7 @@ impl PendingCommit {
 
 impl ConnectionHandler for Handler {
     type FromBehaviour = NewSwap;
-    type ToBehaviour = (Uuid, Result<(State2, PendingCommit)>);
+    type ToBehaviour = (Uuid, SwapSetupEvent);
     type InboundProtocol = upgrade::DeniedUpgrade;
     type OutboundProtocol = protocol::SwapSetup;
     type InboundOpenInfo = ();
@@ -445,11 +477,16 @@ impl ConnectionHandler for Handler {
 
                 let bitcoin_wallet = self.bitcoin_wallet.clone();
                 let env_config = self.env_config;
+                let progress = self.progress_sender.clone();
 
                 // This runs runs the actual negotiation protocol
                 // It is wrapped in a timeout to protect against the case where the peer does not respond
                 let protocol = crate::timer::timeout(self.timeout, async move {
-                    let result = run_swap_setup(substream, info, env_config, bitcoin_wallet).await;
+                    let report = move |step| {
+                        let _ = progress.unbounded_send((swap_id, step));
+                    };
+                    let result =
+                        run_swap_setup(substream, info, env_config, bitcoin_wallet, report).await;
 
                     result.map_err(|err| match err {
                         SetupError::Rejected(reason) => Error::SwapRejected(reason),
@@ -519,8 +556,8 @@ impl ConnectionHandler for Handler {
 
                 self.to_behaviour.push_back((
                     info.swap_id,
-                    Err(anyhow::Error::from(error)
-                        .context("Dial upgrade error during swap setup. The peer may not support the swap setup protocol.")),
+                    SwapSetupEvent::Completed(Err(anyhow::Error::from(error)
+                        .context("Dial upgrade error during swap setup. The peer may not support the swap setup protocol."))),
                 ));
             }
             libp2p::swarm::handler::ConnectionEvent::ListenUpgradeError(_)
@@ -613,6 +650,8 @@ impl ConnectionHandler for Handler {
 
         // Check if the outbound stream has completed
         while let Poll::Ready(Some((swap_id, result))) = self.outbound_streams.poll_next_unpin(cx) {
+            self.queue_progress(cx);
+
             let result = result.map(|(state2, substream)| {
                 let (decision_sender, decision) = bmrng::channel(1);
                 let span = tracing::info_span!(
@@ -634,9 +673,13 @@ impl ConnectionHandler for Handler {
                     },
                 )
             });
-            self.to_behaviour
-                .push_back((swap_id, result.map_err(anyhow::Error::from)));
+            self.to_behaviour.push_back((
+                swap_id,
+                SwapSetupEvent::Completed(result.map_err(anyhow::Error::from)),
+            ));
         }
+
+        self.queue_progress(cx);
 
         // Drive the substreams of swaps that wait for the decision of Bob
         while let Poll::Ready(Some(())) = self.pending_commits.poll_next_unpin(cx) {}
@@ -685,9 +728,11 @@ async fn run_swap_setup(
     new_swap_request: NewSwap,
     env_config: env::Config,
     bitcoin_wallet: Arc<dyn BitcoinWallet>,
+    report: impl Fn(SwapSetupProgress),
 ) -> Result<(State2, SetupStream), SetupError> {
     let mut substream = framed(substream);
     // Here we request the spot price from Alice
+    report(SwapSetupProgress::RequestingMoneroAmount);
     write_cbor_message(
         &mut substream,
         SpotPriceRequest {
@@ -714,6 +759,7 @@ async fn run_swap_setup(
         btc = %new_swap_request.btc,
         "Got spot price response from Alice as part of swap setup",
     );
+    report(SwapSetupProgress::ExchangingKeys);
 
     let state0 = State0::new(
         new_swap_request.swap_id,
@@ -752,6 +798,7 @@ async fn run_swap_setup(
         Err(setup_err) => return Err(setup_err.into()),
     };
 
+    report(SwapSetupProgress::BuildingLockTransaction);
     let state1 = match state0.receive(bitcoin_wallet.as_ref(), message1).await {
         Ok(state) => state,
         Err(error) => {
@@ -773,6 +820,7 @@ async fn run_swap_setup(
     let mut message2 = state1.next_message();
     message2.tx_lock_psbt = bitcoin::canonical_received_psbt(message2.tx_lock_psbt)
         .context("Failed to strip the lock PSBT down to what Alice reads")?;
+    report(SwapSetupProgress::ExchangingSignatures);
     write_cbor_message(&mut substream, message2)
         .await
         .context("Failed to send state1 message")?;
@@ -973,12 +1021,25 @@ impl From<SpotPriceError> for Error {
     }
 }
 
-impl From<SwapSetupResult> for out_event::bob::OutEvent {
-    fn from(completed: SwapSetupResult) -> Self {
-        out_event::bob::OutEvent::SwapSetupCompleted {
-            result: Box::new(completed.result),
-            swap_id: completed.swap_id,
-            peer: completed.peer,
+impl From<Event> for out_event::bob::OutEvent {
+    fn from(
+        Event {
+            peer,
+            swap_id,
+            event,
+        }: Event,
+    ) -> Self {
+        match event {
+            SwapSetupEvent::Progress(progress) => out_event::bob::OutEvent::SwapSetupProgress {
+                peer,
+                swap_id,
+                progress,
+            },
+            SwapSetupEvent::Completed(result) => out_event::bob::OutEvent::SwapSetupCompleted {
+                result: Box::new(result),
+                swap_id,
+                peer,
+            },
         }
     }
 }
