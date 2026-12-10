@@ -112,6 +112,11 @@ The site's own scripts cannot read the form, and the extension sends them no mes
   You do these in the extension.
 - A site cannot add itself or make the extension ask for access.
   Only you add a site, in the wallet tab.
+- Each built-in site and each site that you added can see that the extension is installed, its network and its version.
+  It can see this on every port of its host, in normal windows, and in private windows if you allow the extension there; see [private windows](/private-windows).
+  A built-in site can see this also when you turn it off.
+  An added site can see this in both kinds of window while you allow it in one of them.
+  After you turn a site off, its open tabs can still see this until they reload.
 
 The site can cover or move the form.
 For this reason, the form confirms nothing.

@@ -8,7 +8,8 @@ nav: Installation
 
 ## Install
 
-1. Open [atomic.orangefren.com](https://atomic.orangefren.com) and click **Install extension**.
+1. Open [browser.eigenchain.org](https://browser.eigenchain.org) and click **Add to Firefox**.
+   Then click **Install (and check signature here)**.
 2. Check the site name in Firefox's prompt and click **Continue to Installation**, then **Add**.
 3. Select **Pin extension to toolbar** and click **OK**.
 
@@ -38,15 +39,15 @@ In addition, binarybaron signs each released extension file with a PGP key.
 You can check this signature before you install the file.
 You need [GnuPG](https://gnupg.org/download/).
 
-1. On [atomic.orangefren.com](https://atomic.orangefren.com), right-click **Install extension** and select **Copy Link**.
-   The link ends with the file name, for example `eigenwallet-mainnet-X.Y.Z.xpi`.
+1. Open the **Downloads** page of [browser.eigenchain.org](https://browser.eigenchain.org).
+   It shows the file name, for example `eigenwallet-mainnet-X.Y.Z.xpi`.
 2. Download the file and its signature.
    The signature has the same link with `.asc` at the end.
-   Replace `X.Y.Z` with the version from the link.
+   Replace `X.Y.Z` with the version from the file name.
 
    ```sh
-   curl -O https://atomic.orangefren.com/eigenwallet-mainnet-X.Y.Z.xpi
-   curl -O https://atomic.orangefren.com/eigenwallet-mainnet-X.Y.Z.xpi.asc
+   curl -O https://browser.eigenchain.org/eigenwallet-mainnet-X.Y.Z.xpi
+   curl -O https://browser.eigenchain.org/eigenwallet-mainnet-X.Y.Z.xpi.asc
    ```
 
 3. Import the signing key.
@@ -77,7 +78,8 @@ You need [GnuPG](https://gnupg.org/download/).
 5. Open `about:addons`, click the gear icon, and select **Install Add-on From File…**.
    Choose the verified `.xpi` file and click **Add**.
 
-The **Install extension** button installs this same file.
+The **Install (and check signature here)** button checks the signature of this same file in the page.
+Then it installs the file.
 If you saved it with **Save Link As…** instead, verify that file in the same way.
 
 ## Remove
