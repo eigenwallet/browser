@@ -231,7 +231,7 @@ it("fills in the round total of the maker's minimum, by default and on a tap", a
   try {
     const amount = () => page.byTestId<HTMLInputElement>("swap-sats")!;
     const chip = () => page.byTestId<HTMLButtonElement>("swap-amount-min")!;
-    expect(chip().textContent).toBe("0.000162 BTC");
+    expect(chip().textContent).toBe("Min 0.000162 BTC");
     expect(amount().value).toBe("0.000162");
     expect(amount().getAttribute("aria-invalid")).toBe("false");
 

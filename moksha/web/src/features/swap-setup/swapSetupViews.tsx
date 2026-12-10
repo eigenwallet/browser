@@ -3,7 +3,9 @@ import useAddressValidation, {
   type AddressValidation,
 } from "./useAddressValidation";
 import { swapSetupModel, type SwapSetupModel } from "./swapSetupModel";
+import ArrowDownwardIcon from "@mui/icons-material/ArrowDownward";
 import ArrowForwardIcon from "@mui/icons-material/ArrowForward";
+import ArrowUpwardIcon from "@mui/icons-material/ArrowUpward";
 import InfoOutlinedIcon from "@mui/icons-material/InfoOutlined";
 import {
   Alert,
@@ -14,6 +16,7 @@ import {
   Popover,
   Skeleton,
   TextField,
+  type Theme,
   Tooltip,
   Typography,
 } from "@mui/material";
@@ -168,6 +171,14 @@ export function SwapSetupWidget({
 }
 
 const QUICK_AMOUNT_HEIGHT = 30;
+const QUICK_AMOUNT_GAP = 0.75;
+const QUICK_AMOUNTS_SX = {
+  display: "flex",
+  flexDirection: "column",
+  gap: QUICK_AMOUNT_GAP,
+  minHeight: (theme: Theme) =>
+    `calc(${2 * QUICK_AMOUNT_HEIGHT}px + ${theme.spacing(QUICK_AMOUNT_GAP)})`,
+} as const;
 
 const REFUSAL_SETTLE_MS = 500;
 
@@ -181,7 +192,7 @@ export function SwapSetupSkeleton() {
         <AssetPanel>
           <AssetLabel>You pay</AssetLabel>
           <BitcoinAmountField value="0.00" error={false} />
-          <Box sx={{ minHeight: QUICK_AMOUNT_HEIGHT }} />
+          <Box sx={QUICK_AMOUNTS_SX} />
         </AssetPanel>
         <ReceivePanel piconero={null} />
         {!isWidget && (
@@ -364,7 +375,7 @@ function AmountSection({
           <ExpandableErrorDetails error={amountEstimateError} />
         )}
         {walletStatus == null ? (
-          <Box sx={{ minHeight: QUICK_AMOUNT_HEIGHT }} />
+          <Box sx={QUICK_AMOUNTS_SX} />
         ) : (
           <QuickAmountButtons
             quote={quote}
@@ -1087,14 +1098,21 @@ function QuickAmountButtons({
           minimum?.entered_sats ?? maximum.entered_sats,
           maximum.entered_sats,
         );
-  const presets = [
+  const presets: {
+    testId: string;
+    end: QuickAmountEnd | null;
+    sats: number | null;
+    estimate: BitcoinLockAmountEstimate | null;
+  }[] = [
     {
       testId: "swap-amount-min",
+      end: "Min",
       sats: model.minimumSats,
       estimate: model.minimumSats === minimum?.entered_sats ? minimum : null,
     },
     ...model.fractionEstimates.map((button) => ({
       testId: button.testId,
+      end: null,
       sats: button.expectedEntered,
       estimate:
         button.estimate?.entered_sats === button.expectedEntered
@@ -1103,6 +1121,7 @@ function QuickAmountButtons({
     })),
     {
       testId: "swap-amount-max",
+      end: "Max",
       sats: maximumSats,
       estimate: maximumSats === maximum?.entered_sats ? maximum : null,
     },
@@ -1110,64 +1129,155 @@ function QuickAmountButtons({
   const walletMaximumSats =
     walletStatus.max_giveable_sats + walletStatus.max_giveable_fee_sats;
   const seen = new Set<number>();
+  const shown = presets.flatMap(({ testId, end, sats, estimate }) => {
+    if (
+      sats == null ||
+      (estimate == null && end == null) ||
+      (estimate != null &&
+        !amountEstimateIsValid(estimate, quote, walletStatus)) ||
+      seen.has(sats)
+    ) {
+      return [];
+    }
+    seen.add(sats);
+    return [{ testId, end, sats, estimate }];
+  });
+  const entered =
+    model.amountValidationError == null ? null : model.enteredSats;
+  const offered = (end: QuickAmountEnd | null, sats: number) =>
+    entered != null &&
+    ((end === "Min" && entered < sats) || (end === "Max" && entered > sats));
+
   return (
-    <Box
+    <Box sx={QUICK_AMOUNTS_SX}>
+      {[
+        shown.filter(({ end }) => end == null),
+        shown.filter(({ end }) => end != null),
+      ].map((line, index) => (
+        <Box
+          key={index}
+          sx={{
+            display: "flex",
+            gap: QUICK_AMOUNT_GAP,
+            minHeight: QUICK_AMOUNT_HEIGHT,
+          }}
+        >
+          {line.map(({ testId, end, sats, estimate }) => (
+            <QuickAmountButton
+              key={testId}
+              testId={testId}
+              end={end}
+              sats={sats}
+              selected={model.amountEstimate?.entered_sats === sats}
+              affordable={
+                estimate != null
+                  ? lockWithinWalletBudget(estimate, walletStatus)
+                  : sats <= walletMaximumSats
+              }
+              offered={offered(end, sats)}
+              onClick={() =>
+                estimate != null ? onSelect(estimate) : onEnter(sats)
+              }
+            />
+          ))}
+        </Box>
+      ))}
+    </Box>
+  );
+}
+
+type QuickAmountEnd = "Min" | "Max";
+
+function QuickAmountButton({
+  testId,
+  end,
+  sats,
+  selected,
+  affordable,
+  offered,
+  onClick,
+}: {
+  testId: string;
+  end: QuickAmountEnd | null;
+  sats: number;
+  selected: boolean;
+  affordable: boolean;
+  offered: boolean;
+  onClick: () => void;
+}) {
+  const OfferIcon = end === "Min" ? ArrowUpwardIcon : ArrowDownwardIcon;
+
+  return (
+    <Button
+      size="tiny"
+      variant={selected ? "contained" : "secondary"}
+      aria-pressed={selected}
+      data-testid={testId}
+      onClick={onClick}
       sx={{
-        display: "flex",
-        flexWrap: "wrap",
-        gap: 0.75,
+        flex: 1,
+        minWidth: 0,
         minHeight: QUICK_AMOUNT_HEIGHT,
+        borderRadius: 999,
+        px: 1.25,
+        py: 0.25,
+        fontSize: "0.75rem",
+        whiteSpace: "nowrap",
+        ...(!selected && {
+          bgcolor: "background.default",
+          color: "text.secondary",
+          fontWeight: 400,
+        }),
+        opacity: affordable ? 1 : 0.6,
+        ...(offered && {
+          position: "relative",
+          color: "error.main",
+          fontWeight: 500,
+          "&::after": {
+            content: '""',
+            position: "absolute",
+            inset: 0,
+            borderRadius: "inherit",
+            border: "1.5px solid currentColor",
+            opacity: 0,
+            pointerEvents: "none",
+            animation: "quick-amount-offer 1.8s ease-in-out infinite",
+          },
+          "@keyframes quick-amount-offer": {
+            "0%, 100%": { opacity: 0 },
+            "50%": { opacity: 0.7 },
+          },
+          "@media (prefers-reduced-motion: reduce)": {
+            "&::after": { animation: "none", opacity: 0.4 },
+          },
+        }),
       }}
     >
-      {presets.map(({ testId, sats, estimate }) => {
-        if (
-          sats == null ||
-          (estimate == null &&
-            testId !== "swap-amount-min" &&
-            testId !== "swap-amount-max") ||
-          (estimate != null &&
-            !amountEstimateIsValid(estimate, quote, walletStatus)) ||
-          seen.has(sats)
-        ) {
-          return null;
-        }
-        seen.add(sats);
-        const affordable =
-          estimate != null
-            ? lockWithinWalletBudget(estimate, walletStatus)
-            : sats <= walletMaximumSats;
-        const selected = model.amountEstimate?.entered_sats === sats;
-
-        return (
-          <Button
-            key={testId}
-            size="tiny"
-            variant={selected ? "contained" : "secondary"}
-            aria-pressed={selected}
-            data-testid={testId}
-            onClick={() =>
-              estimate != null ? onSelect(estimate) : onEnter(sats)
-            }
+      {offered ? (
+        <>
+          <OfferIcon sx={{ fontSize: "0.9rem", mr: 0.5 }} />
+          <Box
+            component="span"
             sx={{
-              minWidth: 0,
-              minHeight: QUICK_AMOUNT_HEIGHT,
-              borderRadius: 999,
-              px: 1.25,
-              py: 0.25,
-              fontSize: "0.75rem",
-              whiteSpace: "nowrap",
-              ...(!selected && {
-                bgcolor: "background.default",
-                color: affordable ? "text.primary" : "text.secondary",
-              }),
-              opacity: affordable ? 1 : 0.6,
+              mr: 0.75,
+              fontSize: "0.625rem",
+              fontWeight: 700,
+              letterSpacing: "0.08em",
+              textTransform: "uppercase",
             }}
           >
-            {formatSatsForBtcInput(sats)} BTC
-          </Button>
-        );
-      })}
-    </Box>
+            Use {end}{" "}
+          </Box>
+        </>
+      ) : (
+        end != null && (
+          <Box component="span" sx={{ mr: "auto", fontWeight: 700 }}>
+            {end}{" "}
+          </Box>
+        )
+      )}
+      {formatSatsForBtcInput(sats)} BTC
+    </Button>
   );
 }
 
