@@ -1,7 +1,8 @@
 use anyhow::{anyhow, Context as _, Result};
 use core::time::Duration;
 use moksha_protocol::{
-    Emitter, EngineEvent, EnginePeerQuoteProgress, MemoryUsage, SwapStartRequest, SwapStartStep,
+    Emitter, EngineEvent, EnginePeerQuoteProgress, MemoryUsage, SwapStartProgress,
+    SwapStartRequest, SwapStartStep,
 };
 use swap_bob::progress::{
     LockBitcoinDetails, SwapProgressEmitter, TauriSwapProgressEvent, TauriSwapProgressEventWrapper,
@@ -62,6 +63,17 @@ pub(crate) fn emit_swap_start_step<E: Emitter>(emitter: &E, flow_id: &str, step:
     }));
 }
 
+pub(crate) fn emit_swap_start_progress<E: Emitter>(
+    emitter: &E,
+    swap_id: Uuid,
+    progress: SwapStartProgress,
+) {
+    emitter.emit(EngineEvent::SwapStartProgress {
+        swap_id: swap_id.to_string(),
+        progress,
+    });
+}
+
 pub(crate) fn emit_quotes_progress<E: Emitter>(
     emitter: &E,
     peers: Vec<(
@@ -90,10 +102,7 @@ impl swap_bob::EventLoopEmitter for WorkerEmitter {
     }
 
     fn emit_redial_scheduled(&self, peer_id: libp2p::PeerId, next_dial_in: Duration) {
-        self.emit(EngineEvent::PeerRedialScheduled {
-            peer_id: peer_id.to_string(),
-            next_dial_in_ms: next_dial_in.as_secs_f64() * 1_000.0,
-        });
+        peer_connections::emit_redial_scheduled(self, peer_id, next_dial_in);
     }
 
     fn emit_quotes_progress(
@@ -104,6 +113,15 @@ impl swap_bob::EventLoopEmitter for WorkerEmitter {
         )>,
     ) {
         emit_quotes_progress(self, peers);
+    }
+
+    fn emit_swap_setup_progress(
+        &self,
+        _peer_id: libp2p::PeerId,
+        swap_id: Uuid,
+        progress: swap_p2p::protocols::swap_setup::bob::SwapSetupProgress,
+    ) {
+        emit_swap_start_progress(self, swap_id, SwapStartProgress::SwapSetup(progress));
     }
 }
 

@@ -1,10 +1,13 @@
 use super::admission::admit_maker;
 use super::driver::{driver_swap, finish_driver_run};
 use super::{parse_refund_address, PreparedSwap, Session, StartSwapError};
+use crate::channel::emit_swap_start_progress;
+use crate::channel::peer_connections::{peer_connection_receiver, PeerConnection};
 use anyhow::{bail, Context, Result};
+use futures::FutureExt;
 use moksha_monero_wallet::BrowserMoneroWallet;
 use moksha_p2p::transport::MakerAddress;
-use moksha_protocol::{Emitter, MoneroNodeUrl};
+use moksha_protocol::{Emitter, FailedMakerDial, MoneroNodeUrl, SwapStartProgress};
 use std::sync::Arc;
 use swap_bob::SwapProgressEmitter;
 use swap_env::env;
@@ -51,17 +54,63 @@ pub(super) async fn run_started_swap(
         monero_nodes,
         monero_receive_address,
         bitcoin_refund_address,
+        emitter,
     )
     .await?;
 
-    admit_maker(&mut session.handle, &maker, emitter).await?;
+    let mut connection = peer_connection_receiver(maker.peer_id);
+    let connection_now = connection.borrow_and_update().clone();
+    emit_swap_start_progress(emitter, swap_id, connecting_maker(&connection_now));
+    let run = async move {
+        admit_maker(&mut session.handle, &maker, emitter).await?;
 
-    let emitter = Arc::new(emitter.clone()) as Arc<dyn SwapProgressEmitter>;
-    let swap = driver_swap(session, swap, swap_id, prepared, Some(emitter))?;
+        let progress_emitter = Arc::new(emitter.clone()) as Arc<dyn SwapProgressEmitter>;
+        let swap = driver_swap(session, swap, swap_id, prepared, Some(progress_emitter))?;
 
-    let state = swap_bob::run(swap).await?;
+        swap_bob::run(swap).await
+    }
+    .fuse();
+    let reports = report_maker_connection(connection, connection_now, swap_id, emitter).fuse();
+    futures::pin_mut!(run, reports);
+    let state = futures::select_biased! {
+        state = run => state?,
+        never = reports => match never {},
+    };
     finish_driver_run(swap_id, state);
     Ok(())
+}
+
+async fn report_maker_connection(
+    mut connection: tokio::sync::watch::Receiver<PeerConnection>,
+    mut previous: PeerConnection,
+    swap_id: Uuid,
+    emitter: &impl Emitter,
+) -> std::convert::Infallible {
+    loop {
+        if connection.changed().await.is_err() {
+            return futures::future::pending().await;
+        }
+        let current = connection.borrow_and_update().clone();
+        let dropped = previous.connected && !current.connected;
+        let failed_dial_changed = failed_dial_number(&current) != failed_dial_number(&previous);
+        if dropped || failed_dial_changed {
+            emit_swap_start_progress(emitter, swap_id, connecting_maker(&current));
+        }
+        previous = current;
+    }
+}
+
+fn failed_dial_number(connection: &PeerConnection) -> Option<u64> {
+    connection.failed_dial().map(|failure| failure.number)
+}
+
+fn connecting_maker(connection: &PeerConnection) -> SwapStartProgress {
+    SwapStartProgress::ConnectingMaker {
+        failed_dial: connection.failed_dial().map(|failure| FailedMakerDial {
+            error: failure.error.clone(),
+            next_dial_at_ms: connection.next_dial_at_ms,
+        }),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -74,6 +123,7 @@ pub(super) async fn prepare_new_swap(
     monero_nodes: &[MoneroNodeUrl],
     monero_receive_address: &str,
     bitcoin_refund_address: Option<&str>,
+    emitter: &impl Emitter,
 ) -> Result<PreparedSwap> {
     crate::storage::active_wallet()?
         .ensure_durable()
@@ -93,6 +143,7 @@ pub(super) async fn prepare_new_swap(
     let bitcoin_refund_address =
         parse_refund_address(session.wallet.network(), bitcoin_refund_address)?;
     let monero_receive_pool = monero_redeem_address.into();
+    emit_swap_start_progress(emitter, swap_id, SwapStartProgress::ConnectingMoneroNode);
     let monero_wallet = monero_wallet(monero_nodes, monero_redeem_address).await?;
 
     tracing::info!(
@@ -122,6 +173,7 @@ pub(super) async fn prepare_new_swap(
         .await
         .context("Could not derive a change address")?;
 
+    emit_swap_start_progress(emitter, swap_id, SwapStartProgress::EstimatingBitcoinFee);
     let tx_apollo_fee = match session.enable_apollo {
         true => Some(
             swap_bob::apollo::estimate_tx_apollo_fee(session.wallet.as_ref())

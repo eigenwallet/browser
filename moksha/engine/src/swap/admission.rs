@@ -1,3 +1,4 @@
+use crate::channel::peer_connections::{peer_connection_receiver, PeerConnection};
 use crate::open_wallet;
 use anyhow::{Context, Result};
 use futures::{FutureExt, StreamExt};
@@ -28,7 +29,7 @@ where
     loop {
         let refusals = transport::captcha_refusal_receivers(&maker.multiaddrs);
         transport::ensure_lease(maker, &open_wallet::identity()?, true, emitter).await?;
-        let connection = crate::channel::peer_connections::peer_connection_receiver(maker.peer_id);
+        let connection = peer_connection_receiver(maker.peer_id);
         handle
             .refresh()
             .await
@@ -58,12 +59,12 @@ where
 }
 
 async fn wait_for_maker_admission(
-    mut connection: tokio::sync::watch::Receiver<bool>,
+    mut connection: tokio::sync::watch::Receiver<PeerConnection>,
     refusals: Vec<tokio::sync::watch::Receiver<u64>>,
 ) -> Result<MakerAdmission> {
     let connected = async move {
         loop {
-            if *connection.borrow() {
+            if connection.borrow().connected {
                 return Ok(MakerAdmission::Connected);
             }
             connection

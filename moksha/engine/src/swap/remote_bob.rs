@@ -343,6 +343,7 @@ async fn start(swap_id: Uuid, btc_sats: u64, monero_receive_address: &str) -> Re
         std::slice::from_ref(&environment.monero_node),
         monero_receive_address,
         None,
+        &RemoteEmitter,
     )
     .await?;
     super::admission::admit_maker(&mut session.handle, &maker, &RemoteEmitter).await?;
