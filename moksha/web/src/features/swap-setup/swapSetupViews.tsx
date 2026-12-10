@@ -17,7 +17,7 @@ import {
   Tooltip,
   Typography,
 } from "@mui/material";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import {
   BitcoinIcon,
   PiconeroAmount,
@@ -57,6 +57,8 @@ import {
 } from "@/state/swapCardsSlice";
 import { requestBitcoinLockEstimate } from "@/engine-client/engine";
 import { errorKind } from "@/protocol/swapSetupErrors";
+import ScrollingLine from "@/shared/ui/ScrollingLine";
+import { VISUALLY_HIDDEN } from "@/shared/ui/visuallyHidden";
 import { useBrowserSelector } from "@/state/store";
 import { EngineState } from "@/engine-client/useEngine";
 import { useWalletAutoSync } from "@/features/wallet/useWalletAutoSync";
@@ -167,6 +169,8 @@ export function SwapSetupWidget({
 
 const QUICK_AMOUNT_HEIGHT = 30;
 
+const REFUSAL_SETTLE_MS = 500;
+
 export function SwapSetupSkeleton() {
   const held = useBrowserSelector(selectWebsiteStartHeld);
 
@@ -176,7 +180,7 @@ export function SwapSetupSkeleton() {
       <Box sx={{ display: "flex", flexDirection: "column", gap: 1 }}>
         <AssetPanel>
           <AssetLabel>You pay</AssetLabel>
-          <BitcoinAmountField value="0.00" tooltip="" error={false} />
+          <BitcoinAmountField value="0.00" error={false} />
           <Box sx={{ minHeight: QUICK_AMOUNT_HEIGHT }} />
         </AssetPanel>
         <ReceivePanel piconero={null} />
@@ -220,7 +224,6 @@ function AmountSection({
     enteredSats,
     amountEstimate,
     amountEstimateError,
-    amountEstimateIsPending,
     amountValidationError,
     amountIsValid,
     fractionEstimates,
@@ -316,6 +319,13 @@ function AmountSection({
     selectedAmount,
   ]);
 
+  const refusalId = useId();
+  const refusal = useSettledRefusal(
+    amountValidationError,
+    bitcoinAmountInput,
+    amountIsValid || bitcoinAmountInput === "",
+  );
+
   const setBitcoinAmount = (amount: string) => {
     setAmountClearedAt(amount.trim() === "" ? Date.now() : null);
     dispatch(setBitcoinAmountInput(amount));
@@ -324,15 +334,29 @@ function AmountSection({
   return (
     <>
       <AssetPanel focusTarget="amount">
-        <AssetLabel>You pay</AssetLabel>
+        {refusal === null ? (
+          <AssetLabel>You pay</AssetLabel>
+        ) : (
+          <ScrollingLine
+            aria-hidden
+            data-testid="swap-amount-message"
+            variant="body2"
+            fontWeight={500}
+            color="error.main"
+          >
+            {refusal}
+          </ScrollingLine>
+        )}
+        <Box id={refusalId} aria-live="polite" sx={VISUALLY_HIDDEN}>
+          {refusal}
+        </Box>
         <BitcoinAmountField
           value={bitcoinAmountInput}
-          tooltip={
-            amountValidationError ??
-            (amountEstimateIsPending ? "Estimating Bitcoin fees…" : "")
-          }
+          describedBy={refusal === null ? undefined : refusalId}
           error={
-            amountValidationError != null || (highlightMissing && !amountIsValid)
+            amountValidationError != null ||
+            refusal !== null ||
+            (highlightMissing && !amountIsValid)
           }
           onChange={setBitcoinAmount}
         />
@@ -666,52 +690,73 @@ const AMOUNT_FONT_SX = {
   letterSpacing: "-0.03em",
 } as const;
 
+function useSettledRefusal(
+  refusal: string | null,
+  input: string,
+  accepted: boolean,
+): string | null {
+  const [settled, setSettled] = useState(() =>
+    refusal === null ? null : { input, text: refusal },
+  );
+  if (accepted && settled !== null) setSettled(null);
+  useEffect(() => {
+    const timer = setTimeout(
+      () =>
+        setSettled((shown) =>
+          refusal !== null
+            ? { input, text: refusal }
+            :
+              shown?.input === input
+              ? shown
+              : null,
+        ),
+      REFUSAL_SETTLE_MS,
+    );
+    return () => clearTimeout(timer);
+  }, [refusal, input]);
+  return accepted ? null : (settled?.text ?? null);
+}
+
 function BitcoinAmountField({
   value,
-  tooltip,
+  describedBy,
   error,
   onChange,
 }: {
   value: string;
-  tooltip: string;
+  describedBy?: string;
   error: boolean;
   onChange?: (amount: string) => void;
 }) {
   return (
     <Box sx={{ display: "flex", alignItems: "center", gap: 1.5 }}>
-      <Tooltip
-        title={tooltip}
-        placement="top-start"
-        describeChild
+      <TextField
+        fullWidth
+        variant="standard"
+        placeholder="0.00"
+        value={value}
+        disabled={onChange === undefined}
+        error={error}
+        onChange={
+          onChange === undefined
+            ? undefined
+            : (event) => onChange(event.target.value)
+        }
         slotProps={{
-          tooltip: { sx: { whiteSpace: "nowrap", maxWidth: "none" } },
+          input: { disableUnderline: true },
+          htmlInput: {
+            "aria-label": "Bitcoin amount (fees included)",
+            ...(describedBy === undefined
+              ? {}
+              : { "aria-describedby": describedBy }),
+            ...(onChange === undefined ? {} : { "data-testid": "swap-sats" }),
+          },
         }}
-      >
-        <TextField
-          fullWidth
-          variant="standard"
-          placeholder="0.00"
-          value={value}
-          disabled={onChange === undefined}
-          error={error}
-          onChange={
-            onChange === undefined
-              ? undefined
-              : (event) => onChange(event.target.value)
-          }
-          slotProps={{
-            input: { disableUnderline: true },
-            htmlInput: {
-              "aria-label": "Bitcoin amount (fees included)",
-              ...(onChange === undefined ? {} : { "data-testid": "swap-sats" }),
-            },
-          }}
-          sx={{
-            minWidth: 0,
-            "& .MuiInputBase-input": { p: 0, ...AMOUNT_FONT_SX },
-          }}
-        />
-      </Tooltip>
+        sx={{
+          minWidth: 0,
+          "& .MuiInputBase-input": { p: 0, ...AMOUNT_FONT_SX },
+        }}
+      />
       <AssetBadge asset="BTC" />
     </Box>
   );

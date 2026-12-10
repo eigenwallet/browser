@@ -306,10 +306,14 @@ it("starts a swap by its amount only, and only on a press of the person", async 
   ]);
 });
 
+const RUNNING_SWAP = "swapA";
+const RETRYING_SWAP = "swapB";
+const SAVED_SWAP = "swapC";
+
 const SAVED = {
   type: "Ready",
   content: {
-    swap_id: "saved",
+    swap_id: SAVED_SWAP,
     btc_amount: 100_000,
     xmr_amount: 2_000_000_000_000,
     btc_lock_fee: 1_000,
@@ -335,7 +339,7 @@ it("shows the swap form and no running, retrying or saved swap", async () => {
   store.dispatch(
     engineEvent({
       channelName: "ResumableSwaps",
-      event: ["running", "retrying", "saved"].map((swap_id) => ({
+      event: [RUNNING_SWAP, RETRYING_SWAP, SAVED_SWAP].map((swap_id) => ({
         ...SAVED,
         content: { ...SAVED.content, swap_id },
       })),
@@ -346,12 +350,12 @@ it("shows the swap form and no running, retrying or saved swap", async () => {
       channelName: "SwapDrivers",
       event: [
         {
-          swap_id: "running",
+          swap_id: RUNNING_SWAP,
           kind: SwapDriverKind.Resume,
           phase: SwapDriverPhase.Running,
         },
         {
-          swap_id: "retrying",
+          swap_id: RETRYING_SWAP,
           kind: SwapDriverKind.Resume,
           phase: SwapDriverPhase.WaitingRetry,
         },
@@ -362,7 +366,7 @@ it("shows the swap form and no running, retrying or saved swap", async () => {
     engineEvent({
       channelName: "SwapProgress",
       event: {
-        swap_id: "retrying",
+        swap_id: RETRYING_SWAP,
         event: {
           type: "Released",
           content: { next_auto_resume_at_unix_ms: Date.now() + 60_000 },
@@ -374,14 +378,16 @@ it("shows the swap form and no running, retrying or saved swap", async () => {
 
   expect(find("swap-start")).not.toBeNull();
   const widget = find("swap-widget")!;
-  for (const swapId of ["running", "retrying", "saved"])
+  for (const swapId of [RUNNING_SWAP, RETRYING_SWAP, SAVED_SWAP])
     expect(widget.textContent).not.toContain(swapId);
   expect(
     widget.querySelector(
       '[data-testid="swap-cards"], [data-testid^="swap-card-"], [data-testid^="swap-resume-"], [data-testid="swap-retry-alert"]',
     ),
   ).toBeNull();
-  expect(widget.textContent).not.toContain("Open Eigenwallet");
+  expect(find("widget-notice")).toBeNull();
+  await act(async () => find("widget-open-extension")!.click());
+  expect(openWallet).toHaveBeenCalledOnce();
   expectNoResume();
 });
 

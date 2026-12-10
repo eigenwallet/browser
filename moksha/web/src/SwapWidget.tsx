@@ -137,7 +137,11 @@ function FormNotice({
         flexDirection: "column",
       }}
     >
-      <Box sx={{ visibility: verify ? undefined : "hidden" }}>
+      <Box
+        aria-hidden={verify ? undefined : true}
+        inert={!verify}
+        sx={{ visibility: verify ? undefined : "hidden" }}
+      >
         <VerifyTab />
       </Box>
       <Box sx={{ position: "relative" }}>
