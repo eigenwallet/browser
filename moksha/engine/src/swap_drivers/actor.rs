@@ -4,6 +4,7 @@ use super::{
     SwapDrivers, WalletReplacementGuard,
 };
 use crate::channel::emit_swap_start_step;
+use crate::tracing_bridge::swap_span;
 use anyhow::{bail, Context, Result};
 use futures::{
     channel::{mpsc, oneshot},
@@ -18,6 +19,7 @@ use std::{
     collections::HashMap,
     rc::{Rc, Weak},
 };
+use tracing::Instrument;
 use uuid::Uuid;
 
 enum NewDriver {
@@ -338,6 +340,7 @@ where
                     outcome: future.await,
                 }
             }
+            .instrument(swap_span(identity.swap_id))
             .boxed_local(),
         );
 

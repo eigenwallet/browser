@@ -1,6 +1,7 @@
 use crate::open_wallet::WalletSettings;
 use crate::swap::StartSwapRequest;
 use crate::swap_drivers::{SwapDriverHandle, SwapDrivers};
+use crate::tracing_bridge::swap_span;
 use crate::wallet_operations::{WalletOperationHandle, WalletOperations};
 use anyhow::{bail, Context, Result};
 use futures::channel::mpsc;
@@ -15,6 +16,7 @@ use std::collections::HashSet;
 use std::fmt;
 use std::future::Future;
 use swap_bob::{EventLoopEmitter, SwapProgressEmitter};
+use tracing::{Instrument, Span};
 use uuid::Uuid;
 
 const QUEUE_DEPTH: usize = 32;
@@ -97,14 +99,26 @@ async fn run<E: Emitter + EventLoopEmitter + SwapProgressEmitter + Clone + 'stat
 ) {
     commands
         .for_each_concurrent(CONCURRENT_COMMANDS, |request| {
+            let span = command_span(&request.command);
             execute(
                 request,
                 emitter.clone(),
                 swap_drivers.clone(),
                 wallet_operations.clone(),
             )
+            .instrument(span)
         })
         .await;
+}
+
+fn command_span(command: &Command) -> Span {
+    let Some(swap_id) = command.swap_id() else {
+        return Span::none();
+    };
+    match Uuid::parse_str(swap_id) {
+        Ok(swap_id) => swap_span(swap_id),
+        Err(_) => swap_span(swap_id),
+    }
 }
 
 async fn execute<E: Emitter + EventLoopEmitter + SwapProgressEmitter + Clone + 'static>(
