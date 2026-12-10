@@ -243,7 +243,7 @@ it("marks the widget while its verification popup is open, without taking clicks
   expect(find("widget-verify-scan")).toBeNull();
 });
 
-it("moves nothing in the verification mark when the person asks for reduced motion", async () => {
+it("does not move the verification scan", async () => {
   await render(makeStore(OPEN_WALLET));
   await act(async () => setVerifying(true));
   const scan = find("widget-verify-scan")!;
@@ -252,27 +252,26 @@ it("moves nothing in the verification mark when the person asks for reduced moti
       [...element.classList].map((name) => `.${name}`),
     ),
   );
-  const matches = (rule: CSSStyleRule) => classes.has(rule.selectorText);
-  const rules = [...document.styleSheets].flatMap((sheet) => [
-    ...sheet.cssRules,
-  ]);
-  const unconditional = rules.filter(
-    (rule): rule is CSSStyleRule =>
-      rule instanceof CSSStyleRule && matches(rule) && !!rule.style.animation,
-  );
-  const animated = rules
-    .filter(
-      (rule): rule is CSSMediaRule =>
-        rule instanceof CSSMediaRule &&
-        rule.conditionText === "(prefers-reduced-motion: no-preference)",
-    )
-    .flatMap((rule) => [...rule.cssRules])
-    .filter(
-      (rule): rule is CSSStyleRule =>
-        rule instanceof CSSStyleRule && matches(rule) && !!rule.style.animation,
+  const holdsRules = (rule: CSSRule): rule is CSSGroupingRule =>
+    "cssRules" in rule;
+  const flatten = (rules: CSSRule[]): CSSRule[] =>
+    rules.flatMap((rule) =>
+      holdsRules(rule) ? [rule, ...flatten([...rule.cssRules])] : [rule],
     );
-  expect(unconditional).toEqual([]);
-  expect(animated).toHaveLength(2);
+  const own = flatten(
+    [...document.styleSheets].flatMap((sheet) => [...sheet.cssRules]),
+  ).filter(
+    (rule): rule is CSSStyleRule =>
+      rule instanceof CSSStyleRule && classes.has(rule.selectorText),
+  );
+  expect(own.length).toBeGreaterThan(0);
+  const moves = own
+    .flatMap((rule) => [
+      rule.style.getPropertyValue("animation"),
+      rule.style.getPropertyValue("animation-name"),
+    ])
+    .filter((animation) => !!animation && animation !== "none");
+  expect(moves).toEqual([]);
 });
 
 it("leads to the wallet when there is none yet", async () => {
