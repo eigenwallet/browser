@@ -76,13 +76,24 @@ async fn small_amount_high_fee() {
                 STEP,
                 "const widget = document.querySelector('[data-testid=\"swap-widget\"]');
                  const input = document.querySelector('[data-testid=\"swap-sats\"]');
-                 if (!widget || input?.value !== arguments[0]) return false;
-                 if (input.getAttribute('aria-invalid') !== 'true') return false;
-                 // The expandable engine error. It shows while the estimate
-                 // of the minimum amount is still on its way.
-                 if (widget.querySelector('details')) return false;
-                 const field = input.closest('[title]');
-                 return `${field?.getAttribute('title') ?? ''}\n\n${widget.innerText.trim()}`;",
+                 // The form shows a refusal once it stood, and keeps the
+                 // one before it until then. Take the text that stays.
+                 const refusal = widget?.querySelector('[data-testid=\"swap-amount-message\"]')?.textContent;
+                 const settled =
+                   refusal &&
+                   input?.value === arguments[0] &&
+                   input.getAttribute('aria-invalid') === 'true' &&
+                   // The expandable engine error. It shows while the
+                   // estimate of the minimum amount is still on its way.
+                   !widget.querySelector('details');
+                 if (!settled || window.refusalSeen?.text !== refusal) {
+                   window.refusalSeen = settled ? { text: refusal, at: Date.now() } : null;
+                   return false;
+                 }
+                 // Longer than two of the form's waits, one after the other.
+                 if (Date.now() - window.refusalSeen.at < 1500) return false;
+                 window.refusalSeen = null;
+                 return widget.innerText.trim();",
                 json!([format!("{:.8}", ENTERED.to_btc())]),
             )
             .await?;
