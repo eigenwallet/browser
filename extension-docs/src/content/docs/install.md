@@ -8,7 +8,7 @@ nav: Installation
 
 ## Install
 
-1. Open [browser.eigenchain.org](https://browser.eigenchain.org) and click **Add to Firefox**.
+1. Open [browser.eigenwallet.org](https://browser.eigenwallet.org) and click **Add to Firefox**.
    Then click **Install (and check signature here)**.
 2. Check the site name in Firefox's prompt and click **Continue to Installation**, then **Add**.
 3. Select **Pin extension to toolbar** and click **OK**.
@@ -39,15 +39,15 @@ In addition, binarybaron signs each released extension file with a PGP key.
 You can check this signature before you install the file.
 You need [GnuPG](https://gnupg.org/download/).
 
-1. Open the **Downloads** page of [browser.eigenchain.org](https://browser.eigenchain.org).
+1. Open the **Downloads** page of [browser.eigenwallet.org](https://browser.eigenwallet.org).
    It shows the file name, for example `eigenwallet-mainnet-X.Y.Z.xpi`.
 2. Download the file and its signature.
    The signature has the same link with `.asc` at the end.
    Replace `X.Y.Z` with the version from the file name.
 
    ```sh
-   curl -O https://browser.eigenchain.org/eigenwallet-mainnet-X.Y.Z.xpi
-   curl -O https://browser.eigenchain.org/eigenwallet-mainnet-X.Y.Z.xpi.asc
+   curl -O https://browser.eigenwallet.org/eigenwallet-mainnet-X.Y.Z.xpi
+   curl -O https://browser.eigenwallet.org/eigenwallet-mainnet-X.Y.Z.xpi.asc
    ```
 
 3. Import the signing key.
