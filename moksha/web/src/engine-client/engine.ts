@@ -404,6 +404,7 @@ function handleEngineMessage(data: string): void {
     case "CaptchaChallenge":
     case "CaptchaFinished":
     case "CaptchaRequestSettled":
+    case "SwapStartProgress":
       break;
     case "SwapStart":
       if (

@@ -9,6 +9,7 @@ import {
   type LockBitcoinDetails,
   type SwapDriverTransition,
   type SwapDriverTransitionKind,
+  type SwapStartProgress,
   type SwapStartRequest,
   type SwapStartStep,
   type SwapState,
@@ -62,6 +63,7 @@ export interface SwapsState {
   progress: Record<string, SwapState>;
   drivers: Record<string, BrowserSwapDriver>;
   startFlows: Record<string, BrowserStartFlow>;
+  startProgress: Record<string, SwapStartProgress>;
   approvedAmounts: Record<string, SwapAmounts>;
   approvedDetails: Record<string, LockBitcoinDetails>;
 }
@@ -116,6 +118,7 @@ const initialState: SwapsState = {
   progress: {},
   drivers: {},
   startFlows: {},
+  startProgress: {},
   approvedAmounts: {},
   approvedDetails: {},
 };
@@ -129,6 +132,7 @@ function clearDriverPhases(slice: SwapsState): void {
 function forgetSwap(slice: SwapsState, swapId: string): void {
   delete slice.progress[swapId];
   delete slice.drivers[swapId];
+  delete slice.startProgress[swapId];
   delete slice.approvedAmounts[swapId];
   delete slice.approvedDetails[swapId];
 }
@@ -174,6 +178,10 @@ export const swapsSlice = createSlice({
         }
         current.curr = event;
       })
+      .addMatcher(onEngine("SwapStartProgress"), (slice, action) => {
+        const { swap_id, progress } = action.payload.event;
+        slice.startProgress[swap_id] = progress;
+      })
       .addMatcher(onEngine("SwapStart"), (slice, action) => {
         const request = action.payload.event;
         const swapId = startFlowSwapId(request.step);
@@ -188,6 +196,8 @@ export const swapsSlice = createSlice({
         }
 
         slice.startFlows[request.flow_id] = { swap_id: swapId, request };
+        if (request.step.type !== "Starting")
+          delete slice.startProgress[swapId];
 
         if (request.step.type === "Approve") {
           const { details } = request.step.content;
@@ -254,6 +264,7 @@ export const swapsSlice = createSlice({
           case "Failed":
             if (kind === SwapDriverKind.Start && flow_id != null) {
               delete slice.startFlows[flow_id];
+              delete slice.startProgress[swap_id];
             }
             if (
               endsWithNothingToShow(

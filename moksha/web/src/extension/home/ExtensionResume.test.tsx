@@ -35,6 +35,7 @@ import {
   type ResumableSwap,
   SwapDriverKind,
   SwapDriverPhase,
+  SwapSetupProgress,
 } from "gui-shared/models";
 import {
   cancelSwap,
@@ -199,10 +200,7 @@ it("shows a saved swap without a live driver and resumes its exact ID from the e
 function WalletHome() {
   const engine = useEngine();
   return (
-    <ExtensionHome
-      setup={null}
-      swaps={<ExtensionActivity engine={engine} />}
-    />
+    <ExtensionHome setup={null} swaps={<ExtensionActivity engine={engine} />} />
   );
 }
 
@@ -271,7 +269,9 @@ it("asks for a website swap's addresses first in the popup, and only a valid ans
     );
   try {
     await show(false);
-    expect(element.querySelector('[data-testid="swap-addresses-pane"]')).toBeNull();
+    expect(
+      element.querySelector('[data-testid="swap-addresses-pane"]'),
+    ).toBeNull();
     await act(async () => root.unmount());
     root = createRoot(element);
     await show(true);
@@ -377,12 +377,12 @@ it.each([false, true])(
     if (negotiating) {
       store.dispatch(
         engineEvent({
-          channelName: "SwapProgress",
+          channelName: "SwapStartProgress",
           event: {
             swap_id: driver.swap_id,
-            event: {
-              type: "SwapSetupInflight",
-              content: { btc_lock_amount: 100000 },
+            progress: {
+              type: "SwapSetup",
+              content: SwapSetupProgress.ExchangingKeys,
             },
           },
         }),
@@ -419,13 +419,11 @@ it.each([false, true])(
         '[data-testid="swap-cancel-starting-swap"]',
       )!;
       expect(button.disabled).toBe(false);
-      const frame = element.querySelector(
-        '[data-testid="swap-start-starting-swap"]',
-      )!;
-      expect(frame.textContent).toContain(
-        negotiating
-          ? "Negotiating the final offer for"
-          : "Getting your swap ready",
+      const active = element.querySelector<HTMLElement>(
+        '[data-testid="swap-start-checklist"] [data-status="active"]',
+      );
+      expect(active?.dataset.stage).toBe(
+        negotiating ? "ExchangingKeys" : "Starting",
       );
       await act(async () => button.click());
       expect(cancelSwap).toHaveBeenCalledWith(driver.swap_id, true);
