@@ -411,6 +411,7 @@ export async function startEngineOwner({
   focusPrompt: () => Promise<unknown>;
   verifyWidget: (
     info: WidgetVerification & { wallet: string | null },
+    privateWindow: boolean,
     popup: VerifyPopup,
   ) => Promise<unknown>;
 }) {
@@ -457,13 +458,13 @@ export async function startEngineOwner({
           origins.startedOn(swapId, origin, privateWindow),
         ),
       ),
-    verifyWidget: (widget, popup) => {
+    verifyWidget: (widget, privateWindow, popup) => {
       const wallet = selectWallet(store.getState());
       const label =
         wallet === null
           ? null
           : `${wallet.fingerprint.slice(0, 8)} (${wallet.network})`;
-      return verifyWidget({ ...widget, wallet: label }, popup);
+      return verifyWidget({ ...widget, wallet: label }, privateWindow, popup);
     },
     origins,
     swapAddresses: () => {

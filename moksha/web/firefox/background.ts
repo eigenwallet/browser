@@ -92,6 +92,7 @@ function isWindowGone(error: unknown, id: number) {
 
 export function openVerifyWidget(
   info: VerifyInfo,
+  privateWindow: boolean,
   popup: VerifyPopup,
 ): Promise<void> {
   if (verifyBadgeTimer !== null) clearTimeout(verifyBadgeTimer);
@@ -106,13 +107,13 @@ export function openVerifyWidget(
   }, VERIFY_BADGE_MS);
 
   const opening = Promise.allSettled([openingVerify]).then(() =>
-    showVerify(info, popup),
+    showVerify(info, privateWindow, popup),
   );
   openingVerify = opening;
   return opening;
 }
 
-async function createVerifyWindow(url: string) {
+async function createVerifyWindow(url: string, privateWindow: boolean) {
   const { right, top } = await promptCorner();
   const { id, width } = await browser.windows.create({
     url,
@@ -121,7 +122,7 @@ async function createVerifyWindow(url: string) {
     height: VERIFY_HEIGHT,
     left: right - VERIFY_WIDTH,
     top,
-    incognito: false,
+    incognito: privateWindow,
   });
   if (id === undefined) throw new Error("Firefox opened a popup without an id");
   return { id, width, right, top };
@@ -136,7 +137,11 @@ async function removeVerifyWindow(id: number) {
   if (verifyWindow?.id === id) verifyWindowGone();
 }
 
-async function showVerify(info: VerifyInfo, popup: VerifyPopup) {
+async function showVerify(
+  info: VerifyInfo,
+  privateWindow: boolean,
+  popup: VerifyPopup,
+) {
   if (verifyWindow !== null) {
     const { id } = verifyWindow;
     if (id === null) throw new Error("The verification popup has no window");
@@ -150,12 +155,13 @@ async function showVerify(info: VerifyInfo, popup: VerifyPopup) {
     id: null,
   };
   verifyWindow = request;
-  const { id, width, right, top } = await createVerifyWindow(request.url).catch(
-    (error: unknown) => {
-      verifyWindow = null;
-      throw error;
-    },
-  );
+  const { id, width, right, top } = await createVerifyWindow(
+    request.url,
+    privateWindow,
+  ).catch((error: unknown) => {
+    verifyWindow = null;
+    throw error;
+  });
   request.id = id;
   if (verifyWindow === request) popup.opened();
   try {
