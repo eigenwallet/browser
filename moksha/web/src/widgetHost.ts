@@ -116,6 +116,7 @@ export function createWidgetHost({
   cancelSetup: (origin: string, privateWindow: boolean) => Promise<unknown>;
   verifyWidget: (
     widget: WidgetVerification,
+    privateWindow: boolean,
     popup: VerifyPopup,
   ) => Promise<unknown>;
   swapAddresses: () => {
@@ -448,6 +449,7 @@ export function createWidgetHost({
               : { quoteUrl: maker.quoteUrl }),
           },
         },
+        privateWindow,
         {
           opened: () => {
             open = true;

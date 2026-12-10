@@ -137,7 +137,11 @@ function fixture(moneroNodes = ["https://configured-node.test"]) {
   }));
   const sendMessage = vi.fn(async () => undefined);
   const verifyWidget = vi.fn(
-    async (_widget: WidgetVerification, _popup: VerifyPopup) => {},
+    async (
+      _widget: WidgetVerification,
+      _privateWindow: boolean,
+      _popup: VerifyPopup,
+    ) => {},
   );
   vi.stubGlobal("browser", {
     tabs: { sendMessage },
@@ -1202,10 +1206,11 @@ it("shows the popup what the page's tag gave, and tells the widget while that po
         quoteUrl: MAKER.quoteUrl,
       },
     },
+    false,
     { opened: expect.any(Function), closed: expect.any(Function) },
   );
   expect(verifyStates(site)).toEqual([]);
-  const popup = f.verifyWidget.mock.calls[0][1];
+  const popup = f.verifyWidget.mock.calls[0][2];
   popup.opened();
   expect(verifyStates(site)).toEqual([true]);
   popup.closed();
@@ -1218,15 +1223,15 @@ it("ends a widget's verification only when its popup is gone, and starts the nex
   const first = f.serve();
   const second = f.serve(false, "https://lemon.test", OTHER_MAKER);
   first.receive({ type: "verify-widget" });
-  f.verifyWidget.mock.calls[0][1].opened();
+  f.verifyWidget.mock.calls[0][2].opened();
   second.receive({ type: "verify-widget" });
   expect(verifyStates(first)).toEqual([true]);
-  f.verifyWidget.mock.calls[0][1].closed();
+  f.verifyWidget.mock.calls[0][2].closed();
   expect(verifyStates(first)).toEqual([true, false]);
   expect(verifyStates(second)).toEqual([]);
-  f.verifyWidget.mock.calls[1][1].opened();
+  f.verifyWidget.mock.calls[1][2].opened();
   expect(verifyStates(second)).toEqual([true]);
-  f.verifyWidget.mock.calls[1][1].closed();
+  f.verifyWidget.mock.calls[1][2].closed();
   expect(verifyStates(second)).toEqual([true, false]);
 });
 
@@ -1278,8 +1283,12 @@ async function realPopups() {
     widgets: new Promise(() => {}),
     reportFailure: async () => {},
   });
-  f.verifyWidget.mockImplementation((widget, popup) =>
-    background.openVerifyWidget({ ...widget, wallet: null }, popup),
+  f.verifyWidget.mockImplementation((widget, privateWindow, popup) =>
+    background.openVerifyWidget(
+      { ...widget, wallet: null },
+      privateWindow,
+      popup,
+    ),
   );
   const close = (id: number) => removed.forEach((fn) => fn(id));
   return { f, windows, close };
@@ -1375,13 +1384,13 @@ it("tells a disconnected widget nothing about its popup", () => {
   const f = fixture();
   const site = f.serve();
   site.receive({ type: "verify-widget" });
-  f.verifyWidget.mock.calls[0][1].opened();
+  f.verifyWidget.mock.calls[0][2].opened();
   site.close();
-  f.verifyWidget.mock.calls[0][1].closed();
+  f.verifyWidget.mock.calls[0][2].closed();
   expect(verifyStates(site)).toEqual([true]);
   const next = f.serve(false, "https://lemon.test");
   next.receive({ type: "verify-widget" });
-  f.verifyWidget.mock.calls[1][1].opened();
+  f.verifyWidget.mock.calls[1][2].opened();
   expect(verifyStates(site)).toEqual([true]);
   expect(verifyStates(next)).toEqual([true]);
 });
@@ -1389,8 +1398,8 @@ it("tells a disconnected widget nothing about its popup", () => {
 it("does not show a popup as open when it closed while it opened, or failed to open", async () => {
   const f = fixture();
   const site = f.serve();
-  f.verifyWidget.mockImplementationOnce(async (_widget, popup) =>
-    popup.closed(),
+  f.verifyWidget.mockImplementationOnce(
+    async (_widget, _privateWindow, popup) => popup.closed(),
   );
   site.receive({ type: "verify-widget" });
   await settle();

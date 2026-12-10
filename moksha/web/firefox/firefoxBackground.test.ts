@@ -429,14 +429,22 @@ function expectOpenedThenClosed(request: ReturnType<typeof popup>) {
 
 it("gives the verification popup the website, network, maker and wallet of its widget", async () => {
   const { background, info, popupInfo } = await verifyBackground();
-  await background.openVerifyWidget(info("https://orange.test"), popup());
+  await background.openVerifyWidget(
+    info("https://orange.test"),
+    false,
+    popup(),
+  );
   await expect(popupInfo(1)).resolves.toEqual(info("https://orange.test"));
 });
 
 it("reports a verification popup as gone once, when the person closes it", async () => {
   const { background, info, close } = await verifyBackground();
   const request = popup();
-  await background.openVerifyWidget(info("https://orange.test"), request);
+  await background.openVerifyWidget(
+    info("https://orange.test"),
+    false,
+    request,
+  );
   expect(request.opened).toHaveBeenCalledOnce();
   close(5);
   expect(request.closed).not.toHaveBeenCalled();
@@ -450,8 +458,8 @@ it("reports a verification popup as gone when the next one replaces it", async (
     await verifyBackground();
   const first = popup();
   const second = popup();
-  await background.openVerifyWidget(info("https://orange.test"), first);
-  await background.openVerifyWidget(info("https://lemon.test"), second);
+  await background.openVerifyWidget(info("https://orange.test"), false, first);
+  await background.openVerifyWidget(info("https://lemon.test"), false, second);
   expect(windows.remove).toHaveBeenCalledWith(21);
   expect(first.opened).toHaveBeenCalledOnce();
   expect(second.opened).toHaveBeenCalledOnce();
@@ -480,8 +488,16 @@ it("opens a second verification only after the first, and the second keeps the p
   );
   const first = popup();
   const second = popup();
-  const a = background.openVerifyWidget(info("https://orange.test"), first);
-  const b = background.openVerifyWidget(info("https://lemon.test"), second);
+  const a = background.openVerifyWidget(
+    info("https://orange.test"),
+    false,
+    first,
+  );
+  const b = background.openVerifyWidget(
+    info("https://lemon.test"),
+    false,
+    second,
+  );
   await settle();
   expect(windows.create).not.toHaveBeenCalled();
   await expect(popupInfo(1)).resolves.toEqual(info("https://orange.test"));
@@ -514,8 +530,16 @@ it("does not let a fast second verification overtake a slow first one", async ()
   );
   const first = popup();
   const second = popup();
-  const a = background.openVerifyWidget(info("https://orange.test"), first);
-  const b = background.openVerifyWidget(info("https://lemon.test"), second);
+  const a = background.openVerifyWidget(
+    info("https://orange.test"),
+    false,
+    first,
+  );
+  const b = background.openVerifyWidget(
+    info("https://lemon.test"),
+    false,
+    second,
+  );
   await settle();
   expect(windows.create).toHaveBeenCalledOnce();
 
@@ -538,7 +562,11 @@ it("reports a verification popup as gone when the person closes it before it mov
   });
   const request = popup();
 
-  await background.openVerifyWidget(info("https://orange.test"), request);
+  await background.openVerifyWidget(
+    info("https://orange.test"),
+    false,
+    request,
+  );
   expectOpenedThenClosed(request);
   close(21);
   expect(request.closed).toHaveBeenCalledOnce();
@@ -548,7 +576,7 @@ it("reports a verification popup as gone when the person closes it before it mov
     throw new Error(`Invalid window ID: ${id}`);
   });
   const again = popup();
-  await background.openVerifyWidget(info("https://orange.test"), again);
+  await background.openVerifyWidget(info("https://orange.test"), false, again);
   expectOpenedThenClosed(again);
 });
 
@@ -557,7 +585,7 @@ it("reports other failures to open the verification popup, and the next open sti
   windows.update.mockRejectedValueOnce(new Error("The screen is gone"));
   const request = popup();
   await expect(
-    background.openVerifyWidget(info("https://orange.test"), request),
+    background.openVerifyWidget(info("https://orange.test"), false, request),
   ).rejects.toThrow("The screen is gone");
   expect(windows.remove.mock.calls).toEqual([[21]]);
   expectOpenedThenClosed(request);
@@ -565,11 +593,11 @@ it("reports other failures to open the verification popup, and the next open sti
 
   windows.create.mockRejectedValueOnce(new Error("No popups"));
   await expect(
-    background.openVerifyWidget(info("https://lemon.test"), popup()),
+    background.openVerifyWidget(info("https://lemon.test"), false, popup()),
   ).rejects.toThrow("No popups");
   expect(popupInfo(2)).toBeUndefined();
 
-  await background.openVerifyWidget(info("https://lime.test"), popup());
+  await background.openVerifyWidget(info("https://lime.test"), false, popup());
   expect(windows.remove).toHaveBeenCalledOnce();
   await expect(popupInfo(3)).resolves.toEqual(info("https://lime.test"));
 });
@@ -579,7 +607,7 @@ it("closes and reports a verification popup that Firefox opened without a width"
   windows.create.mockResolvedValueOnce({ id: 21, width: undefined });
   const request = popup();
   await expect(
-    background.openVerifyWidget(info("https://orange.test"), request),
+    background.openVerifyWidget(info("https://orange.test"), false, request),
   ).rejects.toThrow("without a width");
   expect(windows.update).not.toHaveBeenCalled();
   expect(windows.remove.mock.calls).toEqual([[21]]);
@@ -591,11 +619,11 @@ it("keeps a verification popup that Firefox did not remove, and removes it at th
   const { background, windows, info, popupInfo, close } =
     await verifyBackground();
   const first = popup();
-  await background.openVerifyWidget(info("https://orange.test"), first);
+  await background.openVerifyWidget(info("https://orange.test"), false, first);
   windows.remove.mockRejectedValueOnce(new Error("Busy"));
   const refused = popup();
   await expect(
-    background.openVerifyWidget(info("https://lemon.test"), refused),
+    background.openVerifyWidget(info("https://lemon.test"), false, refused),
   ).rejects.toThrow("Busy");
   expect(refused.opened).not.toHaveBeenCalled();
   expect(windows.create).toHaveBeenCalledOnce();
@@ -603,7 +631,7 @@ it("keeps a verification popup that Firefox did not remove, and removes it at th
   await expect(popupInfo(1)).resolves.toEqual(info("https://orange.test"));
 
   const second = popup();
-  await background.openVerifyWidget(info("https://lime.test"), second);
+  await background.openVerifyWidget(info("https://lime.test"), false, second);
   expect(windows.remove.mock.calls).toEqual([[21], [21]]);
   expect(first.closed).toHaveBeenCalledOnce();
   expect(popupInfo(1)).toBeUndefined();
@@ -619,13 +647,13 @@ it("keeps a popup that did not open right when Firefox does not remove it either
   windows.remove.mockRejectedValueOnce(new Error("Busy"));
   const request = popup();
   await expect(
-    background.openVerifyWidget(info("https://orange.test"), request),
+    background.openVerifyWidget(info("https://orange.test"), false, request),
   ).rejects.toThrow("did not open right and stays open");
   expect(request.opened).toHaveBeenCalledOnce();
   expect(request.closed).not.toHaveBeenCalled();
   await expect(popupInfo(1)).resolves.toEqual(info("https://orange.test"));
 
-  await background.openVerifyWidget(info("https://lime.test"), popup());
+  await background.openVerifyWidget(info("https://lime.test"), false, popup());
   expect(windows.remove.mock.calls).toEqual([[21], [21]]);
   expect(windows.create).toHaveBeenCalledTimes(2);
   expectOpenedThenClosed(request);
@@ -641,10 +669,14 @@ it("reports a verification popup as gone when Firefox reports its removal before
     throw new Error(`Invalid window ID: ${id}`);
   });
   const request = popup();
-  await background.openVerifyWidget(info("https://orange.test"), request);
+  await background.openVerifyWidget(
+    info("https://orange.test"),
+    false,
+    request,
+  );
   expectOpenedThenClosed(request);
 
-  await background.openVerifyWidget(info("https://lime.test"), popup());
+  await background.openVerifyWidget(info("https://lime.test"), false, popup());
   expect(windows.remove).not.toHaveBeenCalled();
   expect(request.closed).toHaveBeenCalledOnce();
 });
