@@ -21,6 +21,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use subscriptions::EsploraSubscriptions;
 use tokio::sync::watch;
+use tracing::Instrument;
 
 pub(super) mod fee;
 pub(super) mod lock_fee;
@@ -473,13 +474,16 @@ impl BitcoinWallet for BrowserWallet {
                 subscriptions.insert((txid, script), sender.clone())
             });
 
-            wasm_bindgen_futures::spawn_local(bitcoin_wallet::poll_subscription(
-                backend,
-                tx,
-                sender,
-                initial_status,
-                SUBSCRIPTION_IDLE_TIMEOUT,
-            ));
+            wasm_bindgen_futures::spawn_local(
+                bitcoin_wallet::poll_subscription(
+                    backend,
+                    tx,
+                    sender,
+                    initial_status,
+                    SUBSCRIPTION_IDLE_TIMEOUT,
+                )
+                .instrument(tracing::debug_span!("BitcoinWalletSubscription")),
+            );
 
             Subscription::new(receiver, finality_confirmations, txid)
         })
