@@ -273,11 +273,6 @@ export default function CaptchaDialogs({
         fullWidth
         aria-label={failureOpen ? "CAPTCHA failed" : "CAPTCHA"}
         data-testid="maker-captcha-modal"
-        sx={
-          isWidget
-            ? { "& .MuiDialog-container": { alignItems: "center" } }
-            : undefined
-        }
         slotProps={{
           ...(isWidget && {
             backdrop: { sx: { bgcolor: "transparent" } },
