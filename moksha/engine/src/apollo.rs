@@ -1,3 +1,4 @@
+use crate::tracing_bridge::swap_span;
 use anyhow::{bail, Context, Result};
 use bitcoin_wallet::BitcoinWallet;
 use futures::channel::mpsc;
@@ -18,6 +19,7 @@ use swap_bob::apollo::{
 };
 use swap_machine::common::Database;
 use swap_p2p::timer;
+use tracing::Instrument;
 use uuid::Uuid;
 
 const POLL_INTERVAL: Duration = Duration::from_secs(60);
@@ -261,13 +263,16 @@ impl<E: Emitter + Clone + 'static> Reconciler<E> {
             registry.states != before
         });
         for swap_id in to_start {
-            spawn(publisher(
-                self.generation,
-                swap_id,
-                self.wallet.clone(),
-                self.db.clone(),
-                self.emitter.clone(),
-            ));
+            spawn(
+                publisher(
+                    self.generation,
+                    swap_id,
+                    self.wallet.clone(),
+                    self.db.clone(),
+                    self.emitter.clone(),
+                )
+                .instrument(swap_span(swap_id)),
+            );
         }
         if changed {
             self.emitter.emit(EngineEvent::ApolloStatus(status()));

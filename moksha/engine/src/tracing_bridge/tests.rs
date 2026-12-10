@@ -1,5 +1,8 @@
-use super::{log_filter, LogBuffer};
+use super::{layer_with_sink, log_filter, swap_span, LogBuffer};
+use std::sync::{Arc, Mutex};
 use tracing::Level;
+use tracing_subscriber::layer::SubscriberExt;
+use uuid::Uuid;
 
 #[wasm_bindgen_test::wasm_bindgen_test]
 fn each_target_reaches_the_page_at_its_level() {
@@ -42,4 +45,35 @@ fn log_buffer_splits_caps_and_drains() {
     assert!(buffer.push_text("three\nfour\n"));
     assert_eq!(buffer.drain(), vec!["two", "three", "four"]);
     assert!(buffer.drain().is_empty());
+}
+
+#[wasm_bindgen_test::wasm_bindgen_test]
+fn a_record_inside_the_swap_span_names_the_swap() {
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let written = Arc::clone(&lines);
+    let subscriber = tracing_subscriber::registry().with(layer_with_sink(move |event| {
+        written
+            .lock()
+            .expect("the captured lines are never poisoned")
+            .push(event.buffer);
+    }));
+
+    let swap_id = Uuid::new_v4();
+    tracing::subscriber::with_default(subscriber, || {
+        let span = swap_span(swap_id);
+        let _guard = span.enter();
+        tracing::info!(
+            target: "bitcoin_wallet::primitives",
+            "Waiting for Bitcoin transaction finality"
+        );
+    });
+
+    let lines = lines.lock().expect("the captured lines are never poisoned");
+    let [line] = lines.as_slice() else {
+        panic!("expected exactly one record, got {lines:?}");
+    };
+    assert!(
+        line.contains(&swap_id.to_string()),
+        "the record does not name the swap: {line}"
+    );
 }

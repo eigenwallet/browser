@@ -10,6 +10,7 @@ use moksha_protocol::{
 use std::cell::RefCell;
 use std::collections::HashMap;
 use swap_bob::progress::LockBitcoinDetails;
+use tracing::{Instrument, Span};
 use uuid::Uuid;
 
 struct Pending<T, S = ()>(RefCell<HashMap<String, (oneshot::Sender<T>, S)>>);
@@ -248,14 +249,17 @@ pub(crate) async fn await_bitcoin_approval<E: Emitter>(
 
 async fn wallet_is_durable(swap_id: Uuid) -> bool {
     let (reply, written) = oneshot::channel();
-    wasm_bindgen_futures::spawn_local(async move {
-        let durable = async {
-            crate::storage::active_wallet()?.ensure_durable().await?;
-            Ok::<(), anyhow::Error>(())
+    wasm_bindgen_futures::spawn_local(
+        async move {
+            let durable = async {
+                crate::storage::active_wallet()?.ensure_durable().await?;
+                Ok::<(), anyhow::Error>(())
+            }
+            .await;
+            let _ = reply.send(durable);
         }
-        .await;
-        let _ = reply.send(durable);
-    });
+        .instrument(Span::current()),
+    );
     let durable = written
         .await
         .context("The wallet durability check stopped without a result")

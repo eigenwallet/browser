@@ -103,6 +103,10 @@ fn log_filter() -> Targets {
         .with_default(Level::INFO)
 }
 
+pub(crate) fn swap_span(swap_id: impl std::fmt::Display) -> tracing::Span {
+    tracing::info_span!("swap", %swap_id)
+}
+
 fn layer_with_sink<F, S>(sink: F) -> impl Layer<S>
 where
     F: Fn(swap_bob::logging::TauriLogEvent) + Clone + Send + Sync + 'static,
