@@ -183,6 +183,37 @@ impl Command {
             Self::StorageDiagnostics => CommandName::StorageDiagnostics,
         }
     }
+
+    pub fn swap_id(&self) -> Option<&str> {
+        match self {
+            Self::ResumeSwap { swap_id, .. } | Self::CancelSwap { swap_id, .. } => Some(swap_id),
+            Self::StartSwap { .. }
+            | Self::SetupWallet { .. }
+            | Self::ResolveSetup { .. }
+            | Self::ResolveCaptcha { .. }
+            | Self::SyncWallet
+            | Self::FullScanWallet
+            | Self::ValidateMoneroAddress { .. }
+            | Self::ValidateBitcoinAddress { .. }
+            | Self::EstimateBitcoinLock { .. }
+            | Self::SubscribeMaker { .. }
+            | Self::SolveCaptcha { .. }
+            | Self::ResolveSwapStart { .. }
+            | Self::ListResumableSwaps
+            | Self::ListPastSwaps { .. }
+            | Self::ListWalletTransactions
+            | Self::ResumeAllSwaps { .. }
+            | Self::ListSwapDrivers
+            | Self::ResolveApproval { .. }
+            | Self::MemoryUsage
+            | Self::SyncSummary
+            | Self::GetSeedPhrase { .. }
+            | Self::GetSetupSeed { .. }
+            | Self::ExportWalletBackup { .. }
+            | Self::ApolloStatus
+            | Self::StorageDiagnostics => None,
+        }
+    }
 }
 
 impl std::fmt::Display for CommandName {
