@@ -9,6 +9,7 @@ use std::{
     rc::{Rc, Weak},
     sync::Arc,
 };
+use tracing::{Instrument, Span};
 use wasm_bindgen::{prelude::wasm_bindgen, JsValue};
 
 #[derive(Debug, thiserror::Error)]
@@ -216,17 +217,20 @@ impl Document {
     ) -> Result<(), DocumentError> {
         let inner = self.inner.clone();
         let (reply, response) = oneshot::channel();
-        wasm_bindgen_futures::spawn_local(async move {
-            let result = inner
-                .append(&mut log, document, record, durability, notify_sync)
-                .await;
-            if let Err(Err(error)) = reply.send(result) {
-                tracing::error!(
-                    error = %error,
-                    "A document write failed after its caller stopped"
-                );
+        wasm_bindgen_futures::spawn_local(
+            async move {
+                let result = inner
+                    .append(&mut log, document, record, durability, notify_sync)
+                    .await;
+                if let Err(Err(error)) = reply.send(result) {
+                    tracing::error!(
+                        error = %error,
+                        "A document write failed after its caller stopped"
+                    );
+                }
             }
-        });
+            .instrument(Span::current()),
+        );
         response.await.map_err(|_| DocumentError::WriterStopped)?
     }
 
