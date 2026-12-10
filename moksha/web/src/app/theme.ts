@@ -188,19 +188,10 @@ function createBrowserTheme(mode: Theme) {
       MuiDialog: {
         defaultProps: { slotProps: { paper: { variant: "elevation" } } },
         styleOverrides: {
-          container: { [phone]: { alignItems: "flex-end" } },
           paper: {
             "&:not(.MuiDialog-paperFullScreen)": {
               borderRadius: 16,
               boxShadow: "0 8px 40px rgba(0, 0, 0, 0.24)",
-              [phone]: {
-                margin: 0,
-                width: "100%",
-                maxWidth: "100%",
-                maxHeight: "calc(100% - 48px)",
-                borderBottomLeftRadius: 0,
-                borderBottomRightRadius: 0,
-              },
             },
           },
         },
