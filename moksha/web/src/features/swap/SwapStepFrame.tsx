@@ -5,6 +5,7 @@ import { type ReactNode, useState } from "react";
 import { PROMPT_WINDOW } from "@/extension/prompt/promptWindow";
 import { SWAP_BOX_HEIGHT, SWAP_FLOW_MAX_WIDTH } from "@/shared/ui/SwapFlowCard";
 import SwapLogsDialog from "./SwapLogsDialog";
+import DevAlerts from "@/features/dev-alerts/DevAlerts";
 
 const STEPS = [
   { number: 1, name: "Addresses" },
@@ -191,6 +192,7 @@ export default function SwapStepFrame({
           py: 1.5,
         }}
       >
+        {PROMPT_WINDOW && <DevAlerts />}
         {children}
       </Box>
       {footer != null && (

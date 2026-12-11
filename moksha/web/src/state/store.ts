@@ -52,6 +52,7 @@ import {
 import { widgetSlice } from "./widgetSlice";
 import { engineResourcesSlice } from "@/features/diagnostics/engineResourcesSlice";
 import { walletSyncSlice } from "./walletSyncSlice";
+import { devAlertsSlice, PERSISTED_DEV_ALERTS_FIELDS } from "./devAlertsSlice";
 import { withdrawSlice } from "./withdrawSlice";
 import { PERSISTED_WALLET_FIELDS, walletSlice } from "./walletSlice";
 import { historySlice } from "./historySlice";
@@ -70,6 +71,7 @@ export const PERSISTED_KEYS = [
   "persist:moksha-wallet-v1",
   "persist:moksha-shared-settings",
   "persist:moksha-swap-cards-v1",
+  "persist:moksha-dev-alerts-v1",
 ];
 
 export interface SettingsStorage {
@@ -134,6 +136,15 @@ const persistedSwapCardsReducer = persistReducer(
   swapCardsSlice.reducer,
 );
 
+const persistedDevAlertsReducer = persistReducer(
+  {
+    key: "moksha-dev-alerts-v1",
+    storage: trackedStorage,
+    whitelist: [...PERSISTED_DEV_ALERTS_FIELDS],
+  },
+  devAlertsSlice.reducer,
+);
+
 const combinedReducer = combineReducers({
   rpc: rpcReducer,
   p2p: p2pReducer,
@@ -150,6 +161,7 @@ const combinedReducer = combineReducers({
   swapCards: persistedSwapCardsReducer,
   engineResources: engineResourcesSlice.reducer,
   walletSync: walletSyncSlice.reducer,
+  devAlerts: persistedDevAlertsReducer,
   withdraw: withdrawSlice.reducer,
   engineQueries: engineQueriesReducer,
   websites: websitesSlice.reducer,

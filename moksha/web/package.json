@@ -26,12 +26,14 @@
     "react-dom": "^19.2.0",
     "react-qr-code": "^2.0.15",
     "react-redux": "^9.2.0",
-    "redux-persist": "^6.0.0"
+    "redux-persist": "^6.0.0",
+    "semver": "^7.6.2"
   },
   "devDependencies": {
     "@types/node": "^22.15.29",
     "@types/react": "^19.1.6",
     "@types/react-dom": "^19.1.5",
+    "@types/semver": "^7.5.8",
     "@vitejs/plugin-react": "^4.2.1",
     "babel-plugin-react-compiler": "^1.0.0",
     "jsdom": "26.1.0",

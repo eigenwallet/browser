@@ -22,8 +22,12 @@ vi.mock("@/state/store", async () => {
   const { configureStore } = await import("@reduxjs/toolkit");
   const { useSyncExternalStore } = await import("react");
   const { websitesSlice } = await import("@/state/websitesSlice");
+  const { devAlertsSlice } = await import("@/state/devAlertsSlice");
   const store = configureStore({
-    reducer: { websites: websitesSlice.reducer },
+    reducer: {
+      websites: websitesSlice.reducer,
+      devAlerts: devAlertsSlice.reducer,
+    },
   });
   return {
     store,

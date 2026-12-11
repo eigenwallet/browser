@@ -86,6 +86,8 @@ import {
 } from "@/widgetHost";
 import { loadSwapOrigins } from "@/swapOrigins";
 import { createWalletUiHost } from "./walletUiHost";
+import { startDevAlerts } from "./devAlerts";
+import { devAlertsLoaded } from "@/state/devAlertsSlice";
 import type { BrowserStorageDiagnostics } from "@/protocol/storageDiagnostics";
 
 let owner: WorkerConnection | null = null;
@@ -497,6 +499,21 @@ export async function startEngineOwner({
     },
   });
   announceRestart = walletUi.announceRestart;
+  const alertUrl = import.meta.env.VITE_ALERT_URL;
+  if (typeof alertUrl === "string")
+    void hydrated.then(() => {
+      const read = startDevAlerts(
+        alertUrl,
+        import.meta.env.VITE_MOKSHA_VERSION,
+        (alerts) => store.dispatch(devAlertsLoaded(alerts)),
+      );
+      let held = selectWebsiteStart(store.getState()) !== null;
+      store.subscribe(() => {
+        const holds = selectWebsiteStart(store.getState()) !== null;
+        if (holds && !held) read();
+        held = holds;
+      });
+    });
 
   console.info(
     recovering

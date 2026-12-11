@@ -28,6 +28,7 @@ import { walletSlice } from "@/state/walletSlice";
 import { widgetSlice } from "@/state/widgetSlice";
 import { historySlice } from "@/state/historySlice";
 import { walletSyncSlice } from "@/state/walletSyncSlice";
+import { devAlertsSlice } from "@/state/devAlertsSlice";
 import { untilDialogGone } from "@/shared/test/testSupport";
 
 vi.mock("@/extension/prompt/promptWindow", () => ({ PROMPT_WINDOW: false }));
@@ -54,6 +55,7 @@ function makeStore() {
       history: historySlice.reducer,
       wallet: walletSlice.reducer,
       walletSync: walletSyncSlice.reducer,
+      devAlerts: devAlertsSlice.reducer,
       widget: widgetSlice.reducer,
       browserSettings: browserSettingsSlice.reducer,
       swaps: swapsSlice.reducer,

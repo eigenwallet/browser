@@ -1,5 +1,6 @@
 {
   "siteUrl": "https://atomic.orangefren.com/",
+  "alertUrl": "https://alerts.eigenwallet.org/alert.json",
   "syncServerUrls": [
     "https://sync.eigenwallet.org",
     "https://atomic.orangefren.com/sync"
