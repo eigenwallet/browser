@@ -1,4 +1,5 @@
 import {
+  OPEN_EXTENSION_TAB,
   openMoksha,
   openMokshaSwaps,
   PROMPT_IDLE,
@@ -7,7 +8,12 @@ import {
 } from "../src/extension/platform/walletTab";
 import type { VerifyPopup, WidgetVerification } from "../src/widgetHost";
 import { VERIFY_GREEN } from "../src/widgetProtocol";
-import { installSiteAccess, type SiteAccessConfig } from "./site-access";
+import {
+  installSiteAccess,
+  siteOrigin,
+  type SiteAccessConfig,
+} from "./site-access";
+import { siteAllowed } from "./site-policy";
 
 export { openMoksha, openMokshaSwaps };
 
@@ -268,15 +274,27 @@ async function closeIdlePrompt(sender: ExtensionSender) {
   return { closed: true };
 }
 
+export interface BackgroundConfig extends SiteAccessConfig {
+  installOrigins: string[];
+}
+
 export function installBackground({
   standardOrigins,
   defaultOrigins,
+  installOrigins,
   network,
   development,
   grantLoopback,
   widgets,
   reportFailure,
-}: SiteAccessConfig) {
+}: BackgroundConfig) {
+  async function openFromInstallPage(sender: ExtensionSender) {
+    const origin = siteOrigin(sender, browser.runtime.id);
+    if (!siteAllowed(origin, installOrigins, development && !grantLoopback))
+      throw new Error("Only an install page can open the extension tab");
+    await openMoksha();
+    return { ok: true };
+  }
   installSiteAccess({
     standardOrigins,
     defaultOrigins,
@@ -298,6 +316,8 @@ export function installBackground({
   browser.runtime.onMessage.addListener((message, sender) => {
     if (message?.type === PROMPT_IDLE) return closeIdlePrompt(sender);
     if (message?.type === PROMPT_SHOWN) return promptShown(message.ids, sender);
+    if (message?.type === OPEN_EXTENSION_TAB)
+      return openFromInstallPage(sender);
     if (
       message?.type === "moksha-verify-info" &&
       verifyWindow !== null &&

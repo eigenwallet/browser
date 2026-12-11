@@ -422,6 +422,7 @@ it("ends a held website start when the engine stops, and its closed window opens
   background.installBackground({
     standardOrigins: [],
     defaultOrigins: [],
+    installOrigins: [],
     network: "testnet" as const,
     development: false,
     grantLoopback: false,

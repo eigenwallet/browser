@@ -3,6 +3,7 @@ import { extensionApi, type ExtensionPort } from "@/shared/lib/extensionApi";
 export const PROMPT_PAGE = "index.html?prompt";
 export const PROMPT_IDLE = "moksha-prompt-idle";
 export const PROMPT_SHOWN = "moksha-prompt-shown";
+export const OPEN_EXTENSION_TAB = "moksha-open-extension-tab";
 
 export function fromWalletUi(
   sender: ExtensionPort["sender"],

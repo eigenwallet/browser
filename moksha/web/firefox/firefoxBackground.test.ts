@@ -115,6 +115,7 @@ async function promptOpen(pending = false) {
   background.installBackground({
     standardOrigins: [],
     defaultOrigins: [],
+    installOrigins: [],
     network: "testnet",
     development: false,
     grantLoopback: false,
@@ -342,6 +343,7 @@ it("reaches open swap pages without opening a wallet tab, and the toolbar button
   installBackground({
     standardOrigins: ["https://swap.test"],
     defaultOrigins: [],
+    installOrigins: [],
     network: "testnet",
     development: false,
     grantLoopback: false,
@@ -389,6 +391,7 @@ async function verifyBackground() {
   background.installBackground({
     standardOrigins: [],
     defaultOrigins: [],
+    installOrigins: [],
     network: "testnet",
     development: false,
     grantLoopback: false,

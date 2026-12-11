@@ -1277,6 +1277,7 @@ async function realPopups() {
   background.installBackground({
     standardOrigins: [],
     defaultOrigins: [],
+    installOrigins: [],
     network: "testnet",
     development: false,
     grantLoopback: false,

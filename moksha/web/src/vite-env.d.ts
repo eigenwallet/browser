@@ -24,6 +24,7 @@ declare module "virtual:moksha-site-config" {
     grantLoopback: boolean;
     standardOrigins: string[];
     defaultOrigins: string[];
+    installOrigins: string[];
   };
   export default config;
 }
