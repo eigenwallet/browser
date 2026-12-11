@@ -22,6 +22,10 @@
   ! Cache-Control
   Cache-Control: public, max-age=31536000, immutable
 
+# The extension reads build.json for its release check. An extension page is another origin, so every origin may read the file.
+/build.json
+  Access-Control-Allow-Origin: *
+
 # A module script must have a JavaScript type, because nosniff is on.
 /*.mjs
   Content-Type: text/javascript; charset=utf-8
