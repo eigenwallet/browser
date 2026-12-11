@@ -22,25 +22,21 @@ Until you give the permission, **Settings** > **Appearance** shows the tip **All
 
 ## Sites in private windows
 
-The extension handles a site in private windows as a separate entry.
+A site has the same access in normal and private windows.
 
-- **Settings** > **Sites** shows a separate row for private windows, marked **Private windows**.
-  The row for the same site in normal windows is then marked **Normal windows**.
-- The **Swap** tab shows **Private window** after the host of a site in private windows.
-- The **Allowed** switch of one row does not change the other row.
+- **Settings** > **Sites** and the **Swap** tab show one row for each site.
+- The **Allowed** switch allows or blocks the site in both kinds of window.
 - A built-in site is allowed in private windows too.
-  Its row for private windows shows after you open the site in a private window.
 - **Add a website from an open tab** lists only the open tabs of the window kind that the wallet tab is in.
-- **Default** applies only to the sites of the window kind that the wallet tab is in.
+  The site that you add is then allowed in both kinds of window.
 
 ## Open a site from the Swap tab
 
-The button of a **Private window** row uses a private window.
-**Swap** and **Go to tab** bring the site's tab in the private window to the front.
-**Open site** opens the site in a new tab of a private window.
-If no private window is open, the extension opens one.
+**Swap** and **Go to tab** bring an open tab of the site to the front.
+If the site is open in a normal and in a private window, they use the tab in the window kind that the wallet tab is in.
+**Open site** opens the site in a new tab of the window that the wallet tab is in.
 
-The arrow of a **Private windows** row in **Settings** > **Sites** also uses a private window.
+The arrow of a row in **Settings** > **Sites** does the same.
 
 ## Wallet storage
 
