@@ -2,7 +2,10 @@ import { go } from "./wizard.js";
 
 const root = document.documentElement;
 const dialog = required(document.getElementById("install"), "the page has no #install dialog");
-const opener = required(document.querySelector("[data-install-label] span"), "the page has no [data-install-label] control with a <span> label");
+const control = required(document.querySelector("[data-install-label]"), "the page has no [data-install-label] control");
+const opener = required(control.querySelector("span"), "the [data-install-label] control has no <span> label");
+const icon = required(control.querySelector("use"), "the [data-install-label] control has no icon");
+const popover = control.getAttribute("popovertarget");
 const note = required(document.getElementById("installed-version"), "the page has no #installed-version");
 const offered = required(dialog.dataset.version, "#install has no data-version");
 
@@ -17,6 +20,16 @@ function parts(version: string, what: string): [number, number, number] {
   return [Number(match[1]), Number(match[2]), Number(match[3])];
 }
 
+function showAsInstall(install: boolean): void {
+  control.classList.toggle("primary", install);
+  icon.setAttribute("href", install ? "#download" : "#window");
+  if (install) control.removeAttribute("data-eigenwallet-open");
+  else control.setAttribute("data-eigenwallet-open", "mainnet");
+  if (popover === null) return;
+  if (install) control.setAttribute("popovertarget", popover);
+  else control.removeAttribute("popovertarget");
+}
+
 function isOlder(a: [number, number, number], b: [number, number, number]): boolean {
   for (const index of [0, 1, 2] as const) {
     if (a[index] !== b[index]) return a[index] < b[index];
@@ -29,6 +42,7 @@ function check(): void {
   const installed = required(root.getAttribute("data-eigenwallet-extension"), "the extension marked the page with its network, but not with its version");
   if (isOlder(parts(installed, "the version of the installed extension"), parts(offered, "the version of this site"))) {
     dialog.dataset.installed = "outdated";
+    showAsInstall(true);
     opener.textContent = `Update to ${offered}`;
     note.textContent = `Version ${installed} is installed.`;
     note.hidden = false;
@@ -36,7 +50,8 @@ function check(): void {
     return;
   }
   dialog.dataset.installed = "current";
-  opener.textContent = "Installed";
+  showAsInstall(false);
+  opener.textContent = "Continue in Eigenwallet";
   note.hidden = true;
   go("installed");
 }
