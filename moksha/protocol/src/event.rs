@@ -16,6 +16,7 @@ use crate::wallet::{
     WalletOperationStarted, WalletReady, WalletTransaction,
 };
 use crate::wallet_setup::WalletSetupRequest;
+use crate::withdraw::BitcoinWithdrawRequest;
 use serde::Serialize;
 use swap_bob::logging::TauriLogEvent;
 use swap_bob::progress::TauriSwapProgressEventWrapper;
@@ -70,6 +71,7 @@ pub enum EngineEvent {
     BitcoinLockAmountEstimate(BitcoinLockAmountEstimate),
     SwapProgress(TauriSwapProgressEventWrapper),
     LockBitcoinApproval(LockBitcoinApproval),
+    BitcoinWithdraw(BitcoinWithdrawRequest),
     MemoryUsage(MemoryUsage),
     SyncSummary(SyncSummary),
     SeedPhrase(SeedPhrase),

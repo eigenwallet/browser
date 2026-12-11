@@ -88,6 +88,7 @@ pub struct SwapStateEntry {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum SwapTransactionKind {
     BitcoinLock,
+    BitcoinApollo,
     MoneroLock,
     MoneroRedeem,
     BitcoinCancel,

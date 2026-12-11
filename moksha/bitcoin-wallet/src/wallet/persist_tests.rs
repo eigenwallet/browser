@@ -18,8 +18,10 @@ globalThis.mokshaExtensionStorage = async (operation, key, value) => {
 }
 
 fn fail_writes(failing: bool) {
-    js_sys::eval(&format!("globalThis.walletTestStorage.failing = {failing};"))
-        .expect("switch the test storage");
+    js_sys::eval(&format!(
+        "globalThis.walletTestStorage.failing = {failing};"
+    ))
+    .expect("switch the test storage");
 }
 
 async fn open(cache_key: &str) -> BitcoinWallet {
@@ -53,10 +55,7 @@ async fn a_failed_write_keeps_the_changes_for_the_next_write() {
     reveal_address(&wallet);
 
     fail_writes(true);
-    wallet
-        .persist_staged()
-        .await
-        .expect_err("the write fails");
+    wallet.persist_staged().await.expect_err("the write fails");
     fail_writes(false);
     wallet.persist_staged().await.expect("the write succeeds");
 
@@ -77,10 +76,7 @@ async fn a_wallet_that_opens_again_after_a_failed_write_keeps_the_changes() {
     reveal_address(&wallet);
 
     fail_writes(true);
-    wallet
-        .persist_staged()
-        .await
-        .expect_err("the write fails");
+    wallet.persist_staged().await.expect_err("the write fails");
     let reopened = open("persist-test-reopen").await;
     fail_writes(false);
 

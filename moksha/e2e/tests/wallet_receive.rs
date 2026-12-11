@@ -4,7 +4,7 @@ use anyhow::{Context, Result, ensure};
 use moksha_e2e::firefox::Firefox;
 use moksha_e2e::steps::Tabs;
 use moksha_e2e::{Run, steps};
-use serde_json::{Value, json};
+use serde_json::json;
 use std::time::Duration;
 use swap_env::env;
 
@@ -40,7 +40,7 @@ async fn wallet_receive() {
             received.amount
         );
 
-        let paid = paid_to(&ctx.esplora_url(), &received.txid, &address).await?;
+        let paid = steps::paid_to(&ctx.esplora_url(), &received.txid, &address).await?;
         ensure!(
             paid == funding,
             "Transaction {} pays {paid} to {address} rather than {funding}",
@@ -106,27 +106,4 @@ async fn wait_for_activity(firefox: &Firefox, tabs: &Tabs) -> Result<Vec<Receive
             })
         })
         .collect()
-}
-
-async fn paid_to(esplora: &str, txid: &str, address: &str) -> Result<bitcoin::Amount> {
-    let transaction: Value = reqwest::get(format!("{esplora}/tx/{txid}"))
-        .await
-        .with_context(|| format!("Could not ask electrs about {txid}"))?
-        .json()
-        .await
-        .with_context(|| format!("electrs answered with something other than JSON for {txid}"))?;
-    let outputs = transaction["vout"]
-        .as_array()
-        .with_context(|| format!("electrs gave no vout for {txid}"))?;
-
-    let mut paid = 0;
-    for output in outputs {
-        if output["scriptpubkey_address"].as_str() != Some(address) {
-            continue;
-        }
-        paid += output["value"]
-            .as_u64()
-            .with_context(|| format!("electrs gave no value for an output of {txid}"))?;
-    }
-    Ok(bitcoin::Amount::from_sat(paid))
 }

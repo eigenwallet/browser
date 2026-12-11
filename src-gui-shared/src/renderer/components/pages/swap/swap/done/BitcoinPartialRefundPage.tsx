@@ -35,6 +35,7 @@ import DiscordIcon from "#renderer/components/icons/DiscordIcon.tsx";
 import MatrixIcon from "#renderer/components/icons/MatrixIcon.tsx";
 import { Book } from "@mui/icons-material";
 import ActionableMonospaceTextBox from "#renderer/components/other/ActionableMonospaceTextBox.tsx";
+import GroupedAddress from "#renderer/components/other/GroupedAddress.tsx";
 
 export function BitcoinPartialRefundPublished({
   btc_partial_refund_txid,
@@ -118,7 +119,7 @@ function PartialRefundPage({
     <>
       {!confirmed && "Waiting for transaction to be confirmed..."}
       {!confirmed && <br />}
-      Refund address: {swap.btc_refund_address}
+      Refund address: <GroupedAddress address={swap.btc_refund_address} />
     </>
   ) : null;
 
@@ -180,7 +181,7 @@ function AmnestyPage({
     <>
       {!confirmed && "Waiting for transaction to be confirmed..."}
       {!confirmed && <br />}
-      Refund address: {swap.btc_refund_address}
+      Refund address: <GroupedAddress address={swap.btc_refund_address} />
     </>
   ) : null;
 
@@ -405,7 +406,7 @@ function MercyPage({ txid, confirmed }: { txid: string; confirmed: boolean }) {
     <>
       {!confirmed && "Waiting for transaction to be confirmed..."}
       {!confirmed && <br />}
-      Refund address: {swap.btc_refund_address}
+      Refund address: <GroupedAddress address={swap.btc_refund_address} />
     </>
   ) : null;
 

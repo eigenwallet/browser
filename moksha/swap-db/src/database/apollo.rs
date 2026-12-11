@@ -1,9 +1,12 @@
-use super::conflict_policy::{latest_stamp, observe_stamped, resolve_lww, StampedValue};
+use super::conflict_policy::{
+    latest_stamp, observe_stamped, resolve_lww, Resolution, StampedValue,
+};
 use super::scan::policy_error;
 use crate::document_keys::{SwapDocumentKey, SwapField, WriteStamp};
 use crate::SwapDbError;
 use automerge::transaction::Transactable;
 use automerge::{ActorId, AutoCommit, ReadDoc, ROOT};
+use swap_core::bitcoin::Txid;
 use swap_machine::bob::ApolloProgress;
 use uuid::Uuid;
 
@@ -31,6 +34,23 @@ pub(super) fn apollo_progress_in(
         .value
         .map(|value| serde_json::from_str::<ApolloProgress>(&value).map_err(SwapDbError::from))
         .transpose()
+}
+
+pub(super) fn apollo_txid_in(
+    document: &AutoCommit,
+    swap_id: Uuid,
+) -> Result<Option<Txid>, SwapDbError> {
+    let observation = observe_stamped(document, &apollo_progress_key(swap_id))?;
+    let Ok(Resolution {
+        value: Some(value), ..
+    }) = resolve_lww(observation)
+    else {
+        return Ok(None);
+    };
+    match serde_json::from_str::<ApolloProgress>(&value) {
+        Ok(ApolloProgress::Abandoned(_)) | Err(_) => Ok(None),
+        Ok(progress) => Ok(Some(progress.tx().compute_txid())),
+    }
 }
 
 pub(super) fn put_apollo_progress(

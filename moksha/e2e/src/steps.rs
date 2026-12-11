@@ -793,6 +793,29 @@ pub async fn received_and_spent(esplora: &str, address: &str) -> Result<(bitcoin
     Ok((bitcoin::Amount::from_sat(received), spent))
 }
 
+pub async fn paid_to(esplora: &str, txid: &str, address: &str) -> Result<bitcoin::Amount> {
+    let raw = reqwest::get(format!("{esplora}/tx/{txid}/raw"))
+        .await
+        .with_context(|| format!("Could not ask electrs about {txid}"))?
+        .bytes()
+        .await
+        .with_context(|| format!("electrs sent no answer about {txid}"))?;
+    let transaction: bitcoin::Transaction = bitcoin::consensus::deserialize(&raw)
+        .with_context(|| format!("electrs answered with something other than {txid}"))?;
+    let script = address
+        .parse::<bitcoin::Address<bitcoin::address::NetworkUnchecked>>()
+        .with_context(|| format!("{address} is not a Bitcoin address"))?
+        .assume_checked()
+        .script_pubkey();
+
+    Ok(transaction
+        .output
+        .iter()
+        .filter(|output| output.script_pubkey == script)
+        .map(|output| output.value)
+        .sum())
+}
+
 pub async fn receive_address(firefox: &Firefox, tabs: &Tabs) -> Result<String> {
     firefox.switch_to(&tabs.wallet).await?;
     firefox

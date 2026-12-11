@@ -130,7 +130,7 @@ export default function DepositAndChooseOfferPage({
           <Typography variant="body2" color="text.secondary">
             Send Bitcoin to your internal wallet to swap it for the amount of Monero you want
           </Typography>
-          <ActionableMonospaceTextBox content={deposit_address} />
+          <ActionableMonospaceTextBox content={deposit_address} grouped />
         </Box>
       </Box>
 

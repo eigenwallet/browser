@@ -14,6 +14,7 @@ import {
   QrCode as QrCodeIcon,
 } from "@mui/icons-material";
 import { useId, useState } from "react";
+import GroupedAddress from "./GroupedAddress";
 import MonospaceTextBox from "./MonospaceTextBox";
 import QRCode from "react-qr-code";
 import useCopyWithFeedback from "./useCopyWithFeedback";
@@ -22,6 +23,7 @@ type ModalProps = {
   open: boolean;
   onClose: () => void;
   content: string;
+  grouped: boolean;
 };
 
 type Props = {
@@ -33,9 +35,10 @@ type Props = {
   onReveal?: () => void;
   spoilerText?: string;
   truncate?: boolean;
+  grouped?: boolean;
 };
 
-function QRCodeModal({ open, onClose, content }: ModalProps) {
+function QRCodeModal({ open, onClose, content, grouped }: ModalProps) {
   const titleId = useId();
   const valueId = useId();
 
@@ -96,7 +99,7 @@ function QRCodeModal({ open, onClose, content }: ModalProps) {
             textAlign="center"
             sx={{ overflowWrap: "anywhere", fontFamily: "monospace" }}
           >
-            {content}
+            {grouped ? <GroupedAddress address={content} /> : content}
           </Typography>
           <Button
             onClick={onClose}
@@ -121,6 +124,7 @@ export default function ActionableMonospaceTextBox({
   onReveal,
   spoilerText,
   truncate = false,
+  grouped = false,
 }: Props) {
   const { copied, copy: handleCopy } = useCopyWithFeedback(content);
   const [qrCodeOpen, setQrCodeOpen] = useState(false);
@@ -213,7 +217,11 @@ export default function ActionableMonospaceTextBox({
                 </>
               }
             >
-              {content}
+              {grouped && content !== null ? (
+                <GroupedAddress address={content} />
+              ) : (
+                content
+              )}
             </MonospaceTextBox>
           </Box>
         </Tooltip>
@@ -263,6 +271,7 @@ export default function ActionableMonospaceTextBox({
           open={qrCodeOpen}
           onClose={() => setQrCodeOpen(false)}
           content={content}
+          grouped={grouped}
         />
       )}
     </>

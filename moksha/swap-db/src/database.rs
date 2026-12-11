@@ -4,7 +4,9 @@ mod history;
 mod resumable;
 mod scan;
 
-use self::apollo::{after_stored_stamp, apollo_progress_in, apollo_swap_ids, put_apollo_progress};
+use self::apollo::{
+    after_stored_stamp, apollo_progress_in, apollo_swap_ids, apollo_txid_in, put_apollo_progress,
+};
 use self::conflict_policy::{
     observe_membership, observe_stamped, resolve_membership, resolve_write_once, StampedValue,
 };
@@ -34,6 +36,7 @@ use send_wrapper::SendWrapper;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Mutex;
 use std::time::Duration;
+use swap_core::bitcoin::Txid;
 use swap_core::monero::{LabeledMoneroAddress, MoneroAddressPool, TransferProof};
 use swap_db::Swap;
 use swap_machine::alice::AliceState;
@@ -214,6 +217,10 @@ impl AutomergeDatabase {
         parse_monero_address(&address, swap_id)
     }
 
+    fn apollo_txid(&self, swap_id: Uuid) -> Result<Option<Txid>, SwapDbError> {
+        self.read(|document| apollo_txid_in(document, swap_id))
+    }
+
     fn peer(&self, swap_id: Uuid) -> Result<Option<PeerId>, SwapDbError> {
         let scan = self.read(|document| peer_scan(document, swap_id))?;
         fail_blocked_swap(&scan.issues, swap_id)?;
@@ -318,7 +325,11 @@ impl AutomergeDatabase {
     fn past_swaps_page(&self, limit: u32, offset: u32) -> Result<PastSwapsPage, SwapDbError> {
         let (finished, next_offset) =
             paginate_finished_records(self.ordered_swap_records()?, limit, offset)?;
-        let swaps = past_swap_rows(finished, |id| self.monero_redeem_address(id));
+        let swaps = past_swap_rows(
+            finished,
+            |id| self.monero_redeem_address(id),
+            |id| self.apollo_txid(id),
+        );
 
         Ok(PastSwapsPage {
             swaps,
@@ -438,7 +449,11 @@ impl AutomergeDatabase {
         &self,
     ) -> Result<HashMap<String, WalletTransactionSwap>, SwapDbError> {
         let records = self.ordered_swap_records()?;
-        wallet_transaction_swaps(records, |id| self.monero_redeem_address(id))
+        wallet_transaction_swaps(
+            records,
+            |id| self.monero_redeem_address(id),
+            |id| self.apollo_txid(id),
+        )
     }
 
     pub async fn auto_resumable_swap_ids(&self) -> Result<Vec<Uuid>, SwapDbError> {

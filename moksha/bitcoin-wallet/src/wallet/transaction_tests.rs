@@ -1,5 +1,4 @@
 use super::*;
-use moksha_protocol::SwapTransactionKind;
 use bdk_wallet::bitcoin::hashes::Hash;
 use bdk_wallet::bitcoin::{
     absolute, transaction, BlockHash, OutPoint, ScriptBuf, Sequence, Transaction, TxIn, TxOut,
@@ -7,6 +6,7 @@ use bdk_wallet::bitcoin::{
 };
 use bdk_wallet::chain::{BlockId, ConfirmationBlockTime, TxUpdate};
 use bdk_wallet::Update;
+use moksha_protocol::SwapTransactionKind;
 use std::sync::Arc;
 
 fn transaction(inputs: Vec<OutPoint>, output: Vec<TxOut>) -> Transaction {

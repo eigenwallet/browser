@@ -38,8 +38,8 @@ impl Firefox {
         std::fs::create_dir_all(&downloads)
             .with_context(|| format!("Could not create {}", downloads.display()))?;
         let screen_size = format!("SCREEN_SIZE={WIDTH}x{HEIGHT}");
-        let output_volume = format!("{}:/output", path(output)?);
-        let extension_volume = format!("{}:/extension:ro", path(extension)?);
+        let output_volume = format!("{}:/output:z", path(output)?);
+        let extension_volume = format!("{}:/extension:ro,z", path(extension)?);
         let container = FirefoxContainer::start(
             "moksha-e2e-firefox",
             &[
@@ -483,18 +483,7 @@ impl Firefox {
             json!([]),
         )
         .await?;
-        let tag = self
-            .command(
-                reqwest::Method::POST,
-                "/element",
-                json!({ "using": "css selector", "value": "eigenwallet-swap" }),
-            )
-            .await
-            .context("Could not find the site's swap tag")?;
-        let tag = tag[ELEMENT]
-            .as_str()
-            .context("geckodriver returned no element reference for the swap tag")?
-            .to_owned();
+        let tag = self.swap_tag().await?;
 
         let deadline = tokio::time::Instant::now() + timeout;
         let frame = loop {
@@ -509,6 +498,47 @@ impl Firefox {
         self.command(reqwest::Method::POST, "/frame", json!({ "id": frame }))
             .await
             .context("Could not enter the widget frame")?;
+        Ok(())
+    }
+
+    async fn swap_tag(&self) -> Result<String> {
+        let tag = self
+            .command(
+                reqwest::Method::POST,
+                "/element",
+                json!({ "using": "css selector", "value": "eigenwallet-swap" }),
+            )
+            .await
+            .context("Could not find the site's swap tag")?;
+        Ok(tag[ELEMENT]
+            .as_str()
+            .context("geckodriver returned no element reference for the swap tag")?
+            .to_owned())
+    }
+
+    pub async fn widget_address(&self) -> Result<String> {
+        let tag = self.swap_tag().await?;
+        let frame = self.widget_frame(&tag).await?;
+        let frame = frame[ELEMENT]
+            .as_str()
+            .context("geckodriver returned no element reference for the widget frame")?;
+        Ok(self
+            .get(&format!("/element/{frame}/attribute/src"))
+            .await
+            .context("Could not read the address of the widget frame")?
+            .as_str()
+            .context("The widget frame has no address")?
+            .to_owned())
+    }
+
+    pub async fn restart_extension(&self) -> Result<()> {
+        self.command(
+            reqwest::Method::POST,
+            "/moz/addon/install",
+            json!({ "path": "/extension", "temporary": true }),
+        )
+        .await
+        .context("Could not install the extension again")?;
         Ok(())
     }
 
