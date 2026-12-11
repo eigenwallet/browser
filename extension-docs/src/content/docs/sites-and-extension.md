@@ -115,6 +115,10 @@ The site's own scripts cannot read the form, and the extension sends them no mes
   A built-in site can see this also when you turn it off.
   An added site can see this while you allow it.
   After you turn a site off, its open tabs can still see this until they reload.
+- The website that offers the extension, browser.eigenwallet.org and eigenwallet.org, can see the same three things.
+  It is not a swap site: it has no swap form, and it has no switch in the wallet tab.
+  Its **Continue in Eigenwallet** buttons open the wallet tab when you click them.
+  The site's own scripts cannot open it.
 
 The site can cover or move the form.
 For this reason, the form confirms nothing.
