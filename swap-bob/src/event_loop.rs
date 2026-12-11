@@ -445,6 +445,9 @@ impl EventLoop {
                             tracing::warn!(%peer_id, %connection_id, ?error, "Outgoing connection error to peer");
                         }
                         SwarmEvent::Behaviour(OutEvent::OutboundRequestResponseFailure {peer, error, request_id, protocol}) => {
+                            let span = self.get_peer_span(peer);
+                            let _span_guard = span.enter();
+
                             tracing::error!(
                                 %peer,
                                 %request_id,
@@ -477,6 +480,9 @@ impl EventLoop {
                             }
                         }
                         SwarmEvent::Behaviour(OutEvent::InboundRequestResponseFailure {peer, error, request_id, protocol}) => {
+                            let span = self.get_peer_span(peer);
+                            let _span_guard = span.enter();
+
                             tracing::error!(
                                 %peer,
                                 %request_id,
@@ -616,9 +622,9 @@ impl EventLoop {
                     // which has been dropped works even if a new connections has been established since
                     // will not work because because a channel is always bounded to one connection
                     if self.swarm.behaviour_mut().transfer_proof.send_response(response_channel, ()).is_err() {
-                        tracing::warn!("Failed to send acknowledgment to Alice that we have received the transfer proof");
+                        tracing::warn!(%swap_id, "Failed to send acknowledgment to Alice that we have received the transfer proof");
                     } else {
-                        tracing::info!("Sent acknowledgment to Alice that we have received the transfer proof");
+                        tracing::info!(%swap_id, "Sent acknowledgment to Alice that we have received the transfer proof");
                     }
                 },
 
@@ -683,7 +689,23 @@ impl EventLoop {
     }
 
     fn get_peer_span(&self, peer_id: PeerId) -> tracing::Span {
-        let span = tracing::debug_span!("peer_context", %peer_id);
+        let span = tracing::debug_span!(
+            "peer_context",
+            %peer_id,
+            swap_ids = tracing::field::Empty,
+        );
+
+        let swap_ids = self
+            .registered_swap_handlers
+            .iter()
+            .filter(|(_, (peer, _, _))| *peer == peer_id)
+            .map(|(swap_id, _)| swap_id.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+
+        if !swap_ids.is_empty() {
+            span.record("swap_ids", swap_ids.as_str());
+        }
 
         for (peer, _, s) in self.registered_swap_handlers.values() {
             if *peer == peer_id {
