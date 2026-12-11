@@ -219,6 +219,7 @@ impl NetworkBehaviour for Behaviour {
         if let Some(event) = self.to_swarm.pop_front() {
             tracing::trace!(
                 peer = %event.peer,
+                swap_id = %event.swap_id,
                 "Forwarding swap setup event from Behaviour to the Swarm",
             );
 
@@ -552,7 +553,7 @@ impl ConnectionHandler for Handler {
                 // We failed to get a fully negotiated outbound substream, so its no longer inflight
                 self.inflight_substream_negotiations.remove(&info.swap_id);
 
-                tracing::error!(%error, "Dial upgrade error during swap setup substream negotiation. Propagating error back to the Behaviour");
+                tracing::error!(swap_id = %info.swap_id, %error, "Dial upgrade error during swap setup substream negotiation. Propagating error back to the Behaviour");
 
                 self.to_behaviour.push_back((
                     info.swap_id,
