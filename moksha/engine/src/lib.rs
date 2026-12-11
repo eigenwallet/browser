@@ -20,6 +20,8 @@ mod swap;
 mod swap_drivers;
 mod tracing_bridge;
 mod wallet_operations;
+mod withdraw;
+mod withdrawals;
 
 use channel::WorkerEmitter;
 use moksha_protocol::CommandRequest;

@@ -308,13 +308,11 @@ pub(crate) fn env_config() -> Result<env::Config> {
     Ok(config)
 }
 
-pub(crate) fn parse_refund_address(
+pub(crate) fn parse_bitcoin_address(
     network: bitcoin::Network,
-    address: Option<&str>,
-) -> Result<Option<bitcoin::Address>> {
-    let Some(address) = address.map(str::trim).filter(|address| !address.is_empty()) else {
-        return Ok(None);
-    };
+    address: &str,
+) -> Result<bitcoin::Address> {
+    let address = address.trim();
     let parsed = address
         .parse::<bitcoin::Address<bitcoin::address::NetworkUnchecked>>()
         .map_err(|_| StartSwapError::BitcoinAddress {
@@ -326,7 +324,7 @@ pub(crate) fn parse_refund_address(
             network,
         })?;
 
-    Ok(Some(parsed))
+    Ok(parsed)
 }
 
 pub struct StartSwapRequest {

@@ -1,6 +1,6 @@
 use super::admission::admit_maker;
 use super::driver::{driver_swap, finish_driver_run};
-use super::{parse_refund_address, PreparedSwap, Session, StartSwapError};
+use super::{parse_bitcoin_address, PreparedSwap, Session, StartSwapError};
 use crate::channel::emit_swap_start_progress;
 use crate::channel::peer_connections::{peer_connection_receiver, PeerConnection};
 use anyhow::{bail, Context, Result};
@@ -140,8 +140,11 @@ pub(super) async fn prepare_new_swap(
     }
 
     let monero_redeem_address = parse_address(&session.env_config, monero_receive_address)?;
-    let bitcoin_refund_address =
-        parse_refund_address(session.wallet.network(), bitcoin_refund_address)?;
+    let bitcoin_refund_address = bitcoin_refund_address
+        .map(str::trim)
+        .filter(|address| !address.is_empty())
+        .map(|address| parse_bitcoin_address(session.wallet.network(), address))
+        .transpose()?;
     let monero_receive_pool = monero_redeem_address.into();
     emit_swap_start_progress(emitter, swap_id, SwapStartProgress::ConnectingMoneroNode);
     let monero_wallet = monero_wallet(monero_nodes, monero_redeem_address).await?;

@@ -3,9 +3,10 @@ use bip39::Mnemonic;
 use core::time::Duration;
 use futures::channel::oneshot;
 use moksha_protocol::{
-    Emitter, EngineEvent, LockBitcoinApproval, SwapSetupErrorKind, SwapStartContext,
-    SwapStartRequest, SwapStartResponse, SwapStartStep, WalletSetupRequest, WalletSetupResponse,
-    WalletSetupStep,
+    BitcoinWithdrawDetails, BitcoinWithdrawDiscardReason, BitcoinWithdrawRequest,
+    BitcoinWithdrawStep, Emitter, EngineEvent, LockBitcoinApproval, SwapSetupErrorKind,
+    SwapStartContext, SwapStartRequest, SwapStartResponse, SwapStartStep, WalletSetupRequest,
+    WalletSetupResponse, WalletSetupStep,
 };
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -46,6 +47,7 @@ thread_local! {
     static PENDING_APPROVALS: Pending<bool> = Pending::new();
     static PENDING_SETUP: Pending<WalletSetupResponse, Option<Mnemonic>> = Pending::new();
     static PENDING_SWAP_START: Pending<SwapStartResponse> = Pending::new();
+    static PENDING_WITHDRAWALS: Pending<bool> = Pending::new();
 }
 
 pub(crate) fn resolve_approval(request_id: &str, accept: bool) -> Result<()> {
@@ -143,6 +145,45 @@ pub(crate) async fn await_swap_start_approval<E: Emitter>(
             );
             Ok(false)
         }
+    }
+}
+
+pub(crate) fn resolve_withdraw(request_id: &str, accept: bool) -> Result<()> {
+    let responder = PENDING_WITHDRAWALS
+        .with(|pending| pending.take(request_id))
+        .with_context(|| format!("No withdrawal is pending under {request_id}"))?;
+
+    responder.send(accept).map_err(|_| {
+        anyhow!("The Wasm engine had already stopped waiting for withdrawal {request_id}")
+    })
+}
+
+pub(crate) async fn await_withdraw_confirmation<E: Emitter>(
+    emitter: &E,
+    flow_id: Uuid,
+    details: BitcoinWithdrawDetails,
+    timeout: Duration,
+) -> Result<Result<(), BitcoinWithdrawDiscardReason>> {
+    let request_id = Uuid::new_v4().to_string();
+    let answer = PENDING_WITHDRAWALS.with(|pending| pending.park(request_id.clone(), ()));
+
+    emitter.emit(EngineEvent::BitcoinWithdraw(BitcoinWithdrawRequest {
+        flow_id: flow_id.to_string(),
+        step: BitcoinWithdrawStep::Confirm {
+            request_id: request_id.clone(),
+            details,
+        },
+    }));
+
+    let response = swap_p2p::timer::timeout(timeout, answer).await;
+
+    PENDING_WITHDRAWALS.with(|pending| pending.take(&request_id));
+
+    match response {
+        Ok(Ok(true)) => Ok(Ok(())),
+        Ok(Ok(false)) => Ok(Err(BitcoinWithdrawDiscardReason::Rejected)),
+        Ok(Err(_dropped)) => bail!("The withdrawal confirmation was dropped without an answer"),
+        Err(_elapsed) => Ok(Err(BitcoinWithdrawDiscardReason::TimedOut)),
     }
 }
 
