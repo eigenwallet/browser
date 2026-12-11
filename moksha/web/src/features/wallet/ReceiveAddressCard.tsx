@@ -2,7 +2,7 @@ import CheckIcon from "@mui/icons-material/Check";
 import ContentCopyIcon from "@mui/icons-material/ContentCopy";
 import QrCode2Icon from "@mui/icons-material/QrCode2";
 import { Box, Button, Paper, Tooltip, Typography } from "@mui/material";
-import { useCopyWithFeedback } from "gui-shared/components";
+import { GroupedAddress, useCopyWithFeedback } from "gui-shared/components";
 import { useState } from "react";
 import QrCodeDialog from "@/shared/ui/QrCodeDialog";
 
@@ -53,7 +53,7 @@ export function ReceiveAddressCard({ address }: { address: string }) {
           onClick={onCopy}
           sx={{ ...MONOSPACE, fontSize: 16, cursor: "pointer" }}
         >
-          {address}
+          <GroupedAddress address={address} />
         </Typography>
       </Tooltip>
       <Box sx={{ display: "flex", gap: 1, flexWrap: "wrap" }}>
@@ -89,7 +89,7 @@ export function ReceiveAddressCard({ address }: { address: string }) {
         }
       >
         <Typography sx={{ ...MONOSPACE, maxWidth: 260, textAlign: "center" }}>
-          {address}
+          <GroupedAddress address={address} />
         </Typography>
       </QrCodeDialog>
     </Paper>

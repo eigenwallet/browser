@@ -44,11 +44,25 @@ async function promptCorner() {
   return { right: left + width, top };
 }
 
+async function windowOpen(id: number) {
+  try {
+    await browser.windows.get(id);
+    return true;
+  } catch (error) {
+    if (isWindowGone(error, id)) return false;
+    throw error;
+  }
+}
+
 async function raisePrompt(id: number) {
-  const { focused } = await browser.windows.get(id);
-  if (focused) return;
-  await browser.windows.update(id, { state: "minimized" });
-  await browser.windows.update(id, { state: "normal", focused: true });
+  try {
+    const { focused } = await browser.windows.get(id);
+    if (focused) return;
+    await browser.windows.update(id, { state: "minimized" });
+    await browser.windows.update(id, { state: "normal", focused: true });
+  } catch (error) {
+    if (await windowOpen(id)) throw error;
+  }
 }
 
 async function showPrompt() {

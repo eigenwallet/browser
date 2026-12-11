@@ -347,7 +347,11 @@ function BrowserSwapCard({
           minHeight={collapsed ? "auto" : undefined}
           footer={
             <>
-              <SwapCardStepper state={state} driver={driver} />
+              <SwapCardStepper
+                state={state}
+                driver={driver}
+                onExpand={collapsed ? () => setCollapsed(false) : undefined}
+              />
               {cardAction.type === "dismiss" && (
                 <Box sx={{ display: "flex", justifyContent: "flex-end" }}>
                   <SwapTerminalActionButton
@@ -860,14 +864,20 @@ function LockBitcoinApprovalPane({
   );
 }
 
-function SwapRunStepper({ state }: { state: SwapState | null }) {
+function SwapRunStepper({
+  state,
+  onExpand,
+}: {
+  state: SwapState | null;
+  onExpand?: () => void;
+}) {
   const progress = swapSteps(state);
   const steps = progress?.steps ?? SWAP_RUN_STEPS;
   const active = progress?.active ?? null;
   const currentStep = active == null ? null : steps[active];
 
   return (
-    <Box>
+    <Box onClick={onExpand} sx={{ cursor: onExpand ? "pointer" : undefined }}>
       <Box
         component="ol"
         aria-label="Swap progress"
@@ -961,16 +971,18 @@ function SwapRunStepper({ state }: { state: SwapState | null }) {
 function SwapCardStepper({
   state,
   driver,
+  onExpand,
 }: {
   state: SwapState | null;
   driver: BrowserSwapDriver | null;
+  onExpand?: () => void;
 }) {
   if (driver?.terminal != null) {
     return null;
   }
 
   if (state != null || driver?.phase != null) {
-    return <SwapRunStepper state={state} />;
+    return <SwapRunStepper state={state} onExpand={onExpand} />;
   }
 
   return null;

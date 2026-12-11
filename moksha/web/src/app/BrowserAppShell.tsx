@@ -12,6 +12,7 @@ import {
   AccountBalanceWalletOutlined,
   ArrowBack,
   History,
+  NorthEast,
   ReceiptLong,
   SettingsOutlined,
   SwapHoriz,
@@ -62,6 +63,7 @@ const MAIN_TABS: {
   { page: "history", Icon: History },
   { page: "transactions", Icon: ReceiptLong },
   { page: "wallet", Icon: AccountBalanceWalletOutlined },
+  { page: "withdraw", Icon: NorthEast },
 ];
 
 const NODE_TABS: Partial<
@@ -87,6 +89,7 @@ interface BrowserAppShellProps {
   history: ReactNode;
   transactions: ReactNode;
   wallet: ReactNode;
+  withdraw: ReactNode;
   recovery: ReactNode;
   settings: Record<SettingsTab, ReactNode>;
   engineState: { tone: Tone; word: string };
@@ -148,6 +151,7 @@ export default function BrowserAppShell({
   history,
   transactions,
   wallet,
+  withdraw,
   recovery,
   settings,
   engineState,
@@ -235,6 +239,8 @@ export default function BrowserAppShell({
         return transactions;
       case "wallet":
         return wallet;
+      case "withdraw":
+        return withdraw;
       case "recovery":
         return recovery;
       case "settings":

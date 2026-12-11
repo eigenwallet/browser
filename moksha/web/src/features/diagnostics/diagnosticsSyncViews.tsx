@@ -5,11 +5,13 @@ import { requestSyncSummary } from "@/engine-client/engine";
 import {
   SyncSummaryFailureAlert,
   SyncSummaryTable,
+  waitsOnlyForWhitelist,
 } from "@/features/storage-sync/storageSyncViews";
 import { EngineQueryFailureAlert } from "@/shared/ui/EngineQueryFailureAlert";
 import { useBrowserSelector } from "@/state/store";
 import { selectSyncSummary } from "@/state/walletSyncSlice";
 import { selectEngineQuery } from "@/state/engineQueriesSlice";
+import { selectNoSwapStarted } from "@/state/historySlice";
 import {
   Empty,
   SkeletonTile,
@@ -26,7 +28,10 @@ function changeSynced({ local, replicas }: SyncChangeset): boolean {
   );
 }
 
-export function syncStatus(summary: SyncSummary | null): {
+export function syncStatus(
+  summary: SyncSummary | null,
+  noSwapStarted: boolean,
+): {
   tone: Tone;
   summary: string;
 } {
@@ -39,24 +44,27 @@ export function syncStatus(summary: SyncSummary | null): {
       return { tone: "warning", summary: "Checking" };
     case "Failed":
       return { tone: "error", summary: "Failed" };
-    case "Configured":
-      if (
-        !summary.content.servers.every(
-          (server) =>
-            server.health.type === "Healthy" &&
-            !server.quota_exceeded &&
-            !server.whitelist_pending,
-        )
-      )
-        return { tone: "warning", summary: "Needs attention" };
-      return summary.content.rows.every(changeSynced)
-        ? { tone: "success", summary: "Synced" }
-        : { tone: "warning", summary: "Syncing" };
+    case "Configured": {
+      const troubled = summary.content.servers.filter(
+        (server) =>
+          server.health.type !== "Healthy" ||
+          server.quota_exceeded ||
+          server.whitelist_pending,
+      );
+      if (troubled.length === 0)
+        return summary.content.rows.every(changeSynced)
+          ? { tone: "success", summary: "Synced" }
+          : { tone: "warning", summary: "Syncing" };
+      if (noSwapStarted && troubled.every(waitsOnlyForWhitelist))
+        return { tone: "info", summary: "Waiting for first swap" };
+      return { tone: "warning", summary: "Needs attention" };
+    }
   }
 }
 
 export function SyncSummaryStatus() {
   const summary = useBrowserSelector(selectSyncSummary);
+  const noSwapStarted = useBrowserSelector(selectNoSwapStarted);
   const status = useBrowserSelector((state) =>
     selectEngineQuery(state, "syncSummary"),
   );
@@ -102,6 +110,7 @@ export function SyncSummaryStatus() {
           summary={summary.content}
           page={page}
           onPageChange={setPage}
+          noSwapStarted={noSwapStarted}
         />
       );
   }

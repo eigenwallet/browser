@@ -153,6 +153,16 @@ it("shows the error of a refresh that the engine refuses", async () => {
   expect(document.body.textContent).toContain("The wallet is busy");
 });
 
+it("opens the Withdraw screen from the withdraw card", async () => {
+  await renderTab(engineWith(null));
+  expect(container.textContent).toContain(
+    "Withdraw your Bitcoin to another wallet.",
+  );
+  const open = item("wallet-withdraw-open")!;
+  expect(open.textContent).toBe("Withdraw Bitcoin");
+  expect(open.getAttribute("href")).toBe("#withdraw");
+});
+
 it("opens the seed phrase page from the seed phrase card", async () => {
   await renderTab(engineWith(null));
   expect(container.textContent).toContain(

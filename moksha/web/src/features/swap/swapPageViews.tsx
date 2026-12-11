@@ -2,7 +2,7 @@ import InfoOutlinedIcon from "@mui/icons-material/InfoOutlined";
 import { Alert, AlertTitle, Box, Button, Typography } from "@mui/material";
 import { useState } from "react";
 import { CircularProgressWithSubtitle } from "gui-shared/components";
-import { type SwapSetupErrorKind } from "gui-shared/models";
+import type { SwapSetupErrorView } from "@/protocol/swapSetupErrors";
 import { useAppDispatch } from "gui-shared/store";
 import { captchaReopened, selectCaptchaChallenges } from "@/state/captchaSlice";
 import { makerSubscriptionRetryRequested } from "@/state/makerSlice";
@@ -128,7 +128,7 @@ export function SwapPage({
 }) {
   const dispatch = useAppDispatch();
   const startError = useBrowserSelector(selectWebsiteStartError);
-  const setStartError = (error: SwapSetupErrorKind | null) =>
+  const setStartError = (error: SwapSetupErrorView | null) =>
     dispatch(swapStartErrorChanged(error));
   const offerView = useBrowserSelector(selectMakerOfferView);
   const captchaChallenge = useBrowserSelector(

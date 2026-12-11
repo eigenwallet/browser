@@ -4,11 +4,7 @@ import {
   createSlice,
   type PayloadAction,
 } from "@reduxjs/toolkit";
-import {
-  SwapDriverKind,
-  type SwapSetupErrorKind,
-  type SwapState,
-} from "gui-shared/models";
+import { SwapDriverKind, type SwapState } from "gui-shared/models";
 import { onEngine } from "@/protocol/engineEvent";
 import { widgetSnapshotReceived } from "./widgetSnapshot";
 import type { SwapSetupErrorView } from "@/protocol/swapSetupErrors";
@@ -25,7 +21,7 @@ export type DismissedSwapCard = { type: "hidden" };
 export interface SwapCardsState {
   dismissedCards: Record<string, DismissedSwapCard>;
   expandedCards: Record<string, true>;
-  websiteStart: { held: boolean; error: SwapSetupErrorKind | null };
+  websiteStart: { held: boolean; error: SwapSetupErrorView | null };
   backupReminderVisible: boolean;
   backupReminderShownFor: Record<string, true>;
 }
@@ -81,7 +77,7 @@ export const swapCardsSlice = createSlice({
     },
     swapStartErrorChanged(
       slice,
-      action: PayloadAction<SwapSetupErrorKind | null>,
+      action: PayloadAction<SwapSetupErrorView | null>,
     ) {
       slice.websiteStart.error = action.payload;
     },

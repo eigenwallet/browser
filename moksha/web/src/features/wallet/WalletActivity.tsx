@@ -24,7 +24,9 @@ import {
   exactAmount,
   SwapRecordDetailsDialog,
 } from "@/features/past-swaps/pastSwapViews";
+import { TESTNET } from "@/shared/lib/buildNetwork";
 import { EngineQueryFailureAlert } from "@/shared/ui/EngineQueryFailureAlert";
+import ExplorerButton from "@/shared/ui/ExplorerButton";
 import { useRowDetails } from "@/shared/ui/useRowDetails";
 
 type Tile = "in" | "out" | "swap" | "refund";
@@ -32,6 +34,10 @@ type Tile = "in" | "out" | "swap" | "refund";
 const SWAP_ROW: Record<SwapTransactionKind, { title: string; tile: Tile }> = {
   [SwapTransactionKind.BitcoinLock]: {
     title: "Bitcoin locked for a swap",
+    tile: "swap",
+  },
+  [SwapTransactionKind.BitcoinApollo]: {
+    title: "On-chain backup of a swap",
     tile: "swap",
   },
   [SwapTransactionKind.BitcoinRefund]: {
@@ -118,8 +124,6 @@ function shortAddress(address: string): string {
 function signedBitcoin(sats: number): string {
   return `${sats < 0 ? "−" : "+"}${exactAmount(Math.abs(sats), 8)} BTC`;
 }
-
-const TESTNET = import.meta.env.VITE_NETWORK !== "mainnet";
 
 type ActivityEntry = {
   txid: string;
@@ -346,25 +350,6 @@ function EntryCell({ entry }: { entry: ActivityEntry }) {
   );
 }
 
-function ExplorerButton({ url, row }: { url: string; row: string }) {
-  return (
-    <Tooltip title="Open in block explorer">
-      <IconButton
-        component="a"
-        href={url}
-        target="_blank"
-        rel="noopener noreferrer"
-        size="small"
-        aria-label={`Open in block explorer: ${row}`}
-        data-testid="wallet-activity-explorer"
-        sx={{ color: "text.secondary" }}
-      >
-        <ArrowOutward fontSize="small" />
-      </IconButton>
-    </Tooltip>
-  );
-}
-
 function TransactionDetailsDialog({
   entry,
   transaction,
@@ -416,7 +401,7 @@ function TransactionDetailsDialog({
         {date !== null && <DetailsRow label="Date">{date}</DetailsRow>}
         {address !== undefined && (
           <DetailsRow label={spends ? "First address paid" : "Received at"}>
-            <MonospaceCopy value={address} copyLabel="Copy address" />
+            <MonospaceCopy value={address} copyLabel="Copy address" grouped />
           </DetailsRow>
         )}
         <DetailsRow label="Transaction ID">
@@ -512,7 +497,11 @@ function activityColumns(
                 <InfoOutlined fontSize="small" />
               </IconButton>
             </Tooltip>
-            <ExplorerButton url={entry.explorerUrl} row={row} />
+            <ExplorerButton
+              url={entry.explorerUrl}
+              name={row}
+              testId="wallet-activity-explorer"
+            />
           </Box>
         );
       },

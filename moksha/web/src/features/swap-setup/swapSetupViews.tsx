@@ -33,7 +33,6 @@ import {
   type BitcoinLockAmountInput,
   BitcoinLockEstimatePurpose,
   Command,
-  type SwapSetupErrorKind,
 } from "gui-shared/models";
 import { useAppDispatch } from "gui-shared/store";
 import {
@@ -59,7 +58,10 @@ import {
   websiteStartHeld,
 } from "@/state/swapCardsSlice";
 import { requestBitcoinLockEstimate } from "@/engine-client/engine";
-import { errorKind } from "@/protocol/swapSetupErrors";
+import {
+  swapSetupErrorView,
+  type SwapSetupErrorView,
+} from "@/protocol/swapSetupErrors";
 import ScrollingLine from "@/shared/ui/ScrollingLine";
 import { VISUALLY_HIDDEN } from "@/shared/ui/visuallyHidden";
 import { useBrowserSelector } from "@/state/store";
@@ -491,7 +493,7 @@ function StartButton({
   const [validationAnchor, setValidationAnchor] = useState<HTMLElement | null>(
     null,
   );
-  const setStartError = (error: SwapSetupErrorKind | null) =>
+  const setStartError = (error: SwapSetupErrorView | null) =>
     dispatch(swapStartErrorChanged(error));
   const moneroInvalid = moneroAddressRefused(moneroAddress, moneroValidation);
   const bitcoinRefundAddressValid =
@@ -556,7 +558,7 @@ function StartButton({
                     websiteStartCommand(model.amountEstimate),
                   );
                 } catch (error: unknown) {
-                  setStartError(errorKind(error));
+                  setStartError(swapSetupErrorView(error));
                 } finally {
                   dispatch(websiteStartHeld(false));
                 }

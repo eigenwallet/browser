@@ -16,12 +16,16 @@ class TrackedObserver extends PageObserver {
 
 const windowListeners: [string, EventListenerOrEventListenerObject][] = [];
 
+const pageAttachShadow = Element.prototype.attachShadow;
+const roots = new WeakMap<Element, ShadowRoot>();
+
 afterEach(() => {
   vi.useRealTimers();
   for (const observer of observers.splice(0)) observer.disconnect();
   for (const [type, listener] of windowListeners.splice(0))
     window.removeEventListener(type, listener);
   Reflect.deleteProperty(globalThis, MARKER);
+  Reflect.deleteProperty(Element.prototype, "openOrClosedShadowRoot");
   document.body.innerHTML = "";
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -59,15 +63,19 @@ async function inject(register: (message: object) => Promise<unknown>) {
       addListener(type, listener);
     },
   );
-  const roots = new Map<Element, ShadowRoot>();
-  const attachShadow = Element.prototype.attachShadow;
   vi.spyOn(Element.prototype, "attachShadow").mockImplementation(function (
     this: Element,
     init,
   ) {
-    const root = attachShadow.call(this, init);
+    const root = pageAttachShadow.call(this, init);
     roots.set(this, root);
     return root;
+  });
+  Object.defineProperty(Element.prototype, "openOrClosedShadowRoot", {
+    configurable: true,
+    get(this: Element) {
+      return roots.get(this) ?? this.shadowRoot;
+    },
   });
   vi.resetModules();
   // @ts-expect-error Packaged directly by Firefox.
@@ -197,6 +205,42 @@ it("asks for no nonce for a tag that cannot have the widget's root", async () =>
   expect(runtime.sendMessage).not.toHaveBeenCalled();
   expect(tag.shadowRoot!.childNodes).toHaveLength(0);
 });
+
+it("takes the shadow root that the content script of an earlier start of the extension left", async () => {
+  const tag = swapTag();
+  const first = await inject(accept("a".repeat(32)));
+  const dead = first.frame(tag)!;
+  expect(first.nonce(tag)).toBe("a".repeat(32));
+
+  for (const observer of observers.splice(0)) observer.disconnect();
+  Reflect.deleteProperty(globalThis, MARKER);
+  const second = await inject(accept("b".repeat(32)));
+
+  expect(second.runtime.sendMessage).toHaveBeenCalledOnce();
+  expect(second.nonce(tag)).toBe("b".repeat(32));
+  expect(dead.isConnected).toBe(false);
+});
+
+it.each([
+  [
+    "a frame of the site page",
+    '<iframe src="https://site.test/widget.html#a"></iframe>',
+  ],
+  ["no frame", "<slot></slot>"],
+])(
+  "leaves a closed shadow root with %s, which is not the extension's own",
+  async (_name, content) => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const tag = swapTag();
+    const root = pageAttachShadow.call(tag, { mode: "closed" });
+    roots.set(tag, root);
+    root.innerHTML = content;
+    const { runtime } = await inject(accept());
+
+    expect(runtime.sendMessage).not.toHaveBeenCalled();
+    expect(root.innerHTML).toBe(content);
+  },
+);
 
 it("tries a refused tag again when the background page says the website was enabled", async () => {
   vi.spyOn(console, "warn").mockImplementation(() => {});

@@ -1,4 +1,5 @@
 import type { Host } from "gui-shared/host";
+import { TESTNET } from "@/shared/lib/buildNetwork";
 import { writeClipboard } from "@/shared/lib/clipboard";
 import { resolveApproval } from "@/engine-client/engine";
 import { observeLocalLogs } from "@/engine-client/logArchive";
@@ -11,7 +12,7 @@ function notInBrowser(command: string): never {
 }
 
 export const browserHost: Host = {
-  isTestnet: () => import.meta.env.VITE_NETWORK !== "mainnet",
+  isTestnet: () => TESTNET,
 
   copyToClipboard: writeClipboard,
 

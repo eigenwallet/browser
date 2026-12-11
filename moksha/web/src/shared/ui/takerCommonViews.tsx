@@ -4,8 +4,10 @@ import { type ButtonProps, Typography } from "@mui/material";
 import {
   CircularProgressWithSubtitle,
 } from "gui-shared/components";
-import { type SwapSetupErrorKind } from "gui-shared/models";
-import { errorKind } from "@/protocol/swapSetupErrors";
+import {
+  swapSetupErrorView,
+  type SwapSetupErrorView,
+} from "@/protocol/swapSetupErrors";
 import { EngineState } from "@/engine-client/useEngine";
 
 export function Waiting({ label }: { label: ReactNode }) {
@@ -51,7 +53,7 @@ export function EngineButton({
   tooltipTitle?: string;
   sx?: ButtonProps["sx"];
   startIcon?: ButtonProps["startIcon"];
-  onError?: (error: SwapSetupErrorKind | null) => void;
+  onError?: (error: SwapSetupErrorView | null) => void;
   onSuccess?: () => void;
   children: React.ReactNode;
 }) {
@@ -75,7 +77,7 @@ export function EngineButton({
           await engine.run(request);
           onSuccess?.();
         } catch (error: unknown) {
-          onError?.(errorKind(error));
+          onError?.(swapSetupErrorView(error));
           throw error;
         } finally {
           if (

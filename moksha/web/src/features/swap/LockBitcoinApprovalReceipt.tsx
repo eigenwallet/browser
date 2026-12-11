@@ -15,6 +15,7 @@ import {
   Typography,
 } from "@mui/material";
 import {
+  GroupedAddress,
   lockBitcoinApprovalTerms,
   MoneroIcon,
   PiconeroAmount,
@@ -27,7 +28,6 @@ import type {
 } from "gui-shared/models";
 import type { ReactNode } from "react";
 import SwapStepFrame, { SwapStepBox } from "./SwapStepFrame";
-import GroupedAddress from "@/shared/ui/GroupedAddress";
 import WebsiteOrigin from "@/extension/website-control/WebsiteOrigin";
 import { useCountdown } from "@/shared/lib/useNow";
 

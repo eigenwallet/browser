@@ -23,6 +23,8 @@ import {
 import { useAppDispatch } from "gui-shared/store";
 import { useBrowserSelector } from "@/state/store";
 import { selectSyncSummary } from "@/state/walletSyncSlice";
+import { selectNoSwapStarted } from "@/state/historySlice";
+import { waitsOnlyForWhitelist } from "@/features/storage-sync/storageSyncViews";
 import {
   type EndpointKind,
   type EndpointProbe,
@@ -191,13 +193,17 @@ export function SyncServerSettings() {
   const dispatch = useAppDispatch();
   const syncServers = useBrowserSelector(selectSyncServers);
   const syncSummary = useBrowserSelector(selectSyncSummary);
+  const noSwapStarted = useBrowserSelector(selectNoSwapStarted);
   const configuredSyncSummary =
     syncSummary?.type === "Configured" ? syncSummary.content : null;
-  const syncServerSynced = (url: string) => {
+  const syncServerOf = (url: string) => {
     const canonicalUrl = canonicalSyncServerUrl(url);
-    const server = configuredSyncSummary?.servers.find(
+    return configuredSyncSummary?.servers.find(
       (candidate) => candidate.url === canonicalUrl,
     );
+  };
+  const syncServerSynced = (url: string) => {
+    const server = syncServerOf(url);
     return (
       server?.health.type === "Healthy" &&
       server.startup === "Confirmed" &&
@@ -212,6 +218,13 @@ export function SyncServerSettings() {
             )),
       ) === true
     );
+  };
+  const syncServerState = (url: string): UrlState => {
+    if (syncServerSynced(url)) return { tone: "success", word: "synced" };
+    const server = syncServerOf(url);
+    if (noSwapStarted && server != null && waitsOnlyForWhitelist(server))
+      return { tone: "info", word: "Waiting for first swap" };
+    return { tone: "error", word: "Not synced" };
   };
   const syncUrls = endpointUrls(syncServers);
   const syncedCount = syncUrls.filter(syncServerSynced).length;
@@ -247,11 +260,7 @@ export function SyncServerSettings() {
           label={SETTING_NAMES.syncServers}
           value={syncServers}
           onChange={(value) => dispatch(setSyncServers(value))}
-          stateOf={(url) =>
-            syncServerSynced(url)
-              ? { tone: "success", word: "synced" }
-              : { tone: "error", word: "Not synced" }
-          }
+          stateOf={syncServerState}
           testId="sync-server-urls"
         />
       </SettingRow>

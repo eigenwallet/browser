@@ -11,6 +11,7 @@ import { store } from "@/state/store";
 vi.mock("gui-shared/components", async (importOriginal) => {
   const actual = await importOriginal<typeof import("gui-shared/components")>();
   return {
+    GroupedAddress: actual.GroupedAddress,
     lockBitcoinApprovalTerms: actual.lockBitcoinApprovalTerms,
     resolveLockBitcoinApproval: vi.fn(),
     ...(await import("@/shared/test/testSupport")).displayComponents,

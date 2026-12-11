@@ -61,6 +61,7 @@ import {
   WalletSettings,
 } from "@/features/wallet/walletPageViews";
 import { WalletRecoveryView } from "@/features/wallet/walletRecoveryViews";
+import { WithdrawScreen } from "@/features/withdraw/WithdrawScreen";
 import {
   PromptWindow,
   PromptWindowFrame,
@@ -184,6 +185,7 @@ export default function BrowserTakerPage() {
         history={<PastSwaps engine={engine} />}
         transactions={<WalletActivityPane engine={engine} />}
         wallet={<WalletScreen engine={engine} />}
+        withdraw={<WithdrawScreen engine={engine} />}
         recovery={<WalletRecoveryView />}
         engineState={enginePhase(lifecycle)}
         setupTipsOpen={setupTipsOpen(setupTips)}

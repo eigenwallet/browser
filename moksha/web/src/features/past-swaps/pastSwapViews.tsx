@@ -25,6 +25,10 @@ import {
   SwapTransactionKind,
   type UnreadablePastSwap,
 } from "gui-shared/models";
+import {
+  getBitcoinTxExplorerUrl,
+  getMoneroTxExplorerUrl,
+} from "gui-shared/utils";
 import { useState, type ReactNode } from "react";
 import { ActivityTile } from "@/shared/ui/activityTiles";
 import {
@@ -34,6 +38,7 @@ import {
   type DataColumn,
 } from "@/shared/ui/DataTable";
 import ExpandableErrorDetails from "@/shared/ui/ExpandableErrorDetails";
+import ExplorerButton from "@/shared/ui/ExplorerButton";
 import type { PagePastSwap, PagePastSwapRow } from "@/state/historySlice";
 import type { EngineQueryStatus } from "@/protocol/engineQuery";
 import {
@@ -46,6 +51,7 @@ import {
 } from "./SwapDetailsDialog";
 import { EngineQueryFailureAlert } from "@/shared/ui/EngineQueryFailureAlert";
 import { useRowDetails } from "@/shared/ui/useRowDetails";
+import { TESTNET } from "@/shared/lib/buildNetwork";
 import { formatFinishedAt } from "@/shared/lib/formatTime";
 import { HOME, routeHref } from "@/app/routes";
 import { useInProgressSwaps, type InProgressSwap } from "./inProgressSwaps";
@@ -96,6 +102,7 @@ export function exactAmount(base: number, decimals: number): string {
 
 export const SWAP_TRANSACTION_LABEL: Record<SwapTransactionKind, string> = {
   [SwapTransactionKind.BitcoinLock]: "Bitcoin lock",
+  [SwapTransactionKind.BitcoinApollo]: "On-chain backup",
   [SwapTransactionKind.MoneroLock]: "Monero lock",
   [SwapTransactionKind.MoneroRedeem]: "Monero redeem",
   [SwapTransactionKind.BitcoinCancel]: "Bitcoin cancel",
@@ -105,6 +112,23 @@ export const SWAP_TRANSACTION_LABEL: Record<SwapTransactionKind, string> = {
   [SwapTransactionKind.BitcoinAmnesty]: "Bitcoin amnesty",
   [SwapTransactionKind.BitcoinWithhold]: "Bitcoin withhold",
   [SwapTransactionKind.BitcoinMercy]: "Bitcoin mercy",
+};
+
+const SWAP_TRANSACTION_EXPLORER_URL: Record<
+  SwapTransactionKind,
+  (txid: string, testnet: boolean) => string
+> = {
+  [SwapTransactionKind.BitcoinLock]: getBitcoinTxExplorerUrl,
+  [SwapTransactionKind.BitcoinApollo]: getBitcoinTxExplorerUrl,
+  [SwapTransactionKind.MoneroLock]: getMoneroTxExplorerUrl,
+  [SwapTransactionKind.MoneroRedeem]: getMoneroTxExplorerUrl,
+  [SwapTransactionKind.BitcoinCancel]: getBitcoinTxExplorerUrl,
+  [SwapTransactionKind.BitcoinRefund]: getBitcoinTxExplorerUrl,
+  [SwapTransactionKind.BitcoinPartialRefund]: getBitcoinTxExplorerUrl,
+  [SwapTransactionKind.BitcoinEarlyRefund]: getBitcoinTxExplorerUrl,
+  [SwapTransactionKind.BitcoinAmnesty]: getBitcoinTxExplorerUrl,
+  [SwapTransactionKind.BitcoinWithhold]: getBitcoinTxExplorerUrl,
+  [SwapTransactionKind.BitcoinMercy]: getBitcoinTxExplorerUrl,
 };
 
 export type SwapRecordDetails = Omit<PagePastSwap, "finished_at_micros"> & {
@@ -188,16 +212,31 @@ export function SwapRecordDetailsDialog({
       <SwapProgressTile states={swap.states} running={running} />
       {swap.transactions.length > 0 && (
         <ActivityTile label="Transactions" component="div">
-          {swap.transactions.map((transaction) => (
+          {swap.transactions.map(({ kind, txid }) => (
             <DetailsRow
-              key={`${transaction.kind}-${transaction.txid}`}
-              label={SWAP_TRANSACTION_LABEL[transaction.kind]}
+              key={`${kind}-${txid}`}
+              label={SWAP_TRANSACTION_LABEL[kind]}
             >
-              <MonospaceCopy
-                value={transaction.txid}
-                copyLabel={`Copy ${SWAP_TRANSACTION_LABEL[transaction.kind]} transaction ID`}
-                short
-              />
+              <Box
+                sx={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 0.5,
+                  my: -0.625,
+                  mr: -0.625,
+                }}
+              >
+                <MonospaceCopy
+                  value={txid}
+                  copyLabel={`Copy ${SWAP_TRANSACTION_LABEL[kind]} transaction ID`}
+                  short
+                />
+                <ExplorerButton
+                  url={SWAP_TRANSACTION_EXPLORER_URL[kind](txid, TESTNET)}
+                  name={SWAP_TRANSACTION_LABEL[kind]}
+                  testId="swap-transaction-explorer"
+                />
+              </Box>
             </DetailsRow>
           ))}
         </ActivityTile>

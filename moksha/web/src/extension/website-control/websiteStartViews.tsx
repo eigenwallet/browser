@@ -28,6 +28,7 @@ import { useSnackbar } from "notistack";
 import {
   ClickToCopy,
   BitcoinIcon,
+  GroupedAddress,
   SatsAmount,
   MoneroIcon,
 } from "gui-shared/components";
@@ -700,7 +701,7 @@ export function SwapDepositPane({
                 overflowWrap: "anywhere",
               }}
             >
-              {deposit.address}
+              <GroupedAddress address={deposit.address} />
             </Typography>
           </ClickToCopy>
           <DepositCopyButton content={deposit.address} />

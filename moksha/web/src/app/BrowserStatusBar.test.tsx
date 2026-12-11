@@ -9,6 +9,7 @@ import { browserSettingsSlice } from "@/state/browserSettingsSlice";
 import { walletSyncSlice } from "@/state/walletSyncSlice";
 import { historySlice } from "@/state/historySlice";
 import { swapsSlice } from "@/state/swapsSlice";
+import engineQueriesReducer from "@/state/engineQueriesSlice";
 import { engineEvent } from "@/protocol/engineEvent";
 import type { SyncSummary } from "gui-shared/models";
 import type { EngineState } from "@/engine-client/useEngine";
@@ -54,6 +55,7 @@ describe("status bar", () => {
         walletSync: walletSyncSlice.reducer,
         history: historySlice.reducer,
         swaps: swapsSlice.reducer,
+        engineQueries: engineQueriesReducer,
       },
     });
   }
@@ -154,6 +156,45 @@ describe("status bar", () => {
       );
     });
     expect(item("app-status-sync")?.textContent).toBe("StateSynced");
+  });
+
+  it("shows a whitelist refusal as normal only once the engine listed no swap", async () => {
+    const store = makeStore();
+    await render(store, true, true);
+    await act(async () => {
+      store.dispatch(
+        engineEvent({
+          channelName: "SyncSummary",
+          event: {
+            type: "Configured",
+            content: {
+              servers: [
+                {
+                  health: { type: "Healthy" },
+                  quota_exceeded: false,
+                  whitelist_pending: true,
+                },
+              ],
+              rows: [],
+            },
+          } as unknown as SyncSummary,
+        }),
+      );
+    });
+    expect(item("app-status-sync")?.textContent).toBe("SyncNeeds attention");
+
+    await act(async () => {
+      store.dispatch(engineEvent({ channelName: "ResumableSwaps", event: [] }));
+      store.dispatch(
+        engineEvent({ channelName: "WalletTransactions", event: [] }),
+      );
+    });
+    expect(item("app-status-sync")?.textContent).toBe(
+      "SyncWaiting for first swap",
+    );
+    expect(item("app-status-sync")?.getAttribute("aria-label")).toBe(
+      "Sync Waiting for first swap",
+    );
   });
 
   it("shows the open swaps right after the balance, and their list on a press", async () => {

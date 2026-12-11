@@ -448,6 +448,7 @@ function handleEngineMessage(data: string): void {
       break;
 
     case "BitcoinLockAmountEstimate":
+    case "BitcoinWithdraw":
       break;
 
     case "LockBitcoinApproval":

@@ -24,6 +24,14 @@ import type { ReactNode } from "react";
 
 export const SYNC_ROWS_PER_PAGE = 10;
 
+export function waitsOnlyForWhitelist(server: SyncServerSummary): boolean {
+  return (
+    server.health.type === "Healthy" &&
+    !server.quota_exceeded &&
+    server.whitelist_pending
+  );
+}
+
 export function SyncSummaryFailureAlert({ summary }: { summary: SyncSummary }) {
   if (summary.type !== "Failed") {
     return null;
@@ -163,14 +171,24 @@ function retryDelay(milliseconds: number): string {
   return `${Number.isInteger(seconds) ? seconds : seconds.toFixed(1)} seconds`;
 }
 
-function SyncServerHealthLabel({ server }: { server: SyncServerSummary }) {
+function SyncServerHealthLabel({
+  server,
+  noSwapStarted,
+}: {
+  server: SyncServerSummary;
+  noSwapStarted: boolean;
+}) {
   if (server.health.type === "Healthy" && server.quota_exceeded) {
     return (
       <Status color="warning.main">Upload or storage limit reached</Status>
     );
   }
-  if (server.health.type === "Healthy" && server.whitelist_pending) {
-    return <Status color="warning.main">Waiting for whitelist</Status>;
+  if (waitsOnlyForWhitelist(server)) {
+    return (
+      <Status color={noSwapStarted ? "info.main" : "warning.main"}>
+        Waiting for whitelist
+      </Status>
+    );
   }
   switch (server.health.type) {
     case "Checking":
@@ -217,7 +235,13 @@ function startupTargetLabel(server: SyncServerSummary): string {
   }
 }
 
-function SyncServerHealthSummary({ servers }: { servers: SyncServerSummary[] }) {
+function SyncServerHealthSummary({
+  servers,
+  noSwapStarted,
+}: {
+  servers: SyncServerSummary[];
+  noSwapStarted: boolean;
+}) {
   return (
     <Box
       data-testid="sync-server-health"
@@ -244,7 +268,10 @@ function SyncServerHealthSummary({ servers }: { servers: SyncServerSummary[] }) 
             >
               {server.url}
             </Typography>
-            <SyncServerHealthLabel server={server} />
+            <SyncServerHealthLabel
+              server={server}
+              noSwapStarted={noSwapStarted}
+            />
             <Typography variant="caption" color="text.secondary">
               {startupTargetLabel(server)}
             </Typography>
@@ -340,10 +367,12 @@ export function SyncSummaryTable({
   summary,
   page,
   onPageChange,
+  noSwapStarted,
 }: {
   summary: ConfiguredSyncSummary;
   page: number;
   onPageChange: (page: number) => void;
+  noSwapStarted: boolean;
 }) {
   const pageCount = Math.max(
     1,
@@ -368,7 +397,10 @@ export function SyncSummaryTable({
       sx={{ borderRadius: 3, bgcolor: "action.hover", overflow: "hidden" }}
     >
       <Box sx={{ padding: 1.5 }}>
-        <SyncServerHealthSummary servers={summary.servers} />
+        <SyncServerHealthSummary
+          servers={summary.servers}
+          noSwapStarted={noSwapStarted}
+        />
       </Box>
       <TableContainer>
         <Table

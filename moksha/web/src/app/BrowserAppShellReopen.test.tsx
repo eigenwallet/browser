@@ -24,6 +24,7 @@ it("keeps the page during automatic reopen and leaves setup after a manual open"
           history={null}
           transactions={null}
           wallet={null}
+          withdraw={null}
           recovery={null}
           settings={{
             appearance: null,

@@ -332,6 +332,10 @@ export const swapsSlice = createSlice({
       ),
     selectAnySwapDriverLive: (slice) =>
       Object.values(slice.drivers).some((driver) => driver.phase != null),
+    selectAnySwapDriverInitiating: (slice) =>
+      Object.values(slice.drivers).some(
+        (driver) => driver.phase === SwapDriverPhase.Initiating,
+      ),
   },
 });
 
@@ -356,4 +360,5 @@ export const {
   selectStartBeforeLock,
   selectStartConfirming,
   selectAnySwapDriverLive,
+  selectAnySwapDriverInitiating,
 } = swapsSlice.selectors;

@@ -13,6 +13,7 @@ describe("browser app navigation", () => {
     ["#history", { page: "history" }],
     ["#transactions", { page: "transactions" }],
     ["#wallet", { page: "wallet" }],
+    ["#withdraw", { page: "withdraw" }],
     ["#recovery", { page: "recovery" }],
     ["#diagnostics", { page: "diagnostics", section: "Overview" }],
     ["#diagnostics/overview", { page: "diagnostics", section: "Overview" }],
@@ -81,6 +82,7 @@ describe("browser app navigation", () => {
     [{ page: "history" }, { page: "wallet" }],
     [{ page: "transactions" }, { page: "wallet" }],
     [{ page: "wallet" }, { page: "wallet" }],
+    [{ page: "withdraw" }, { page: "wallet" }],
     [{ page: "recovery" }, { page: "wallet" }],
     [
       { page: "settings", tab: "wallet" },

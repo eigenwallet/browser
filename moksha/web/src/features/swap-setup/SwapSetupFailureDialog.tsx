@@ -37,9 +37,21 @@ export default function SwapSetupFailureDialog({
       <DialogContent>
         <DialogContentText>{copy.body}</DialogContentText>
         {error.details === null ? null : (
-          <Box component="details" sx={{ mt: 2 }}>
+          <Box
+            component="details"
+            data-testid="swap-setup-failure-details"
+            sx={{
+              mt: 2,
+              typography: "body2",
+              color: "text.secondary",
+              "& > summary": { cursor: "pointer" },
+            }}
+          >
             <summary>Details</summary>
-            <DialogContentText sx={{ overflowWrap: "anywhere" }}>
+            <DialogContentText
+              variant="body2"
+              sx={{ mt: 0.5, overflowWrap: "anywhere" }}
+            >
               {error.details}
             </DialogContentText>
           </Box>

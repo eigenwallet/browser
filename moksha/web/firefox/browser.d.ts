@@ -1,3 +1,7 @@
+interface Element {
+  readonly openOrClosedShadowRoot: ShadowRoot | null;
+}
+
 interface ExtensionSender {
   id?: string;
   url?: string;

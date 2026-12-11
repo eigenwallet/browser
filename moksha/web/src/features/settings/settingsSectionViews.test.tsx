@@ -4,7 +4,13 @@ import { createRoot, type Root } from "react-dom/client";
 import { Provider } from "react-redux";
 import { configureStore } from "@reduxjs/toolkit";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { BitcoinNetwork } from "gui-shared/models";
+import { createTheme } from "@mui/material";
+import {
+  BitcoinNetwork,
+  SwapDriverKind,
+  SwapDriverPhase,
+  SyncStartupTargetState,
+} from "gui-shared/models";
 import {
   browserSettingsSlice,
   moneroNodeSuggestionsLoaded,
@@ -16,6 +22,10 @@ import {
 import { walletReady } from "@/state/walletSlice";
 import { BUILD_NETWORK } from "@/shared/lib/buildNetwork";
 import { walletSyncSlice } from "@/state/walletSyncSlice";
+import { historySlice } from "@/state/historySlice";
+import { swapsSlice } from "@/state/swapsSlice";
+import engineQueriesReducer from "@/state/engineQueriesSlice";
+import { engineEvent } from "@/protocol/engineEvent";
 import defaultMoneroNodes from "../../../../default-monero-nodes.json";
 import {
   BitcoinNodeSettings,
@@ -53,6 +63,9 @@ function makeStore() {
     reducer: {
       browserSettings: browserSettingsSlice.reducer,
       walletSync: walletSyncSlice.reducer,
+      history: historySlice.reducer,
+      swaps: swapsSlice.reducer,
+      engineQueries: engineQueriesReducer,
     },
   });
 }
@@ -85,6 +98,9 @@ async function type(input: HTMLInputElement, value: string) {
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
 }
+
+const rgb = (hex: string) =>
+  `rgb(${[1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16)).join(", ")})`;
 
 async function click(element: HTMLElement | null) {
   await act(async () => element!.click());
@@ -438,5 +454,69 @@ describe("settings that apply after a restart", () => {
       "https://other.exampleNot synced",
     ]);
     expect(item("sync-server-urls-test-all")).toBeNull();
+  });
+
+  it("shows a sync server that waits only for its whitelist as normal before the first swap", async () => {
+    const store = makeStore();
+    store.dispatch(setSyncServers("https://sync.example"));
+    store.dispatch(
+      engineEvent({
+        channelName: "SyncSummary",
+        event: {
+          type: "Configured",
+          content: {
+            servers: [
+              {
+                server_id: "waiting",
+                url: "https://sync.example",
+                health: { type: "Healthy", content: { confirmed_at_ms: 1 } },
+                quota_exceeded: false,
+                whitelist_pending: true,
+                startup: SyncStartupTargetState.Missing,
+              },
+            ],
+            startup: {
+              confirmed_targets: 0,
+              configured_targets: 1,
+              missing_targets: 1,
+              unconfirmed_targets: 0,
+            },
+            rows: [],
+          },
+        },
+      }),
+    );
+    await show(SyncServerSettings, store);
+    const row = () => item("sync-server-urls-row")!;
+    expect(row().textContent).toBe("https://sync.exampleNot synced");
+
+    await act(async () => {
+      store.dispatch(engineEvent({ channelName: "ResumableSwaps", event: [] }));
+      store.dispatch(
+        engineEvent({ channelName: "WalletTransactions", event: [] }),
+      );
+    });
+    expect(row().textContent).toBe(
+      "https://sync.exampleWaiting for first swap",
+    );
+    expect(getComputedStyle(row().firstElementChild!).backgroundColor).toBe(
+      rgb(createTheme().palette.info.main),
+    );
+
+    await act(async () => {
+      store.dispatch(
+        engineEvent({
+          channelName: "SwapDrivers",
+          event: [
+            {
+              swap_id: "running-swap",
+              kind: SwapDriverKind.Resume,
+              phase: SwapDriverPhase.Running,
+            },
+          ],
+        }),
+      );
+    });
+    expect(row().textContent).toBe("https://sync.exampleNot synced");
   });
 });

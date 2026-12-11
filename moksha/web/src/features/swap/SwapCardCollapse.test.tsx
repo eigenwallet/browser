@@ -236,6 +236,37 @@ describe("a collapsed swap card", () => {
     expect(store.getState().swapCards.expandedCards).toEqual({});
   });
 
+  it("opens on a click on the bar or on a caption of its stepper, and an open card stays open on such a click", async () => {
+    const store = createStore();
+    store.dispatch(
+      engineEvent({
+        channelName: "SwapProgress",
+        event: { swap_id: swapId, event: lockTx },
+      }),
+    );
+    await renderCard(store);
+    const clickInStepper = (selector: string) =>
+      act(async () => stepper()!.querySelector<HTMLElement>(selector)!.click());
+    const bar = "li > div";
+    const caption = "li > span";
+
+    for (const part of [bar, caption]) {
+      expect(shown(find(`swap-pane-${swapId}`))).toBe(false);
+
+      await clickInStepper(part);
+
+      expect(shown(find(`swap-pane-${swapId}`))).toBe(true);
+      expect(store.getState().swapCards.expandedCards).toEqual({
+        [swapId]: true,
+      });
+
+      await clickInStepper(part);
+
+      expect(shown(find(`swap-pane-${swapId}`))).toBe(true);
+      await click(`swap-collapse-${swapId}`);
+    }
+  });
+
   it("keeps the suspend dialog open with the error of a failed suspend", async () => {
     const store = createStore();
     store.dispatch(

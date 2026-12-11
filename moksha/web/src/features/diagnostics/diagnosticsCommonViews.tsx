@@ -20,10 +20,11 @@ export const DIAGNOSTICS_SECTIONS = [
 ] as const;
 
 export type DiagnosticsSection = (typeof DIAGNOSTICS_SECTIONS)[number];
-export type Tone = "success" | "warning" | "error" | "disabled";
+export type Tone = "success" | "info" | "warning" | "error" | "disabled";
 
 const TONE_COLOR: Record<Tone, string> = {
   success: "success.main",
+  info: "info.main",
   warning: "warning.main",
   error: "error.main",
   disabled: "text.disabled",
