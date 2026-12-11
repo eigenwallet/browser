@@ -29,6 +29,7 @@ const isFirefox = process.env.MOKSHA_BUILD_TARGET === "firefox";
 const walletSettings = extensionSettings();
 const walletDefines = {
   "import.meta.env.VITE_SITE_URL": JSON.stringify(walletSettings.siteUrl),
+  "import.meta.env.VITE_ALERT_URL": JSON.stringify(walletSettings.alertUrl),
   "import.meta.env.VITE_MAINNET_SYNC_SERVER_URLS": JSON.stringify(
     walletSettings.syncServerUrls.join("\n"),
   ),

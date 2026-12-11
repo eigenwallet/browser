@@ -17,6 +17,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { engineSlice, engineDeathReceived } from "@/state/engineSlice";
 import { websiteStartChanged, websitesSlice } from "@/state/websitesSlice";
 import { makerSlice } from "@/state/makerSlice";
+import { devAlertsSlice } from "@/state/devAlertsSlice";
 import { captchaSlice } from "@/state/captchaSlice";
 import {
   bitcoinLockEstimateRequested,
@@ -80,6 +81,7 @@ function makeStore(load: "ready" | "loading" = "ready") {
         engine: engineSlice.reducer,
         websites: websitesSlice.reducer,
         maker: makerSlice.reducer,
+        devAlerts: devAlertsSlice.reducer,
         captcha: captchaSlice.reducer,
         bitcoinLock: bitcoinLockSlice.reducer,
         wallet: walletSlice.reducer,

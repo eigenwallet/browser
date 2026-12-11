@@ -1,11 +1,18 @@
 import release from "./firefox/release-settings.json";
 
-export function extensionSettings() {
+interface ExtensionSettings {
+  siteUrl: string;
+  syncServerUrls: string[];
+  alertUrl: string | null;
+}
+
+export function extensionSettings(): ExtensionSettings {
   const endToEnd = process.env.MOKSHA_E2E === "1";
-  const settings = endToEnd ? endToEndSettings() : release;
+  const settings: ExtensionSettings = endToEnd ? endToEndSettings() : release;
   if (!settings.syncServerUrls.length)
     throw new Error("The extension release must specify at least one sync server");
-  for (const value of [settings.siteUrl, ...settings.syncServerUrls]) {
+  const alertUrls = settings.alertUrl === null ? [] : [settings.alertUrl];
+  for (const value of [settings.siteUrl, ...settings.syncServerUrls, ...alertUrls]) {
     const url = new URL(value);
     if (url.username || url.password || url.search || url.hash)
       throw new Error("Extension URLs must not have credentials, a query or a fragment");
@@ -17,12 +24,12 @@ export function extensionSettings() {
   return settings;
 }
 
-function endToEndSettings() {
+function endToEndSettings(): ExtensionSettings {
   const siteUrl = process.env.VITE_SITE_URL;
   const syncServerUrls = (process.env.VITE_TESTNET_SYNC_SERVER_URLS ?? "")
     .split("\n")
     .map((url) => url.trim())
     .filter((url) => url !== "");
   if (!siteUrl) throw new Error("MOKSHA_E2E=1 needs VITE_SITE_URL");
-  return { siteUrl, syncServerUrls };
+  return { siteUrl, syncServerUrls, alertUrl: null };
 }
