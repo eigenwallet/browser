@@ -4,9 +4,9 @@ import {
   type DevAlert,
   type DevAlertSeverity,
 } from "@/state/devAlertsSlice";
+import { readJsonFile } from "./publicFile";
 
 const READ_INTERVAL_MS = 10 * 60 * 1000;
-const READ_TIMEOUT_MS = 30 * 1000;
 
 const MAX_ALERTS = 10;
 const MAX_TITLE_LENGTH = 60;
@@ -27,15 +27,8 @@ export function startDevAlerts(
 }
 
 async function readAlertFile(url: string, version: string): Promise<DevAlert[]> {
-  const response = await fetch(url, {
-    cache: "no-store",
-    credentials: "omit",
-    referrerPolicy: "no-referrer",
-    signal: AbortSignal.timeout(READ_TIMEOUT_MS),
-  });
-  if (!response.ok)
-    throw new Error(`The alert file answered with status ${response.status}`);
-  return parseAlertFile(await response.json(), version, Date.now());
+  const file = await readJsonFile(url, "alert file");
+  return parseAlertFile(file, version, Date.now());
 }
 
 export function parseAlertFile(

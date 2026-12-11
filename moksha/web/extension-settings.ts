@@ -4,6 +4,8 @@ interface ExtensionSettings {
   siteUrl: string;
   syncServerUrls: string[];
   alertUrl: string | null;
+  websiteUrl: string | null;
+  latestReleaseUrl: string | null;
 }
 
 export function extensionSettings(): ExtensionSettings {
@@ -12,7 +14,20 @@ export function extensionSettings(): ExtensionSettings {
   if (!settings.syncServerUrls.length)
     throw new Error("The extension release must specify at least one sync server");
   const alertUrls = settings.alertUrl === null ? [] : [settings.alertUrl];
-  for (const value of [settings.siteUrl, ...settings.syncServerUrls, ...alertUrls]) {
+  if ((settings.websiteUrl === null) !== (settings.latestReleaseUrl === null))
+    throw new Error(
+      "The release check needs both the extension website and the latest release",
+    );
+  const releaseUrls =
+    settings.websiteUrl === null || settings.latestReleaseUrl === null
+      ? []
+      : [settings.websiteUrl, settings.latestReleaseUrl];
+  for (const value of [
+    settings.siteUrl,
+    ...settings.syncServerUrls,
+    ...alertUrls,
+    ...releaseUrls,
+  ]) {
     const url = new URL(value);
     if (url.username || url.password || url.search || url.hash)
       throw new Error("Extension URLs must not have credentials, a query or a fragment");
@@ -31,5 +46,11 @@ function endToEndSettings(): ExtensionSettings {
     .map((url) => url.trim())
     .filter((url) => url !== "");
   if (!siteUrl) throw new Error("MOKSHA_E2E=1 needs VITE_SITE_URL");
-  return { siteUrl, syncServerUrls, alertUrl: null };
+  return {
+    siteUrl,
+    syncServerUrls,
+    alertUrl: null,
+    websiteUrl: null,
+    latestReleaseUrl: null,
+  };
 }

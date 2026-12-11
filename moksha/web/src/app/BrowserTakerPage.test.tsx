@@ -29,6 +29,7 @@ import { widgetSlice } from "@/state/widgetSlice";
 import { historySlice } from "@/state/historySlice";
 import { walletSyncSlice } from "@/state/walletSyncSlice";
 import { devAlertsSlice } from "@/state/devAlertsSlice";
+import { releaseSlice } from "@/state/releaseSlice";
 import { engineEvent } from "@/protocol/engineEvent";
 import {
   WalletSetupRoute,
@@ -71,6 +72,7 @@ function makeStore() {
       wallet: walletSlice.reducer,
       walletSync: walletSyncSlice.reducer,
       devAlerts: devAlertsSlice.reducer,
+      release: releaseSlice.reducer,
       widget: widgetSlice.reducer,
       browserSettings: browserSettingsSlice.reducer,
       swaps: swapsSlice.reducer,

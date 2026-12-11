@@ -11,6 +11,11 @@ import { makerSlice } from "@/state/makerSlice";
 import { BUILD_NETWORK } from "@/shared/lib/buildNetwork";
 import { engineEvent } from "@/protocol/engineEvent";
 import { walletSyncSlice } from "@/state/walletSyncSlice";
+import {
+  releaseRead,
+  releaseReadFailed,
+  releaseSlice,
+} from "@/state/releaseSlice";
 import { engineResourcesSlice } from "./engineResourcesSlice";
 import { swapCardsSlice } from "@/state/swapCardsSlice";
 import { swapsSlice } from "@/state/swapsSlice";
@@ -69,6 +74,7 @@ async function render() {
       engineQueries: engineQueriesReducer,
       engineResources: engineResourcesSlice.reducer,
       walletSync: walletSyncSlice.reducer,
+      release: releaseSlice.reducer,
       rates: ratesReducer,
       settings: settingsReducer,
       rpc: () => ({ state: { approvalRequests: {} } }),
@@ -472,6 +478,23 @@ it("shows a whitelist refusal before the first swap as normal, and every other r
   });
   expect(overviewRow("Sync")).toBe("SyncNeeds attention");
   expect(section("sync").getAttribute("data-tone")).toBe("warning");
+});
+
+it("shows what the release check last found in the Build section", async () => {
+  const store = await render();
+  await act(async () => section("build").click());
+  const latest = () =>
+    container.querySelector('[data-testid="moksha-latest-release"]')
+      ?.textContent;
+  expect(latest()).toBe("Not checked");
+
+  await act(async () =>
+    store.dispatch(releaseRead({ version: "1.3.0", newer: true })),
+  );
+  expect(latest()).toBe("1.3.0");
+
+  await act(async () => store.dispatch(releaseReadFailed("NetworkError")));
+  expect(latest()).toBe("Check failed: NetworkError");
 });
 
 function dialError(peerId: string, error: string, atMs: number) {

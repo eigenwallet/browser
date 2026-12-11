@@ -6,6 +6,8 @@ interface ImportMetaEnv {
   readonly VITE_SITE_MAKER?: string;
   readonly VITE_SITE_URL: string;
   readonly VITE_ALERT_URL?: string | null;
+  readonly VITE_WEBSITE_URL?: string | null;
+  readonly VITE_LATEST_RELEASE_URL?: string | null;
   readonly VITE_FIREFOX_EXTENSION: boolean;
   readonly VITE_EXTENSION_DEVELOPMENT: boolean;
   readonly VITE_MAINNET_SYNC_SERVER_URLS?: string;
