@@ -12,7 +12,6 @@ import {
   NARROW_TABLE,
   type DataColumn,
 } from "@/shared/ui/DataTable";
-import { extensionApi } from "@/shared/lib/extensionApi";
 import { useBrowserSelector } from "@/state/store";
 import { selectEngineLifecycle } from "@/state/engineSlice";
 import { selectPreRunStartFlow } from "@/state/swapsSlice";
@@ -91,7 +90,6 @@ export default function SwapSites({
           setup: settingUp ? { site: setupSite, origin: setupOrigin } : null,
           engineRunning,
           defaultOrigin,
-          privateContext: extensionApi().extension.inIncognitoContext,
         });
 
   const running = useRef(false);
@@ -101,7 +99,7 @@ export default function SwapSites({
     setOpening(row.key);
     setError(null);
     try {
-      await openExtensionSite(row.origin, row.privateWindow);
+      await openExtensionSite(row.origin);
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure));
     } finally {
@@ -260,16 +258,6 @@ function SiteLine({ row }: { row: SwapSiteRow }) {
       >
         {row.origin === null ? "Swap setup" : host(row.origin)}
       </Typography>
-      {row.privateWindow === true && (
-        <Typography
-          variant="caption"
-          color="text.secondary"
-          data-testid="swap-site-private"
-          sx={{ flex: "none", whiteSpace: "nowrap", ml: 0.5 }}
-        >
-          Private window
-        </Typography>
-      )}
     </Box>
   );
 }
@@ -423,7 +411,7 @@ function SiteButton({
       busy={busy}
       onClick={onClick}
       data-testid="swap-site-action"
-      aria-label={`${label}: ${host(row.origin)}${row.privateWindow ? ", private window" : ""}`}
+      aria-label={`${label}: ${host(row.origin)}`}
       sx={ROW_BUTTON_SX}
     >
       {label}

@@ -99,7 +99,6 @@ beforeEach(() => {
       onUserSettingsChanged: listeners,
     },
     extension: {
-      inIncognitoContext: false,
       isAllowedIncognitoAccess: vi.fn(async () => true),
     },
     storage: { onChanged: listeners },

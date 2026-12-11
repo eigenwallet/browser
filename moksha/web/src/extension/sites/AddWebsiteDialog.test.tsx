@@ -19,7 +19,6 @@ function stubExtension({
 } = {}) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("browser", {
-    extension: { inIncognitoContext: false },
     runtime: { sendMessage },
     permissions: { request },
   });
@@ -29,14 +28,13 @@ function stubExtension({
 it("requests host permission before enabling a non-standard site, and skips it otherwise", async () => {
   const { sendMessage, request } = stubExtension();
   await setWebsiteAccess(
-    { origin: "https://swap.test:8443", privateWindow: false, standard: false },
+    { origin: "https://swap.test:8443", standard: false },
     true,
   );
   expect(request).toHaveBeenCalledWith({ origins: ["https://swap.test/*"] });
   expect(sendMessage).toHaveBeenCalledWith({
     type: "moksha-set-site",
     origin: "https://swap.test:8443",
-    privateWindow: false,
     enabled: true,
   });
 
@@ -44,20 +42,17 @@ it("requests host permission before enabling a non-standard site, and skips it o
   sendMessage.mockClear();
   request.mockResolvedValueOnce(false);
   await expect(
-    setWebsiteAccess(
-      { origin: "https://denied.test", privateWindow: false, standard: false },
-      true,
-    ),
+    setWebsiteAccess({ origin: "https://denied.test", standard: false }, true),
   ).rejects.toThrow("Firefox did not give the extension access");
   expect(sendMessage).not.toHaveBeenCalled();
 
   request.mockClear();
   await setWebsiteAccess(
-    { origin: "https://standard.test", privateWindow: true, standard: true },
+    { origin: "https://standard.test", standard: true },
     true,
   );
   await setWebsiteAccess(
-    { origin: "https://swap.test:8443", privateWindow: false, standard: false },
+    { origin: "https://swap.test:8443", standard: false },
     false,
   );
   expect(request).not.toHaveBeenCalled();
@@ -91,9 +86,7 @@ it("picks an open tab, clears a denied-permission error on back, and closes on e
   document.body.append(host);
   const root = createRoot(host);
   try {
-    await act(async () =>
-      root.render(<AddWebsiteDialog privateWindow={false} onClose={onClose} />),
-    );
+    await act(async () => root.render(<AddWebsiteDialog onClose={onClose} />));
     const title = () => document.body.querySelector('[role="dialog"] h2');
     expect(document.activeElement).toBe(title());
     expect(title()?.textContent).toBe("Add a website from an open tab");
@@ -145,7 +138,6 @@ it("picks an open tab, clears a denied-permission error on back, and closes on e
     expect(sendMessage).toHaveBeenLastCalledWith({
       type: "moksha-set-site",
       origin: "https://swap.test",
-      privateWindow: false,
       enabled: true,
     });
     expect(onClose).toHaveBeenCalledOnce();

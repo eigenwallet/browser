@@ -104,8 +104,6 @@ interface ExtensionBrowser {
       top?: number;
       incognito: boolean;
     }): Promise<ExtensionWindow>;
-    create(options: { url: string; incognito: boolean }): Promise<ExtensionWindow>;
-    getAll(options: { windowTypes: "normal"[] }): Promise<ExtensionWindow[]>;
     update(
       windowId: number,
       options: {

@@ -36,13 +36,12 @@ describe("websitesSlice", () => {
     expect(state).toMatchObject({ start: null });
   });
 
-  it("names each connected origin once", () => {
+  it("names the connected origins in order", () => {
     const state = reduce(
       undefined,
       connectedWebsitesChanged([
-        { origin: "https://b.test", privateWindow: false, makers: [kestrel] },
-        { origin: "https://a.test", privateWindow: false, makers: [kestrel] },
-        { origin: "https://b.test", privateWindow: true, makers: [harbor] },
+        { origin: "https://b.test", makers: [kestrel] },
+        { origin: "https://a.test", makers: [harbor] },
       ]),
     );
     expect(selectConnectedOrigins({ websites: state })).toEqual([
@@ -53,32 +52,27 @@ describe("websitesSlice", () => {
 });
 
 describe("connectedWebsites", () => {
-  it("gives each origin and window scope one entry, with each maker once", () => {
+  it("gives each origin one entry, with each maker once", () => {
     expect(
       connectedWebsites([
-        { origin: "https://a.test", privateWindow: false, maker: kestrel },
-        { origin: "https://b.test", privateWindow: false, maker: harbor },
+        { origin: "https://a.test", maker: kestrel },
+        { origin: "https://b.test", maker: harbor },
         {
           origin: "https://a.test",
-          privateWindow: false,
           maker: { label: "Other name", peerId: kestrel.peerId },
         },
-        { origin: "https://a.test", privateWindow: true, maker: kestrel },
-        { origin: "https://a.test", privateWindow: false, maker: harbor },
+        { origin: "https://a.test", maker: harbor },
       ]),
     ).toEqual([
-      { origin: "https://a.test", privateWindow: false, makers: [kestrel, harbor] },
-      { origin: "https://b.test", privateWindow: false, makers: [harbor] },
-      { origin: "https://a.test", privateWindow: true, makers: [kestrel] },
+      { origin: "https://a.test", makers: [kestrel, harbor] },
+      { origin: "https://b.test", makers: [harbor] },
     ]);
   });
 
   it("keeps only the maker's name and peer ID", () => {
     const maker = { ...kestrel, address: "/dns4/maker.test/tcp/1", routes: [] };
     expect(
-      connectedWebsites([
-        { origin: "https://a.test", privateWindow: false, maker },
-      ])[0].makers,
+      connectedWebsites([{ origin: "https://a.test", maker }])[0].makers,
     ).toEqual([kestrel]);
   });
 });
@@ -88,7 +82,7 @@ it("gives a wallet tab the background page's websites", () => {
   owner = reduce(
     owner,
     connectedWebsitesChanged([
-      { origin: "https://site.test", privateWindow: true, makers: [kestrel] },
+      { origin: "https://site.test", makers: [kestrel] },
     ]),
   );
 
@@ -194,7 +188,6 @@ describe("the site of a swap setup", () => {
       sites: [
         {
           origin: start.origin,
-          privateWindow: false,
           enabled: true,
           standard: false,
           unreachedTabs: 0,
@@ -204,7 +197,6 @@ describe("the site of a swap setup", () => {
       setup: { site: selectSetupRowSite(store.getState()), origin: null },
       engineRunning: true,
       defaultOrigin: start.origin,
-      privateContext: false,
     });
     expect(rows.map((row) => [row.origin, row.action, row.blocked])).toEqual([
       [null, "finish", null],

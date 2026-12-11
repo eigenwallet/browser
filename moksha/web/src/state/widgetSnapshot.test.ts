@@ -335,7 +335,6 @@ it("gives a widget nothing of the connected websites or their makers", () => {
     connectedWebsitesChanged([
       {
         origin: "https://other-site.test",
-        privateWindow: true,
         makers: [{ label: "Other site maker", peerId: "12D3KooWOtherSite" }],
       },
     ]),

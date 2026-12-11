@@ -374,14 +374,11 @@ it("names the makers of each connected site, without the rest of the tag", () =>
   const first = f.serve();
   const second = f.serve(false, "https://orange.test", OTHER_MAKER);
   const same = f.serve();
-  const privateTab = f.serve(true);
+  const privateTab = f.serve(true, "https://orange.test", OTHER_MAKER);
+  const plum = f.serve(false, "https://plum.test");
   expect(connected()).toEqual([
-    {
-      origin: "https://orange.test",
-      privateWindow: false,
-      makers: [tag, other],
-    },
-    { origin: "https://orange.test", privateWindow: true, makers: [tag] },
+    { origin: "https://orange.test", makers: [tag, other] },
+    { origin: "https://plum.test", makers: [tag] },
   ]);
 
   first.close();
@@ -389,7 +386,9 @@ it("names the makers of each connected site, without the rest of the tag", () =>
   same.close();
   expect(connected()[0].makers).toEqual([other]);
   second.close();
+  expect(connected()[0].makers).toEqual([other]);
   privateTab.close();
+  plum.close();
   expect(connected()).toEqual([]);
 });
 
@@ -398,18 +397,19 @@ it("closes only the disabled site's widgets", async () => {
   const orange = f.serve();
   const privateOrange = f.serve(true);
   const other = f.serve(false, "https://other.test");
-  f.host.closeSites({ origin: "https://orange.test", privateWindow: false });
+  f.host.closeSites({ origin: "https://orange.test" });
   expect(orange.port.disconnect).toHaveBeenCalled();
+  expect(privateOrange.port.disconnect).toHaveBeenCalled();
   sync(orange, "late");
+  sync(privateOrange, "private");
   await Promise.resolve();
   expect(f.execute).not.toHaveBeenCalled();
-  sync(privateOrange, "private");
   sync(other, "other");
-  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
   f.host.closeSites();
   sync(other, "closed");
   await Promise.resolve();
-  expect(f.execute).toHaveBeenCalledTimes(2);
+  expect(f.execute).toHaveBeenCalledOnce();
 });
 
 it("keeps command completions private to the requesting widget", async () => {
@@ -1463,7 +1463,7 @@ it("tells the content script when it closed a widget, and whether a new frame ca
   ]);
 
   f.serve();
-  f.host.closeSites({ origin: "https://orange.test", privateWindow: false });
+  f.host.closeSites({ origin: "https://orange.test" });
   expect(closedNotices()).toEqual([
     [
       7,

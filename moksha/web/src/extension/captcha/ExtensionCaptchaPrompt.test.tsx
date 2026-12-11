@@ -173,7 +173,6 @@ it("shows a website prompt without an iframe and cancels through the shared regi
         connectedWebsitesChanged([
           {
             origin: "https://connected.test",
-            privateWindow: false,
             makers: [{ label: "Maker", peerId: "12D3KooWMaker" }],
           },
         ]),

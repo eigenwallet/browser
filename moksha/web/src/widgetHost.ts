@@ -51,7 +51,6 @@ import {
 
 export interface SiteFilter {
   origin?: string;
-  privateWindow?: boolean;
 }
 
 export interface WidgetRegistration {
@@ -134,23 +133,12 @@ export function createWidgetHost({
     );
   subscribe(syncCaptchas);
   syncCaptchas();
-  const clients = new Map<
-    (retry: boolean) => void,
-    { origin: string; privateWindow: boolean }
-  >();
-  const connections = new Set<{
-    origin: string;
-    privateWindow: boolean;
-    maker: WebsiteMaker;
-  }>();
+  const clients = new Map<(retry: boolean) => void, string>();
+  const connections = new Set<{ origin: string; maker: WebsiteMaker }>();
   const publishConnections = () =>
     dispatch(connectedWebsitesChanged(connectedWebsites(connections)));
-  const websiteConnected = (
-    origin: string,
-    privateWindow: boolean,
-    maker: WebsiteMaker,
-  ) => {
-    const connection = { origin, privateWindow, maker };
+  const websiteConnected = (origin: string, maker: WebsiteMaker) => {
+    const connection = { origin, maker };
     connections.add(connection);
     publishConnections();
     return () => {
@@ -227,7 +215,7 @@ export function createWidgetHost({
       (message) => send(message as WidgetHostMessage),
       () => close(true),
     );
-    const disconnectWebsite = websiteConnected(origin, privateWindow, {
+    const disconnectWebsite = websiteConnected(origin, {
       label: maker.label,
       peerId: makerPeer,
     });
@@ -245,7 +233,7 @@ export function createWidgetHost({
       if (retry !== undefined)
         void tellPage({ type: WIDGET_PORT_CLOSED, retry });
     };
-    clients.set(close, { origin, privateWindow });
+    clients.set(close, origin);
     port.onDisconnect.addListener(() => close());
 
     const startSwap = async (command: Command) => {
@@ -562,13 +550,9 @@ export function createWidgetHost({
     captchaSite.connect();
   }
 
-  function closeSites({ origin, privateWindow }: SiteFilter = {}) {
-    for (const [close, site] of clients) {
-      if (
-        origin === undefined ||
-        (origin === site.origin && privateWindow === site.privateWindow)
-      )
-        close(false);
+  function closeSites({ origin }: SiteFilter = {}) {
+    for (const [close, widgetOrigin] of clients) {
+      if (origin === undefined || origin === widgetOrigin) close(false);
     }
   }
 

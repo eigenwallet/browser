@@ -9,21 +9,12 @@ const sites = [
   {
     origin: origins[0],
     enabled: true,
-    privateWindow: false,
-    standard: true,
-    unreachedTabs: 0,
-  },
-  {
-    origin: origins[0],
-    enabled: true,
-    privateWindow: true,
     standard: true,
     unreachedTabs: 0,
   },
   {
     origin: origins[1],
     enabled: true,
-    privateWindow: false,
     standard: true,
     unreachedTabs: 0,
   },
@@ -65,12 +56,11 @@ function sitesPort() {
   };
 }
 
-it("changes the default separately from access permissions in the current window scope", async () => {
+it("changes the default separately from access permissions", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const sendMessage = vi.fn(async () => sites);
   const onDefault = vi.fn();
   vi.stubGlobal("browser", {
-    extension: { inIncognitoContext: false },
     runtime: { sendMessage, connect: sitesPort().connect },
     storage: { onChanged: { addListener: vi.fn(), removeListener: vi.fn() } },
   });
@@ -84,15 +74,14 @@ it("changes the default separately from access permissions in the current window
     );
     expect(
       element.querySelectorAll('[data-testid="swap-site-card"]'),
-    ).toHaveLength(3);
-    const radio = (origin: string, index: number) =>
-      element.querySelectorAll<HTMLInputElement>(
+    ).toHaveLength(2);
+    const radio = (origin: string) =>
+      element.querySelector<HTMLInputElement>(
         `input[type="radio"][aria-label="Use ${origin} by default"]`,
-      )[index];
-    expect(radio(origins[0], 0).checked).toBe(true);
-    expect(radio(origins[0], 1).disabled).toBe(true);
-    expect(radio(origins[1], 0).checked).toBe(false);
-    await act(async () => radio(origins[1], 0).click());
+      )!;
+    expect(radio(origins[0]).checked).toBe(true);
+    expect(radio(origins[1]).checked).toBe(false);
+    await act(async () => radio(origins[1]).click());
     expect(onDefault).toHaveBeenCalledWith(origins[1]);
     expect(sendMessage).not.toHaveBeenCalledWith(
       expect.objectContaining({ type: "moksha-set-site" }),
@@ -104,7 +93,6 @@ it("changes the default separately from access permissions in the current window
     expect(sendMessage).toHaveBeenLastCalledWith({
       type: "moksha-set-site",
       origin: origins[0],
-      privateWindow: false,
       enabled: false,
     });
   } finally {
@@ -114,17 +102,16 @@ it("changes the default separately from access permissions in the current window
 
 it("shows a site as enabled, with the error, when its change failed after it was stored", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  let listed = [{ ...sites[2], enabled: false }];
+  let listed = [{ ...sites[1], enabled: false }];
   let changed!: (changes: unknown, area: string) => void;
   const sendMessage = vi.fn(async (message: { type: string }) => {
     if (message.type === "moksha-list-sites") return listed;
-    listed = [sites[2]];
+    listed = [sites[1]];
     changed({}, "session");
     await new Promise((resolve) => setTimeout(resolve));
     throw new Error("Firefox did not register the content script.");
   });
   vi.stubGlobal("browser", {
-    extension: { inIncognitoContext: false },
     runtime: { sendMessage, connect: sitesPort().connect },
     storage: {
       onChanged: {
@@ -161,10 +148,9 @@ it("shows a site as enabled, with the error, when its change failed after it was
 
 it("asks the person to reload the open tabs of a site that the widget did not reach", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  let listed = [{ ...sites[2], unreachedTabs: 1 }];
+  let listed = [{ ...sites[1], unreachedTabs: 1 }];
   const sitesChanged = sitesPort();
   vi.stubGlobal("browser", {
-    extension: { inIncognitoContext: false },
     runtime: {
       sendMessage: vi.fn(async () => listed),
       connect: sitesChanged.connect,
@@ -182,7 +168,7 @@ it("asks the person to reload the open tabs of a site that the widget did not re
     );
     expect(note()).toContain("Reload");
     expect(sitesChanged.connect).toHaveBeenCalledWith({ name: "moksha-sites" });
-    listed = [sites[2]];
+    listed = [sites[1]];
     await act(async () => sitesChanged.tell());
     expect(note()).toBeUndefined();
   } finally {
@@ -194,10 +180,9 @@ it("asks the person to reload the open tabs of a site that the widget did not re
 it("connects again after the background page restarts, and shows when it does not answer", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
-  let listed = [{ ...sites[2], unreachedTabs: 1 }];
+  let listed = [{ ...sites[1], unreachedTabs: 1 }];
   const background = sitesPort();
   vi.stubGlobal("browser", {
-    extension: { inIncognitoContext: false },
     runtime: {
       sendMessage: vi.fn(async () => listed),
       connect: background.connect,
@@ -216,7 +201,7 @@ it("connects again after the background page restarts, and shows when it does no
       ),
     );
     expect(element.textContent).toContain("Reload the open tab");
-    listed = [sites[2]];
+    listed = [sites[1]];
     await act(async () => background.stop());
     expect(cards()).toBe(0);
     expect(element.textContent).toContain("Loading swap sites");
@@ -244,14 +229,13 @@ it("connects again after the background page restarts, and shows when it does no
   }
 });
 
-it("lists each site as a row with its kind, its window and a button that opens it", async () => {
+it("lists each site as one row with its kind and a button that opens it", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const listed = [
     ...sites,
     {
       origin: "https://added.test:8443",
       enabled: false,
-      privateWindow: false,
       standard: false,
       unreachedTabs: 0,
     },
@@ -261,7 +245,6 @@ it("lists each site as a row with its kind, its window and a button that opens i
     message.type === "moksha-open-site" ? { ok: opened } : listed,
   );
   vi.stubGlobal("browser", {
-    extension: { inIncognitoContext: false },
     runtime: { sendMessage, connect: sitesPort().connect },
     storage: { onChanged: { addListener: vi.fn(), removeListener: vi.fn() } },
   });
@@ -280,15 +263,14 @@ it("lists each site as a row with its kind, its window and a button that opens i
       ...element.querySelectorAll<HTMLElement>('[data-testid="swap-site-card"]'),
     ];
     expect(rows.map((row) => row.querySelector("td:nth-child(2)")?.textContent)).toEqual([
-      "https://active.testBuilt in · Normal windows",
-      "https://active.testBuilt in · Private windows",
+      "https://active.testBuilt in",
       "https://other.testBuilt in",
       "https://added.test:8443Added",
     ]);
     const calls = sendMessage.mock.calls.length;
     await act(async () => {
       const open = element.querySelector<HTMLElement>(
-        'button[aria-label="Open https://active.test in a private window"]',
+        'button[aria-label="Open https://active.test"]',
       )!;
       open.click();
       open.click();
@@ -297,7 +279,6 @@ it("lists each site as a row with its kind, its window and a button that opens i
     expect(sendMessage).toHaveBeenLastCalledWith({
       type: "moksha-open-site",
       origin: "https://active.test",
-      privateWindow: true,
     });
     opened = false;
     await act(async () =>
@@ -310,7 +291,6 @@ it("lists each site as a row with its kind, its window and a button that opens i
     expect(sendMessage).toHaveBeenLastCalledWith({
       type: "moksha-open-site",
       origin: "https://added.test:8443",
-      privateWindow: false,
     });
     expect(element.querySelector('[role="alert"]')?.textContent).toBe(
       "The extension did not open this website",
@@ -328,7 +308,6 @@ it("lists each site as a row with its kind, its window and a button that opens i
 it("says when no site is known, and still offers to add one", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("browser", {
-    extension: { inIncognitoContext: false },
     runtime: {
       sendMessage: vi.fn(async () => []),
       connect: sitesPort().connect,

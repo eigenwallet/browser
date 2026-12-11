@@ -4,7 +4,7 @@ import type {
   WebsiteSite,
 } from "@/state/websitesSlice";
 import { ENGINE_STOPPED_TITLE } from "@/features/engine-status/engineStopped";
-import { swapSiteKey, type SwapSite } from "@/extension/sites/useSwapSites";
+import type { SwapSite } from "@/extension/sites/useSwapSites";
 
 export const SETUP_BLOCKS = "Finish the swap setup in the popup first";
 
@@ -25,13 +25,11 @@ type RowBase = {
 export type SiteLinkRow = RowBase & {
   action: Exclude<SiteAction, "finish">;
   origin: string;
-  privateWindow: boolean;
 };
 
 export type SetupRow = RowBase & {
   action: "finish";
   origin: string | null;
-  privateWindow: boolean | null;
 };
 
 export type SwapSiteRow = SiteLinkRow | SetupRow;
@@ -49,32 +47,26 @@ export function swapSiteRows({
   setup,
   engineRunning,
   defaultOrigin,
-  privateContext,
 }: {
   sites: SwapSite[];
   connected: ConnectedWebsite[];
   setup: SwapSetup | null;
   engineRunning: boolean;
   defaultOrigin: string;
-  privateContext: boolean;
 }): SwapSiteRow[] {
-  const isDefault = (site: SwapSite) =>
-    site.origin === defaultOrigin && site.privateWindow === privateContext;
+  const isDefault = (site: SwapSite) => site.origin === defaultOrigin;
   const enabled = sites
     .filter((site) => site.enabled)
     .sort((a, b) => Number(isDefault(b)) - Number(isDefault(a)));
   const connection = (site: SwapSite) =>
-    connected.find((other) => swapSiteKey(other) === swapSiteKey(site));
+    connected.find((other) => other.origin === site.origin);
   const anyConnected = enabled.some((site) => connection(site) !== undefined);
-  const setupSite = setup?.site ?? null;
-  const setupKey = setupSite === null ? null : swapSiteKey(setupSite);
+  const setupOrigin = setup?.site?.origin ?? null;
   const missing =
-    setupSite !== null &&
-    !enabled.some((site) => swapSiteKey(site) === setupKey)
+    setupOrigin !== null && !enabled.some((site) => site.origin === setupOrigin)
       ? [
           {
-            origin: setupSite.origin,
-            privateWindow: setupSite.privateWindow,
+            origin: setupOrigin,
             enabled: true,
             standard: false,
             unreachedTabs: 0,
@@ -90,13 +82,12 @@ export function swapSiteRows({
   } as const;
   const rows = [...missing, ...enabled].map((site): SwapSiteRow => {
     const row = {
-      key: swapSiteKey(site),
+      key: site.origin,
       origin: site.origin,
-      privateWindow: site.privateWindow,
       standard: site.standard,
       unreachedTabs: site.unreachedTabs,
     };
-    if (row.key === setupKey) return { ...row, ...setupRow };
+    if (row.origin === setupOrigin) return { ...row, ...setupRow };
     let blocked: string | null = null;
     if (!engineRunning) blocked = ENGINE_STOPPED_TITLE;
     else if (setup !== null) blocked = SETUP_BLOCKS;
@@ -134,7 +125,6 @@ export function swapSiteRows({
     {
       key: SETUP_ROW_KEY,
       origin: setup.origin,
-      privateWindow: null,
       standard: false,
       unreachedTabs: 0,
       ...setupRow,
