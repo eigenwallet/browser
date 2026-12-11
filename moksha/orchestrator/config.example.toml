@@ -5,8 +5,8 @@ github_token = "github_pat_..."
 [page]
 network = "mainnet"
 maker_address = ""
-hostname = "demo-mainnet.eigenwallet.org"
-sync_server_urls = ["https://demo-mainnet.eigenwallet.org/sync"]
+hostname = "swap.example.org"
+sync_server_urls = ["https://swap.example.org/sync"]
 
 [sync_server]
 whitelist_url = "https://list.example.org/peers"
