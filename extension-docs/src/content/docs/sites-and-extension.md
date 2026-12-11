@@ -22,7 +22,6 @@ Under the swaps, the **Swap sites** table lists the allowed swap sites.
 Each row shows the site, its status and a button.
 The **Site** column shows the host of the site on one line.
 A host that is too long fades out at the end. Hold the pointer over it to see the full address.
-A row for private windows has the tag **Private window** after the host.
 The default site comes first.
 
 The status is a dot and a word:
@@ -39,7 +38,7 @@ To see the maker that a connected site names, hold the pointer over **Connected*
 **Add a site**, in the head of the table, opens **Settings** > **Sites**.
 
 <figure>
-<a href="/screenshots/swap-sites.webp"><img src="/screenshots/swap-sites.webp" alt="The Swap tab with the Swap sites table: a connected site with a Swap button, two sites that are not open, one of them tagged Private window, and a site that needs a reload with Go to tab" width="1040" height="800"></a>
+<a href="/screenshots/swap-sites.webp"><img src="/screenshots/swap-sites.webp" alt="The Swap tab with the Swap sites table: a connected site with a Swap button, two sites that are not open, and a site that needs a reload with Go to tab" width="1040" height="800"></a>
 </figure>
 
 ### While a swap sets up
@@ -81,7 +80,7 @@ After a restart of Firefox, add it again.
 Open **Settings** > **Sites**.
 The **Swap sites** table has one row for each site.
 Each row says whether the site is built in or added.
-Normal and private windows have separate rows; see [private windows](/private-windows).
+A site has the same access in normal and private windows; see [private windows](/private-windows).
 
 - The **Allowed** switch allows or blocks the site.
   When you turn it off, the swap form on the site's open tabs closes immediately.
@@ -90,7 +89,6 @@ Normal and private windows have separate rows; see [private windows](/private-wi
 - **Default** selects the site that the **Swap** tab lists first.
   You can select only an allowed site.
 - The arrow at the end of a row opens the site, or brings its open tab to the front.
-  A row for private windows opens the site in a private window, and a row for normal windows in a normal window.
   The arrow works only for an allowed site, and it does not change the access.
 
 <figure>
@@ -115,7 +113,7 @@ The site's own scripts cannot read the form, and the extension sends them no mes
 - Each built-in site and each site that you added can see that the extension is installed, its network and its version.
   It can see this on every port of its host, in normal windows, and in private windows if you allow the extension there; see [private windows](/private-windows).
   A built-in site can see this also when you turn it off.
-  An added site can see this in both kinds of window while you allow it in one of them.
+  An added site can see this while you allow it.
   After you turn a site off, its open tabs can still see this until they reload.
 
 The site can cover or move the form.
