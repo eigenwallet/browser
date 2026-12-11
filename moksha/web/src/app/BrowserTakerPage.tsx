@@ -34,6 +34,7 @@ import {
 } from "@/features/wallet/walletOperationViews";
 import BrowserAppShell, { StartingAppShell } from "./BrowserAppShell";
 import DevAlerts from "@/features/dev-alerts/DevAlerts";
+import ReleaseNotice from "@/features/release/ReleaseNotice";
 import { BaseControls } from "./walletWindowTheme";
 import BrowserStatusBar from "./BrowserStatusBar";
 import BrowserDiagnosticsPanel from "@/features/diagnostics/BrowserDiagnosticsPanel";
@@ -170,6 +171,7 @@ export default function BrowserTakerPage() {
             }}
           >
             <DevAlerts />
+            <ReleaseNotice />
             <EngineDeathPane engine={engine} />
             <WalletSetupFailurePane />
           </Box>

@@ -30,6 +30,10 @@ const walletSettings = extensionSettings();
 const walletDefines = {
   "import.meta.env.VITE_SITE_URL": JSON.stringify(walletSettings.siteUrl),
   "import.meta.env.VITE_ALERT_URL": JSON.stringify(walletSettings.alertUrl),
+  "import.meta.env.VITE_WEBSITE_URL": JSON.stringify(walletSettings.websiteUrl),
+  "import.meta.env.VITE_LATEST_RELEASE_URL": JSON.stringify(
+    walletSettings.latestReleaseUrl,
+  ),
   "import.meta.env.VITE_MAINNET_SYNC_SERVER_URLS": JSON.stringify(
     walletSettings.syncServerUrls.join("\n"),
   ),

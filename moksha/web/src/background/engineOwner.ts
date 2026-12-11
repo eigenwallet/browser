@@ -1,4 +1,8 @@
-import { WalletOperationKind, type Command } from "gui-shared/models";
+import {
+  BitcoinNetwork,
+  WalletOperationKind,
+  type Command,
+} from "gui-shared/models";
 import {
   PERSISTED_KEYS,
   persistSettings,
@@ -88,6 +92,8 @@ import { loadSwapOrigins } from "@/swapOrigins";
 import { createWalletUiHost } from "./walletUiHost";
 import { startDevAlerts } from "./devAlerts";
 import { devAlertsLoaded } from "@/state/devAlertsSlice";
+import { startReleaseCheck } from "./releaseCheck";
+import { releaseRead, releaseReadFailed } from "@/state/releaseSlice";
 import type { BrowserStorageDiagnostics } from "@/protocol/storageDiagnostics";
 
 let owner: WorkerConnection | null = null;
@@ -514,6 +520,20 @@ export async function startEngineOwner({
         held = holds;
       });
     });
+  const websiteUrl = import.meta.env.VITE_WEBSITE_URL;
+  const latestReleaseUrl = import.meta.env.VITE_LATEST_RELEASE_URL;
+  if (
+    typeof websiteUrl === "string" &&
+    typeof latestReleaseUrl === "string" &&
+    BUILD_NETWORK === BitcoinNetwork.Mainnet
+  )
+    startReleaseCheck(
+      websiteUrl,
+      latestReleaseUrl,
+      import.meta.env.VITE_MOKSHA_VERSION,
+      (release) => store.dispatch(releaseRead(release)),
+      (error) => store.dispatch(releaseReadFailed(error)),
+    );
 
   console.info(
     recovering

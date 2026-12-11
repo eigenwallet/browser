@@ -1,9 +1,16 @@
 import { Box, Button, Typography } from "@mui/material";
 import { useState } from "react";
 import { writeClipboard } from "@/shared/lib/clipboard";
+import { useBrowserSelector } from "@/state/store";
+import {
+  selectNewestRelease,
+  selectReleaseReadError,
+} from "@/state/releaseSlice";
 import { Section, TILE_SX } from "./diagnosticsCommonViews";
 
 export function BuildPane() {
+  const newest = useBrowserSelector(selectNewestRelease);
+  const readError = useBrowserSelector(selectReleaseReadError);
   return (
     <Section title="Build">
       <Box
@@ -18,6 +25,11 @@ export function BuildPane() {
           label="Release"
           value={import.meta.env.VITE_MOKSHA_VERSION}
           testId="moksha-version"
+        />
+        <BuildRow
+          label="Latest release"
+          value={latestRelease(newest?.version ?? null, readError)}
+          testId="moksha-latest-release"
         />
         <BuildRow
           label="eigenwallet/core"
@@ -37,6 +49,11 @@ export function BuildPane() {
       </Box>
     </Section>
   );
+}
+
+function latestRelease(newest: string | null, readError: string | null) {
+  if (readError !== null) return `Check failed: ${readError}`;
+  return newest ?? "Not checked";
 }
 
 function BuildRow({

@@ -9,6 +9,11 @@ import { browserSettingsSlice } from "@/state/browserSettingsSlice";
 import { walletSyncSlice } from "@/state/walletSyncSlice";
 import { historySlice } from "@/state/historySlice";
 import { swapsSlice } from "@/state/swapsSlice";
+import {
+  releaseNoticeClosed,
+  releaseRead,
+  releaseSlice,
+} from "@/state/releaseSlice";
 import engineQueriesReducer from "@/state/engineQueriesSlice";
 import { engineEvent } from "@/protocol/engineEvent";
 import type { SyncSummary } from "gui-shared/models";
@@ -34,6 +39,7 @@ describe("status bar", () => {
         throw new TypeError("Failed to fetch");
       }),
     );
+    vi.stubEnv("VITE_WEBSITE_URL", "https://website.test/");
     vi.useFakeTimers();
     container = document.createElement("div");
     document.body.append(container);
@@ -45,6 +51,7 @@ describe("status bar", () => {
     container.remove();
     vi.useRealTimers();
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
   });
 
   function makeStore() {
@@ -55,6 +62,7 @@ describe("status bar", () => {
         walletSync: walletSyncSlice.reducer,
         history: historySlice.reducer,
         swaps: swapsSlice.reducer,
+        release: releaseSlice.reducer,
         engineQueries: engineQueriesReducer,
       },
     });
@@ -101,6 +109,31 @@ describe("status bar", () => {
     expect(item("app-wallet-open")?.getAttribute("href")).toBe("#wallet");
     expect(item("app-wallet-open")?.hasAttribute("aria-label")).toBe(false);
     expect(item("app-wallet-open")?.className).not.toContain("Mui-disabled");
+  });
+
+  it("links to the extension website while a release is newer, also after the user closed the notice", async () => {
+    const store = makeStore();
+    await render(store, true, true);
+    expect(item("app-status-update")).toBeNull();
+
+    await act(async () =>
+      store.dispatch(releaseRead({ version: "1.2.0", newer: false })),
+    );
+    expect(item("app-status-update")).toBeNull();
+
+    await act(async () =>
+      store.dispatch(releaseRead({ version: "1.3.0", newer: true })),
+    );
+    const link = item("app-status-update") as HTMLAnchorElement;
+    expect(link.textContent).toBe("Update available");
+    expect(link.title).toBe("Eigenwallet 1.3.0 is available");
+    expect(link.href).toBe("https://website.test/");
+    expect(link.target).toBe("_blank");
+    expect(link.rel).toBe("noopener");
+    expect(link.previousElementSibling).toBe(item("app-wallet-open"));
+
+    await act(async () => store.dispatch(releaseNoticeClosed("1.3.0")));
+    expect(item("app-status-update")).not.toBeNull();
   });
 
   it("counts the endpoints that answer, and links each and the engine to its Settings tab", async () => {

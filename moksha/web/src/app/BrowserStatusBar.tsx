@@ -1,11 +1,15 @@
 import { Box, ButtonBase } from "@mui/material";
-import { AccountBalanceWalletOutlined } from "@mui/icons-material";
+import {
+  AccountBalanceWalletOutlined,
+  ArrowCircleUpOutlined,
+} from "@mui/icons-material";
 import type { ReactNode } from "react";
 import { type EngineState } from "@/engine-client/useEngine";
 import { useBrowserSelector } from "@/state/store";
 import { selectEndpoints } from "@/state/browserSettingsSlice";
 import { selectSyncSummary } from "@/state/walletSyncSlice";
 import { selectNoSwapStarted } from "@/state/historySlice";
+import { selectNewerRelease } from "@/state/releaseSlice";
 import { useEndpointProbes } from "@/features/settings/useEndpointProbes";
 import { endpointReachability } from "@/shared/lib/endpoints";
 import { routeHash, settingsHash } from "./routes";
@@ -108,6 +112,7 @@ export default function BrowserStatusBar({
         sx={ITEM_SX}
         compact={NARROW_BAR}
       />
+      <UpdateLink />
       <Box sx={{ flex: 1 }} />
       <StatusLink
         testId="app-status-bitcoin"
@@ -151,6 +156,28 @@ export default function BrowserStatusBar({
         Engine
       </StatusLink>
     </Box>
+  );
+}
+
+function UpdateLink() {
+  const version = useBrowserSelector(selectNewerRelease);
+  const websiteUrl = import.meta.env.VITE_WEBSITE_URL;
+  if (version === null || typeof websiteUrl !== "string") return null;
+  return (
+    <ButtonBase
+      data-testid="app-status-update"
+      href={websiteUrl}
+      target="_blank"
+      rel="noopener"
+      title={`Eigenwallet ${version} is available`}
+      className={INSET_FOCUS}
+      sx={ITEM_SX}
+    >
+      <ArrowCircleUpOutlined sx={{ fontSize: 18, color: "info.main" }} />
+      <Box component="span" sx={{ [NARROW_BAR]: VISUALLY_HIDDEN }}>
+        Update available
+      </Box>
+    </ButtonBase>
   );
 }
 
