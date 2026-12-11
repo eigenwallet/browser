@@ -208,7 +208,7 @@ beforeEach(() => {
     },
   );
   vi.stubEnv("VITE_MAKER_ADDRESS", MAKER);
-  vi.stubEnv("VITE_SITE_URL", "https://demo-mainnet.eigenwallet.org/");
+  vi.stubEnv("VITE_SITE_URL", "https://atomic.orangefren.com/");
   HTMLElement.prototype.scrollIntoView = vi.fn();
   connection.current = { state: "connected" };
   verifying.active = false;

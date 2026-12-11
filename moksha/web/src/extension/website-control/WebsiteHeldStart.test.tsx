@@ -170,7 +170,7 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("navigator", { ...navigator, userActivation: { isActive: true } });
   vi.stubEnv("VITE_MAKER_ADDRESS", MAKER);
-  vi.stubEnv("VITE_SITE_URL", "https://demo-mainnet.eigenwallet.org/");
+  vi.stubEnv("VITE_SITE_URL", "https://atomic.orangefren.com/");
   HTMLElement.prototype.scrollIntoView = vi.fn();
   vi.mocked(sendCommand).mockReset();
   vi.mocked(sendCommand).mockResolvedValue(undefined);
