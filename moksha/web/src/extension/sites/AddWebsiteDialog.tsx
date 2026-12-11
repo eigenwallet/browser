@@ -39,13 +39,7 @@ function tabCaption({ title, tabs }: OpenSite) {
     .join(" ");
 }
 
-export default function AddWebsiteDialog({
-  privateWindow,
-  onClose,
-}: {
-  privateWindow: boolean;
-  onClose: () => void;
-}) {
+export default function AddWebsiteDialog({ onClose }: { onClose: () => void }) {
   const [sites, setSites] = useState<OpenSite[] | null>(null);
   const [chosen, setChosen] = useState<OpenSite | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -69,13 +63,10 @@ export default function AddWebsiteDialog({
   const enable = (site: OpenSite) => {
     setPending(true);
     setError(null);
-    setWebsiteAccess({ ...site, privateWindow }, true).then(
-      onClose,
-      (failure: unknown) => {
-        setError(String(failure));
-        setPending(false);
-      },
-    );
+    setWebsiteAccess(site, true).then(onClose, (failure: unknown) => {
+      setError(String(failure));
+      setPending(false);
+    });
   };
   return (
     <Dialog

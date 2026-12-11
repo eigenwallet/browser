@@ -9,14 +9,10 @@ export function usePreferredSwapSite() {
     : preferred;
 }
 
-export async function openExtensionSite(
-  origin: string,
-  privateWindow?: boolean,
-) {
+export async function openExtensionSite(origin: string) {
   const reply = (await extensionApi().runtime.sendMessage({
     type: "moksha-open-site",
     origin,
-    privateWindow,
   })) as { ok?: boolean } | undefined;
   if (reply?.ok !== true)
     throw new Error("The extension did not open this website");

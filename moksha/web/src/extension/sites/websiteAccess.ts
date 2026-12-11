@@ -3,7 +3,6 @@ import { extensionApi } from "@/shared/lib/extensionApi";
 
 export interface AccessibleSite {
   origin: string;
-  privateWindow: boolean;
   standard: boolean;
 }
 
@@ -24,7 +23,6 @@ export function setWebsiteAccess(
     await api.runtime.sendMessage({
       type: "moksha-set-site",
       origin: site.origin,
-      privateWindow: site.privateWindow,
       enabled,
     });
   });

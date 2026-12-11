@@ -8,15 +8,9 @@ const CONNECT_RETRY_MS = 250;
 export type SwapSite = {
   origin: string;
   enabled: boolean;
-  privateWindow: boolean;
   standard: boolean;
   unreachedTabs: number;
 };
-
-export const swapSiteKey = (site: {
-  origin: string;
-  privateWindow: boolean;
-}) => `${site.privateWindow}:${site.origin}`;
 
 export function reloadTabsText(unreachedTabs: number): string {
   return unreachedTabs === 1

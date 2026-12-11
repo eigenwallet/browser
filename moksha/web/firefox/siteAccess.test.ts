@@ -126,11 +126,6 @@ function fixture(
     },
     windows: {
       update: vi.fn(async (_id: number, _options: object) => ({})),
-      getAll: vi.fn(
-        async (_options: object): Promise<{ id: number; incognito: boolean }[]> =>
-          [],
-      ),
-      create: vi.fn(async (_options: object) => ({ id: 40 })),
     },
     scripting: {
       executeScript: vi.fn(async (_options: object) => []),
@@ -223,11 +218,8 @@ function fixture(
     );
     return frame;
   };
-  const setSite = (enabled: boolean, privateWindow = false, origin = SITE) =>
-    send(
-      { type: "moksha-set-site", origin, privateWindow, enabled },
-      walletSender,
-    );
+  const setSite = (enabled: boolean, origin = SITE) =>
+    send({ type: "moksha-set-site", origin, enabled }, walletSender);
   return {
     api,
     session,
@@ -271,7 +263,7 @@ function fixture(
 type Fixture = ReturnType<typeof fixture>;
 
 const OTHER = "https://swap.test";
-const OTHER_GRANT = `moksha-site:normal:${OTHER}`;
+const OTHER_GRANT = `moksha-site:${OTHER}`;
 
 const walletSender = {
   id: "moksha",
@@ -371,12 +363,7 @@ it("registers a widget for an allowed site with nothing to approve", async () =>
     captchaUrl: `${SITE}/swaps/captcha.html`,
   });
   expect(frame.port.disconnect).not.toHaveBeenCalled();
-  expect(f.session).toEqual({
-    [`moksha-site-seen:normal:${SITE}`]: {
-      origin: SITE,
-      privateWindow: false,
-    },
-  });
+  expect(f.session).toEqual({ [`moksha-site-seen:${SITE}`]: SITE });
 });
 
 it.each([
@@ -392,20 +379,12 @@ it.each([
       "not enabled",
     );
     expect(
-      await f.send(
-        {
-          type: "moksha-set-site",
-          origin,
-          privateWindow: false,
-          enabled: true,
-        },
-        website,
-      ),
+      await f.send({ type: "moksha-set-site", origin, enabled: true }, website),
     ).toBeUndefined();
     expect(
       await f.send({ type: "moksha-list-open-tabs" }, website),
     ).toBeUndefined();
-    await expect(f.setSite(true, false, origin)).rejects.toThrow(refusal);
+    await expect(f.setSite(true, origin)).rejects.toThrow(refusal);
     const sites = (await f.send(
       { type: "moksha-list-sites" },
       walletSender,
@@ -421,16 +400,16 @@ it("never grants a plain HTTP site, also with its host permission", async () => 
   const f = fixture([SITE], false, Promise.resolve(), [
     "http://plain.example/*",
   ]);
-  await expect(f.setSite(true, false, "http://plain.example")).rejects.toThrow(
+  await expect(f.setSite(true, "http://plain.example")).rejects.toThrow(
     "Only an HTTPS website",
   );
-  f.session["moksha-site:normal:http://plain.example"] = true;
+  f.session["moksha-site:http://plain.example"] = true;
   await expect(f.register("http://plain.example")).rejects.toThrow(
     "not enabled",
   );
 });
 
-it("gives an enabled site outside the list a widget like a listed site, for its window kind", async () => {
+it("gives an enabled site outside the list a widget like a listed site, in private and normal windows", async () => {
   const f = fixture();
   await f.grantHost(`${OTHER}/*`);
   f.api.tabs.query.mockResolvedValue([
@@ -438,7 +417,7 @@ it("gives an enabled site outside the list a widget like a listed site, for its 
     { id: 2, windowId: 8, url: `${OTHER}/offer`, incognito: true },
     { id: 3, windowId: 7, url: "https://other.test/" },
   ]);
-  expect(await f.setSite(true, false, OTHER)).toEqual({ ok: true });
+  expect(await f.setSite(true, OTHER)).toEqual({ ok: true });
   expect(f.session).toEqual({ [OTHER_GRANT]: true });
   expect(f.local).toEqual({});
   expect([...f.scripts.values()]).toEqual([
@@ -452,12 +431,12 @@ it("gives an enabled site outside the list a widget like a listed site, for its 
     },
   ]);
   await vi.waitFor(() =>
-    expect(f.api.scripting.executeScript).toHaveBeenCalledOnce(),
+    expect(f.api.scripting.executeScript).toHaveBeenCalledTimes(2),
   );
-  expect(f.api.scripting.executeScript).toHaveBeenCalledWith({
-    target: { tabId: 1, frameIds: [0] },
-    files: ["content.js"],
-  });
+  expect(f.api.scripting.executeScript.mock.calls).toEqual([
+    [{ target: { tabId: 1, frameIds: [0] }, files: ["content.js"] }],
+    [{ target: { tabId: 2, frameIds: [0] }, files: ["content.js"] }],
+  ]);
 
   const { nonce } = await f.register(`${OTHER}/swaps/btc?x=1`);
   const frame = await f.connect(nonce, {
@@ -473,38 +452,30 @@ it("gives an enabled site outside the list a widget like a listed site, for its 
     captchaUrl: `${OTHER}/swaps/captcha.html`,
   });
   expect(await f.send({ type: "moksha-list-sites" }, walletSender)).toEqual([
-    {
-      origin: SITE,
-      privateWindow: false,
-      enabled: true,
-      standard: true,
-      unreachedTabs: 0,
-    },
-    {
-      origin: OTHER,
-      privateWindow: false,
-      enabled: true,
-      standard: false,
-      unreachedTabs: 0,
-    },
+    { origin: SITE, enabled: true, standard: true, unreachedTabs: 0 },
+    { origin: OTHER, enabled: true, standard: false, unreachedTabs: 0 },
   ]);
-  await expect(
-    f.register(OTHER, { tab: { id: 2, incognito: true } }),
-  ).rejects.toThrow("not enabled");
+  const privateTab = { tab: { id: 2, incognito: true } };
+  const second = await f.connect(
+    (await f.register(OTHER, privateTab)).nonce,
+    privateTab,
+  );
+  await vi.waitFor(() => expect(f.host.serve).toHaveBeenCalledTimes(2));
+  expect(f.host.serve).toHaveBeenLastCalledWith(
+    second.port,
+    expect.objectContaining({ origin: OTHER, tabId: 2, privateWindow: true }),
+  );
   await expect(f.register(`${OTHER}:8443`)).rejects.toThrow("not enabled");
 });
 
 it("closes the widgets of a site that the Settings turn off, and gives its host back", async () => {
   const f = fixture();
   await f.grantHost(`${OTHER}/*`);
-  await f.setSite(true, false, OTHER);
+  await f.setSite(true, OTHER);
   const { nonce } = await f.register(OTHER);
-  await f.setSite(false, false, OTHER);
+  await f.setSite(false, OTHER);
   expect(f.host.closeSites).toHaveBeenCalledOnce();
-  expect(f.host.closeSites).toHaveBeenCalledWith({
-    origin: OTHER,
-    privateWindow: false,
-  });
+  expect(f.host.closeSites).toHaveBeenCalledWith({ origin: OTHER });
   expect(f.scripts.size).toBe(0);
   expect(f.api.permissions.remove).toHaveBeenCalledWith({
     origins: [`${OTHER}/*`],
@@ -518,12 +489,11 @@ it("closes the widgets of a site that the Settings turn off, and gives its host 
     await f.send({ type: "moksha-list-sites" }, walletSender),
   ).toContainEqual({
     origin: OTHER,
-    privateWindow: false,
     enabled: false,
     standard: false,
     unreachedTabs: 0,
   });
-  await expect(f.setSite(true, false, OTHER)).rejects.toThrow(
+  await expect(f.setSite(true, OTHER)).rejects.toThrow(
     "has not given the extension access",
   );
 });
@@ -536,7 +506,7 @@ it.each([
   async (_name, origin, area) => {
     const f = fixture();
     await f.grantHost(`${OTHER}/*`);
-    await f.setSite(true, false, OTHER);
+    await f.setSite(true, OTHER);
     const { nonce } = await f.register(origin);
     const order: string[] = [];
     f.host.serve.mockImplementation(() => order.push("serve"));
@@ -553,7 +523,7 @@ it.each([
       });
     const frame = f.connect(nonce, { tab: { id: 1, url: `${origin}/` } });
     await vi.waitFor(() => expect(release).toBeDefined());
-    const off = f.setSite(false, false, origin);
+    const off = f.setSite(false, origin);
     await new Promise((resolve) => setTimeout(resolve));
     release();
     await Promise.all([frame, off]);
@@ -574,7 +544,7 @@ it("makes the content script of an open page try again, and injects it only wher
     if (id !== 1) throw new Error("Receiving end does not exist");
     return true;
   });
-  await f.setSite(true, false, OTHER);
+  await f.setSite(true, OTHER);
   await vi.waitFor(() =>
     expect(f.api.scripting.executeScript).toHaveBeenCalledOnce(),
   );
@@ -625,7 +595,7 @@ it("gives the host permission back when the grant cannot be stored, and reports 
   vi.spyOn(f.api.storage.session, "set").mockRejectedValueOnce(
     new Error("Session storage is full"),
   );
-  await expect(f.setSite(true, false, OTHER)).rejects.toThrow(
+  await expect(f.setSite(true, OTHER)).rejects.toThrow(
     "Session storage is full",
   );
   expect(f.api.permissions.remove).toHaveBeenCalledWith({
@@ -637,15 +607,12 @@ it("gives the host permission back when the grant cannot be stored, and reports 
   await expect(f.register(OTHER)).rejects.toThrow("not enabled");
 });
 
-async function tabsToReload(f: Fixture, origin = OTHER, privateWindow = false) {
+async function tabsToReload(f: Fixture, origin = OTHER) {
   const sites = (await f.send({ type: "moksha-list-sites" }, walletSender)) as {
     origin: string;
-    privateWindow: boolean;
     unreachedTabs: number;
   }[];
-  return sites.find(
-    (site) => site.origin === origin && site.privateWindow === privateWindow,
-  )?.unreachedTabs;
+  return sites.find((site) => site.origin === origin)?.unreachedTabs;
 }
 
 it("reports a page that the widget did not reach, tells the Settings to reload it, and keeps the grant", async () => {
@@ -659,7 +626,7 @@ it("reports a page that the widget did not reach, tells the Settings to reload i
   f.api.scripting.executeScript.mockRejectedValueOnce(
     new Error("Missing host permission for the tab"),
   );
-  expect(await f.setSite(true, false, OTHER)).toEqual({ ok: true });
+  expect(await f.setSite(true, OTHER)).toEqual({ ok: true });
   await vi.waitFor(() =>
     expect(f.reportFailure).toHaveBeenCalledWith(
       OTHER,
@@ -709,20 +676,18 @@ it("answers only wallet pages on the Settings port, and tells none after it clos
   expect(website.port.postMessage).not.toHaveBeenCalled();
 });
 
-it("asks to reload a private window's page in its private row only, and reports no origin", async () => {
+it("asks to reload a private window's page in the row of its site, and reports no origin", async () => {
   const f = fixture();
   await f.grantHost(`${OTHER}/*`);
-  await f.setSite(true, false, OTHER);
   f.api.tabs.query.mockResolvedValue([
     { id: 1, windowId: 7, url: `${OTHER}/offer`, incognito: true },
   ]);
   f.api.scripting.executeScript.mockRejectedValueOnce(new Error("No access"));
-  await f.setSite(true, true, OTHER);
+  await f.setSite(true, OTHER);
   await vi.waitFor(() =>
     expect(f.reportFailure).toHaveBeenCalledWith(null, expect.any(Error)),
   );
-  expect(await tabsToReload(f, OTHER, true)).toBe(1);
-  expect(await tabsToReload(f, OTHER, false)).toBe(0);
+  expect(await tabsToReload(f, OTHER)).toBe(1);
 });
 
 it("forgets a page to reload when its tab loads a page or closes, or when its site's access changes", async () => {
@@ -734,7 +699,7 @@ it("forgets a page to reload when its tab loads a page or closes, or when its si
     { id: 3, windowId: 7, url: `${OTHER}/third` },
   ]);
   f.api.scripting.executeScript.mockRejectedValue(new Error("No access"));
-  await f.setSite(true, false, OTHER);
+  await f.setSite(true, OTHER);
   await vi.waitFor(async () => expect(await tabsToReload(f)).toBe(3));
   f.loadTab(1);
   expect(await tabsToReload(f)).toBe(2);
@@ -745,13 +710,13 @@ it("forgets a page to reload when its tab loads a page or closes, or when its si
   f.closeTab(3);
   expect(await tabsToReload(f)).toBe(0);
 
-  await f.setSite(true, false, OTHER);
+  await f.setSite(true, OTHER);
   await vi.waitFor(async () => expect(await tabsToReload(f)).toBe(3));
-  await f.setSite(false, false, OTHER);
+  await f.setSite(false, OTHER);
   expect(await tabsToReload(f)).toBe(0);
   f.hostAccess.add(`${OTHER}/*`);
   f.api.scripting.executeScript.mockResolvedValue([]);
-  await f.setSite(true, false, OTHER);
+  await f.setSite(true, OTHER);
   await vi.waitFor(() =>
     expect(f.api.scripting.executeScript).toHaveBeenCalledTimes(9),
   );
@@ -776,7 +741,7 @@ it("keeps no marks of tab changes while no attach runs", async () => {
     { id: 1, windowId: 7, url: `${SITE}/offer` },
   ]);
   f.api.scripting.executeScript.mockRejectedValue(new Error("No access"));
-  await f.setSite(true, false, SITE);
+  await f.setSite(true, SITE);
   await vi.waitFor(async () => expect(await tabsToReload(f, SITE)).toBe(1));
 });
 
@@ -802,7 +767,7 @@ it("asks no reload for a tab that closed or loaded a page, or whose widget conne
     { id: 5, windowId: 7, url: `${OTHER}/fifth` },
   ]);
   const fail = heldAttaches(f);
-  await f.setSite(true, false, OTHER);
+  await f.setSite(true, OTHER);
   await vi.waitFor(() => expect(fail).toHaveLength(5));
   f.closeTab(1);
   f.loadTab(2);
@@ -829,7 +794,7 @@ it("asks no reload for a tab that loaded a page after Firefox listed it and befo
       }),
   );
   f.api.scripting.executeScript.mockRejectedValue(new Error("No access"));
-  await f.setSite(true, false, OTHER);
+  await f.setSite(true, OTHER);
   await vi.waitFor(() => expect(list).toBeDefined());
   f.loadTab(1);
   list();
@@ -844,12 +809,12 @@ it("asks no reload for an attach that started before the site was turned off and
     { id: 1, windowId: 7, url: `${OTHER}/offer` },
   ]);
   const fail = heldAttaches(f);
-  await f.setSite(true, false, OTHER);
+  await f.setSite(true, OTHER);
   await vi.waitFor(() => expect(fail).toHaveLength(1));
-  await f.setSite(false, false, OTHER);
+  await f.setSite(false, OTHER);
   f.hostAccess.add(`${OTHER}/*`);
   f.api.scripting.executeScript.mockResolvedValue([]);
-  await f.setSite(true, false, OTHER);
+  await f.setSite(true, OTHER);
   await vi.waitFor(() =>
     expect(f.api.scripting.executeScript).toHaveBeenCalledTimes(2),
   );
@@ -865,9 +830,9 @@ it("keeps the reload request of a newer attach when an older attach of the tab f
     { id: 1, windowId: 7, url: `${OTHER}/offer` },
   ]);
   const fail = heldAttaches(f);
-  await f.setSite(true, false, OTHER);
+  await f.setSite(true, OTHER);
   await vi.waitFor(() => expect(fail).toHaveLength(1));
-  await f.setSite(true, false, OTHER);
+  await f.setSite(true, OTHER);
   await vi.waitFor(() => expect(fail).toHaveLength(2));
   fail[1]();
   await vi.waitFor(async () => expect(await tabsToReload(f)).toBe(1));
@@ -876,7 +841,7 @@ it("keeps the reload request of a newer attach when an older attach of the tab f
   expect(await tabsToReload(f)).toBe(1);
 });
 
-it("lists a site of the build in a private window when the widget did not reach its first tab", async () => {
+it("asks to reload a private window's tab of a site of the build that the widget did not reach at the start", async () => {
   const f = fixture();
   await vi.waitFor(() => expect(f.api.tabs.query).toHaveBeenCalled());
   f.api.tabs.query.mockResolvedValue([
@@ -889,20 +854,7 @@ it("lists a site of the build in a private window when the widget did not reach 
   );
   const sites = await f.send({ type: "moksha-list-sites" }, walletSender);
   expect(sites).toEqual([
-    {
-      origin: SITE,
-      privateWindow: false,
-      enabled: true,
-      standard: true,
-      unreachedTabs: 0,
-    },
-    {
-      origin: SITE,
-      privateWindow: true,
-      enabled: true,
-      standard: true,
-      unreachedTabs: 1,
-    },
+    { origin: SITE, enabled: true, standard: true, unreachedTabs: 1 },
   ]);
 });
 
@@ -916,7 +868,7 @@ it("asks to reload a tab that the widget did not reach when its failure cannot b
   f.api.scripting.executeScript.mockRejectedValue(new Error("No access"));
   const unkept = new Error("The engine module did not load");
   f.reportFailure.mockRejectedValue(unkept);
-  await f.setSite(true, false, SITE);
+  await f.setSite(true, SITE);
   await vi.waitFor(() =>
     expect(logged).toHaveBeenCalledWith(
       new Error(
@@ -937,7 +889,7 @@ it("gives a loading tab the retry and the script, and asks no reload for it", as
   ]);
   f.api.scripting.executeScript.mockRejectedValue(new Error("No access"));
   f.api.tabs.sendMessage.mockClear();
-  await f.setSite(true, false, SITE);
+  await f.setSite(true, SITE);
   await vi.waitFor(() => expect(f.reportFailure).toHaveBeenCalledTimes(2));
   expect(f.api.tabs.sendMessage.mock.calls.map(([id]) => id)).toEqual([1, 2]);
   expect(f.api.scripting.executeScript).toHaveBeenCalledTimes(2);
@@ -952,10 +904,12 @@ it("admits widgets and applies access while the website failures hold a report",
   f.api.tabs.query.mockResolvedValue([{ id: 1, windowId: 7, url: SITE }]);
   f.api.scripting.executeScript.mockRejectedValue(new Error("No access"));
   f.reportFailure.mockReturnValue(new Promise(() => {}));
-  await f.setSite(true, false, SITE);
+  await f.setSite(true, SITE);
   await vi.waitFor(() => expect(f.reportFailure).toHaveBeenCalledOnce());
   expect(await tabsToReload(f, SITE)).toBe(1);
-  expect(await f.setSite(true, true, SITE)).toEqual({ ok: true });
+  expect(await f.setSite(true, SITE)).toEqual({ ok: true });
+  await vi.waitFor(() => expect(f.reportFailure).toHaveBeenCalledTimes(2));
+  expect(await tabsToReload(f, SITE)).toBe(1);
   await f.connect((await f.register()).nonce);
   expect(f.host.serve).toHaveBeenCalledOnce();
   expect(await tabsToReload(f, SITE)).toBe(0);
@@ -964,14 +918,12 @@ it("admits widgets and applies access while the website failures hold a report",
 it("keeps the host permission while another enabled site on that host needs it", async () => {
   const f = fixture();
   await f.grantHost(`${OTHER}/*`);
-  await f.setSite(true, false, OTHER);
-  await f.setSite(true, true, OTHER);
-  await f.setSite(true, false, `${OTHER}:8443`);
-  await f.setSite(false, false, OTHER);
-  await f.setSite(false, true, OTHER);
+  await f.setSite(true, OTHER);
+  await f.setSite(true, `${OTHER}:8443`);
+  await f.setSite(false, OTHER);
   expect(f.api.permissions.remove).not.toHaveBeenCalled();
   expect([...f.scripts.keys()]).toEqual([`moksha-site:${OTHER}:8443`]);
-  await f.setSite(false, false, `${OTHER}:8443`);
+  await f.setSite(false, `${OTHER}:8443`);
   expect(f.api.permissions.remove).toHaveBeenCalledWith({
     origins: [`${OTHER}/*`],
   });
@@ -980,7 +932,7 @@ it("keeps the host permission while another enabled site on that host needs it",
 it("keeps a session grant when the background page reloads", async () => {
   const f = fixture();
   await f.grantHost(`${OTHER}/*`);
-  await f.setSite(true, false, OTHER);
+  await f.setSite(true, OTHER);
   f.restart();
   await vi.waitFor(() =>
     expect(f.api.scripting.getRegisteredContentScripts).toHaveBeenCalledTimes(
@@ -993,19 +945,22 @@ it("keeps a session grant when the background page reloads", async () => {
 });
 
 it("tells the open pages of every enabled site at startup that no widget is connected", async () => {
-  const f = fixture();
+  const off = "https://off.test";
+  const f = fixture([SITE, off]);
   await f.grantHost(`${OTHER}/*`);
-  await f.setSite(true, false, OTHER);
-  await f.setSite(false, true);
+  await f.setSite(true, OTHER);
+  await f.setSite(false, off);
   f.api.tabs.query.mockResolvedValue([
     { id: 1, windowId: 7, url: `${SITE}/` },
     { id: 2, windowId: 7, url: `${OTHER}/offer` },
     { id: 3, windowId: 8, url: `${SITE}/`, incognito: true },
-    { id: 4, windowId: 7, url: "https://elsewhere.test/" },
-    { id: 5, windowId: 7, url: "about:blank" },
+    { id: 4, windowId: 7, url: `${off}/` },
+    { id: 7, windowId: 8, url: `${off}/`, incognito: true },
+    { id: 5, windowId: 7, url: "https://elsewhere.test/" },
+    { id: 6, windowId: 7, url: "about:blank" },
   ]);
   f.api.tabs.sendMessage.mockImplementation(async (id) => {
-    if (id !== 1) throw new Error("Receiving end does not exist");
+    if (id !== 1 && id !== 3) throw new Error("Receiving end does not exist");
     return true;
   });
   f.api.tabs.sendMessage.mockClear();
@@ -1026,6 +981,14 @@ it("tells the open pages of every enabled site at startup that no widget is conn
     ],
     [
       2,
+      {
+        type: "moksha-widget-retry",
+        session: expect.stringMatching(/^[0-9a-f]{32}$/),
+      },
+      { frameId: 0 },
+    ],
+    [
+      3,
       {
         type: "moksha-widget-retry",
         session: expect.stringMatching(/^[0-9a-f]{32}$/),
@@ -1221,14 +1184,11 @@ it("gives back the host permission of a site that no grant needs at startup", as
 it("drops the grant of a site whose host permission Firefox took back, and closes its widgets", async () => {
   const f = fixture();
   await f.grantHost(`${OTHER}/*`);
-  await f.setSite(true, false, OTHER);
+  await f.setSite(true, OTHER);
   f.removeHost(`${OTHER}/*`);
   await vi.waitFor(() => expect(f.session[OTHER_GRANT]).toBe(false));
   await vi.waitFor(() => expect(f.scripts.size).toBe(0));
-  expect(f.host.closeSites).toHaveBeenCalledWith({
-    origin: OTHER,
-    privateWindow: false,
-  });
+  expect(f.host.closeSites).toHaveBeenCalledWith({ origin: OTHER });
   await expect(f.register(OTHER)).rejects.toThrow("not enabled");
 });
 
@@ -1240,11 +1200,11 @@ it("creates no grant key when Firefox removes a permission no site used", async 
   expect(f.host.closeSites).not.toHaveBeenCalled();
 });
 
-it("groups the open tabs by origin for the picker, per window kind", async () => {
+it("groups the open tabs of the extension tab's window kind by origin for the picker", async () => {
   const f = fixture();
   await f.grantHost(`${OTHER}/*`);
-  await f.setSite(true, false, OTHER);
-  await f.setSite(false, false, SITE);
+  await f.setSite(true, OTHER);
+  await f.setSite(false, SITE);
   f.api.tabs.query.mockResolvedValue([
     { id: 1, windowId: 7, url: `${OTHER}/offer?a=1#b`, title: "Swap" },
     { id: 2, windowId: 7, url: `${OTHER}/history`, title: "History" },
@@ -1299,10 +1259,8 @@ it("needs no grant for a loopback site in a development build", async () => {
   expect((await f.register("http://localhost:1423/")).nonce).toMatch(
     /^[0-9a-f]{32}$/,
   );
-  await f.setSite(false, false, "http://localhost:1423");
-  expect(f.local).toEqual({
-    [DISABLED_SITES_KEY]: ["normal:http://localhost:1423"],
-  });
+  await f.setSite(false, "http://localhost:1423");
+  expect(f.local).toEqual({ [DISABLED_SITES_KEY]: ["http://localhost:1423"] });
   expect(f.api.permissions.contains).not.toHaveBeenCalled();
   await expect(f.register("http://localhost:1423/")).rejects.toThrow(
     "disabled",
@@ -1345,13 +1303,7 @@ it("gives a loopback site no widget until the person enables it, in a build that
   const f = fixture([SITE], true, Promise.resolve(), [], true);
   await expect(f.register(`${local}/`)).rejects.toThrow("not enabled");
   expect(await f.send({ type: "moksha-list-sites" }, walletSender)).toEqual([
-    {
-      origin: SITE,
-      privateWindow: false,
-      enabled: true,
-      standard: true,
-      unreachedTabs: 0,
-    },
+    { origin: SITE, enabled: true, standard: true, unreachedTabs: 0 },
   ]);
   expect(f.session).toEqual({});
   f.api.tabs.query.mockResolvedValue([
@@ -1368,12 +1320,12 @@ it("gives a loopback site no widget until the person enables it, in a build that
       },
     ],
   );
-  await expect(f.setSite(true, false, local)).rejects.toThrow(
+  await expect(f.setSite(true, local)).rejects.toThrow(
     "has not given the extension access",
   );
   await f.grantHost("http://127.0.0.1/*");
-  await f.setSite(true, false, local);
-  expect(f.session).toEqual({ [`moksha-site:normal:${local}`]: true });
+  await f.setSite(true, local);
+  expect(f.session).toEqual({ [`moksha-site:${local}`]: true });
   expect(f.local).toEqual({});
   expect([...f.scripts.values()]).toMatchObject([
     { id: `moksha-site:${local}`, matches: ["http://127.0.0.1/*"] },
@@ -1396,11 +1348,8 @@ it("gives a loopback site no widget until the person enables it, in a build that
   await expect(f.register("http://127.0.0.1:1424/")).rejects.toThrow(
     "not enabled",
   );
-  await f.setSite(false, false, local);
-  expect(f.host.closeSites).toHaveBeenCalledWith({
-    origin: local,
-    privateWindow: false,
-  });
+  await f.setSite(false, local);
+  expect(f.host.closeSites).toHaveBeenCalledWith({ origin: local });
   expect(f.api.permissions.remove).toHaveBeenCalledWith({
     origins: ["http://127.0.0.1/*"],
   });
@@ -1427,43 +1376,22 @@ it("accepts a loopback maker only in a development build", async () => {
 it("lists the standard sites enabled before any visit or settings change", async () => {
   const f = fixture();
   expect(await f.send({ type: "moksha-list-sites" }, walletSender)).toEqual([
-    {
-      origin: SITE,
-      privateWindow: false,
-      enabled: true,
-      standard: true,
-      unreachedTabs: 0,
-    },
+    { origin: SITE, enabled: true, standard: true, unreachedTabs: 0 },
   ]);
 });
 
-it("keeps the switch of a site per window kind, across restarts, and ends its open widgets", async () => {
+it("keeps the switch of a site for both window kinds, across restarts, and ends its open widgets", async () => {
   const f = fixture();
   await f.setSite(false);
-  expect(f.local).toEqual({ [DISABLED_SITES_KEY]: [`normal:${SITE}`] });
+  expect(f.local).toEqual({ [DISABLED_SITES_KEY]: [SITE] });
   expect(f.host.closeSites).toHaveBeenCalledOnce();
-  expect(f.host.closeSites).toHaveBeenCalledWith({
-    origin: SITE,
-    privateWindow: false,
-  });
+  expect(f.host.closeSites).toHaveBeenCalledWith({ origin: SITE });
   await expect(f.register()).rejects.toThrow("disabled");
-
-  const privateTab = { tab: { id: 2, incognito: true } };
-  const { nonce } = await f.register(SITE, privateTab);
-  await f.connect(nonce, privateTab);
-  expect(f.host.serve).toHaveBeenLastCalledWith(
-    expect.anything(),
-    expect.objectContaining({ tabId: 2, privateWindow: true }),
-  );
-  const sites = (await f.send({ type: "moksha-list-sites" }, walletSender)) as {
-    privateWindow: boolean;
-    enabled: boolean;
-  }[];
-  expect(
-    sites.map(({ privateWindow, enabled }) => [privateWindow, enabled]),
-  ).toEqual([
-    [false, false],
-    [true, true],
+  await expect(
+    f.register(SITE, { tab: { id: 2, incognito: true } }),
+  ).rejects.toThrow("disabled");
+  expect(await f.send({ type: "moksha-list-sites" }, walletSender)).toEqual([
+    { origin: SITE, enabled: false, standard: true, unreachedTabs: 0 },
   ]);
 
   await f.setSite(true);
@@ -1473,12 +1401,9 @@ it("keeps the switch of a site per window kind, across restarts, and ends its op
 });
 
 it("keeps both switches when two are set at once", async () => {
-  const f = fixture();
-  await Promise.all([f.setSite(false, false), f.setSite(false, true)]);
-  expect(f.local[DISABLED_SITES_KEY]).toEqual([
-    `normal:${SITE}`,
-    `private:${SITE}`,
-  ]);
+  const f = fixture([SITE, OTHER]);
+  await Promise.all([f.setSite(false, SITE), f.setSite(false, OTHER)]);
+  expect(f.local[DISABLED_SITES_KEY]).toEqual([SITE, OTHER]);
 });
 
 it("refuses a frame of a site that was turned off while the frame loaded", async () => {
@@ -1583,11 +1508,17 @@ const promptSender = {
   tab: { id: 5, windowId: 9, incognito: false },
 };
 
+const privateWalletSender = {
+  ...walletSender,
+  tab: { id: 4, windowId: 8, incognito: true },
+};
+
 type OpenSiteCase = {
-  sender: typeof walletSender | typeof promptSender;
+  sender:
+    | typeof walletSender
+    | typeof promptSender
+    | typeof privateWalletSender;
   origin?: string;
-  privateWindow?: boolean;
-  windows?: { id: number; incognito: boolean }[];
   standard?: string[];
   development?: boolean;
   disabled?: string[];
@@ -1601,7 +1532,6 @@ type OpenSiteCase = {
   opens:
     | { focus: [tab: number, window: number] }
     | { create: object; focusWindow?: number }
-    | { createWindow: object }
     | { error: string };
 };
 
@@ -1651,11 +1581,8 @@ it.each<[string, OpenSiteCase]>([
     {
       sender: walletSender,
       origin: "https://added.test",
-      session: { "moksha-site:normal:https://added.test": true },
-      tabs: [
-        { id: 1, windowId: 8, url: "https://added.test/", incognito: true },
-        { id: 2, windowId: 7, url: "https://added.test/" },
-      ],
+      session: { "moksha-site:https://added.test": true },
+      tabs: [{ id: 2, windowId: 7, url: "https://added.test/" }],
       opens: { focus: [2, 7] },
     },
   ],
@@ -1664,37 +1591,27 @@ it.each<[string, OpenSiteCase]>([
     {
       sender: walletSender,
       origin: "https://added.test",
-      session: { "moksha-site:normal:https://added.test": false },
+      session: { "moksha-site:https://added.test": false },
       tabs: [],
       opens: { error: "Enable this website" },
     },
   ],
   [
-    "opens only the enabled copy across normal and private windows",
+    "does not open a site that the person turned off, also with an open tab",
     {
       sender: walletSender,
-      disabled: ["normal:https://swap.test"],
+      disabled: ["https://swap.test"],
       tabs: [
-        { id: 1, windowId: 7, url: "https://swap.test/", incognito: false },
+        { id: 1, windowId: 7, url: "https://swap.test/" },
         { id: 2, windowId: 8, url: "https://swap.test/", incognito: true },
       ],
-      opens: { focus: [2, 8] },
-    },
-  ],
-  [
-    "does not open a disabled copy",
-    {
-      sender: walletSender,
-      disabled: ["normal:https://swap.test"],
-      tabs: [],
       opens: { error: "Enable this website" },
     },
   ],
   [
-    "focuses only a tab of the asked window kind",
+    "focuses a tab of the private window kind for a wallet in a private window",
     {
-      sender: walletSender,
-      privateWindow: true,
+      sender: privateWalletSender,
       tabs: [
         { id: 1, windowId: 7, url: "https://swap.test/" },
         { id: 2, windowId: 8, url: "https://swap.test/", incognito: true },
@@ -1703,10 +1620,9 @@ it.each<[string, OpenSiteCase]>([
     },
   ],
   [
-    "focuses only a normal tab when the wallet asks for one",
+    "focuses a tab of the normal window kind for a wallet in a normal window",
     {
       sender: walletSender,
-      privateWindow: false,
       tabs: [
         { id: 2, windowId: 8, url: "https://swap.test/", incognito: true },
         { id: 1, windowId: 7, url: "https://swap.test/" },
@@ -1715,46 +1631,28 @@ it.each<[string, OpenSiteCase]>([
     },
   ],
   [
-    "opens a private-window site in an open private window, never in the wallet's",
+    "focuses a tab of the other window kind when none of the wallet's is open",
     {
       sender: walletSender,
-      privateWindow: true,
-      session: { "moksha-site:private:https://added.test": true },
       origin: "https://added.test",
-      tabs: [{ id: 1, windowId: 7, url: "https://added.test/" }],
-      windows: [
-        { id: 7, incognito: false },
-        { id: 8, incognito: true },
+      session: { "moksha-site:https://added.test": true },
+      tabs: [
+        { id: 2, windowId: 8, url: "https://added.test/", incognito: true },
       ],
+      opens: { focus: [2, 8] },
+    },
+  ],
+  [
+    "opens a missing site in the private window of a wallet in a private window",
+    {
+      sender: privateWalletSender,
+      origin: "https://added.test",
+      session: { "moksha-site:https://added.test": true },
+      tabs: [{ id: 1, windowId: 7, url: "https://other.test/" }],
       opens: {
         create: { url: "https://added.test", windowId: 8, active: true },
         focusWindow: 8,
       },
-    },
-  ],
-  [
-    "opens a private window for a private-window site when none is open",
-    {
-      sender: walletSender,
-      privateWindow: true,
-      session: { "moksha-site:private:https://added.test": true },
-      origin: "https://added.test",
-      tabs: [],
-      windows: [{ id: 7, incognito: false }],
-      opens: {
-        createWindow: { url: "https://added.test", incognito: true },
-      },
-    },
-  ],
-  [
-    "does not open a private-window copy that is not enabled",
-    {
-      sender: walletSender,
-      privateWindow: true,
-      origin: "https://added.test",
-      session: { "moksha-site:normal:https://added.test": true },
-      tabs: [{ id: 1, windowId: 7, url: "https://added.test/" }],
-      opens: { error: "Enable this website" },
     },
   ],
   [
@@ -1782,8 +1680,6 @@ it.each<[string, OpenSiteCase]>([
       development = false,
       disabled = [],
       session = {},
-      privateWindow,
-      windows = [],
       tabs,
       opens,
     },
@@ -1792,25 +1688,15 @@ it.each<[string, OpenSiteCase]>([
     f.local[DISABLED_SITES_KEY] = disabled;
     Object.assign(f.session, session);
     f.api.tabs.query.mockResolvedValue(tabs);
-    f.api.windows.getAll.mockResolvedValue(windows);
-    const open = f.send(
-      { type: "moksha-open-site", origin, privateWindow },
-      sender,
-    );
+    const open = f.send({ type: "moksha-open-site", origin }, sender);
 
     if ("error" in opens) {
       await expect(open).rejects.toThrow(opens.error);
+      expect(f.api.tabs.update).not.toHaveBeenCalled();
       expect(f.api.tabs.create).not.toHaveBeenCalled();
-      expect(f.api.windows.create).not.toHaveBeenCalled();
       return;
     }
     expect(await open).toEqual({ ok: true });
-    if ("createWindow" in opens) {
-      expect(f.api.windows.create).toHaveBeenCalledWith(opens.createWindow);
-      expect(f.api.tabs.create).not.toHaveBeenCalled();
-      return;
-    }
-    expect(f.api.windows.create).not.toHaveBeenCalled();
     if ("focus" in opens) {
       const [tab, window] = opens.focus;
       expect(f.api.tabs.query).toHaveBeenCalledWith({});
@@ -1867,12 +1753,7 @@ it.each([
   expect(await f.send({ type: "moksha-list-sites" }, sender)).toBeUndefined();
   expect(
     await f.send(
-      {
-        type: "moksha-set-site",
-        origin: "https://swap.test",
-        privateWindow: false,
-        enabled: false,
-      },
+      { type: "moksha-set-site", origin: "https://swap.test", enabled: false },
       sender,
     ),
   ).toBeUndefined();

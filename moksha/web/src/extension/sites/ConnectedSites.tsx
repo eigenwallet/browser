@@ -12,15 +12,9 @@ import { useRef, useState } from "react";
 import { DataTable, type DataColumn } from "@/shared/ui/DataTable";
 import { SettingRow } from "@/features/settings/SettingRow";
 import AddWebsiteDialog from "./AddWebsiteDialog";
-import { extensionApi } from "@/shared/lib/extensionApi";
 import { setWebsiteAccess } from "./websiteAccess";
 import { openExtensionSite } from "./extensionSite";
-import {
-  reloadTabsText,
-  swapSiteKey,
-  useSwapSites,
-  type SwapSite,
-} from "./useSwapSites";
+import { reloadTabsText, useSwapSites, type SwapSite } from "./useSwapSites";
 
 export default function ConnectedSites({
   defaultOrigin,
@@ -34,10 +28,9 @@ export default function ConnectedSites({
   const [pending, setPending] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const opening = useRef(false);
-  const privateWindow = extensionApi().extension.inIncognitoContext;
   const error = failure ?? listError;
   const setEnabled = (site: SwapSite, enabled: boolean) => {
-    setPending(swapSiteKey(site));
+    setPending(site.origin);
     setFailure(null);
     setWebsiteAccess(site, enabled)
       .catch((reason: unknown) => setFailure(String(reason)))
@@ -55,13 +48,6 @@ export default function ConnectedSites({
         </Typography>
       </SettingRow>
     );
-  const windowOf = (site: SwapSite) =>
-    site.privateWindow ||
-    sites.some((other) => other.origin === site.origin && other.privateWindow)
-      ? site.privateWindow
-        ? "Private windows"
-        : "Normal windows"
-      : null;
   const columns: DataColumn<SwapSite>[] = [
     {
       key: "allowed",
@@ -74,7 +60,7 @@ export default function ConnectedSites({
           onChange={(_, enabled) => setEnabled(site, enabled)}
           slotProps={{
             input: {
-              "aria-label": `Enable ${site.origin}${site.privateWindow ? " in private windows" : ""}`,
+              "aria-label": `Enable ${site.origin}`,
             },
           }}
         />
@@ -92,9 +78,7 @@ export default function ConnectedSites({
             {site.origin}
           </Typography>
           <Typography variant="body2" color="text.secondary">
-            {[site.standard ? "Built in" : "Added", windowOf(site)]
-              .filter((part) => part !== null)
-              .join(" · ")}
+            {site.standard ? "Built in" : "Added"}
           </Typography>
           {site.unreachedTabs > 0 && (
             <Typography
@@ -120,15 +104,8 @@ export default function ConnectedSites({
         >
           <Radio
             name="default-site"
-            checked={
-              site.privateWindow === privateWindow &&
-              site.origin === defaultOrigin
-            }
-            disabled={
-              !site.enabled ||
-              site.privateWindow !== privateWindow ||
-              pending !== null
-            }
+            checked={site.origin === defaultOrigin}
+            disabled={!site.enabled || pending !== null}
             onChange={() => onDefault(site.origin)}
             slotProps={{
               input: { "aria-label": `Use ${site.origin} by default` },
@@ -154,12 +131,12 @@ export default function ConnectedSites({
         <Tooltip title="Open site">
           <IconButton
             size="small"
-            aria-label={`Open ${site.origin}${site.privateWindow ? " in a private window" : ""}`}
+            aria-label={`Open ${site.origin}`}
             onClick={() => {
               if (opening.current) return;
               opening.current = true;
               setFailure(null);
-              openExtensionSite(site.origin, site.privateWindow)
+              openExtensionSite(site.origin)
                 .catch((reason: unknown) =>
                   setFailure(
                     reason instanceof Error ? reason.message : String(reason),
@@ -206,18 +183,13 @@ export default function ConnectedSites({
             label="Swap sites"
             columns={columns}
             rows={sites}
-            rowKey={swapSiteKey}
+            rowKey={(site) => site.origin}
             rowTestId={() => "swap-site-card"}
             narrowColumns="auto minmax(0, 1fr) auto"
           />
         )}
       </Box>
-      {adding && (
-        <AddWebsiteDialog
-          privateWindow={privateWindow}
-          onClose={() => setAdding(false)}
-        />
-      )}
+      {adding && <AddWebsiteDialog onClose={() => setAdding(false)} />}
     </SettingRow>
   );
 }

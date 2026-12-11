@@ -11,7 +11,6 @@ export type WebsiteMaker = { label: string; peerId: string };
 
 export type ConnectedWebsite = {
   origin: string;
-  privateWindow: boolean;
   makers: WebsiteMaker[];
 };
 
@@ -63,21 +62,16 @@ export const {
 
 export const selectConnectedOrigins = createSelector(
   [selectConnectedWebsites],
-  (sites): string[] => [...new Set(sites.map((site) => site.origin))].sort(),
+  (sites): string[] => sites.map((site) => site.origin).sort(),
 );
 
 export function connectedWebsites(
-  widgets: Iterable<{
-    origin: string;
-    privateWindow: boolean;
-    maker: WebsiteMaker;
-  }>,
+  widgets: Iterable<{ origin: string; maker: WebsiteMaker }>,
 ): ConnectedWebsite[] {
   const sites = new Map<string, ConnectedWebsite>();
-  for (const { origin, privateWindow, maker } of widgets) {
-    const key = `${privateWindow}:${origin}`;
-    const site = sites.get(key) ?? { origin, privateWindow, makers: [] };
-    sites.set(key, site);
+  for (const { origin, maker } of widgets) {
+    const site = sites.get(origin) ?? { origin, makers: [] };
+    sites.set(origin, site);
     if (!site.makers.some((known) => known.peerId === maker.peerId))
       site.makers.push({ label: maker.label, peerId: maker.peerId });
   }

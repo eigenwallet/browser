@@ -51,7 +51,6 @@ vi.mock("@/shared/lib/extensionApi", () => {
   const listeners = { addListener: () => {}, removeListener: () => {} };
   return {
     extensionApi: () => ({
-      extension: { inIncognitoContext: false },
       storage: { onChanged: listeners },
       runtime: {
         sendMessage: async () => [],

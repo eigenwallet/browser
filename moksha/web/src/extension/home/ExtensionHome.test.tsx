@@ -62,7 +62,6 @@ beforeEach(() => {
   sendMessage.mockClear();
   vi.mocked(openWaitingStep).mockClear();
   vi.stubGlobal("browser", {
-    extension: { inIncognitoContext: false },
     storage: { onChanged: { addListener: vi.fn(), removeListener: vi.fn() } },
     runtime: {
       sendMessage,
@@ -131,7 +130,6 @@ const sendMessage = vi.fn(async (message: { type: string }) =>
 const site = (origin: string, extra: object = {}) => ({
   origin,
   enabled: true,
-  privateWindow: false,
   standard: false,
   unreachedTabs: 0,
   ...extra,
@@ -204,18 +202,14 @@ it("shows each enabled site with its state, its maker while connected, and its b
     site(BUILT_IN, { standard: true }),
     site("https://closed.test"),
     site("https://reload.test", { unreachedTabs: 2 }),
-    site("https://private.test", { privateWindow: true }),
+    site("https://several.test"),
     site("https://off.test", { enabled: false }),
   ];
   const store = walletStore();
   store.dispatch(
     connectedWebsitesChanged([
-      { origin: BUILT_IN, privateWindow: false, makers: [kestrel] },
-      {
-        origin: "https://private.test",
-        privateWindow: true,
-        makers: [kestrel, harbor],
-      },
+      { origin: BUILT_IN, makers: [kestrel] },
+      { origin: "https://several.test", makers: [kestrel, harbor] },
     ]),
   );
   await renderTab(store);
@@ -232,7 +226,7 @@ it("shows each enabled site with its state, its maker while connected, and its b
     "atomic.orangefren.com",
     "closed.test",
     "reload.test",
-    "private.test",
+    "several.test",
   ]);
   expect(rows["atomic.orangefren.com"]).toMatchObject({
     site: "atomic.orangefren.com",
@@ -268,23 +262,22 @@ it("shows each enabled site with its state, its maker while connected, and its b
     shown: "Reload needed",
     button: "Go to tab",
   });
-  expect(rows["private.test"]).toMatchObject({
-    site: "private.testPrivate window",
+  expect(rows["several.test"]).toMatchObject({
+    site: "several.test",
     status: "Connected. Several makers",
     shown: "Connected",
   });
 
-  for (const [host, privateWindow] of [
-    ["atomic.orangefren.com", false],
-    ["closed.test", false],
-    ["reload.test", false],
-    ["private.test", true],
-  ] as const) {
+  for (const host of [
+    "atomic.orangefren.com",
+    "closed.test",
+    "reload.test",
+    "several.test",
+  ]) {
     await act(async () => rows[host].element.click());
     expect(sendMessage).toHaveBeenLastCalledWith({
       type: "moksha-open-site",
       origin: `https://${host}`,
-      privateWindow,
     });
   }
   expect(openWaitingStep).not.toHaveBeenCalled();
@@ -307,9 +300,7 @@ it("shows the site whose swap sets up, without its amount, and finishes it in th
   sites = [site(BUILT_IN, { standard: true }), site("https://other.test")];
   const store = walletStore();
   store.dispatch(
-    connectedWebsitesChanged([
-      { origin: BUILT_IN, privateWindow: false, makers: [kestrel] },
-    ]),
+    connectedWebsitesChanged([{ origin: BUILT_IN, makers: [kestrel] }]),
   );
   store.dispatch(
     websiteStartChanged({
@@ -353,9 +344,7 @@ it("turns every site button off while the engine is stopped", async () => {
   sites = [site(BUILT_IN, { standard: true }), site("https://other.test")];
   const store = walletStore();
   store.dispatch(
-    connectedWebsitesChanged([
-      { origin: BUILT_IN, privateWindow: false, makers: [kestrel] },
-    ]),
+    connectedWebsitesChanged([{ origin: BUILT_IN, makers: [kestrel] }]),
   );
   store.dispatch(engineDeathReceived({ reason: "RuntimeError: unreachable" }));
   await renderTab(store);
@@ -408,9 +397,7 @@ it("shows the first swap's steps over the sites while History is empty, with the
 
   await act(async () => {
     store.dispatch(
-      connectedWebsitesChanged([
-        { origin: BUILT_IN, privateWindow: false, makers: [kestrel] },
-      ]),
+      connectedWebsitesChanged([{ origin: BUILT_IN, makers: [kestrel] }]),
     );
   });
   expect(currentStep()).toBe("first-swap-step-2");
@@ -464,7 +451,7 @@ it("keeps the setup's row and its way back to the popup after the website's star
   sites = [site(BUILT_IN, { standard: true }), site("https://other.test")];
   const store = walletStore({
     start: null,
-    connected: [{ origin: BUILT_IN, privateWindow: false, makers: [kestrel] }],
+    connected: [{ origin: BUILT_IN, makers: [kestrel] }],
     setupSite: { origin: BUILT_IN, privateWindow: false },
   });
   store.dispatch(
@@ -592,12 +579,8 @@ it("names no maker for a connected site whose tabs name none, and several for tw
   const store = walletStore();
   store.dispatch(
     connectedWebsitesChanged([
-      { origin: BUILT_IN, privateWindow: false, makers: [] },
-      {
-        origin: "https://two.test",
-        privateWindow: false,
-        makers: [kestrel, harbor],
-      },
+      { origin: BUILT_IN, makers: [] },
+      { origin: "https://two.test", makers: [kestrel, harbor] },
     ]),
   );
   await renderTab(store);

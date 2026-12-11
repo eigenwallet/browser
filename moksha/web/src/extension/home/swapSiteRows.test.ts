@@ -10,7 +10,6 @@ const harbor = { label: "Harbor", peerId: "12D3KooWHarbor" };
 const site = (origin: string, extra: Partial<SwapSite> = {}): SwapSite => ({
   origin,
   enabled: true,
-  privateWindow: false,
   standard: false,
   unreachedTabs: 0,
   ...extra,
@@ -21,14 +20,13 @@ const rows = (extra: Partial<Parameters<typeof swapSiteRows>[0]> = {}) =>
     sites: [
       site("https://a.test"),
       site(BUILT_IN, { standard: true }),
-      site("https://b.test", { privateWindow: true }),
+      site("https://b.test"),
       site("https://off.test", { enabled: false }),
     ],
     connected: [],
     setup: null,
     engineRunning: true,
     defaultOrigin: BUILT_IN,
-    privateContext: false,
     ...extra,
   });
 
@@ -51,13 +49,12 @@ it("lists the enabled sites, the default first, and leads with its Open site", (
 it("names one maker, several makers, or none, and only for a connected site", () => {
   const [builtIn, a, b] = rows({
     connected: [
-      { origin: BUILT_IN, privateWindow: false, makers: [kestrel] },
-      { origin: "https://b.test", privateWindow: true, makers: [kestrel, harbor] },
-      { origin: "https://a.test", privateWindow: true, makers: [harbor] },
+      { origin: BUILT_IN, makers: [kestrel] },
+      { origin: "https://b.test", makers: [kestrel, harbor] },
     ],
   });
   expect(builtIn).toMatchObject({ state: "connected", maker: kestrel, action: "swap", primary: true });
-  expect(b).toMatchObject({ state: "connected", maker: "several", privateWindow: true });
+  expect(b).toMatchObject({ state: "connected", maker: "several" });
   expect(a).toMatchObject({ state: "closed", maker: null, primary: false });
 });
 
@@ -70,7 +67,7 @@ it("asks for a reload of a site whose open tab the widget did not reach", () => 
 
 it("shows the site of the setup as setting up and turns the other buttons off", () => {
   const all = rows({
-    connected: [{ origin: BUILT_IN, privateWindow: false, makers: [kestrel, harbor] }],
+    connected: [{ origin: BUILT_IN, makers: [kestrel, harbor] }],
     setup: { site: { origin: BUILT_IN, privateWindow: false }, origin: null },
   });
   expect(all[0]).toMatchObject({
@@ -97,11 +94,17 @@ it("adds a row at the top for a setup's site that the list does not have", () =>
     ["https://a.test", "closed"],
     ["https://b.test", "closed"],
   ]);
-  expect(
-    rows({
-      setup: { site: { origin: BUILT_IN, privateWindow: true }, origin: null },
-    })[0],
-  ).toMatchObject({ origin: BUILT_IN, privateWindow: true, state: "setup" });
+});
+
+it("shows the setup of a private window's site tab in the row of its site", () => {
+  const all = rows({
+    setup: { site: { origin: BUILT_IN, privateWindow: true }, origin: null },
+  });
+  expect(all.map((row) => [row.origin, row.state])).toEqual([
+    [BUILT_IN, "setup"],
+    ["https://a.test", "closed"],
+    ["https://b.test", "closed"],
+  ]);
 });
 
 const finishRows = (all: SwapSiteRow[]) =>
@@ -134,7 +137,6 @@ describe("a swap setup has exactly one row with Finish in popup", () => {
     expect(all[0]).toMatchObject({
       key: "setup",
       origin: null,
-      privateWindow: null,
       state: "setup",
       action: "finish",
       blocked: null,
@@ -148,9 +150,9 @@ describe("a swap setup has exactly one row with Finish in popup", () => {
     const all = rows({ setup: { site: null, origin: "https://a.test" } });
     expect(all.map((row) => [row.key, row.origin, row.action])).toEqual([
       ["setup", "https://a.test", "finish"],
-      [`false:${BUILT_IN}`, BUILT_IN, "open"],
-      ["false:https://a.test", "https://a.test", "open"],
-      ["true:https://b.test", "https://b.test", "open"],
+      [BUILT_IN, BUILT_IN, "open"],
+      ["https://a.test", "https://a.test", "open"],
+      ["https://b.test", "https://b.test", "open"],
     ]);
   });
 
@@ -183,7 +185,7 @@ it("turns every button off while the engine is stopped", () => {
     expect(row.blocked).toBe(ENGINE_STOPPED_TITLE);
 });
 
-it("takes the default of the wallet's own window kind", () => {
-  const [first] = rows({ defaultOrigin: "https://b.test", privateContext: true });
+it("takes the extension's default", () => {
+  const [first] = rows({ defaultOrigin: "https://b.test" });
   expect(first).toMatchObject({ origin: "https://b.test", primary: true });
 });

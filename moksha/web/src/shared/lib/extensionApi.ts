@@ -43,7 +43,6 @@ export function extensionApi() {
           };
         };
         extension: {
-          inIncognitoContext: boolean;
           isAllowedIncognitoAccess(): Promise<boolean>;
         };
         permissions: {
