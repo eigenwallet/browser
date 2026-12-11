@@ -1,9 +1,11 @@
 use crate::esplora;
 use anyhow::{bail, Context, Result};
 use bdk_wallet::bitcoin::bip32::Xpriv;
-use bdk_wallet::bitcoin::{Address, Amount, Network, ScriptBuf, Txid, Weight};
+use bdk_wallet::bitcoin::{Address, Amount, Network, OutPoint, ScriptBuf, Txid, Weight};
 use bdk_wallet::chain::tx_graph::CalculateFeeError;
 use bdk_wallet::chain::ChainPosition;
+use bdk_wallet::coin_selection::InsufficientFunds;
+use bdk_wallet::error::CreateTxError;
 use bdk_wallet::template::Bip84;
 use bdk_wallet::{ChangeSet, KeychainKind, Wallet};
 use bitcoin_wallet::primitives::ScriptStatus;
@@ -13,7 +15,7 @@ use moksha_protocol::{
 };
 use std::cell::RefCell;
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use swap_core::bitcoin::{TxLock, MAX_TX_LOCK_INPUTS};
 use tokio::sync::watch;
@@ -79,6 +81,12 @@ impl BitcoinWallet {
         challenge: utxo_ownership_proof::Challenge,
     ) -> Result<Vec<utxo_ownership_proof::OwnershipProof>> {
         bitcoin_wallet::prove_utxo_ownership(&self.0.master, psbt, challenge)
+    }
+
+    pub fn can_spend_inputs(&self, transaction: &bdk_wallet::bitcoin::Psbt) -> Result<bool> {
+        let reserved = crate::btc_wallet::reserved();
+
+        self.with_wallet(|wallet| inputs_spendable(wallet, &reserved, transaction))
     }
 
     pub(crate) fn with_subscriptions<R>(
@@ -459,6 +467,26 @@ fn newest_first(left: &WalletTransaction, right: &WalletTransaction) -> Ordering
     order.then_with(|| left.txid.cmp(&right.txid))
 }
 
+pub fn insufficient_funds(error: &anyhow::Error) -> Option<InsufficientFunds> {
+    error
+        .chain()
+        .find_map(|cause| match cause.downcast_ref::<CreateTxError>()? {
+            CreateTxError::CoinSelection(funds) => Some(funds.clone()),
+            _ => None,
+        })
+}
+
+fn inputs_spendable(
+    wallet: &Wallet,
+    reserved: &HashSet<OutPoint>,
+    transaction: &bdk_wallet::bitcoin::Psbt,
+) -> bool {
+    transaction.unsigned_tx.input.iter().all(|input| {
+        wallet.get_utxo(input.previous_output).is_some()
+            && !reserved.contains(&input.previous_output)
+    })
+}
+
 async fn wallet_changeset(key: &str) -> Result<Option<ChangeSet>> {
     use bdk_wallet::chain::Merge;
 
@@ -496,3 +524,6 @@ mod cache_tests;
 
 #[cfg(test)]
 mod persist_tests;
+
+#[cfg(test)]
+mod spendable_tests;

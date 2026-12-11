@@ -1,5 +1,6 @@
 import { Box, DialogContentText, Typography } from "@mui/material";
 import { TauriSwapProgressEventContent } from "#models/tauriModelExt.ts";
+import GroupedAddress from "#renderer/components/other/GroupedAddress.tsx";
 import FeedbackInfoBox from "#renderer/components/pages/help/FeedbackInfoBox.tsx";
 import MoneroTransactionInfoBox from "#renderer/components/pages/swap/swap/components/MoneroTransactionInfoBox.tsx";
 
@@ -68,7 +69,7 @@ export default function XmrRedeemedPage(
                         wordBreak: "break-all",
                       }}
                     >
-                      {pool.address}
+                      <GroupedAddress address={pool.address} />
                     </Typography>
                   </Box>
                 ))}

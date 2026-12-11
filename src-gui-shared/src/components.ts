@@ -19,6 +19,7 @@ export { default as ClickToCopy } from "./renderer/components/other/ClickToCopy"
 export { default as useCopyWithFeedback } from "./renderer/components/other/useCopyWithFeedback";
 export { default as MonospaceTextBox } from "./renderer/components/other/MonospaceTextBox";
 export { default as TruncatedText } from "./renderer/components/other/TruncatedText";
+export { default as GroupedAddress } from "./renderer/components/other/GroupedAddress";
 export { default as ExternalLink } from "./renderer/components/other/ExternalLink";
 export { default as DialogHeader } from "./renderer/components/modal/DialogHeader";
 export { default as BackupSeedStep } from "./renderer/components/modal/seed-selection/BackupSeedStep";

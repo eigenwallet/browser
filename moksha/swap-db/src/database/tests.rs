@@ -163,6 +163,52 @@ fn equal_concurrent_write_once_values_are_idempotent() {
     }
 }
 
+#[wasm_bindgen_test::wasm_bindgen_test]
+fn the_apollo_txid_comes_from_a_readable_progress_row_that_is_not_abandoned() {
+    let swap_id = Uuid::from_u128(115);
+    let unreadable = Uuid::from_u128(116);
+    let tx = bitcoin::Transaction {
+        version: bitcoin::transaction::Version::TWO,
+        lock_time: bitcoin::absolute::LockTime::ZERO,
+        input: Vec::new(),
+        output: Vec::new(),
+    };
+    let stamp = |micros| WriteStamp::new(micros, ActorId::from([1_u8; 16])).expect("stamp");
+    let mut document = AutoCommit::new().with_actor(ActorId::from([1_u8; 16]));
+
+    assert_eq!(
+        apollo_txid_in(&document, swap_id).expect("read without a row"),
+        None
+    );
+
+    let txid = Some(tx.compute_txid());
+    for (micros, progress, expected) in [
+        (1, ApolloProgress::Constructed(tx.clone()), txid),
+        (2, ApolloProgress::Published(tx.clone()), txid),
+        (3, ApolloProgress::Confirmed(tx.clone()), txid),
+        (4, ApolloProgress::Abandoned(tx.clone()), None),
+    ] {
+        put_apollo_progress(&mut document, swap_id, stamp(micros), &progress)
+            .expect("write the progress row");
+        assert_eq!(
+            apollo_txid_in(&document, swap_id).expect("read the progress row"),
+            expected
+        );
+    }
+
+    put_stamped_raw(
+        &mut document,
+        &apollo::apollo_progress_key(unreadable),
+        1,
+        1,
+        "not a progress row",
+    );
+    assert_eq!(
+        apollo_txid_in(&document, unreadable).expect("read the unreadable row"),
+        None
+    );
+}
+
 async fn assert_aggregate_reads_quarantine_only_affected_swaps() {
     let swaps = [
         Uuid::from_u128(110),

@@ -54,6 +54,8 @@ jobs:
           - package: swap
             test_name: alice_manually_punishes_after_bob_dead_and_bob_cancels
           - package: swap
+            test_name: bob_aborts_when_wallet_spent_btc_lock_input
+          - package: swap
             test_name: happy_path_bob_recovers_swap_from_apollo_after_alice_redeemed
           - package: swap
             test_name: refund_requires_confirmed_cancel

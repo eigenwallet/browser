@@ -1,6 +1,7 @@
 import { Box, DialogContentText } from "@mui/material";
 import { TauriSwapProgressEventContent } from "#models/tauriModelExt.ts";
 import { useActiveSwapInfo } from "#store/hooks.ts";
+import GroupedAddress from "#renderer/components/other/GroupedAddress.tsx";
 import FeedbackInfoBox from "#renderer/components/pages/help/FeedbackInfoBox.tsx";
 import BitcoinTransactionInfoBox from "#renderer/components/pages/swap/swap/components/BitcoinTransactionInfoBox.tsx";
 
@@ -57,7 +58,9 @@ function MultiBitcoinRefundedPage({
 }) {
   const swap = useActiveSwapInfo();
   const additionalContent = swap ? (
-    <>Refund address: {swap.btc_refund_address}</>
+    <>
+      Refund address: <GroupedAddress address={swap.btc_refund_address} />
+    </>
   ) : null;
 
   return (

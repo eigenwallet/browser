@@ -629,6 +629,17 @@ async fn check_lock(bitcoin_wallet: &dyn BitcoinWallet, outpoint: OutPoint) -> R
     Ok(LockCheck::Unseen)
 }
 
+pub async fn abandon_apollo(
+    bitcoin_wallet: &dyn BitcoinWallet,
+    db: &(dyn Database + Send + Sync),
+    swap_id: Uuid,
+    tx_apollo: &Transaction,
+) -> Result<()> {
+    give_up(bitcoin_wallet, db, swap_id, tx_apollo, PassEvent::Abandoned).await?;
+
+    Ok(())
+}
+
 async fn give_up(
     bitcoin_wallet: &dyn BitcoinWallet,
     db: &(dyn Database + Send + Sync),

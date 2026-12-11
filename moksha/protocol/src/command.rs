@@ -95,6 +95,17 @@ pub enum Command {
         request_id: String,
         accept: bool,
     },
+    WithdrawBitcoin {
+        flow_id: String,
+        address: String,
+        #[serde(default)]
+        #[typeshare(serialized_as = "Option<number>")]
+        amount_sats: Option<u64>,
+    },
+    ResolveWithdraw {
+        request_id: String,
+        accept: bool,
+    },
     CancelSwap {
         swap_id: String,
         disable_auto_resume: bool,
@@ -141,6 +152,8 @@ pub enum CommandName {
     ResumeAllSwaps,
     ListSwapDrivers,
     ResolveApproval,
+    WithdrawBitcoin,
+    ResolveWithdraw,
     CancelSwap,
     MemoryUsage,
     SyncSummary,
@@ -173,6 +186,8 @@ impl Command {
             Self::ResumeAllSwaps { .. } => CommandName::ResumeAllSwaps,
             Self::ListSwapDrivers => CommandName::ListSwapDrivers,
             Self::ResolveApproval { .. } => CommandName::ResolveApproval,
+            Self::WithdrawBitcoin { .. } => CommandName::WithdrawBitcoin,
+            Self::ResolveWithdraw { .. } => CommandName::ResolveWithdraw,
             Self::CancelSwap { .. } => CommandName::CancelSwap,
             Self::MemoryUsage => CommandName::MemoryUsage,
             Self::SyncSummary => CommandName::SyncSummary,
@@ -205,6 +220,8 @@ impl Command {
             | Self::ResumeAllSwaps { .. }
             | Self::ListSwapDrivers
             | Self::ResolveApproval { .. }
+            | Self::WithdrawBitcoin { .. }
+            | Self::ResolveWithdraw { .. }
             | Self::MemoryUsage
             | Self::SyncSummary
             | Self::GetSeedPhrase { .. }
@@ -238,6 +255,8 @@ impl std::fmt::Display for CommandName {
             Self::ResumeAllSwaps => "resume_all_swaps",
             Self::ListSwapDrivers => "list_swap_drivers",
             Self::ResolveApproval => "resolve_approval",
+            Self::WithdrawBitcoin => "withdraw_bitcoin",
+            Self::ResolveWithdraw => "resolve_withdraw",
             Self::CancelSwap => "cancel_swap",
             Self::MemoryUsage => "memory_usage",
             Self::SyncSummary => "sync_summary",

@@ -20,6 +20,7 @@ mod swap_start;
 mod sync;
 mod wallet;
 mod wallet_setup;
+mod withdraw;
 
 pub use bitcoin::{
     BitcoinLockAmountEstimate, BitcoinLockAmountInput, BitcoinLockEstimatePurpose, BitcoinNetwork,
@@ -59,6 +60,10 @@ pub use wallet::{
 pub use wallet_setup::{
     RememberedWallet, SeedChoiceError, WalletSetupChoice, WalletSetupRequest, WalletSetupResponse,
     WalletSetupRoute, WalletSetupStep,
+};
+pub use withdraw::{
+    BitcoinWithdrawDetails, BitcoinWithdrawDiscardReason, BitcoinWithdrawRequest,
+    BitcoinWithdrawStep,
 };
 
 #[cfg(test)]

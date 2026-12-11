@@ -135,6 +135,16 @@ impl BrowserWallet {
             )
         })?
     }
+
+    async fn report_balance_after_broadcast(&self, txid: Txid) {
+        if let Err(error) = self
+            .wallet
+            .report_balance(self.enable_apollo, self.emitter.as_ref())
+            .await
+        {
+            tracing::warn!(%txid, "Could not report the balance after broadcasting: {error:#}");
+        }
+    }
 }
 
 async fn resolve_ambiguous_broadcast(
@@ -363,14 +373,7 @@ impl BitcoinWallet for BrowserWallet {
                 .persist_staged()
                 .await
                 .context("Failed to record the broadcast transaction")?;
-
-            if let Err(error) = self
-                .wallet
-                .report_balance(self.enable_apollo, self.emitter.as_ref())
-                .await
-            {
-                tracing::warn!(%txid, "Could not report the balance after broadcasting: {error:#}");
-            }
+            self.report_balance_after_broadcast(txid).await;
 
             Ok((txid, subscription))
         })
@@ -420,6 +423,7 @@ impl BitcoinWallet for BrowserWallet {
                 .persist_staged()
                 .await
                 .context("Failed to record the broadcast transaction")?;
+            self.report_balance_after_broadcast(txid).await;
 
             Ok(txid)
         })

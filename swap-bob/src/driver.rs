@@ -422,6 +422,15 @@ async fn advance_state(
                 return Ok(BobState::SafelyAborted);
             }
 
+            let wallet_spends =
+                wallet_spends_of_lock_inputs(bitcoin_wallet.as_ref(), &state3.tx_lock).await?;
+            if !wallet_spends.is_empty() {
+                tracing::warn!(
+                    "A transaction of our wallet spends an input of the Bitcoin lock transaction. It was never broadcast, so we abort the swap."
+                );
+                return Ok(BobState::SafelyAborted);
+            }
+
             BobState::BtcLockReadyToPublish {
                 btc_lock_tx_signed,
                 apollo_tx,
@@ -447,21 +456,31 @@ async fn advance_state(
                 bitcoin_wallet.reserve_outpoints(vec![apollo_tx.input[0].previous_output]);
             }
 
-            retry(
-                "Publish Bitcoin lock transaction",
-                || async {
-                    bitcoin_wallet
-                        .ensure_broadcasted(btc_lock_tx_signed.clone(), "lock")
-                        .await
-                        .map_err(backoff::Error::transient)?;
-
-                    Ok(())
-                },
-                Duration::from_secs(5 * 60),
-                None,
+            let published = publish_lock(
+                bitcoin_wallet.as_ref(),
+                &btc_lock_tx_signed,
+                &state3.tx_lock,
+                env_config.bitcoin_finality_confirmations,
             )
-            .await
-            .context("Failed to publish Bitcoin lock transaction")?;
+            .await?;
+
+            if !published {
+                tracing::warn!(
+                    %swap_id,
+                    "A transaction of our wallet spent an input of the Bitcoin lock transaction. The lock transaction can never confirm, so we abort the swap."
+                );
+                if let Some(apollo_tx) = &apollo_tx {
+                    apollo::abandon_apollo(
+                        bitcoin_wallet.as_ref(),
+                        db.as_ref(),
+                        swap_id,
+                        apollo_tx,
+                    )
+                    .await?;
+                }
+
+                return Ok(BobState::SafelyAborted);
+            }
 
             if let Some(apollo) = apollo {
                 apollo.wake();
@@ -1810,6 +1829,109 @@ async fn advance_state(
             BobState::XmrRedeemed { tx_lock_id }
         }
     })
+}
+
+async fn publish_lock(
+    bitcoin_wallet: &dyn BitcoinWallet,
+    tx_lock_signed: &bitcoin::Transaction,
+    tx_lock: &bitcoin::TxLock,
+    min_confirmations: u32,
+) -> Result<bool> {
+    if wallet_spent_lock_input(bitcoin_wallet, tx_lock, min_confirmations).await? {
+        return Ok(false);
+    }
+
+    let Err(publish_error) = retry(
+        "Publish Bitcoin lock transaction",
+        || async {
+            bitcoin_wallet
+                .ensure_broadcasted(tx_lock_signed.clone(), "lock")
+                .await
+                .map_err(backoff::Error::transient)?;
+
+            Ok(())
+        },
+        Duration::from_secs(5 * 60),
+        None,
+    )
+    .await
+    else {
+        return Ok(true);
+    };
+
+    if wallet_spent_lock_input(bitcoin_wallet, tx_lock, min_confirmations).await? {
+        return Ok(false);
+    }
+
+    Err(publish_error).context("Failed to publish Bitcoin lock transaction")
+}
+
+async fn wallet_spent_lock_input(
+    bitcoin_wallet: &dyn BitcoinWallet,
+    tx_lock: &bitcoin::TxLock,
+    min_confirmations: u32,
+) -> Result<bool> {
+    for spend in wallet_spends_of_lock_inputs(bitcoin_wallet, tx_lock).await? {
+        let txid = spend.0;
+        let status = bitcoin_wallet
+            .status_of_script(&spend)
+            .await
+            .with_context(|| format!("Failed to get the status of Bitcoin transaction {txid}"))?;
+
+        tracing::warn!(
+            %txid,
+            %status,
+            min_confirmations,
+            "A transaction of our wallet spends an input of the Bitcoin lock transaction"
+        );
+
+        if status.is_confirmed_with(min_confirmations) {
+            return Ok(true);
+        }
+    }
+
+    Ok(false)
+}
+
+async fn wallet_spends_of_lock_inputs(
+    bitcoin_wallet: &dyn BitcoinWallet,
+    tx_lock: &bitcoin::TxLock,
+) -> Result<Vec<(bitcoin::Txid, ::bitcoin::ScriptBuf)>> {
+    let lock_txid = tx_lock.txid();
+    let psbt = tx_lock.as_psbt();
+    let lock_inputs = psbt.unsigned_tx.input.iter().zip(&psbt.inputs);
+
+    let wallet_transactions = bitcoin_wallet
+        .wallet_spending_transactions()
+        .await
+        .context("Failed to list the transactions of the Bitcoin wallet")?;
+
+    let mut spends = Vec::new();
+    for transaction in wallet_transactions {
+        let txid = transaction.compute_txid();
+        if txid == lock_txid {
+            continue;
+        }
+
+        let Some((_, spent)) = lock_inputs.clone().find(|(lock_input, _)| {
+            transaction
+                .input
+                .iter()
+                .any(|input| input.previous_output == lock_input.previous_output)
+        }) else {
+            continue;
+        };
+        let spent_script = spent
+            .witness_utxo
+            .as_ref()
+            .context("An input of the Bitcoin lock transaction has no witness UTXO")?
+            .script_pubkey
+            .clone();
+
+        spends.push((txid, spent_script));
+    }
+
+    Ok(spends)
 }
 
 const HERMES_REPUBLISH_INTERVAL: Duration = Duration::from_secs(120);

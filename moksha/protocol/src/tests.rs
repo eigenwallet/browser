@@ -1,7 +1,8 @@
 use super::{
-    Command, CommandName, DocumentDiagnostics, DocumentRole, EngineEvent, RestoreJournalStatus,
-    SeedPhrase, StorageDiagnostics, StorageIssueReason, StorageIssueSeverity, StorageKeyClass,
-    SwapStorageIssue, WalletBackupExport, WalletSetupChoice, WalletSetupResponse,
+    BitcoinWithdrawDetails, BitcoinWithdrawDiscardReason, BitcoinWithdrawRequest,
+    BitcoinWithdrawStep, Command, CommandName, DocumentDiagnostics, DocumentRole, EngineEvent,
+    RestoreJournalStatus, SeedPhrase, StorageDiagnostics, StorageIssueReason, StorageIssueSeverity,
+    StorageKeyClass, SwapStorageIssue, WalletBackupExport, WalletSetupChoice, WalletSetupResponse,
 };
 use serde_json::json;
 use uuid::Uuid;
@@ -60,8 +61,7 @@ fn sensitive_values_are_redacted_from_debug_output() {
 
 #[wasm_bindgen_test::wasm_bindgen_test]
 fn storage_diagnostics_command_is_read_from_its_snake_case_name() {
-    let command: Command =
-        serde_json::from_value(json!({ "cmd": "storage_diagnostics" })).unwrap();
+    let command: Command = serde_json::from_value(json!({ "cmd": "storage_diagnostics" })).unwrap();
 
     assert!(matches!(command, Command::StorageDiagnostics));
     assert_eq!(command.name(), CommandName::StorageDiagnostics);
@@ -154,5 +154,117 @@ fn a_restore_journal_status_is_tagged_with_its_variant() {
 
     for (status, expected) in cases {
         assert_eq!(serde_json::to_value(&status).unwrap(), expected);
+    }
+}
+
+#[wasm_bindgen_test::wasm_bindgen_test]
+fn a_withdrawal_is_read_with_an_amount_and_without_one() {
+    let with_amount: Command = serde_json::from_value(json!({
+        "cmd": "withdraw_bitcoin",
+        "args": { "flow_id": "flow", "address": "tb1q", "amount_sats": 5000 },
+    }))
+    .unwrap();
+    let whole_balance: Command = serde_json::from_value(json!({
+        "cmd": "withdraw_bitcoin",
+        "args": { "flow_id": "flow", "address": "tb1q" },
+    }))
+    .unwrap();
+
+    assert!(matches!(
+        with_amount,
+        Command::WithdrawBitcoin {
+            amount_sats: Some(5000),
+            ..
+        }
+    ));
+    assert!(matches!(
+        whole_balance,
+        Command::WithdrawBitcoin {
+            amount_sats: None,
+            ..
+        }
+    ));
+    assert_eq!(whole_balance.name().to_string(), "withdraw_bitcoin");
+}
+
+#[wasm_bindgen_test::wasm_bindgen_test]
+fn the_answer_of_a_withdrawal_is_read_from_its_snake_case_name() {
+    let command: Command = serde_json::from_value(json!({
+        "cmd": "resolve_withdraw",
+        "args": { "request_id": "ask", "accept": true },
+    }))
+    .unwrap();
+
+    assert!(matches!(
+        command,
+        Command::ResolveWithdraw { accept: true, .. }
+    ));
+    assert_eq!(command.name(), CommandName::ResolveWithdraw);
+    assert_eq!(command.name().to_string(), "resolve_withdraw");
+}
+
+#[wasm_bindgen_test::wasm_bindgen_test]
+fn a_withdrawal_step_has_the_shape_of_the_generated_bindings() {
+    let details = BitcoinWithdrawDetails {
+        txid: "aa".to_owned(),
+        address: "tb1q".to_owned(),
+        amount_sats: 5000,
+        fee_sats: 300,
+    };
+    let details_json =
+        json!({ "txid": "aa", "address": "tb1q", "amount_sats": 5000, "fee_sats": 300 });
+    let cases = [
+        (BitcoinWithdrawStep::Building, json!({ "type": "Building" })),
+        (
+            BitcoinWithdrawStep::Confirm {
+                request_id: "request".to_owned(),
+                details: details.clone(),
+            },
+            json!({
+                "type": "Confirm",
+                "content": {
+                    "request_id": "request",
+                    "details": details_json,
+                },
+            }),
+        ),
+        (
+            BitcoinWithdrawStep::Published { details },
+            json!({
+                "type": "Published",
+                "content": { "details": details_json },
+            }),
+        ),
+        (
+            BitcoinWithdrawStep::Discarded {
+                reason: BitcoinWithdrawDiscardReason::TimedOut,
+            },
+            json!({ "type": "Discarded", "content": { "reason": "TimedOut" } }),
+        ),
+        (
+            BitcoinWithdrawStep::Failed {
+                error: "no".to_owned(),
+                maybe_published: true,
+            },
+            json!({
+                "type": "Failed",
+                "content": { "error": "no", "maybe_published": true },
+            }),
+        ),
+    ];
+
+    for (step, expected) in cases {
+        let event = EngineEvent::BitcoinWithdraw(BitcoinWithdrawRequest {
+            flow_id: "flow".to_owned(),
+            step,
+        });
+
+        assert_eq!(
+            serde_json::to_value(&event).unwrap(),
+            json!({
+                "channelName": "BitcoinWithdraw",
+                "event": { "flow_id": "flow", "step": expected },
+            })
+        );
     }
 }
