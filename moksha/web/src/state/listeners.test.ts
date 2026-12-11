@@ -10,6 +10,7 @@ import {
 } from "gui-shared/models";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { bitcoinLockEstimateWanted } from "./bitcoinLockSlice";
+import { withdrawRequested } from "./withdrawSlice";
 
 interface SentCommand {
   command: Command;
@@ -719,10 +720,7 @@ describe("bitcoinLockEstimateWanted", () => {
     const want = (
       purpose: BitcoinLockEstimatePurpose,
       input: BitcoinLockAmountInput,
-    ) =>
-      loaded.store.dispatch(
-        bitcoinLockEstimateWanted({ purpose, input }),
-      );
+    ) => loaded.store.dispatch(bitcoinLockEstimateWanted({ purpose, input }));
     const estimates = () =>
       loaded.sent.filter(
         ({ command }) => command.cmd === "estimate_bitcoin_lock",
@@ -797,7 +795,10 @@ describe("the automatic setup answers", () => {
     const { engineEvent } = await import("@/protocol/engineEvent");
     const step = (
       request_id: string,
-      step: Extract<EngineEvent, { channelName: "WalletSetup" }>["event"]["step"],
+      step: Extract<
+        EngineEvent,
+        { channelName: "WalletSetup" }
+      >["event"]["step"],
       answered = false,
     ) =>
       loaded.store.dispatch(
@@ -819,10 +820,14 @@ describe("the automatic setup answers", () => {
       type: "SeedDetails",
       content: { route: WalletSetupRoute.New, wallets: [] },
     });
-    step("new", {
-      type: "SeedDetails",
-      content: { route: WalletSetupRoute.New, wallets: [] },
-    }, true);
+    step(
+      "new",
+      {
+        type: "SeedDetails",
+        content: { route: WalletSetupRoute.New, wallets: [] },
+      },
+      true,
+    );
 
     expect(commands()).toEqual([
       {
@@ -848,6 +853,48 @@ describe("the automatic setup answers", () => {
 
     expect(store.getState().wallet.walletSetupError).toBe(
       "No wallet-setup step is pending under intro",
+    );
+  });
+});
+
+describe("withdrawRequested", () => {
+  it("sends the withdrawal under the flow ID of its entry", async () => {
+    const { store, commands } = await loadListeners();
+
+    const { flowId } = store.dispatch(
+      withdrawRequested("tb1qtarget", 50_000),
+    ).payload;
+
+    expect(commands()).toEqual([
+      {
+        cmd: "withdraw_bitcoin",
+        args: { flow_id: flowId, address: "tb1qtarget", amount_sats: 50_000 },
+      },
+    ]);
+    expect(store.getState().withdraw.shown?.step.type).toBe("Building");
+  });
+
+  it("sends no amount for the whole balance", async () => {
+    const { store, commands } = await loadListeners();
+
+    store.dispatch(withdrawRequested("tb1qtarget", null));
+
+    const [command] = commands();
+    expect(command.cmd === "withdraw_bitcoin" && command.args.amount_sats).toBe(
+      undefined,
+    );
+  });
+
+  it("keeps the reason in the entry when the Wasm engine refuses the command", async () => {
+    const { store, sent } = await loadListeners();
+    store.dispatch(withdrawRequested("tb1qtarget", 50_000));
+
+    sent[0].reject(new Error("No wallet is open"));
+    await vi.waitFor(() =>
+      expect(store.getState().withdraw.shown?.step).toMatchObject({
+        type: "Failed",
+        content: { error: "The withdrawal did not start: No wallet is open" },
+      }),
     );
   });
 });

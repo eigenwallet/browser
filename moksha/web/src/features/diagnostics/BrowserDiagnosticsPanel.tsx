@@ -7,6 +7,7 @@ import { selectApolloStatus, selectSyncSummary } from "@/state/walletSyncSlice";
 import { selectMemory } from "./engineResourcesSlice";
 import EngineCrashesPanel from "./EngineCrashesPanel";
 import { selectEngineCrashes } from "@/state/engineSlice";
+import { selectNoSwapStarted } from "@/state/historySlice";
 import LogViewer from "@/shared/ui/logViewer/LogViewer";
 import SectionHeading from "@/shared/ui/SectionHeading";
 import {
@@ -48,7 +49,7 @@ export default function BrowserDiagnosticsPanel({
     (state) => selectMemory(state).at(-1)?.bytes,
   );
   const sync = useBrowserSelector(
-    (state) => syncStatus(selectSyncSummary(state)),
+    (state) => syncStatus(selectSyncSummary(state), selectNoSwapStarted(state)),
     shallowEqual,
   );
   const backups = useBrowserSelector(

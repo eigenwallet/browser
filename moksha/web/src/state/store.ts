@@ -52,6 +52,7 @@ import {
 import { widgetSlice } from "./widgetSlice";
 import { engineResourcesSlice } from "@/features/diagnostics/engineResourcesSlice";
 import { walletSyncSlice } from "./walletSyncSlice";
+import { withdrawSlice } from "./withdrawSlice";
 import { PERSISTED_WALLET_FIELDS, walletSlice } from "./walletSlice";
 import { historySlice } from "./historySlice";
 import { makerSlice } from "./makerSlice";
@@ -149,6 +150,7 @@ const combinedReducer = combineReducers({
   swapCards: persistedSwapCardsReducer,
   engineResources: engineResourcesSlice.reducer,
   walletSync: walletSyncSlice.reducer,
+  withdraw: withdrawSlice.reducer,
   engineQueries: engineQueriesReducer,
   websites: websitesSlice.reducer,
   widget: widgetSlice.reducer,

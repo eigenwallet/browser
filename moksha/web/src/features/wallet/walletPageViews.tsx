@@ -2,6 +2,7 @@ import ActionButton from "@/shared/ui/ActionButton";
 import InfoOutlinedIcon from "@mui/icons-material/InfoOutlined";
 import DownloadOutlined from "@mui/icons-material/DownloadOutlined";
 import KeyOutlined from "@mui/icons-material/KeyOutlined";
+import NorthEast from "@mui/icons-material/NorthEast";
 import RefreshIcon from "@mui/icons-material/Refresh";
 import AddIcon from "@mui/icons-material/Add";
 import HelpOutlineIcon from "@mui/icons-material/HelpOutline";
@@ -14,7 +15,7 @@ import {
   Typography,
 } from "@mui/material";
 import { useState, type ReactNode } from "react";
-import { routeHash } from "@/app/routes";
+import { routeHash, type PlainPage } from "@/app/routes";
 import { useSnackbar } from "notistack";
 import { SatsAmount } from "gui-shared/components";
 import {
@@ -62,14 +63,43 @@ export function WalletScreen({ engine }: { engine: EngineState }) {
         <>
           <WalletBalanceCard engine={engine} />
           <ReceiveAddressCard address={wallet.address} />
-          <RecoveryPhraseCard />
+          <ScreenLinkCard
+            title="Withdraw"
+            text="Withdraw your Bitcoin to another wallet."
+            page="withdraw"
+            icon={<NorthEast />}
+            button="Withdraw Bitcoin"
+            testId="wallet-withdraw-open"
+          />
+          <ScreenLinkCard
+            title="Seed phrase"
+            text="The words that restore this wallet. Keep a copy offline."
+            page="recovery"
+            icon={<KeyOutlined />}
+            button="View seed phrase"
+            testId="wallet-recovery-open"
+          />
         </>
       )}
     </Box>
   );
 }
 
-function RecoveryPhraseCard() {
+function ScreenLinkCard({
+  title,
+  text,
+  page,
+  icon,
+  button,
+  testId,
+}: {
+  title: string;
+  text: string;
+  page: PlainPage;
+  icon: ReactNode;
+  button: string;
+  testId: string;
+}) {
   return (
     <Paper
       variant="outlined"
@@ -83,19 +113,17 @@ function RecoveryPhraseCard() {
     >
       <Box sx={{ flex: 1, minWidth: 220 }}>
         <Typography component="h2" fontWeight={700}>
-          Seed phrase
+          {title}
         </Typography>
-        <Typography color="text.secondary">
-          The words that restore this wallet. Keep a copy offline.
-        </Typography>
+        <Typography color="text.secondary">{text}</Typography>
       </Box>
       <Button
         variant="outlined"
-        startIcon={<KeyOutlined />}
-        href={routeHash({ page: "recovery" })}
-        data-testid="wallet-recovery-open"
+        startIcon={icon}
+        href={routeHash({ page })}
+        data-testid={testId}
       >
-        View seed phrase
+        {button}
       </Button>
     </Paper>
   );

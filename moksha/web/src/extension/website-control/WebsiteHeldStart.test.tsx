@@ -246,6 +246,34 @@ it("keeps a held start through a page change and shows how it ended", async () =
   }
 });
 
+it("shows the text of a failed start under Details, closed at first", async () => {
+  const text = "The operation failed. Open the extension's logs for details.";
+  vi.mocked(sendCommand).mockImplementation((command) =>
+    command.cmd === "start_swap"
+      ? Promise.reject(new EngineCommandError(text, SwapSetupErrorKind.Other))
+      : Promise.resolve(),
+  );
+  const view = await page(shop(), <Page />);
+  try {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve));
+    });
+    await act(async () => startButton(view.element)!.click());
+
+    const dialog = document.body.querySelector(
+      '[data-testid="swap-setup-failure-dialog"]',
+    )!;
+    expect(dialog.textContent).toContain("The swap could not start");
+    const details = dialog.querySelector<HTMLDetailsElement>(
+      '[data-testid="swap-setup-failure-details"]',
+    )!;
+    expect(details.open).toBe(false);
+    expect(details.textContent).toBe(`Details${text}`);
+  } finally {
+    await view.stop();
+  }
+});
+
 it("keeps the wallet syncing for a held start on every page", async () => {
   const store = shop();
   function Sync() {

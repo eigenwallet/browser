@@ -19,6 +19,7 @@
   const CLOSE_WINDOW_MS = 5 * 60_000;
   const REGISTRATION_WAIT_LIMIT_MS = 120_000;
   const GAVE_UP = "Eigenwallet did not show its swap widget here.";
+  const WIDGET_URL = browser.runtime.getURL("widget.html");
 
   type State =
     | "registering"
@@ -75,7 +76,7 @@
 
   function widgetFrame(mount: Mount, nonce: string): HTMLIFrameElement {
     const frame = document.createElement("iframe");
-    frame.src = `${browser.runtime.getURL("widget.html")}#${nonce}`;
+    frame.src = `${WIDGET_URL}#${nonce}`;
     frame.title = "Eigenwallet swap";
     frame.style.cssText = `display:block;width:100%;height:${INITIAL_HEIGHT}px;border:0;color-scheme:light`;
     let loads = 0;
@@ -168,8 +169,16 @@
     remount(mount, "The swap widget did not connect in time.");
   }
 
+  function inheritedRoot(tag: Element): ShadowRoot | null {
+    const root = tag.openOrClosedShadowRoot;
+    if (root === null || root.mode !== "closed") return null;
+    const address = root.querySelector("iframe")?.getAttribute("src");
+    if (address?.startsWith(`${WIDGET_URL}#`) !== true) return null;
+    return root;
+  }
+
   function upgrade(tag: Element): void {
-    const root = tag.attachShadow({ mode: "closed" });
+    const root = inheritedRoot(tag) ?? tag.attachShadow({ mode: "closed" });
     const created: Mount = {
       tag,
       root,

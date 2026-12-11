@@ -16,7 +16,12 @@ import {
   Tooltip,
   Typography,
 } from "@mui/material";
-import { ClickToCopy, PiconeroAmount, SatsAmount } from "gui-shared/components";
+import {
+  ClickToCopy,
+  GroupedAddress,
+  PiconeroAmount,
+  SatsAmount,
+} from "gui-shared/components";
 import {
   BobStateName,
   bobStateNameToHumanReadable,
@@ -232,11 +237,14 @@ export function MonospaceCopy({
   value,
   copyLabel,
   short = false,
+  grouped = false,
 }: {
   value: string;
   copyLabel: string;
   short?: boolean;
+  grouped?: boolean;
 }) {
+  const whole = grouped ? <GroupedAddress address={value} /> : value;
   return (
     <ClickToCopy content={value}>
       <Typography
@@ -251,7 +259,7 @@ export function MonospaceCopy({
             <span style={VISUALLY_HIDDEN}>{value}</span>
           </>
         ) : (
-          value
+          whole
         )}
       </Typography>
       <ButtonBase
@@ -281,7 +289,7 @@ export function ReceiveAddressTile({
             overflowWrap: "anywhere",
           }}
         >
-          {address ?? "—"}
+          {address === null ? "—" : <GroupedAddress address={address} />}
         </Typography>
         {address !== null && (
           <ClickToCopy content={address}>

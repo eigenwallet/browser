@@ -262,6 +262,24 @@ it("stays closed after the port closes, and tells the engine", async () => {
   unsubscribe();
 });
 
+it("closes, and tells the engine, when the port takes no message", async () => {
+  const widget = await connected();
+  widget.port.postMessage = () => {
+    throw new Error("Attempt to postMessage on disconnected port");
+  };
+
+  expect(() =>
+    widget.transport.send({
+      request_id: "request",
+      command: { cmd: "sync_wallet" },
+    } as CommandRequest),
+  ).toThrow(widget.WIDGET_CLOSED);
+
+  const closed = { state: "closed", detail: widget.WIDGET_CLOSED };
+  expect(widget.widgetConnectionSnapshot()).toEqual(closed);
+  expect(widget.received).toEqual([{ widgetConnection: closed }]);
+});
+
 it("closes the port with the reason of a failure, once", async () => {
   const widget = await connected();
   widget.transport.fail("The engine completed unknown request x");

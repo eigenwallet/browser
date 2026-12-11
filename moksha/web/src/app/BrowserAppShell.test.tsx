@@ -41,6 +41,7 @@ describe("browser app shell", () => {
           history={<span>history tools</span>}
           transactions={<span>transaction tools</span>}
           wallet={<span>wallet tab tools</span>}
+          withdraw={<span>withdraw form</span>}
           recovery={<span data-testid="test-recovery">recovery tools</span>}
           settings={{
             appearance: <span>appearance tools</span>,
@@ -126,7 +127,7 @@ describe("browser app shell", () => {
     window.history.replaceState(null, "", "#transactions");
     await render(false);
 
-    for (const tab of ["history", "transactions", "wallet"])
+    for (const tab of ["history", "transactions", "wallet", "withdraw"])
       expect(item(`app-tab-${tab}`)?.className).toContain("Mui-disabled");
     expect(item("app-tab-swap")?.className).not.toContain("Mui-disabled");
     expect(text(item("browser-primary-surface"))).toBe("swap surface");
@@ -144,7 +145,7 @@ describe("browser app shell", () => {
     expect(main()).toBe(layer);
     expect(item("app-tab-wallet")?.getAttribute("aria-selected")).toBe("true");
     expect(item("app-tab-wallet")?.className).not.toContain("Mui-disabled");
-    for (const tab of ["swap", "history", "transactions"])
+    for (const tab of ["swap", "history", "transactions", "withdraw"])
       expect(item(`app-tab-${tab}`)?.className).toContain("Mui-disabled");
     expect(window.location.hash).toBe("#wallet");
     expect(layer.firstElementChild?.getAttribute("aria-labelledby")).toBe(

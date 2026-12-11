@@ -38,6 +38,7 @@ import {
   bitcoinLockEstimateWanted,
   selectBitcoinLockEstimateStatus,
 } from "./bitcoinLockSlice";
+import { withdrawRefused, withdrawRequested } from "./withdrawSlice";
 
 let reportListenerError: ((error: unknown) => void) | null = null;
 
@@ -129,6 +130,7 @@ export function startEngineListeners(
   startFollowUpListeners(engine);
   startEstimateListener(engine);
   startSetupAnswerListener(engine);
+  startWithdrawListener(engine);
 }
 
 export function startCrashListener(clearCrashes: () => void): void {
@@ -490,6 +492,29 @@ function runEngineQuery(
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function startWithdrawListener(engine: ListenerEngine): void {
+  startAppListening({
+    actionCreator: withdrawRequested,
+    effect: async (
+      { payload: { flowId, address, amountSats } },
+      { dispatch },
+    ) => {
+      try {
+        await engine.sendCommand({
+          cmd: "withdraw_bitcoin",
+          args: {
+            flow_id: flowId,
+            address,
+            amount_sats: amountSats ?? undefined,
+          },
+        });
+      } catch (error) {
+        dispatch(withdrawRefused({ flowId, error: errorMessage(error) }));
+      }
+    },
+  });
 }
 
 function startSetupAnswerListener(engine: ListenerEngine): void {

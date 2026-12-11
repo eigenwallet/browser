@@ -201,7 +201,12 @@ class WidgetTransport implements WidgetChannel {
 
   post(message: WidgetMessage) {
     if (connection.state !== "connected") throw new Error(WIDGET_CLOSED);
-    this.port.postMessage(message);
+    try {
+      this.port.postMessage(message);
+    } catch {
+      this.closed();
+      throw new Error(WIDGET_CLOSED);
+    }
   }
 }
 

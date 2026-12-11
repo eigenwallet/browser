@@ -102,6 +102,15 @@ export function errorKind(error: unknown): SwapSetupErrorKind | null {
     : SwapSetupErrorKind.Other;
 }
 
+export function swapSetupErrorView(error: unknown): SwapSetupErrorView | null {
+  const kind = errorKind(error);
+  if (kind === null) return null;
+  return {
+    kind,
+    details: error instanceof Error ? error.message : String(error),
+  };
+}
+
 export function parseSwapSetupErrorKind(
   value: unknown,
 ): SwapSetupErrorKind | null {

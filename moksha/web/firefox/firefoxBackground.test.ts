@@ -286,17 +286,18 @@ it("does not count raising the prompt window as a close", async () => {
   expect(questions.cancel).not.toHaveBeenCalled();
 });
 
-it("cancels once when the person closes the window while it is raised", async () => {
+it("cancels once, and reports no failure, when the person closes the window while it is raised", async () => {
   const { background, windows, questions, close } = await promptOpen(true);
   windows.update.mockImplementation(async (_id, options: object) => {
     if ("state" in options && options.state === "normal") {
       await close(9);
-      throw new Error("Invalid window ID: 9");
+      windows.get.mockRejectedValue(new Error("Invalid window ID: 9"));
+      throw new Error("An unexpected error occurred");
     }
     return {};
   });
 
-  await expect(background.openPrompt()).rejects.toThrow("Invalid window ID");
+  await background.openPrompt();
   expect(questions.cancel).toHaveBeenCalledOnce();
 
   windows.update.mockResolvedValue({});
@@ -314,14 +315,25 @@ it("opens a new window for the step that was being raised when the window closed
     if ("state" in options && options.state === "normal") {
       void close(9);
       await new Promise((resolve) => setTimeout(resolve));
+      windows.get.mockRejectedValueOnce(new Error("Invalid window ID: 9"));
       throw new Error("Invalid window ID: 9");
     }
     return {};
   });
 
-  await expect(background.openPrompt()).rejects.toThrow("Invalid window ID");
+  await background.openPrompt();
   await vi.waitFor(() => expect(windows.create).toHaveBeenCalledTimes(2));
   expect(questions.cancel).toHaveBeenCalledWith(new Set(["review-1"]));
+});
+
+it("reports a raise that fails while the prompt window stays open", async () => {
+  const { background, windows, questions } = await promptOpen(true);
+  windows.update.mockRejectedValue(new Error("An unexpected error occurred"));
+
+  await expect(background.openPrompt()).rejects.toThrow(
+    "An unexpected error occurred",
+  );
+  expect(questions.cancel).not.toHaveBeenCalled();
 });
 
 it("reaches open swap pages without opening a wallet tab, and the toolbar button opens one", async () => {

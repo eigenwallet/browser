@@ -398,6 +398,82 @@ it("shows Synced only when the wallet and the server have each change", async ()
   }
 });
 
+it("shows a whitelist refusal before the first swap as normal, and every other refusal as needing attention", async () => {
+  const store = await render();
+  const calm = {
+    health: { type: "Healthy" },
+    quota_exceeded: false,
+    whitelist_pending: true,
+  };
+  const fine = { ...calm, whitelist_pending: false };
+  const summary = (servers: object[]) =>
+    engineEvent({
+      channelName: "SyncSummary",
+      event: {
+        type: "Configured",
+        content: {
+          servers,
+          rows: [
+            {
+              local: { type: "Applied" },
+              replicas: { confirmed_targets: 0, configured_targets: 1 },
+            },
+          ],
+        },
+      } as unknown as SyncSummary,
+    });
+  await act(async () => {
+    store.dispatch(engineEvent({ channelName: "ResumableSwaps", event: [] }));
+    store.dispatch(
+      engineEvent({ channelName: "WalletTransactions", event: [] }),
+    );
+  });
+
+  const cases = [
+    [[calm], "info", "Waiting for first swap"],
+    [[fine, calm], "info", "Waiting for first swap"],
+    [[{ ...fine, quota_exceeded: true }], "warning", "Needs attention"],
+    [[{ ...calm, quota_exceeded: true }], "warning", "Needs attention"],
+    [
+      [calm, { ...fine, health: { type: "Unavailable" } }],
+      "warning",
+      "Needs attention",
+    ],
+  ] as const;
+  for (const [servers, tone, expected] of cases) {
+    await act(async () => store.dispatch(summary([...servers])));
+    expect(overviewRow("Sync")).toBe(`Sync${expected}`);
+    expect(section("sync").getAttribute("data-tone")).toBe(tone);
+  }
+
+  await act(async () => {
+    store.dispatch(summary([calm]));
+    store.dispatch(
+      engineEvent({
+        channelName: "ResumableSwaps",
+        event: [
+          {
+            type: "Ready",
+            content: {
+              swap_id: "11111111-1111-1111-1111-111111111111",
+              btc_amount: 2_490_000,
+              xmr_amount: 1_000_000_000_000,
+              btc_lock_fee: 10_000,
+              cancel_timelock: 72,
+              punish_timelock: 144,
+              state_name: "BtcLocked",
+              updated_at: "2026-11-03T00:00:00Z",
+              warnings: [],
+            },
+          },
+        ],
+      }),
+    );
+  });
+  expect(overviewRow("Sync")).toBe("SyncNeeds attention");
+  expect(section("sync").getAttribute("data-tone")).toBe("warning");
+});
+
 function dialError(peerId: string, error: string, atMs: number) {
   const event = engineEvent({
     channelName: "PeerConnection",

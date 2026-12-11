@@ -10,11 +10,11 @@ import type { WalletTransactionSwap } from "gui-shared/models";
 import { getMoneroTxExplorerUrl } from "gui-shared/utils";
 import { useRef, type ReactNode, type Ref } from "react";
 import type { SwapAmounts } from "@/state/swapsSlice";
+import { TESTNET } from "@/shared/lib/buildNetwork";
 import { formatFinishedAt } from "@/shared/lib/formatTime";
 import { playSwapCompleteRing } from "./swapCompleteRing";
 import { useFirstLook } from "@/shared/lib/useFirstLook";
 
-const TESTNET = import.meta.env.VITE_NETWORK !== "mainnet";
 const MONERO_ORANGE = "#ff6600";
 const BITCOIN_ORANGE = "#f7931a";
 const RING_CANVAS_PX = 280;

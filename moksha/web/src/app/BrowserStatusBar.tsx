@@ -5,6 +5,7 @@ import { type EngineState } from "@/engine-client/useEngine";
 import { useBrowserSelector } from "@/state/store";
 import { selectEndpoints } from "@/state/browserSettingsSlice";
 import { selectSyncSummary } from "@/state/walletSyncSlice";
+import { selectNoSwapStarted } from "@/state/historySlice";
 import { useEndpointProbes } from "@/features/settings/useEndpointProbes";
 import { endpointReachability } from "@/shared/lib/endpoints";
 import { routeHash, settingsHash } from "./routes";
@@ -61,7 +62,10 @@ export default function BrowserStatusBar({
     moneroNode,
     useEndpointProbes("monero-node", moneroNode),
   );
-  const sync = syncStatus(useBrowserSelector(selectSyncSummary));
+  const sync = syncStatus(
+    useBrowserSelector(selectSyncSummary),
+    useBrowserSelector(selectNoSwapStarted),
+  );
   const openSwaps = useOpenSwaps();
   const engineDead = engine.lifecycle.phase === "dead";
   const syncName = sync.tone === "success" ? "State" : "Sync";

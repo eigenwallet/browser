@@ -20,10 +20,12 @@ import { formatFinishedAt } from "@/shared/lib/formatTime";
 import type { BrowserSwapDriver } from "@/state/swapsSlice";
 import { PastSwapHistory, SwapRecordDetailsDialog } from "./pastSwapViews";
 
-vi.mock(
-  "gui-shared/components",
-  async () => (await import("@/shared/test/testSupport")).displayComponents,
-);
+vi.mock("gui-shared/components", async (importOriginal) => ({
+  GroupedAddress: (
+    await importOriginal<typeof import("gui-shared/components")>()
+  ).GroupedAddress,
+  ...(await import("@/shared/test/testSupport")).displayComponents,
+}));
 
 const stored = vi.hoisted(() => ({
   state: {
@@ -172,6 +174,29 @@ describe("SwapRecordDetailsDialog", () => {
       "done Bitcoin locked",
       "done Monero redeemed",
     ]);
+  });
+
+  it("opens each transaction in a block explorer of its chain", async () => {
+    const dialog = await details(finished);
+    const links = [
+      ...dialog.querySelectorAll<HTMLAnchorElement>(
+        '[data-testid="swap-transaction-explorer"]',
+      ),
+    ];
+
+    expect(
+      links.map((link) => [link.getAttribute("aria-label"), link.href]),
+    ).toEqual([
+      [
+        "Open in block explorer: Bitcoin lock",
+        `https://mempool.space/testnet/tx/${"ab".repeat(32)}`,
+      ],
+      [
+        "Open in block explorer: Monero redeem",
+        `https://stagenet.xmrchain.net/tx/${"cd".repeat(32)}`,
+      ],
+    ]);
+    expect(links.map((link) => link.target)).toEqual(["_blank", "_blank"]);
   });
 
   it("calls a refund's Bitcoin locked and shows a website no address or progress", async () => {

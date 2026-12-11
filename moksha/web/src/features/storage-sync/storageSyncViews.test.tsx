@@ -7,6 +7,9 @@ import {
   type SyncServerSummary,
   SyncStartupTargetState,
 } from "gui-shared/models";
+import { createTheme } from "@mui/material";
+import { act } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { EngineQueryFailureAlert } from "@/shared/ui/EngineQueryFailureAlert";
@@ -15,6 +18,11 @@ import {
   SyncSummaryFailureAlert,
   SyncSummaryTable,
 } from "./storageSyncViews";
+
+const palette = createTheme().palette;
+
+const rgb = (hex: string) =>
+  `rgb(${[1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16)).join(", ")})`;
 
 vi.mock("gui-shared/components", async () => ({
   ...(await import("@/shared/test/testSupport")).displayComponents,
@@ -117,6 +125,7 @@ describe("SyncSummaryTable", () => {
         summary={configuredSummary([syncRow("change", local, replicas)])}
         page={0}
         onPageChange={() => {}}
+        noSwapStarted={false}
       />,
     );
 
@@ -185,7 +194,12 @@ describe("SyncSummaryTable", () => {
     });
 
     const markup = renderToStaticMarkup(
-      <SyncSummaryTable summary={summary} page={0} onPageChange={() => {}} />,
+      <SyncSummaryTable
+        summary={summary}
+        page={0}
+        onPageChange={() => {}}
+        noSwapStarted={false}
+      />,
     );
 
     expect(markup).toContain("https://healthy.example/");
@@ -240,7 +254,12 @@ describe("SyncSummaryTable", () => {
     const summary = configuredSummary([row], { servers });
 
     const markup = renderToStaticMarkup(
-      <SyncSummaryTable summary={summary} page={0} onPageChange={() => {}} />,
+      <SyncSummaryTable
+        summary={summary}
+        page={0}
+        onPageChange={() => {}}
+        noSwapStarted={false}
+      />,
     );
 
     expect(markup).toContain("Server details");
@@ -261,10 +280,20 @@ describe("SyncSummaryTable", () => {
     const summary = configuredSummary(rows);
 
     const first = renderToStaticMarkup(
-      <SyncSummaryTable summary={summary} page={0} onPageChange={() => {}} />,
+      <SyncSummaryTable
+        summary={summary}
+        page={0}
+        onPageChange={() => {}}
+        noSwapStarted={false}
+      />,
     );
     const last = renderToStaticMarkup(
-      <SyncSummaryTable summary={summary} page={10} onPageChange={() => {}} />,
+      <SyncSummaryTable
+        summary={summary}
+        page={10}
+        onPageChange={() => {}}
+        noSwapStarted={false}
+      />,
     );
 
     for (const row of rows.slice(0, SYNC_ROWS_PER_PAGE)) {
@@ -384,10 +413,55 @@ describe("Sync server cards", () => {
         })}
         page={0}
         onPageChange={() => {}}
+        noSwapStarted={false}
       />,
     );
     return new DOMParser().parseFromString(markup, "text/html");
   };
+
+  it.each<[boolean, Partial<SyncServerSummary>, string, string]>([
+    [true, {}, "Waiting for whitelist", palette.info.main],
+    [false, {}, "Waiting for whitelist", palette.warning.main],
+    [
+      true,
+      { quota_exceeded: true },
+      "Upload or storage limit reached",
+      palette.warning.main,
+    ],
+  ])(
+    "with no swap started %s, labels a server %o as %s in %s",
+    async (noSwapStarted, overrides, text, colour) => {
+      vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+      const container = document.createElement("div");
+      document.body.append(container);
+      const root = createRoot(container);
+      try {
+        await act(async () =>
+          root.render(
+            <SyncSummaryTable
+              summary={configuredSummary([], {
+                servers: [{ ...server, ...overrides }],
+              })}
+              page={0}
+              onPageChange={() => {}}
+              noSwapStarted={noSwapStarted}
+            />,
+          ),
+        );
+        const label = [...container.querySelectorAll("span")].find(
+          (span) => span.textContent === text,
+        )!;
+        expect(getComputedStyle(label).color).toBe(rgb(colour));
+        expect(
+          container.querySelector('[data-testid="sync-whitelist-pending"]'),
+        ).not.toBeNull();
+      } finally {
+        await act(async () => root.unmount());
+        container.remove();
+        vi.unstubAllGlobals();
+      }
+    },
+  );
 
   it.each<[Partial<SyncServerSummary>, string | null, string | null]>([
     [

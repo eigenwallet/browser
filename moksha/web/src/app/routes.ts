@@ -8,6 +8,7 @@ export type AppPage =
   | "history"
   | "transactions"
   | "wallet"
+  | "withdraw"
   | "recovery"
   | "settings"
   | "diagnostics";
@@ -51,6 +52,7 @@ export const PAGES: Record<
   history: { title: "History", needsWallet: true, fullWidth: true },
   transactions: { title: "Transactions", needsWallet: true, fullWidth: true },
   wallet: { title: "Wallet", needsWallet: true, fullWidth: true },
+  withdraw: { title: "Withdraw", needsWallet: true },
   recovery: {
     title: "Seed phrase",
     needsWallet: true,

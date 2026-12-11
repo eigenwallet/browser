@@ -1,4 +1,4 @@
-import { createSlice } from "@reduxjs/toolkit";
+import { createSelector, createSlice } from "@reduxjs/toolkit";
 import type {
   PastSwap,
   ResumableSwap,
@@ -6,6 +6,8 @@ import type {
   WalletTransaction,
 } from "gui-shared/models";
 import { onEngine } from "@/protocol/engineEvent";
+import type { EngineQueriesState } from "./engineQueriesSlice";
+import { selectAnySwapDriverLive, type SwapsState } from "./swapsSlice";
 import { walletReady } from "./walletSlice";
 
 type WalletOnly = "monero_receive_address" | "states";
@@ -21,6 +23,8 @@ export interface HistoryState {
   pastSwaps: PagePastSwapRow[];
   pastSwapsNextOffset: number | undefined;
   walletTransactions: WalletTransaction[];
+  resumableSwapsRead: boolean;
+  walletTransactionsRead: boolean;
 }
 
 const initialState: HistoryState = {
@@ -28,6 +32,8 @@ const initialState: HistoryState = {
   pastSwaps: [],
   pastSwapsNextOffset: 0,
   walletTransactions: [],
+  resumableSwapsRead: false,
+  walletTransactionsRead: false,
 };
 
 export const historySlice = createSlice({
@@ -44,6 +50,7 @@ export const historySlice = createSlice({
       .addCase(walletReady, () => initialState)
       .addMatcher(onEngine("ResumableSwaps"), (slice, action) => {
         slice.resumableSwaps = action.payload.event;
+        slice.resumableSwapsRead = true;
       })
       .addMatcher(onEngine("PastSwaps"), (slice, action) => {
         const page = action.payload.event;
@@ -56,12 +63,15 @@ export const historySlice = createSlice({
       })
       .addMatcher(onEngine("WalletTransactions"), (slice, action) => {
         slice.walletTransactions = action.payload.event;
+        slice.walletTransactionsRead = true;
       }),
   selectors: {
     selectResumableSwaps: (slice) => slice.resumableSwaps,
     selectPastSwaps: (slice) => slice.pastSwaps,
     selectPastSwapsNextOffset: (slice) => slice.pastSwapsNextOffset,
     selectWalletTransactions: (slice) => slice.walletTransactions,
+    selectSwapListsRead: (slice) =>
+      slice.resumableSwapsRead && slice.walletTransactionsRead,
   },
 });
 
@@ -73,3 +83,38 @@ export const {
   selectPastSwapsNextOffset,
   selectWalletTransactions,
 } = historySlice.selectors;
+const { selectSwapListsRead } = historySlice.selectors;
+
+interface NoSwapSource {
+  history: HistoryState;
+  swaps: SwapsState;
+  engineQueries: EngineQueriesState;
+}
+
+export const selectNoSwapStarted = createSelector(
+  [
+    selectSwapListsRead,
+    (state: NoSwapSource) => state.engineQueries.resumableSwaps.type,
+    (state: NoSwapSource) => state.engineQueries.walletTransactions.type,
+    selectAnySwapDriverLive,
+    selectResumableSwaps,
+    selectWalletTransactions,
+  ],
+  (
+    swapListsRead,
+    resumableSwapsQuery,
+    walletTransactionsQuery,
+    anySwapDriverLive,
+    resumableSwaps,
+    walletTransactions,
+  ): boolean => {
+    if (!swapListsRead) return false;
+    if (resumableSwapsQuery === "failed") return false;
+    if (walletTransactionsQuery === "failed") return false;
+    return (
+      !anySwapDriverLive &&
+      resumableSwaps.length === 0 &&
+      !walletTransactions.some((transaction) => transaction.swap != null)
+    );
+  },
+);

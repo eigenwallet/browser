@@ -407,4 +407,41 @@ describe("WalletActivity", () => {
     await act(async () => links[1].click());
     expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
+
+  it("marks the Apollo transaction as the on-chain backup of its swap", async () => {
+    const apolloTxid = "bb".repeat(32);
+    await render([
+      {
+        txid: apolloTxid,
+        received_sats: 0,
+        sent_sats: 1_594,
+        fee_sats: 1_594,
+        confirmation: {
+          type: "Confirmed",
+          content: { height: 13, time: seconds(new Date(2026, 9, 30, 11, 50)) },
+        },
+        swap: {
+          ...swap,
+          kind: SwapTransactionKind.BitcoinApollo,
+          transactions: [
+            ...swap.transactions,
+            { kind: SwapTransactionKind.BitcoinApollo, txid: apolloTxid },
+          ],
+        },
+      },
+    ]);
+
+    const apollo = row(apolloTxid).textContent;
+    expect(apollo).toContain("On-chain backup of a swap");
+    expect(apollo).toContain("Swap");
+    expect(apollo).toContain("−0.00001594 BTC");
+    expect(apollo).not.toContain("Sent");
+
+    await click(`wallet-activity-${apolloTxid}`);
+    const dialog = document.querySelector(
+      '[data-testid="past-swap-details-dialog-swap-1"]',
+    );
+    expect(dialog?.textContent).toContain("On-chain backup");
+    expect(dialog?.querySelector(`[title="${apolloTxid}"]`)).not.toBeNull();
+  });
 });

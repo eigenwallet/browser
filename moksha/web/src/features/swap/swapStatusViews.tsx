@@ -1,4 +1,4 @@
-import { type SwapSetupErrorKind } from "gui-shared/models";
+import type { SwapSetupErrorView } from "@/protocol/swapSetupErrors";
 import { useAppDispatch } from "gui-shared/store";
 import { selectEndpoints } from "@/state/browserSettingsSlice";
 import {
@@ -132,7 +132,7 @@ export function SwapSetupErrors({
   startError = null,
   onStartErrorClosed,
 }: {
-  startError?: SwapSetupErrorKind | null;
+  startError?: SwapSetupErrorView | null;
   onStartErrorClosed?: () => void;
 }) {
   const dispatch = useAppDispatch();
@@ -146,15 +146,13 @@ export function SwapSetupErrors({
     startError !== null
       ? {
           key: "start",
-          error: { kind: startError, details: null },
+          error: startError,
           close: () => onStartErrorClosed?.(),
         }
       : swapError !== null && terminal != null
         ? {
             key: swapError.swapId,
-            error: isWidget
-              ? { ...swapError.error, details: null }
-              : swapError.error,
+            error: swapError.error,
             close: () =>
               dispatch(swapTerminalCardDismissed(swapError.swapId)),
           }
