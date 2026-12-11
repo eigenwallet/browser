@@ -83,8 +83,8 @@ for (const opener of document.querySelectorAll("a[data-install]")) {
   if (openerLabel) openerLabel.textContent = idleLabel;
   opener.addEventListener("click", (event) => {
     event.preventDefault();
-    dialog.showPopover();
     if (dialog.dataset.installed === "current") return;
+    dialog.showPopover();
     button.click();
   });
 }

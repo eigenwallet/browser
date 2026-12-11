@@ -118,6 +118,7 @@
 .stop b { font-size: 18px; letter-spacing: -0.01em; }
 
 [data-page="installed"]:not([hidden]) { height: 100%; }
-.done { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; height: 100%; }
-.done .ic { width: 56px; height: 56px; padding: 12px; border-radius: 50%; background: #2e7d32; color: #fff; stroke-width: 2.5; }
+.done { display: flex; flex-direction: column; align-items: center; justify-content: center; justify-content: safe center; gap: 16px; height: 100%; }
+.done > .ic { width: 56px; height: 56px; padding: 12px; border-radius: 50%; background: #2e7d32; color: #fff; stroke-width: 2.5; }
 .done b { font-size: 22px; letter-spacing: -0.02em; }
+.done .actions-bottom { align-self: stretch; margin-top: 16px; }
