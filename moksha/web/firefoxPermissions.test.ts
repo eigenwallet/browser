@@ -30,6 +30,7 @@ const nodeMatches = [
   "https://stagenet.xmr.kernal.eu/*",
   "http://node.monerodevs.org/*",
   "http://stagenet.xmr-tw.org/*",
+  "https://sync.eigenwallet.org/*",
 ];
 
 async function build(site = origins[0], env: Record<string, string> = {}) {
@@ -97,7 +98,7 @@ it.each([
     site: origins[0],
     env: {
       VITE_MAINNET_SYNC_SERVER_URLS:
-        "https://sync.example.net:8443/sync\nhttps://demo-mainnet.eigenwallet.org/sync",
+        "https://sync.example.net:8443/sync\nhttps://sync.example.org/sync",
     },
   },
   { dev: undefined, network: "testnet", site: "http://localhost:5173" },
@@ -105,7 +106,7 @@ it.each([
   {
     dev: undefined,
     network: "testnet",
-    site: "https://demo-mainnet.eigenwallet.org:8443",
+    site: "https://atomic.orangefren.com:8443",
   },
   { dev: "1", network: "testnet", site: "https://other.example" },
   {
@@ -219,8 +220,8 @@ describe.each([false, true])(
       expect(siteAllowed(origin, origins, development)).toBe(true);
     });
     it.each([
-      "http://demo-mainnet.eigenwallet.org",
-      "https://demo-mainnet.eigenwallet.org.attacker.example",
+      "http://atomic.orangefren.com",
+      "https://atomic.orangefren.com.attacker.example",
       "https://sub.atomic.orangefren.com",
       "https://atomic.orangefren.com:8443",
       "https://localhost.attacker.example",

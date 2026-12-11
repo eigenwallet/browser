@@ -91,7 +91,7 @@ const testId = (id: string) => document.querySelector(`[data-testid="${id}"]`);
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  vi.stubEnv("VITE_SITE_URL", "https://demo-mainnet.eigenwallet.org/");
+  vi.stubEnv("VITE_SITE_URL", "https://atomic.orangefren.com/");
   const listeners = { addListener: vi.fn(), removeListener: vi.fn() };
   vi.stubGlobal("browser", {
     browserAction: {

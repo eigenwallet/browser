@@ -240,7 +240,7 @@ function expectFrameShowsOnlyTheStep(kind: SwapSetupErrorKind) {
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  vi.stubEnv("VITE_SITE_URL", "https://demo-mainnet.eigenwallet.org/");
+  vi.stubEnv("VITE_SITE_URL", "https://atomic.orangefren.com/");
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
   vi.spyOn(window, "close").mockImplementation(() => {});
 });

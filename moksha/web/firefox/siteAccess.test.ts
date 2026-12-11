@@ -7,7 +7,7 @@ import {
 } from "../firefox/site-access";
 import { DISABLED_SITES_KEY, hostPattern } from "../firefox/site-policy";
 
-const SITE = "https://demo-mainnet.eigenwallet.org";
+const SITE = "https://demo.example.org";
 const WIDGET_URL = "moz-extension://wallet/widget.html";
 const MAKER = {
   label: "Test maker",

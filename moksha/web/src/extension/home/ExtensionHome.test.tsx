@@ -39,7 +39,7 @@ import { browserSettingsSlice } from "@/state/browserSettingsSlice";
 import { openWaitingStep } from "@/engine-client/engine";
 import { engineEvent } from "@/protocol/engineEvent";
 import { historySlice } from "@/state/historySlice";
-vi.stubEnv("VITE_SITE_URL", "https://demo-mainnet.eigenwallet.org/");
+vi.stubEnv("VITE_SITE_URL", "https://atomic.orangefren.com/");
 
 vi.mock("@/state/store", async () => ({
   useBrowserSelector: (await import("react-redux")).useSelector,
@@ -75,7 +75,7 @@ beforeEach(() => {
       }),
     },
   });
-  vi.stubEnv("VITE_SITE_URL", "https://demo-mainnet.eigenwallet.org/");
+  vi.stubEnv("VITE_SITE_URL", "https://atomic.orangefren.com/");
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
     new DOMRect(20, 20, 300, 60),
   );
@@ -118,7 +118,7 @@ function walletStore(websites?: WebsitesState) {
   return store;
 }
 
-const BUILT_IN = "https://demo-mainnet.eigenwallet.org";
+const BUILT_IN = "https://atomic.orangefren.com";
 const PEER = "12D3KooWGxRNSCR5bfpoBARLJJRqpqzYeFZdrP8mmrsEZwEQy4nV";
 const kestrel = { label: "MyExchange", peerId: PEER };
 const harbor = { label: "Harbor", peerId: "12D3KooWHarbor0000000000" };
@@ -229,13 +229,13 @@ it("shows each enabled site with its state, its maker while connected, and its b
   expect(add?.getAttribute("href")).toBe("#settings/sites");
   const rows = siteRows();
   expect(Object.keys(rows)).toEqual([
-    "demo-mainnet.eigenwallet.org",
+    "atomic.orangefren.com",
     "closed.test",
     "reload.test",
     "private.test",
   ]);
-  expect(rows["demo-mainnet.eigenwallet.org"]).toMatchObject({
-    site: "demo-mainnet.eigenwallet.org",
+  expect(rows["atomic.orangefren.com"]).toMatchObject({
+    site: "atomic.orangefren.com",
     status: `Connected. Maker MyExchange, peer ID ${PEER}`,
     shown: "Connected",
     button: "Swap",
@@ -275,7 +275,7 @@ it("shows each enabled site with its state, its maker while connected, and its b
   });
 
   for (const [host, privateWindow] of [
-    ["demo-mainnet.eigenwallet.org", false],
+    ["atomic.orangefren.com", false],
     ["closed.test", false],
     ["reload.test", false],
     ["private.test", true],
@@ -293,7 +293,7 @@ it("shows each enabled site with its state, its maker while connected, and its b
 it("opens a site once for a double click on its button", async () => {
   sites = [site(BUILT_IN, { standard: true })];
   await renderTab(walletStore());
-  const button = siteRows()["demo-mainnet.eigenwallet.org"].element;
+  const button = siteRows()["atomic.orangefren.com"].element;
   await act(async () => {
     button.click();
     button.click();
@@ -323,7 +323,7 @@ it("shows the site whose swap sets up, without its amount, and finishes it in th
   );
   await renderTab(store);
   const rows = siteRows();
-  const setup = rows["demo-mainnet.eigenwallet.org"];
+  const setup = rows["atomic.orangefren.com"];
   expect(setup.status).toBe("Setting up a swap...");
   const dots = container.querySelector(
     '[data-testid="swap-site-setup-dots"]',
@@ -479,7 +479,7 @@ it("keeps the setup's row and its way back to the popup after the website's star
   );
   await renderTab(store);
   const rows = siteRows();
-  expect(rows["demo-mainnet.eigenwallet.org"]).toMatchObject({
+  expect(rows["atomic.orangefren.com"]).toMatchObject({
     status: "Setting up a swap...",
     button: "Finish in popup",
     disabled: false,
@@ -489,7 +489,7 @@ it("keeps the setup's row and its way back to the popup after the website's star
     tip: "Finish the swap setup in the popup first",
   });
   expect(container.querySelector('th [data-testid="swap-sites-add"]')).not.toBeNull();
-  await act(async () => rows["demo-mainnet.eigenwallet.org"].element.click());
+  await act(async () => rows["atomic.orangefren.com"].element.click());
   expect(openWaitingStep).toHaveBeenCalledOnce();
 });
 
@@ -506,13 +506,13 @@ it("gives a setup whose site the wallet does not know a row of its own", async (
   flow({ type: "Starting", content: { swap_id: "swap" } });
   await renderTab(store);
   let rows = siteRows();
-  expect(Object.keys(rows)).toEqual(["Swap setup", "demo-mainnet.eigenwallet.org"]);
+  expect(Object.keys(rows)).toEqual(["Swap setup", "atomic.orangefren.com"]);
   expect(rows["Swap setup"]).toMatchObject({
     shown: "Setting up a swap...",
     button: "Finish in popup",
     disabled: false,
   });
-  expect(rows["demo-mainnet.eigenwallet.org"]).toMatchObject({
+  expect(rows["atomic.orangefren.com"]).toMatchObject({
     disabled: true,
     tip: "Finish the swap setup in the popup first",
   });
@@ -531,7 +531,7 @@ it("gives a setup whose site the wallet does not know a row of its own", async (
     });
   });
   rows = siteRows();
-  expect(Object.keys(rows)).toEqual(["asker.test", "demo-mainnet.eigenwallet.org"]);
+  expect(Object.keys(rows)).toEqual(["asker.test", "atomic.orangefren.com"]);
   expect(rows["asker.test"]).toMatchObject({ button: "Finish in popup" });
 });
 
@@ -555,7 +555,7 @@ it("puts the setup's site at the top when the list has no row for it", async () 
   const rows = siteRows();
   expect(Object.keys(rows)).toEqual([
     "off.test",
-    "demo-mainnet.eigenwallet.org",
+    "atomic.orangefren.com",
   ]);
   expect(rows["off.test"]).toMatchObject({
     status: "Setting up a swap...",
@@ -580,7 +580,7 @@ it("turns the way back to the popup off only when the engine stopped", async () 
   );
   store.dispatch(engineDeathReceived({ reason: "RuntimeError: unreachable" }));
   await renderTab(store);
-  expect(siteRows()["demo-mainnet.eigenwallet.org"]).toMatchObject({
+  expect(siteRows()["atomic.orangefren.com"]).toMatchObject({
     button: "Finish in popup",
     disabled: true,
     tip: "The engine stopped",
@@ -602,7 +602,7 @@ it("names no maker for a connected site whose tabs name none, and several for tw
   );
   await renderTab(store);
   const rows = siteRows();
-  expect(rows["demo-mainnet.eigenwallet.org"]).toMatchObject({
+  expect(rows["atomic.orangefren.com"]).toMatchObject({
     status: "Connected",
     shown: "Connected",
   });

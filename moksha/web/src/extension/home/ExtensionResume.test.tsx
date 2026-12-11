@@ -86,7 +86,7 @@ afterEach(() => {
 
 it("shows a saved swap without a live driver and resumes its exact ID from the extension home", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  vi.stubEnv("VITE_SITE_URL", "https://demo-mainnet.eigenwallet.org/");
+  vi.stubEnv("VITE_SITE_URL", "https://atomic.orangefren.com/");
   const initial = engineSlice.reducer(undefined, { type: "init" });
   const store = configureStore({
     reducer: {
@@ -206,7 +206,7 @@ function WalletHome() {
 
 it("asks for a website swap's addresses first in the popup, and only a valid answer continues", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  vi.stubEnv("VITE_SITE_URL", "https://demo-mainnet.eigenwallet.org/");
+  vi.stubEnv("VITE_SITE_URL", "https://atomic.orangefren.com/");
   const store = configureStore({
     reducer: {
       engine: engineSlice.reducer,
@@ -336,7 +336,7 @@ it.each([false, true])(
   "can cancel setup before approval in the popup (negotiating: %s)",
   async (negotiating) => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-    vi.stubEnv("VITE_SITE_URL", "https://demo-mainnet.eigenwallet.org/");
+    vi.stubEnv("VITE_SITE_URL", "https://atomic.orangefren.com/");
     const store = configureStore({
       reducer: {
         engine: engineSlice.reducer,
