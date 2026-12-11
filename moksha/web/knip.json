@@ -11,6 +11,7 @@
     "site/index.html",
     "site/captcha.html",
     "firefox/content.ts",
+    "firefox/install-page.ts",
     "firefox/extension-worker.ts",
     "firefox/verify-widget.ts",
     "firefox/dev-reload.ts"

@@ -3,6 +3,7 @@ import type { ResolvedConfig } from "vite";
 import { firefoxExtension } from "./firefox-extension";
 import releaseSettings from "./firefox/release-settings.json";
 import origins from "./firefox/default-origins.json";
+import installOrigins from "./firefox/install-origins.json";
 import {
   hostPattern,
   siteAllowed,
@@ -64,8 +65,7 @@ async function build(site = origins[0], env: Record<string, string> = {}) {
 }
 
 const releaseMatches = origins.map((origin) => `${origin}/*`);
-const devMatches = [
-  ...releaseMatches,
+const loopbackMatches = [
   "http://localhost/*",
   "https://localhost/*",
   "http://127.0.0.1/*",
@@ -73,6 +73,8 @@ const devMatches = [
   "http://[::1]/*",
   "https://[::1]/*",
 ];
+const devMatches = [...releaseMatches, ...loopbackMatches];
+const installMatches = installOrigins.map((origin) => `${origin}/*`);
 
 function frameSources(manifest: { content_security_policy: string }) {
   const directive = manifest.content_security_policy
@@ -122,7 +124,7 @@ it.each([
     vi.stubEnv("VITE_NETWORK", network);
     const { manifest, files, config, hosts } = await build(site, env);
     const matches = dev === undefined ? releaseMatches : devMatches;
-    expect(hosts).toEqual([...matches, ...nodeMatches]);
+    expect(hosts).toEqual([...matches, ...installMatches, ...nodeMatches]);
     expect(manifest.permissions).toEqual([
       "storage",
       "unlimitedStorage",
@@ -131,13 +133,30 @@ it.each([
       ...hosts,
     ]);
     expect(manifest.optional_permissions).toEqual(["https://*/*"]);
-    expect(manifest.content_scripts[0].matches).toEqual(matches);
+    expect(manifest.content_scripts).toEqual([
+      {
+        matches,
+        js: ["content.js"],
+        run_at: "document_start",
+        all_frames: false,
+      },
+      {
+        matches:
+          dev === undefined
+            ? installMatches
+            : [...installMatches, ...loopbackMatches],
+        js: ["install-page.js"],
+        run_at: "document_start",
+        all_frames: false,
+      },
+    ]);
     expect(config).toEqual({
       network,
       development: dev !== undefined,
       grantLoopback: false,
       standardOrigins: [...origins, ...extraOrigins],
       defaultOrigins: [new URL(releaseSettings.siteUrl).origin],
+      installOrigins,
     });
     expect(manifest.manifest_version).toBe(2);
     expect(manifest.background).toEqual({
@@ -160,6 +179,7 @@ it.each([
       "content.js",
       "extension-worker.js",
       "icon.png",
+      "install-page.js",
       "manifest.json",
       "verify-widget.html",
       "verify-widget.js",
@@ -174,6 +194,10 @@ it("packages a content script that names its network and fills every placeholder
   expect(script).toContain('"mainnet"');
   expect(script).not.toContain("__MOKSHA_");
   expect(script).not.toContain("postMessage");
+  const installScript = String(files.get("install-page.js"));
+  expect(installScript).toContain('"mainnet"');
+  expect(installScript).not.toContain("__MOKSHA_");
+  expect(installScript).not.toContain("postMessage");
 });
 
 it("builds no loopback site into a development extension that tests the grant", async () => {
@@ -181,14 +205,20 @@ it("builds no loopback site into a development extension that tests the grant", 
   vi.stubEnv("MOKSHA_EXTENSION_DEV_GRANT_SITE", "1");
   vi.stubEnv("VITE_NETWORK", "mainnet");
   const { manifest, config, hosts } = await build("http://127.0.0.1:1423/");
-  expect(hosts).toEqual([...releaseMatches, ...nodeMatches]);
+  expect(hosts).toEqual([
+    ...releaseMatches,
+    ...installMatches,
+    ...nodeMatches,
+  ]);
   expect(manifest.content_scripts[0].matches).toEqual(releaseMatches);
+  expect(manifest.content_scripts[1].matches).toEqual(installMatches);
   expect(config).toEqual({
     network: "mainnet",
     development: true,
     grantLoopback: true,
     standardOrigins: origins,
     defaultOrigins: [new URL(releaseSettings.siteUrl).origin],
+    installOrigins,
   });
   expect(manifest.optional_permissions).toEqual([
     "https://*/*",

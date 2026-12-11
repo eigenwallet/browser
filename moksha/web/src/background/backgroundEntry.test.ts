@@ -34,6 +34,7 @@ vi.mock("virtual:moksha-site-config", () => ({
     grantLoopback: false,
     standardOrigins: [],
     defaultOrigins: [],
+    installOrigins: [],
   },
 }));
 
