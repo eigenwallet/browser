@@ -1,9 +1,16 @@
-use super::{await_setup_response, resolve_setup, setup_seed};
+use super::{
+    await_setup_response, await_withdraw_confirmation, resolve_setup, resolve_withdraw, setup_seed,
+};
 use bip39::Mnemonic;
-use moksha_protocol::{Emitter, EngineEvent, WalletSetupResponse, WalletSetupStep};
+use core::time::Duration;
+use moksha_protocol::{
+    BitcoinWithdrawDetails, BitcoinWithdrawDiscardReason, BitcoinWithdrawStep, Emitter,
+    EngineEvent, WalletSetupResponse, WalletSetupStep,
+};
 use std::cell::RefCell;
 use std::pin::pin;
 use std::rc::Rc;
+use uuid::Uuid;
 
 const WORDS: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon \
                      abandon abandon about";
@@ -16,17 +23,32 @@ impl RecordingEmitter {
         self.0
             .borrow()
             .clone()
-            .expect("the flow emitted a setup step")
+            .expect("the flow emitted a question")
     }
 }
 
 impl Emitter for RecordingEmitter {
     fn emit(&self, event: EngineEvent) {
-        if let EngineEvent::WalletSetup(request) = event {
+        if let EngineEvent::WalletSetup(request) = &event {
             if !request.answered {
-                self.0.borrow_mut().replace(request.request_id);
+                self.0.borrow_mut().replace(request.request_id.clone());
             }
         }
+        if let EngineEvent::BitcoinWithdraw(request) = event {
+            let BitcoinWithdrawStep::Confirm { request_id, .. } = request.step else {
+                panic!("only the Confirm step is a pending question");
+            };
+            self.0.borrow_mut().replace(request_id);
+        }
+    }
+}
+
+fn withdrawal() -> BitcoinWithdrawDetails {
+    BitcoinWithdrawDetails {
+        txid: "aa".to_owned(),
+        address: "tb1q".to_owned(),
+        amount_sats: 5000,
+        fee_sats: 300,
     }
 }
 
@@ -99,4 +121,59 @@ async fn only_a_pending_step_with_a_seed_answers_a_seed_query() {
 
     let error = setup_seed(&emitter.request_id()).expect_err("the introduction shows no seed");
     assert!(error.to_string().contains("shows no seed"));
+}
+
+#[wasm_bindgen_test::wasm_bindgen_test]
+async fn a_withdrawal_is_confirmed_only_by_a_yes_to_its_own_request() {
+    let emitter = RecordingEmitter::default();
+    let mut ask = pin!(await_withdraw_confirmation(
+        &emitter,
+        Uuid::new_v4(),
+        withdrawal(),
+        Duration::from_secs(60),
+    ));
+    assert!(futures::poll!(ask.as_mut()).is_pending());
+
+    resolve_withdraw("another-request", true).expect_err("no request has this id");
+    assert!(futures::poll!(ask.as_mut()).is_pending());
+
+    resolve_withdraw(&emitter.request_id(), true).expect("the request waits");
+    assert_eq!(ask.await.expect("the request was answered"), Ok(()));
+    resolve_withdraw(&emitter.request_id(), true).expect_err("the request is over");
+}
+
+#[wasm_bindgen_test::wasm_bindgen_test]
+async fn a_rejected_withdrawal_is_discarded() {
+    let emitter = RecordingEmitter::default();
+    let mut ask = pin!(await_withdraw_confirmation(
+        &emitter,
+        Uuid::new_v4(),
+        withdrawal(),
+        Duration::from_secs(60),
+    ));
+    assert!(futures::poll!(ask.as_mut()).is_pending());
+
+    resolve_withdraw(&emitter.request_id(), false).expect("the request waits");
+
+    assert_eq!(
+        ask.await.expect("the request was answered"),
+        Err(BitcoinWithdrawDiscardReason::Rejected)
+    );
+}
+
+#[wasm_bindgen_test::wasm_bindgen_test]
+async fn a_withdrawal_that_nobody_answers_is_discarded_and_takes_no_late_answer() {
+    let emitter = RecordingEmitter::default();
+
+    let discard = await_withdraw_confirmation(
+        &emitter,
+        Uuid::new_v4(),
+        withdrawal(),
+        Duration::from_millis(20),
+    )
+    .await
+    .expect("the request timed out");
+
+    assert_eq!(discard, Err(BitcoinWithdrawDiscardReason::TimedOut));
+    resolve_withdraw(&emitter.request_id(), true).expect_err("the request is over");
 }

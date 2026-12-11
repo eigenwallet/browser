@@ -3,6 +3,7 @@ use crate::swap::StartSwapRequest;
 use crate::swap_drivers::{SwapDriverHandle, SwapDrivers};
 use crate::tracing_bridge::swap_span;
 use crate::wallet_operations::{WalletOperationHandle, WalletOperations};
+use crate::withdrawals::{WithdrawalHandle, Withdrawals};
 use anyhow::{bail, Context, Result};
 use futures::channel::mpsc;
 use futures::StreamExt;
@@ -30,6 +31,7 @@ thread_local! {
     static COMMANDS: RefCell<Option<mpsc::Sender<CommandRequest>>> = const { RefCell::new(None) };
     static SWAP_DRIVERS: RefCell<Option<SwapDrivers>> = const { RefCell::new(None) };
     static WALLET_OPERATIONS: RefCell<Option<WalletOperations>> = const { RefCell::new(None) };
+    static WITHDRAWALS: RefCell<Option<Withdrawals>> = const { RefCell::new(None) };
 }
 
 pub fn start<E: Emitter + EventLoopEmitter + SwapProgressEmitter + Clone + 'static>(emitter: E) {
@@ -44,11 +46,16 @@ pub fn start<E: Emitter + EventLoopEmitter + SwapProgressEmitter + Clone + 'stat
     let wallet_operation_handle = wallet_operations.handle();
     WALLET_OPERATIONS.with(|slot| slot.borrow_mut().replace(wallet_operations));
 
+    let withdrawals = crate::withdrawals::start();
+    let withdrawal_handle = withdrawals.handle();
+    WITHDRAWALS.with(|slot| slot.borrow_mut().replace(withdrawals));
+
     wasm_bindgen_futures::spawn_local(run(
         receiver,
         emitter,
         swap_driver_handle,
         wallet_operation_handle,
+        withdrawal_handle,
     ));
 }
 
@@ -96,6 +103,7 @@ async fn run<E: Emitter + EventLoopEmitter + SwapProgressEmitter + Clone + 'stat
     emitter: E,
     swap_drivers: SwapDriverHandle,
     wallet_operations: WalletOperationHandle,
+    withdrawals: WithdrawalHandle,
 ) {
     commands
         .for_each_concurrent(CONCURRENT_COMMANDS, |request| {
@@ -105,6 +113,7 @@ async fn run<E: Emitter + EventLoopEmitter + SwapProgressEmitter + Clone + 'stat
                 emitter.clone(),
                 swap_drivers.clone(),
                 wallet_operations.clone(),
+                withdrawals.clone(),
             )
             .instrument(span)
         })
@@ -126,6 +135,7 @@ async fn execute<E: Emitter + EventLoopEmitter + SwapProgressEmitter + Clone + '
     emitter: E,
     swap_drivers: SwapDriverHandle,
     wallet_operations: WalletOperationHandle,
+    withdrawals: WithdrawalHandle,
 ) {
     let request_id = request.request_id;
     let command = request.command;
@@ -207,7 +217,7 @@ async fn execute<E: Emitter + EventLoopEmitter + SwapProgressEmitter + Clone + '
         }
         Command::ValidateBitcoinAddress { address, network } => {
             let network = bitcoin_network(network);
-            crate::swap::parse_refund_address(network, Some(&address))
+            crate::swap::parse_bitcoin_address(network, &address)
                 .map(|_| ())
                 .context("Invalid Bitcoin address")
         }
@@ -339,6 +349,23 @@ async fn execute<E: Emitter + EventLoopEmitter + SwapProgressEmitter + Clone + '
             request_id,
             response,
         } => crate::channel::pending::resolve_swap_start(&request_id, response),
+        Command::WithdrawBitcoin {
+            flow_id,
+            address,
+            amount_sats,
+        } => {
+            crate::withdraw::start(
+                &withdrawals,
+                &flow_id,
+                &address,
+                amount_sats,
+                emitter.clone(),
+            )
+            .await
+        }
+        Command::ResolveWithdraw { request_id, accept } => {
+            crate::channel::pending::resolve_withdraw(&request_id, accept)
+        }
         Command::CancelSwap {
             swap_id,
             disable_auto_resume,
