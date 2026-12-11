@@ -20,7 +20,6 @@ export const sharedSettingsReducer: typeof settingsReducer = (
 
 export interface NetworkEndpoints {
   esploraUrl: string;
-  moneroNode: string;
   moneroAddress: string;
   bitcoinRefundAddress?: string;
 }
@@ -48,6 +47,7 @@ type SetupWalletArgs = Extract<Command, { cmd: "setup_wallet" }>["args"];
 
 export interface BrowserSettingsState {
   endpoints: Record<BitcoinNetwork, NetworkEndpoints>;
+  moneroNodes: Record<BitcoinNetwork, string>;
   syncServers: Record<BitcoinNetwork, string>;
   moneroLockConfirmations: MoneroLockConfirmations;
   onChainBackup: boolean;
@@ -63,15 +63,17 @@ const initialState: BrowserSettingsState = {
   endpoints: {
     [BitcoinNetwork.Mainnet]: {
       esploraUrl: defaultEsploraUrls.mainnet.join("\n"),
-      moneroNode: defaultMoneroNodes.mainnet.join("\n"),
       moneroAddress: "",
     },
     [BitcoinNetwork.Testnet]: {
       esploraUrl: defaultEsploraUrls.testnet.join("\n"),
-      moneroNode: defaultMoneroNodes.stagenet.join("\n"),
       moneroAddress:
         "56cVMbRA3y2bKQ8YsKetfxe1Jz4KK5oARc3djhuujd8LXXZ4obbokjaDxEMKH7DpApMb1Zu4NMBPA3iy7Wa1JpwMD6BKsFq",
     },
+  },
+  moneroNodes: {
+    [BitcoinNetwork.Mainnet]: defaultMoneroNodes.mainnet.join("\n"),
+    [BitcoinNetwork.Testnet]: defaultMoneroNodes.stagenet.join("\n"),
   },
   syncServers: {
     [BitcoinNetwork.Mainnet]:
@@ -98,8 +100,9 @@ function settingValue(
 ): string | number | boolean {
   switch (setting) {
     case "esploraUrl":
+      return endpointUrls(slice.endpoints[BUILD_NETWORK].esploraUrl).join("\n");
     case "moneroNode":
-      return endpointUrls(slice.endpoints[BUILD_NETWORK][setting]).join("\n");
+      return endpointUrls(slice.moneroNodes[BUILD_NETWORK]).join("\n");
     case "syncServers":
       return endpointUrls(slice.syncServers[BUILD_NETWORK]).join("\n");
     case "moneroLockConfirmations":
@@ -117,6 +120,7 @@ const RESTART_SETTINGS: readonly RestartSetting[] = [
 
 export const PERSISTED_SETTINGS_FIELDS = [
   "endpoints",
+  "moneroNodes",
   "syncServers",
   "moneroLockConfirmations",
   "onChainBackup",
@@ -126,9 +130,13 @@ export const PERSISTED_SETTINGS_FIELDS = [
 ] as const satisfies readonly (keyof BrowserSettingsState)[];
 
 const networkEndpoints = createSelector(
-  [(slice: BrowserSettingsState) => slice.endpoints[BUILD_NETWORK]],
-  (endpoints) => ({
+  [
+    (slice: BrowserSettingsState) => slice.endpoints[BUILD_NETWORK],
+    (slice: BrowserSettingsState) => slice.moneroNodes[BUILD_NETWORK],
+  ],
+  (endpoints, moneroNode) => ({
     ...endpoints,
+    moneroNode,
     maker: deploymentMaker(BUILD_NETWORK).address,
   }),
 );
@@ -147,9 +155,12 @@ export const browserSettingsSlice = createSlice({
       const setting = action.payload;
       switch (setting) {
         case "esploraUrl":
+          slice.endpoints[BUILD_NETWORK].esploraUrl =
+            initialState.endpoints[BUILD_NETWORK].esploraUrl;
+          return;
         case "moneroNode":
-          slice.endpoints[BUILD_NETWORK][setting] =
-            initialState.endpoints[BUILD_NETWORK][setting];
+          slice.moneroNodes[BUILD_NETWORK] =
+            initialState.moneroNodes[BUILD_NETWORK];
           return;
         case "syncServers":
           slice.syncServers[BUILD_NETWORK] =
@@ -176,7 +187,7 @@ export const browserSettingsSlice = createSlice({
       slice.moneroLockConfirmations = action.payload;
     },
     setMoneroNode(slice, action: PayloadAction<string>) {
-      slice.endpoints[BUILD_NETWORK].moneroNode = action.payload;
+      slice.moneroNodes[BUILD_NETWORK] = action.payload;
     },
     setOnChainBackup(slice, action: PayloadAction<boolean>) {
       slice.onChainBackup = action.payload;
@@ -195,18 +206,17 @@ export const browserSettingsSlice = createSlice({
       slice,
       action: PayloadAction<typeof defaultMoneroNodes>,
     ) {
-      const endpoints = slice.endpoints[BUILD_NETWORK];
       slice.moneroNodeSuggestions = {
         [BitcoinNetwork.Mainnet]: action.payload.mainnet,
         [BitcoinNetwork.Testnet]: action.payload.stagenet,
       };
-      if (endpoints.moneroNode !== "") {
+      if (slice.moneroNodes[BUILD_NETWORK] !== "") {
         return;
       }
 
       const [firstSuggestion] = slice.moneroNodeSuggestions[BUILD_NETWORK];
       if (firstSuggestion != null) {
-        endpoints.moneroNode = firstSuggestion;
+        slice.moneroNodes[BUILD_NETWORK] = firstSuggestion;
       }
     },
     walletSetupSent(slice, action: PayloadAction<SetupWalletArgs>) {
@@ -241,8 +251,8 @@ export const browserSettingsSlice = createSlice({
   selectors: {
     selectEndpoints: networkEndpoints,
     selectMoneroNodes: (slice) =>
-      networkEndpoints(slice)
-        .moneroNode.split(/\r?\n/)
+      slice.moneroNodes[BUILD_NETWORK]
+        .split(/\r?\n/)
         .map((url) => url.trim())
         .filter(Boolean),
     selectSyncServers: (slice) => slice.syncServers[BUILD_NETWORK],
