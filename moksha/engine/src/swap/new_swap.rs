@@ -147,14 +147,8 @@ pub(super) async fn prepare_new_swap(
         .transpose()?;
     let monero_receive_pool = monero_redeem_address.into();
     emit_swap_start_progress(emitter, swap_id, SwapStartProgress::ConnectingMoneroNode);
+    tracing::debug!(target: "moksha_engine", "Connecting to a Monero node");
     let monero_wallet = monero_wallet(monero_nodes, monero_redeem_address).await?;
-
-    tracing::info!(
-        target: "moksha_engine",
-        price_sats = quote.price.to_sat(),
-        btc_sats,
-        "Quoted; negotiating the swap",
-    );
 
     session
         .db
@@ -177,6 +171,7 @@ pub(super) async fn prepare_new_swap(
         .context("Could not derive a change address")?;
 
     emit_swap_start_progress(emitter, swap_id, SwapStartProgress::EstimatingBitcoinFee);
+    tracing::debug!(target: "moksha_engine", "Estimating Bitcoin lock fee");
     let tx_apollo_fee = match session.enable_apollo {
         true => Some(
             swap_bob::apollo::estimate_tx_apollo_fee(session.wallet.as_ref())
@@ -196,6 +191,7 @@ pub(super) async fn prepare_new_swap(
     .await
     .context("Could not estimate the lock transaction fee")?;
 
+    tracing::info!(target: "moksha_engine", "Swap prepared, connecting to the maker");
     Ok(PreparedSwap {
         state: BobState::Started {
             btc_amount: btc,

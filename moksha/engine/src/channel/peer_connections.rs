@@ -43,7 +43,6 @@ pub(crate) fn emit_peer_connection_change<E: Emitter>(
     peer_id: libp2p::PeerId,
     change: swap_p2p::observe::ConnectionChange,
 ) {
-    tracing::info!(target: "moksha_engine", %peer_id, ?change, "Peer connection changed");
     match &change {
         swap_p2p::observe::ConnectionChange::Connection(status) => {
             let connected = *status == swap_p2p::observe::ConnectionStatus::Connected;
@@ -51,6 +50,7 @@ pub(crate) fn emit_peer_connection_change<E: Emitter>(
                 if connection.connected == connected {
                     return false;
                 }
+                tracing::info!(target: "moksha_engine", connected, "Maker connection changed");
                 connection.connected = connected;
                 if connected {
                     connection.dial_failure = None;
@@ -61,6 +61,9 @@ pub(crate) fn emit_peer_connection_change<E: Emitter>(
         }
         swap_p2p::observe::ConnectionChange::DialError(error) => {
             update_peer_connection(peer_id, |connection| {
+                if connection.dial_failure.is_none() {
+                    tracing::warn!(target: "moksha_engine", "Maker dial failed");
+                }
                 connection.dial_failures += 1;
                 connection.dial_failure = Some(DialFailure {
                     number: connection.dial_failures,
