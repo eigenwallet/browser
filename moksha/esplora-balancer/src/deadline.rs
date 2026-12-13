@@ -7,11 +7,8 @@ pub(super) async fn within<T, E: Classify + Into<anyhow::Error>>(
     operation: &'static str,
     deadline: Duration,
     work: impl Future<Output = Result<T, E>>,
-    url: &str,
 ) -> Result<T, WithinError<E>> {
     let Some(answer) = race(deadline, work).await else {
-        tracing::debug!(%url, %operation, seconds = deadline.as_secs(), "esplora backend did not answer in time");
-
         return Err(WithinError::Timeout(EsploraError::Timeout {
             operation,
             deadline,

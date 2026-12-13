@@ -1,0 +1,37 @@
+name: moksha-support
+services:
+  chat:
+    build: .
+    volumes:
+      - conversations:/data
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 512m
+    restart: unless-stopped
+    networks: [backend]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+  tunnel:
+    image: cloudflare/cloudflared@sha256:6b599ca3e974349ead3286d178da61d291961182ec3fe9c505e1dd02c8ac31b0
+    command: ["tunnel", "--no-autoupdate", "--url", "http://chat:8080", "run", "--credentials-file", "/run/secrets/tunnel", "${TUNNEL_ID:?Set the support tunnel ID}"]
+    networks: [backend, default]
+    secrets: [tunnel]
+    depends_on:
+      chat:
+        condition: service_healthy
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+volumes:
+  conversations:
+networks:
+  backend:
+    internal: true
+secrets:
+  tunnel:
+    file: ${TUNNEL_CREDENTIALS:?Set the support tunnel credentials file}

@@ -136,13 +136,14 @@ impl BrowserWallet {
         })?
     }
 
-    async fn report_balance_after_broadcast(&self, txid: Txid) {
-        if let Err(error) = self
+    async fn report_balance_after_broadcast(&self, kind: &str) {
+        if self
             .wallet
             .report_balance(self.enable_apollo, self.emitter.as_ref())
             .await
+            .is_err()
         {
-            tracing::warn!(%txid, "Could not report the balance after broadcasting: {error:#}");
+            tracing::warn!(%kind, "Could not report the balance after broadcasting");
         }
     }
 }
@@ -177,11 +178,6 @@ async fn resolve_ambiguous_broadcast(
             )
         });
     }
-
-    tracing::info!(
-        %txid, %kind,
-        "Broadcasting timed out, but the backend already has the transaction",
-    );
 
     Ok(())
 }
@@ -320,8 +316,17 @@ impl BitcoinWallet for BrowserWallet {
 
     async fn sign_and_finalize(&self, psbt: Psbt) -> Result<Transaction> {
         fenced(async move {
-            self.wallet
-                .with_wallet(|wallet| bitcoin_wallet::sign_and_finalize(wallet, psbt))?
+            let fee = psbt.fee();
+            let transaction = self
+                .wallet
+                .with_wallet(|wallet| bitcoin_wallet::sign_and_finalize(wallet, psbt))??;
+            if let Ok(fee) = fee {
+                tracing::info!(
+                    fee_rate_sat_per_vb_ceil = fee.to_sat().div_ceil(transaction.vsize() as u64),
+                    "Signed Bitcoin transaction"
+                );
+            }
+            Ok(transaction)
         })
         .await
     }
@@ -359,11 +364,13 @@ impl BitcoinWallet for BrowserWallet {
                 )))
                 .await;
 
-            if let Err(error) = client.broadcast(&transaction).await {
-                resolve_ambiguous_broadcast(&client, &transaction, &kind, error).await?;
+            match client.broadcast(&transaction).await {
+                Ok(()) => tracing::info!(%kind, "Published Bitcoin transaction"),
+                Err(error) => {
+                    resolve_ambiguous_broadcast(&client, &transaction, &kind, error).await?;
+                    tracing::info!(%kind, "Found Bitcoin transaction after broadcast timeout");
+                }
             }
-
-            tracing::info!(%txid, %kind, "Published Bitcoin transaction");
 
             self.wallet.with_wallet(|wallet| {
                 wallet.apply_unconfirmed_txs(vec![(transaction, moksha_time::now_secs())])
@@ -373,7 +380,7 @@ impl BitcoinWallet for BrowserWallet {
                 .persist_staged()
                 .await
                 .context("Failed to record the broadcast transaction")?;
-            self.report_balance_after_broadcast(txid).await;
+            self.report_balance_after_broadcast(&kind).await;
 
             Ok((txid, subscription))
         })
@@ -414,7 +421,7 @@ impl BitcoinWallet for BrowserWallet {
                 .await
                 .with_context(|| format!("Failed to publish the {kind} transaction {txid}"))?;
 
-            tracing::info!(%txid, %kind, "Published Bitcoin transaction");
+            tracing::info!(%kind, "Published Bitcoin transaction");
 
             self.wallet.with_wallet(|wallet| {
                 wallet.apply_unconfirmed_txs(vec![(transaction, moksha_time::now_secs())])
@@ -423,7 +430,7 @@ impl BitcoinWallet for BrowserWallet {
                 .persist_staged()
                 .await
                 .context("Failed to record the broadcast transaction")?;
-            self.report_balance_after_broadcast(txid).await;
+            self.report_balance_after_broadcast(&kind).await;
 
             Ok(txid)
         })
@@ -467,8 +474,8 @@ impl BitcoinWallet for BrowserWallet {
             };
             let initial_status = match backend.status_of(&*tx).await {
                 Ok(status) => Some(status),
-                Err(error) => {
-                    tracing::debug!(%txid, ?error, "Failed to get the initial status for a subscription. We won't notify the caller and will try again later.");
+                Err(_) => {
+                    tracing::debug!("Initial Bitcoin transaction status unavailable, retrying");
                     None
                 }
             };
