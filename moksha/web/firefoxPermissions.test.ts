@@ -32,6 +32,7 @@ const nodeMatches = [
   "http://node.monerodevs.org/*",
   "http://stagenet.xmr-tw.org/*",
   "https://sync.eigenwallet.org/*",
+  "https://support.eigenwallet.org/*",
 ];
 
 async function build(site = origins[0], env: Record<string, string> = {}) {

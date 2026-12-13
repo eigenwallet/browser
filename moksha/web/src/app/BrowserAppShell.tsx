@@ -1,3 +1,4 @@
+import SupportChat from "@/features/support/SupportChat";
 import {
   Box,
   Button,
@@ -353,6 +354,7 @@ export default function BrowserAppShell({
               <span aria-hidden="true">)</span>
             </Typography>
           )}
+          <SupportChat />
           {headerNotice}
         </>
       }

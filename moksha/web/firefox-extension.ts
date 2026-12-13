@@ -131,6 +131,7 @@ export function firefoxExtension(engineDirectory: string): Plugin {
             ...defaultMoneroNodes.mainnet,
             ...defaultMoneroNodes.stagenet,
             ...syncServers,
+            "https://support.eigenwallet.org",
           ].map((url) => {
             const { protocol, hostname } = new URL(url);
             return `${protocol}//${hostname}/*`;
@@ -196,6 +197,7 @@ export function firefoxExtension(engineDirectory: string): Plugin {
                 strict_min_version: "140.0",
                 data_collection_permissions: {
                   required: ["financialAndPaymentInfo"],
+                  optional: ["personalCommunications", "technicalAndInteraction"],
                 },
               },
             },
