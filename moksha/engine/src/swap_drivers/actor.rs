@@ -267,11 +267,6 @@ where
             swap_id: Uuid::new_v4(),
             flow_id: Uuid::new_v4(),
         };
-        tracing::debug!(
-            target: "moksha_engine",
-            swap_id = %start.swap_id,
-            "Acquiring swap initiation lock"
-        );
         self.active_initiation = Some(start.swap_id);
         let driver = NewDriver::Start {
             identity: start,
@@ -335,6 +330,11 @@ where
         }
         drivers.push(
             async move {
+                tracing::info!(
+                    target: "moksha_engine",
+                    resume = matches!(identity.kind, DriverKind::Resume),
+                    "Swap driver started"
+                );
                 DriverCompletion {
                     swap_id: identity.swap_id,
                     outcome: future.await,
@@ -367,7 +367,8 @@ where
             bail!("Swap {swap_id} is not in its initiation phase");
         };
 
-        tracing::debug!(target: "moksha_engine", %swap_id, "Releasing swap initiation lock");
+        swap_span(swap_id)
+            .in_scope(|| tracing::info!(target: "moksha_engine", "Swap initiation finished"));
         self.active_initiation = None;
         *phase = LivePhase::Running;
         self.emitter.emit(EngineEvent::SwapDriverTransition(
@@ -487,11 +488,6 @@ where
 
     fn handle_completion(&mut self, completion: DriverCompletion) -> Result<()> {
         if self.active_initiation == Some(completion.swap_id) {
-            tracing::debug!(
-                target: "moksha_engine",
-                swap_id = %completion.swap_id,
-                "Releasing swap initiation lock after driver exit"
-            );
             self.active_initiation = None;
         }
         let entry = self.entries.remove(&completion.swap_id).with_context(|| {
@@ -500,6 +496,7 @@ where
                 completion.swap_id
             )
         })?;
+        let _span = swap_span(completion.swap_id).entered();
         let terminal = match completion.outcome {
             Ok(DriverExit::Completed) => {
                 match crate::setup_error::take_stop_before_lock(&completion.swap_id) {
@@ -507,14 +504,16 @@ where
                     _ => SwapDriverTransitionKind::Completed,
                 }
             }
-            Ok(DriverExit::Cancelled) => SwapDriverTransitionKind::Cancelled,
+            Ok(DriverExit::Cancelled) => {
+                tracing::info!(target: "moksha_engine", phase = ?entry.state.wire(), "Swap driver cancelled");
+                SwapDriverTransitionKind::Cancelled
+            }
             Err(error) => {
                 let kind = crate::setup_error::stop_reason(&error);
                 let error = crate::channel::error_chain(&error);
                 tracing::error!(
                     target: "moksha_engine",
-                    swap_id = %completion.swap_id,
-                    %error,
+                    phase = ?entry.state.wire(),
                     ?kind,
                     "Swap driver failed"
                 );

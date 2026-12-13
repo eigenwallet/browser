@@ -13,6 +13,7 @@ pub(super) fn poll_http_quotes<E: Emitter + 'static>(
 ) -> oneshot::Sender<()> {
     let (stop, mut stopped) = oneshot::channel();
     wasm_bindgen_futures::spawn_local(async move {
+        let mut failures = 0_u64;
         loop {
             let fetched = {
                 let fetch = moksha_p2p::http_quote::fetch(&url, maker).fuse();
@@ -24,17 +25,22 @@ pub(super) fn poll_http_quotes<E: Emitter + 'static>(
             };
             match fetched {
                 Ok(quote) => {
+                    if failures > 0 {
+                        tracing::info!(target: "moksha_engine", failures, "Maker HTTP quotes recovered");
+                        failures = 0;
+                    }
                     LATEST_QUOTES.with(|quotes| quotes.borrow_mut().insert(maker, quote.clone()));
                     emitter.emit(EngineEvent::MakerQuote {
                         peer_id: maker.to_string(),
                         quote,
                     });
                 }
-                Err(error) => tracing::warn!(
-                    target: "moksha_engine",
-                    error = format!("{error:#}"),
-                    "Could not fetch the maker's HTTP quote",
-                ),
+                Err(_) => {
+                    failures += 1;
+                    if failures == 1 {
+                        tracing::warn!(target: "moksha_engine", "Maker HTTP quote failed, retrying");
+                    }
+                }
             }
 
             let sleep = swap_p2p::timer::sleep(swap_p2p::defaults::QUOTE_INTERVAL).fuse();
