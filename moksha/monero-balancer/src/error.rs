@@ -58,8 +58,8 @@ impl std::fmt::Display for Error {
                     attempts.len()
                 )?;
 
-                for attempt in attempts {
-                    write!(f, "; {}: {}", attempt.url, attempt.error)?;
+                for (index, attempt) in attempts.iter().enumerate() {
+                    write!(f, "; attempt {}: {}", index + 1, attempt.error)?;
                 }
 
                 Ok(())

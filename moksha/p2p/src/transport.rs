@@ -476,21 +476,29 @@ where
 {
     let result = captcha_handshake(connection, emitter, remote_address, taker, open_socket).await;
     match &result {
-        Ok(()) => tracing::info!(
-            %remote_address,
-            "The CAPTCHA guard admitted the dial",
-        ),
-        Err(error) if error.is::<NoCaptchaLease>() => tracing::info!(
-            %remote_address,
-            "The dial has no CAPTCHA lease, so it cancels the guard's challenge",
-        ),
+        Ok(()) => tracing::debug!("The CAPTCHA guard admitted the dial"),
+        Err(error) if error.is::<NoCaptchaLease>() => {}
         Err(error) => tracing::warn!(
-            %remote_address,
-            error = format!("{error:#}"),
+            reason = captcha_failure(error),
             "The CAPTCHA guard did not admit the dial",
         ),
     }
     result
+}
+
+fn captcha_failure(error: &anyhow::Error) -> &'static str {
+    if matches!(
+        error.downcast_ref::<RejectionReason>(),
+        Some(RejectionReason::InvalidLease)
+    ) {
+        return "invalid lease";
+    }
+    match error.downcast_ref::<CaptchaError>() {
+        Some(CaptchaError::Rejected(_)) => "verification rejected",
+        Some(CaptchaError::VerificationTimedOut) => "verification timed out",
+        Some(CaptchaError::MakerUnavailable) => "maker unavailable after authorization",
+        None => "handshake failed",
+    }
 }
 
 async fn captcha_handshake<C, E>(
@@ -568,12 +576,8 @@ fn show_captcha<E>(
     wasm_bindgen_futures::spawn_local(async move {
         let proof = match peer_proof(&taker, &remote_address) {
             Ok(proof) => proof,
-            Err(error) => {
-                tracing::warn!(
-                    %remote_address,
-                    error = format!("{error:#}"),
-                    "The CAPTCHA step failed",
-                );
+            Err(_) => {
+                tracing::warn!("Could not prepare the CAPTCHA peer proof");
                 return;
             }
         };
@@ -594,24 +598,14 @@ where
     E: Emitter,
 {
     let result = async {
-        let mut socket = open_socket(remote_address.clone()).await?;
+        let mut socket = open_socket(remote_address).await?;
         complete_captcha_solve(&mut socket, emitter, solve, proof, required).await
     }
     .await;
     match &result {
-        Ok(()) => tracing::info!(
-            %remote_address,
-            "The CAPTCHA guard verified the answer and gave a lease",
-        ),
-        Err(error) if error.is::<CaptchaCancelled>() => tracing::info!(
-            %remote_address,
-            "The CAPTCHA was cancelled",
-        ),
-        Err(error) => tracing::warn!(
-            %remote_address,
-            error = format!("{error:#}"),
-            "The CAPTCHA step failed",
-        ),
+        Ok(()) => tracing::info!("The CAPTCHA guard verified the answer and gave a lease"),
+        Err(error) if error.is::<CaptchaCancelled>() => tracing::info!("The CAPTCHA was cancelled"),
+        Err(error) => tracing::warn!(reason = captcha_failure(error), "The CAPTCHA step failed"),
     }
     result
 }
@@ -738,16 +732,13 @@ where
                 running.push(VerificationMethod::PeerSignature);
             }
             Ok(None) => {}
-            Err(error) => tracing::warn!(
+            Err(_) => tracing::warn!(
                 method = ?VerificationMethod::PeerSignature,
-                error = format!("{error:#}"),
                 "Could not prepare a verification method; the other methods continue",
             ),
         }
     }
     tracing::info!(
-        lease_scope = %solve.remote_address,
-        %request_id,
         timeout_secs,
         required,
         other_methods_running = running.len() > 1,
@@ -895,9 +886,9 @@ async fn hydrate_captcha_leases(remote_addresses: &[Multiaddr]) -> Result<()> {
 async fn persist_captcha_lease(remote_address: &Multiaddr, lease: String) -> Result<()> {
     validate_captcha_lease(&lease)?;
     let lease_scope = captcha_lease_scope(remote_address);
-    let persistence = spawn_captcha_lease_put(lease_scope.clone(), lease.clone());
+    let persistence = spawn_captcha_lease_put(lease_scope, lease.clone());
     finish_captcha_solve(remote_address, Some(lease));
-    await_captcha_lease_cache(persistence, "store", &lease_scope).await;
+    await_captcha_lease_cache(persistence, "store").await;
     Ok(())
 }
 
@@ -923,8 +914,8 @@ async fn discard_captcha_lease(remote_address: &Multiaddr) -> Result<()> {
             .or_insert_with(|| watch::channel(0).0)
             .send_modify(|refusals| *refusals += 1);
     });
-    let persistence = spawn_captcha_lease_remove(lease_scope.clone());
-    await_captcha_lease_cache(persistence, "remove", &lease_scope).await;
+    let persistence = spawn_captcha_lease_remove(lease_scope);
+    await_captcha_lease_cache(persistence, "remove").await;
     Ok(())
 }
 
@@ -1007,23 +998,11 @@ fn spawn_captcha_lease_remove(lease_scope: Multiaddr) -> oneshot::Receiver<Resul
     receiver
 }
 
-async fn await_captcha_lease_cache(
-    operation: oneshot::Receiver<Result<()>>,
-    action: &str,
-    lease_scope: &Multiaddr,
-) {
+async fn await_captcha_lease_cache(operation: oneshot::Receiver<Result<()>>, action: &str) {
     match operation.await {
         Ok(Ok(())) => {}
-        Ok(Err(error)) => tracing::warn!(
-            %error,
-            %lease_scope,
-            "Could not {action} the CAPTCHA reconnect lease",
-        ),
-        Err(error) => tracing::warn!(
-            %error,
-            %lease_scope,
-            "The task to {action} the CAPTCHA reconnect lease stopped",
-        ),
+        Ok(Err(_)) => tracing::warn!("Could not {action} the CAPTCHA reconnect lease"),
+        Err(_) => tracing::warn!("The task to {action} the CAPTCHA reconnect lease stopped"),
     }
 }
 
@@ -1067,7 +1046,7 @@ impl CaptchaSolve {
         finish_captcha_solve(&self.remote_address, lease);
         self.finished = true;
         if let Some(persistence) = persistence {
-            await_captcha_lease_cache(persistence, "store", &self.remote_address).await;
+            await_captcha_lease_cache(persistence, "store").await;
         }
         Ok(())
     }
@@ -1248,11 +1227,7 @@ fn peer_signature_submission(
     offer: PeerSignatureOffer,
 ) -> Result<Option<ClientControl>> {
     if offer.maker_peer_id != proof.maker.to_string() {
-        tracing::warn!(
-            challenged_peer_id = offer.maker_peer_id,
-            maker_peer_id = %proof.maker,
-            "The guard asked for a peer signature for another maker",
-        );
+        tracing::warn!("The guard asked for a peer signature for another maker");
         return Ok(None);
     }
     let nonce = <[u8; 32]>::from_hex(&offer.nonce)

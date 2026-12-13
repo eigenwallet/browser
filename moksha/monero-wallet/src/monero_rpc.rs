@@ -7,7 +7,7 @@ use monero_interface::InterfaceError;
 use send_wrapper::SendWrapper;
 use std::future::Future;
 use std::time::Duration;
-use wasm_bindgen::{JsCast, JsValue};
+use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{Request, RequestInit, Response, WorkerGlobalScope};
 
@@ -44,24 +44,26 @@ impl HttpTransport for FetchTransport {
                 let status = response.status();
                 if !(200..300).contains(&status) {
                     return Err(InterfaceError::InterfaceError(format!(
-                        "{url} answered with HTTP {status}"
+                        "Monero node answered with HTTP {status}"
                     )));
                 }
 
-                let buffer = JsFuture::from(
-                    response
-                        .array_buffer()
-                        .map_err(|e| InterfaceError::InterfaceError(describe(&e)))?,
-                )
+                let buffer = JsFuture::from(response.array_buffer().map_err(|_| {
+                    InterfaceError::InterfaceError(
+                        "Could not start reading the Monero response".into(),
+                    )
+                })?)
                 .await
-                .map_err(|e| InterfaceError::InterfaceError(describe(&e)))?;
+                .map_err(|_| {
+                    InterfaceError::InterfaceError("Failed to read the Monero response body".into())
+                })?;
 
                 let bytes = Uint8Array::new(&buffer).to_vec();
 
                 if let Some(limit) = response_size_limit {
                     if bytes.len() > limit {
                         return Err(InterfaceError::InterfaceError(format!(
-                            "{url} returned {} bytes, more than the {limit} byte limit",
+                            "Monero node returned {} bytes, more than the {limit} byte limit",
                             bytes.len()
                         )));
                     }
@@ -70,7 +72,7 @@ impl HttpTransport for FetchTransport {
                 Ok(bytes)
             })
             .await
-            .map_err(|elapsed| InterfaceError::InterfaceError(format!("{url}: {elapsed}")))?
+            .map_err(|elapsed| InterfaceError::InterfaceError(elapsed.to_string()))?
         })
     }
 }
@@ -81,7 +83,7 @@ async fn fetch(url: &str, body: Vec<u8>) -> Result<Response, InterfaceError> {
     options.set_body(&Uint8Array::from(body.as_slice()).into());
 
     let request = Request::new_with_str_and_init(url, &options)
-        .map_err(|e| InterfaceError::InterfaceError(describe(&e)))?;
+        .map_err(|_| InterfaceError::InterfaceError("Failed to build the Monero request".into()))?;
 
     let scope = js_sys::global()
         .dyn_into::<WorkerGlobalScope>()
@@ -93,22 +95,13 @@ async fn fetch(url: &str, body: Vec<u8>) -> Result<Response, InterfaceError> {
 
     let response = JsFuture::from(scope.fetch_with_request(&request))
         .await
-        .map_err(|e| InterfaceError::InterfaceError(describe(&e)))?;
+        .map_err(|_| {
+            InterfaceError::InterfaceError("Failed to fetch the Monero response headers".into())
+        })?;
 
     response
         .dyn_into::<Response>()
         .map_err(|_| InterfaceError::InterfaceError("fetch returned a non-Response".into()))
-}
-
-fn describe(error: &JsValue) -> String {
-    error
-        .as_string()
-        .or_else(|| {
-            error
-                .dyn_ref::<js_sys::Error>()
-                .map(|e| String::from(e.message()))
-        })
-        .unwrap_or_else(|| format!("{error:?}"))
 }
 
 pub async fn connect(nodes: &[String]) -> Result<MoneroDaemon<Balanced<FetchTransport>>> {
@@ -123,5 +116,5 @@ pub async fn connect(nodes: &[String]) -> Result<MoneroDaemon<Balanced<FetchTran
 
     MoneroDaemon::new(transport)
         .await
-        .with_context(|| format!("none of {} is a usable Monero daemon", nodes.join(", ")))
+        .with_context(|| format!("Failed to connect to any of {} Monero nodes", nodes.len()))
 }

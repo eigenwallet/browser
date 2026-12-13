@@ -127,6 +127,7 @@ impl MoneroWallet for BrowserMoneroWallet {
                 .await
         })
         .await
+        .context("Failed to wait for Monero transaction confirmations")
     }
 
     async fn wait_for_incoming_transfer(
@@ -146,6 +147,7 @@ impl MoneroWallet for BrowserMoneroWallet {
             )
         })
         .await
+        .context("Failed to scan for the incoming Monero transfer")
     }
 
     async fn verify_transfer(
@@ -168,6 +170,7 @@ impl MoneroWallet for BrowserMoneroWallet {
             .await
         })
         .await
+        .context("Failed to verify the Monero transfer")
     }
 
     async fn largest_received_utxo(
@@ -210,6 +213,7 @@ impl MoneroWallet for BrowserMoneroWallet {
             .await
         })
         .await
+        .context("Failed to construct the Monero sweep")
     }
 
     async fn construct_data_tx(
@@ -236,14 +240,15 @@ impl MoneroWallet for BrowserMoneroWallet {
             .await
         })
         .await
+        .context("Failed to construct the Monero data transaction")
     }
 }
 
 async fn connect_nodes(nodes: &[String]) -> Result<MoneroDaemon<Balanced<FetchTransport>>> {
     let mut urls = Vec::with_capacity(nodes.len());
-    for node in nodes {
+    for (index, node) in nodes.iter().enumerate() {
         let url = MoneroNodeUrl::try_from(node.clone())
-            .with_context(|| format!("{node} is not a Monero daemon URL"))?;
+            .map_err(|_| anyhow::anyhow!("Invalid URL for Monero node {}", index + 1))?;
         urls.push(url.as_str().to_owned());
     }
 
@@ -276,7 +281,8 @@ mod browser_tests {
                 .await
                 .expect_err("the URL names no scheme the engine can fetch")
         );
-        assert!(error.contains("node.example:18089"), "{error}");
+        assert!(error.contains("Invalid URL for Monero node 1"), "{error}");
+        assert!(!error.contains("node.example"), "{error}");
     }
 
     fn test_address() -> monero_address::MoneroAddress {

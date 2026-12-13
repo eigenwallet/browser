@@ -178,6 +178,44 @@ pub struct Attempt {
     pub error: anyhow::Error,
 }
 
+pub(super) fn log_attempts(operation: &str, attempts: &[Attempt], outcome: &str) {
+    let failed = attempts.len();
+    if failed == 0 {
+        return;
+    }
+
+    let timeouts = attempts
+        .iter()
+        .filter(|a| {
+            a.error.chain().any(|cause| {
+                matches!(
+                    cause.downcast_ref::<EsploraError>(),
+                    Some(EsploraError::Timeout { .. })
+                )
+            })
+        })
+        .count();
+    let rate_limited = attempts.iter().filter(|a| a.error.rate_limited()).count();
+    if rate_limited > 0 {
+        tracing::warn!(
+            operation,
+            outcome,
+            failed,
+            timeouts,
+            rate_limited,
+            "Esplora server rate limit"
+        );
+    } else {
+        tracing::debug!(
+            operation,
+            outcome,
+            failed,
+            timeouts,
+            "Esplora server failures"
+        );
+    }
+}
+
 fn timed_out(error: &anyhow::Error) -> bool {
     error
         .chain()

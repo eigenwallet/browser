@@ -517,7 +517,14 @@ impl<E: Emitter, T: SyncTransport> SyncActor<E, T> {
                 .get(id)
                 .is_some_and(|remote| remote.size_bytes == blob.encrypted.len() as u64)
         });
-        let server = self.server_mut(server_id)?;
+        let (server_index, server) = self.indexed_server_mut(server_id)?;
+        if let ServerHealth::Unavailable { attempt, .. } = &server.health {
+            tracing::info!(
+                server_index,
+                failed_attempts = *attempt,
+                "Sync server recovered"
+            );
+        }
         if fully_backed_up {
             server.allow_uploads();
         }
@@ -597,10 +604,7 @@ impl<E: Emitter, T: SyncTransport> SyncActor<E, T> {
             DownloadedBlob::AddressedElsewhere => {
                 self.document.skip(blob_id).await?;
                 self.refresh_inventory()?;
-                tracing::warn!(
-                    blob_id = %format_blob_id(&blob_id),
-                    "Skipped a synchronized blob addressed to another document"
-                );
+                tracing::warn!("Skipped a synchronized blob addressed to another document");
                 return Ok(());
             }
         };
@@ -645,12 +649,8 @@ impl<E: Emitter, T: SyncTransport> SyncActor<E, T> {
         failure: TransportFailure,
         now: Instant,
     ) -> Result<()> {
-        tracing::warn!(
-            server_id = %format_server_id(server_id),
-            error = %failure,
-            "A synchronization server is unavailable"
-        );
-        self.server_mut(server_id)?.record_unavailable(
+        let (server_index, server) = self.indexed_server_mut(server_id)?;
+        server.record_unavailable(
             SyncServerFailure {
                 reason: failure.reason,
                 message: failure.message,
@@ -658,16 +658,30 @@ impl<E: Emitter, T: SyncTransport> SyncActor<E, T> {
             now,
             RETRY_RECHECK_INTERVAL,
         )?;
+        if let ServerHealth::Unavailable {
+            attempt, failure, ..
+        } = &server.health
+        {
+            if attempt.is_power_of_two() {
+                tracing::warn!(
+                    server_index,
+                    attempt = *attempt,
+                    reason = ?failure.reason,
+                    "Sync server unavailable, retrying"
+                );
+            }
+        }
         Ok(())
     }
 
     fn mark_untrusted(&mut self, server_id: ServerId, failure: SyncServerFailure) -> Result<()> {
+        let (server_index, server) = self.indexed_server_mut(server_id)?;
         tracing::error!(
-            server_id = %format_server_id(server_id),
-            error = %failure.message,
-            "A synchronization server violated the content-addressed protocol"
+            server_index,
+            reason = ?failure.reason,
+            "Stopped using a sync server that violated the content-addressed protocol"
         );
-        self.server_mut(server_id)?.record_untrusted(failure);
+        server.record_untrusted(failure);
         Ok(())
     }
 
@@ -753,7 +767,7 @@ impl<E: Emitter, T: SyncTransport> SyncActor<E, T> {
 
     fn fail_local(&mut self, message: &str, error: anyhow::Error) {
         let error = format!("{message}: {error:#}");
-        tracing::error!(%error, "Wallet synchronization stopped");
+        tracing::error!(step = message, "Wallet sync stopped");
         self.activity = Activity::Failed(error);
         self.emit_summary();
     }
@@ -787,9 +801,15 @@ impl<E: Emitter, T: SyncTransport> SyncActor<E, T> {
     }
 
     fn server_mut(&mut self, server_id: ServerId) -> Result<&mut ServerState> {
+        let (_, server) = self.indexed_server_mut(server_id)?;
+        Ok(server)
+    }
+
+    fn indexed_server_mut(&mut self, server_id: ServerId) -> Result<(usize, &mut ServerState)> {
         self.servers
             .iter_mut()
-            .find(|server| server.configured.id == server_id)
+            .enumerate()
+            .find(|(_, server)| server.configured.id == server_id)
             .context("A network request named an unknown sync server")
     }
 
