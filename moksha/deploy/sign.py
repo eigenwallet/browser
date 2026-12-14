@@ -77,10 +77,7 @@ def amo_metadata(version, channel, network, listing_path=None):
         f"Eigenwallet {version} ({network}) is a Bitcoin–Monero atomic-swap wallet. "
         "All executable code and the Rust/WASM engine are bundled. "
         "The attached source contains build-for-review.sh and REVIEWER-BUILD.md. "
-        "Test without funds by creating an empty wallet. "
-        "Developer chat is optional. Connecting shares the wallet's public peer ID "
-        "and a short-lived proof of ownership to retrieve that wallet's messages. "
-        "Diagnostics require separate approval."
+        "Test without funds by creating an empty wallet."
     )
     if channel == "unlisted":
         return {"version": {"approval_notes": notes}}

@@ -10,31 +10,6 @@ use std::rc::Rc;
 use std::time::Duration;
 
 #[wasm_bindgen_test::wasm_bindgen_test]
-fn support_authorization_proves_the_open_wallet_for_chat_only() {
-    use bitcoin::hex::FromHex;
-
-    let identity = moksha_p2p::network_identity(&[1; 64]).unwrap();
-    let public = identity.public();
-    let other = moksha_p2p::network_identity(&[2; 64]).unwrap();
-    assert!(support_authorization(other, &public.to_peer_id().to_string()).is_err());
-
-    let before = moksha_time::now_secs();
-    let header = support_authorization(identity, &public.to_peer_id().to_string()).unwrap();
-    let proof = header.strip_prefix("Peer ").unwrap();
-    assert_eq!(proof, proof.to_ascii_lowercase());
-    let (key, rest) = proof.split_once(':').unwrap();
-    let (seconds, signature) = rest.split_once(':').unwrap();
-    assert!((before..=moksha_time::now_secs()).contains(&seconds.parse::<u64>().unwrap()));
-    assert_eq!(
-        <[u8; 32]>::from_hex(key).unwrap(),
-        public.clone().try_into_ed25519().unwrap().to_bytes()
-    );
-    let signature = <[u8; 64]>::from_hex(signature).unwrap();
-    let message = format!("moksha-support.eigenwallet.org/chat/{seconds}");
-    assert!(public.verify(message.as_bytes(), &signature));
-}
-
-#[wasm_bindgen_test::wasm_bindgen_test]
 async fn one_refused_swap_does_not_stop_the_others() {
     let first = Uuid::new_v4();
     let refused = Uuid::new_v4();

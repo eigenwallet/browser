@@ -53,9 +53,9 @@ pub use sync::{
     SyncStartupTargetState, SyncSummary,
 };
 pub use wallet::{
-    BitcoinWalletStatus, SeedPhrase, SupportAuthorization, WalletBackupExport,
-    WalletOperationCompletion, WalletOperationKind, WalletOperationOutcome, WalletOperationStarted,
-    WalletReady, WalletTransaction, WalletTransactionConfirmation, WalletTransactionSwap,
+    BitcoinWalletStatus, SeedPhrase, WalletBackupExport, WalletOperationCompletion,
+    WalletOperationKind, WalletOperationOutcome, WalletOperationStarted, WalletReady,
+    WalletTransaction, WalletTransactionConfirmation, WalletTransactionSwap,
 };
 pub use wallet_setup::{
     RememberedWallet, SeedChoiceError, WalletSetupChoice, WalletSetupRequest, WalletSetupResponse,

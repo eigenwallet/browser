@@ -9,7 +9,7 @@ use futures::channel::mpsc;
 use futures::StreamExt;
 use moksha_protocol::{
     BitcoinLockAmountEstimate, BitcoinNetwork, Command, CommandFailure, CommandRequest, Emitter,
-    EngineEvent, SeedPhrase, SupportAuthorization, WalletBackupExport, WalletOperationKind,
+    EngineEvent, SeedPhrase, WalletBackupExport, WalletOperationKind,
 };
 use monero_address::MoneroAddress;
 use std::cell::RefCell;
@@ -398,14 +398,6 @@ async fn execute<E: Emitter + EventLoopEmitter + SwapProgressEmitter + Clone + '
         } => crate::channel::pending::setup_seed(&request_id)
             .map(|seed| emitter.emit(EngineEvent::SeedPhrase(SeedPhrase { query_id, seed })))
             .context("Failed to read the seed of the wallet setup"),
-        Command::SupportAuthorization { query_id, peer_id } => crate::open_wallet::identity()
-            .and_then(|identity| support_authorization(identity, &peer_id))
-            .map(|authorization| {
-                emitter.emit(EngineEvent::SupportAuthorization(SupportAuthorization {
-                    query_id,
-                    authorization,
-                }));
-            }),
         Command::ExportWalletBackup {
             query_id,
             network,
@@ -444,25 +436,6 @@ async fn execute<E: Emitter + EventLoopEmitter + SwapProgressEmitter + Clone + '
         command: name,
         error,
     });
-}
-
-fn support_authorization(identity: libp2p::identity::Keypair, peer_id: &str) -> Result<String> {
-    use bitcoin::hex::DisplayHex;
-
-    if identity.public().to_peer_id().to_string() != peer_id {
-        bail!("The support peer ID does not match the open wallet");
-    }
-    let key = identity
-        .try_into_ed25519()
-        .context("Expected an Ed25519 wallet identity")?;
-    let seconds = moksha_time::now_secs();
-    let message = format!("moksha-support.eigenwallet.org/chat/{seconds}");
-    let signature = key.sign(message.as_bytes());
-    Ok(format!(
-        "Peer {}:{seconds}:{}",
-        key.public().to_bytes().as_hex(),
-        signature.as_hex()
-    ))
 }
 
 async fn resume_each<F, Fut>(

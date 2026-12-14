@@ -92,23 +92,6 @@ pub struct SeedPhrase {
 
 #[typeshare]
 #[derive(Serialize)]
-pub struct SupportAuthorization {
-    pub query_id: String,
-    pub authorization: String,
-}
-
-impl std::fmt::Debug for SupportAuthorization {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("SupportAuthorization")
-            .field("query_id", &self.query_id)
-            .field("authorization", &"[REDACTED]")
-            .finish()
-    }
-}
-
-#[typeshare]
-#[derive(Serialize)]
 pub struct WalletBackupExport {
     pub query_id: String,
     pub filename: String,

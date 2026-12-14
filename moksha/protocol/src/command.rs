@@ -120,10 +120,6 @@ pub enum Command {
         query_id: String,
         request_id: String,
     },
-    SupportAuthorization {
-        query_id: String,
-        peer_id: String,
-    },
     ExportWalletBackup {
         query_id: String,
         network: BitcoinNetwork,
@@ -163,7 +159,6 @@ pub enum CommandName {
     SyncSummary,
     GetSeedPhrase,
     GetSetupSeed,
-    SupportAuthorization,
     ExportWalletBackup,
     ApolloStatus,
     StorageDiagnostics,
@@ -198,7 +193,6 @@ impl Command {
             Self::SyncSummary => CommandName::SyncSummary,
             Self::GetSeedPhrase { .. } => CommandName::GetSeedPhrase,
             Self::GetSetupSeed { .. } => CommandName::GetSetupSeed,
-            Self::SupportAuthorization { .. } => CommandName::SupportAuthorization,
             Self::ExportWalletBackup { .. } => CommandName::ExportWalletBackup,
             Self::ApolloStatus => CommandName::ApolloStatus,
             Self::StorageDiagnostics => CommandName::StorageDiagnostics,
@@ -232,7 +226,6 @@ impl Command {
             | Self::SyncSummary
             | Self::GetSeedPhrase { .. }
             | Self::GetSetupSeed { .. }
-            | Self::SupportAuthorization { .. }
             | Self::ExportWalletBackup { .. }
             | Self::ApolloStatus
             | Self::StorageDiagnostics => None,
@@ -269,7 +262,6 @@ impl std::fmt::Display for CommandName {
             Self::SyncSummary => "sync_summary",
             Self::GetSeedPhrase => "get_seed_phrase",
             Self::GetSetupSeed => "get_setup_seed",
-            Self::SupportAuthorization => "support_authorization",
             Self::ExportWalletBackup => "export_wallet_backup",
             Self::ApolloStatus => "apollo_status",
             Self::StorageDiagnostics => "storage_diagnostics",
