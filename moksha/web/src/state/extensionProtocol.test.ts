@@ -25,6 +25,7 @@ const MAKER = {
 
 it.each([
   "get_seed_phrase",
+  "support_authorization",
   "get_setup_seed",
   "export_wallet_backup",
   "setup_wallet",

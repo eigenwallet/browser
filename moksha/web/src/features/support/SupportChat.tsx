@@ -20,18 +20,26 @@ import {
   HealthAndSafetyOutlined,
   Send,
 } from "@mui/icons-material";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { supportPeerId } from "@/engine-client/supportPeer";
+import { useBrowserSelector } from "@/state/store";
+import { selectWallet } from "@/state/walletSlice";
 import { localLogArchive } from "@/engine-client/logArchive";
 import { extensionApi } from "@/shared/lib/extensionApi";
 import { allowChat, history, send, upload, type Message } from "./api";
 import LogPreview from "./LogPreview";
 import HealthReview from "./HealthReview";
 
-const ENABLED = "moksha:support:enabled";
-const DRAFT = "moksha:support:draft";
-const READ = "moksha:support:read";
-
 export default function SupportChat() {
+  const peerId = useBrowserSelector(selectWallet)?.peer_id;
+  if (!peerId) return null;
+  return <WalletChat key={peerId} peerId={peerId} />;
+}
+
+function WalletChat({ peerId }: { peerId: string }) {
+  const enabledKey = `moksha:support:${peerId}:enabled`;
+  const draftKey = `moksha:support:${peerId}:draft`;
+  const readKey = `moksha:support:${peerId}:read`;
   const [open, setOpen] = useState(false);
   const [enabled, setEnabled] = useState<boolean>();
   const [draft, setDraft] = useState("");
@@ -44,7 +52,11 @@ export default function SupportChat() {
   const [answered, setAnswered] = useState<number[]>([]);
   const list = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
-  const { messages, status, refresh } = useConversation(enabled === true, open);
+  const { messages, status, refresh } = useConversation(
+    peerId,
+    enabled === true,
+    open,
+  );
   const latest = messages.at(-1)?.id ?? 0;
   const unread = messages.filter(
     (m) => m.role === "developer" && m.id > read,
@@ -55,25 +67,25 @@ export default function SupportChat() {
     let active = true;
     async function restore() {
       const stored = await extensionApi().storage.local.get([
-        ENABLED,
-        DRAFT,
-        READ,
+        enabledKey,
+        draftKey,
+        readKey,
       ]);
       if (!active) return;
-      setEnabled(stored[ENABLED] === true);
-      if (typeof stored[DRAFT] === "string") setDraft(stored[DRAFT]);
-      if (typeof stored[READ] === "number") setRead(stored[READ]);
+      setEnabled(stored[enabledKey] === true);
+      if (typeof stored[draftKey] === "string") setDraft(stored[draftKey]);
+      if (typeof stored[readKey] === "number") setRead(stored[readKey]);
     }
     const events = extensionApi()?.storage?.onChanged;
     function changed(changes: unknown, area: string) {
       if (area !== "local" || !changes || typeof changes !== "object") return;
       const updates = changes as Record<string, { newValue?: unknown }>;
-      if (ENABLED in updates) {
-        const connected = updates[ENABLED].newValue === true;
+      if (enabledKey in updates) {
+        const connected = updates[enabledKey].newValue === true;
         setEnabled(connected);
         if (!connected) setReview(undefined);
       }
-      const lastRead = updates[READ]?.newValue;
+      const lastRead = updates[readKey]?.newValue;
       if (typeof lastRead === "number") setRead(lastRead);
     }
     events?.addListener(changed);
@@ -82,7 +94,7 @@ export default function SupportChat() {
       active = false;
       events?.removeListener(changed);
     };
-  }, []);
+  }, [enabledKey, draftKey, readKey]);
 
   async function connect(value: boolean) {
     try {
@@ -90,8 +102,9 @@ export default function SupportChat() {
         setDenied(true);
         return;
       }
+      if (value && (await supportPeerId()) !== peerId) return;
       setDenied(false);
-      await extensionApi().storage.local.set({ [ENABLED]: value });
+      await extensionApi().storage.local.set({ [enabledKey]: value });
       setEnabled(value);
     } catch {
       setStorageError(true);
@@ -101,23 +114,26 @@ export default function SupportChat() {
   function edit(value: string) {
     setDraft(value);
     void extensionApi()
-      .storage.local.set({ [DRAFT]: value })
+      .storage.local.set({ [draftKey]: value })
       .catch(() => setStorageError(true));
   }
 
-  function markRead(id: number) {
-    setRead(id);
-    void extensionApi()
-      .storage.local.set({ [READ]: id })
-      .catch(() => setStorageError(true));
-  }
+  const markRead = useCallback(
+    (id: number) => {
+      setRead(id);
+      void extensionApi()
+        .storage.local.set({ [readKey]: id })
+        .catch(() => setStorageError(true));
+    },
+    [readKey],
+  );
 
   useEffect(() => {
     const node = list.current;
     if (!open || !node || !follow.current || review) return;
     node.scrollTop = node.scrollHeight;
     if (latest > read) markRead(latest);
-  }, [open, latest, read, review]);
+  }, [open, latest, read, review, markRead]);
 
   function sent(request?: Message) {
     if (request) setAnswered((ids) => [...ids, request.id]);
@@ -132,9 +148,9 @@ export default function SupportChat() {
     setFailed(false);
     try {
       if (request) {
-        await send("decline", "Health report declined", request.id);
+        await send(peerId, "decline", "Health report declined", request.id);
       } else {
-        await send("text", draft.trim());
+        await send(peerId, "text", draft.trim());
         edit("");
       }
       sent(request);
@@ -221,21 +237,30 @@ export default function SupportChat() {
           <Stack spacing={2} sx={{ m: "auto", p: 3, overflowY: "auto" }}>
             <Typography variant="h6">Talk to the developer</Typography>
             <Typography variant="body2">
-              Starting chat connects to support.eigenwallet.org and checks for
-              replies even when this panel is closed. Pause anytime to stop
-              checking.
+              Connecting shares this wallet’s libp2p peer ID with
+              support.eigenwallet.org. Makers see the same ID during swaps, so
+              the developer could link this chat to your swaps. Restoring the
+              same wallet restores access to this conversation.
+            </Typography>
+            <Typography variant="body2" sx={{ overflowWrap: "anywhere" }}>
+              {peerId}
+            </Typography>
+            <Typography variant="body2">
+              While this wallet is open, chat checks for replies even when this
+              panel is closed. Pause anytime to stop checking.
             </Typography>
             <Typography variant="body2">
               Your conversation is stored on the support server. This extension
-              keeps your access key and draft. Logs and health reports are
-              shared only when you choose to send them. The developer can read
-              your messages and attachments. Ask in chat to delete your history.
-              The server and Cloudflare see your IP address. Never share keys,
-              backups or a recovery phrase.
+              stores your draft locally. Logs and health reports are shared only
+              when you choose to send them. The developer can read your messages
+              and attachments. Ask in chat to delete your history. The server
+              and Cloudflare see your IP address. Never share keys, backups or a
+              recovery phrase.
             </Typography>
             {denied && (
               <Alert severity="info">
-                Allow personal communications in Firefox to connect.
+                Allow personal communications and personally identifying
+                information in Firefox to connect.
               </Alert>
             )}
             <Button variant="contained" onClick={() => void connect(true)}>
@@ -352,7 +377,7 @@ export default function SupportChat() {
                 </Alert>
               )}
               <Stack direction="row" alignItems="center" flexWrap="wrap">
-                <LogAttachment onSent={refresh} />
+                <LogAttachment peerId={peerId} onSent={refresh} />
                 <Button
                   size="small"
                   startIcon={<HealthAndSafetyOutlined />}
@@ -403,6 +428,7 @@ export default function SupportChat() {
       </Dialog>
       {review && (
         <HealthReview
+          peerId={peerId}
           request={review.request}
           onSent={() => sent(review.request)}
           onClose={() => setReview(undefined)}
@@ -412,7 +438,7 @@ export default function SupportChat() {
   );
 }
 
-function useConversation(enabled: boolean, open: boolean) {
+function useConversation(peerId: string, enabled: boolean, open: boolean) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [status, setStatus] = useState("Connecting…");
   const [revision, setRevision] = useState(0);
@@ -421,11 +447,12 @@ function useConversation(enabled: boolean, open: boolean) {
   useEffect(() => {
     if (!enabled) return;
     let active = true;
+    const controller = new AbortController();
     let timer: number;
     async function poll() {
       try {
         while (active) {
-          const page = await history(cursor.current);
+          const page = await history(peerId, cursor.current, controller.signal);
           if (!active) return;
           if (page.length) {
             cursor.current = page[page.length - 1].id;
@@ -442,9 +469,10 @@ function useConversation(enabled: boolean, open: boolean) {
     void poll();
     return () => {
       active = false;
+      controller.abort();
       window.clearTimeout(timer);
     };
-  }, [enabled, open, revision]);
+  }, [peerId, enabled, open, revision]);
 
   return { messages, status, refresh: () => setRevision((n) => n + 1) };
 }
@@ -457,7 +485,13 @@ function sizeLabel(bytes: number) {
       : `${(bytes / 1024 ** 2).toFixed(1)} MiB`;
 }
 
-function LogAttachment({ onSent }: { onSent: () => void }) {
+function LogAttachment({
+  peerId,
+  onSent,
+}: {
+  peerId: string;
+  onSent: () => void;
+}) {
   const [open, setOpen] = useState(false);
   const [file, setFile] = useState<File>();
   const [error, setError] = useState("");
@@ -512,7 +546,7 @@ function LogAttachment({ onSent }: { onSent: () => void }) {
     setSent(0);
     setError("");
     try {
-      await upload(file, setSent, task.signal);
+      await upload(peerId, file, setSent, task.signal);
       setFile(undefined);
       setOpen(false);
       onSent();

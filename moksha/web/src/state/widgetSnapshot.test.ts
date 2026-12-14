@@ -422,6 +422,7 @@ const event = (channelName: string, payload: object) =>
 
 it.each([
   "SeedPhrase",
+  "SupportAuthorization",
   "WalletSetup",
   "WalletBackup",
   "WalletReady",

@@ -1,9 +1,15 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { history, send, upload } from "./api";
+import { supportAuthorization } from "@/engine-client/supportPeer";
+import { allowChat, history, send, upload } from "./api";
 
 const fetchMock =
   vi.fn<(url: string, init: RequestInit) => Promise<Response>>();
-const saved: Record<string, unknown> = {};
+vi.mock("@/engine-client/supportPeer", () => ({
+  supportAuthorization: vi.fn(),
+}));
+const signal = new AbortController().signal;
+const permissions = ["personalCommunications", "personallyIdentifyingInfo"];
+const requestPermission = vi.fn();
 const origin = "https://support.eigenwallet.org";
 const chunk = 4 * 1024 ** 2;
 const success = () => new Response(null, { status: 204 });
@@ -18,22 +24,20 @@ const request = {
 };
 
 beforeEach(() => {
-  for (const key of Object.keys(saved)) delete saved[key];
-  const local = {
-    get: async () => ({ ...saved }),
-    set: async (items: object) => Object.assign(saved, items),
-  };
+  vi.mocked(supportAuthorization)
+    .mockReset()
+    .mockImplementation(
+      async (peer) =>
+        `Signed ${peer} ${vi.mocked(supportAuthorization).mock.calls.length}`,
+    );
+  requestPermission.mockReset().mockResolvedValue(true);
   vi.stubGlobal("browser", {
-    storage: { local },
     permissions: {
-      request: async () => true,
+      request: requestPermission,
       getAll: async () => ({
-        data_collection: ["personalCommunications", "technicalAndInteraction"],
+        data_collection: [...permissions, "technicalAndInteraction"],
       }),
     },
-  });
-  vi.stubGlobal("navigator", {
-    locks: { request: (_key: string, run: () => unknown) => run() },
   });
   vi.stubGlobal("fetch", fetchMock.mockReset());
 });
@@ -43,22 +47,24 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("persists one bearer secret and keeps it out of URLs and payloads", async () => {
+it("requests chat permissions and signs each request for the wallet", async () => {
   fetchMock
     .mockResolvedValueOnce(Response.json([request]))
     .mockResolvedValueOnce(success());
-  expect(await history(1)).toEqual([request]);
-  const [secret] = Object.values(saved);
-  expect(secret).toMatch(/^[a-f0-9]{64}$/);
-  await send("decline", "No thanks", 2);
+  expect(await history("peer", 1, signal)).toEqual([request]);
+  await allowChat();
+  expect(requestPermission).toHaveBeenCalledWith({
+    data_collection: permissions,
+  });
+  await send("peer", "decline", "No thanks", 2);
   const [[url, read], [writeUrl, write]] = fetchMock.mock.calls;
   expect(url).toBe(origin + "/messages?after=1");
   expect(writeUrl).toBe(origin + "/messages");
   expect(read.method).toBe("GET");
   expect(write.method).toBe("POST");
-  for (const init of [read, write]) {
+  for (const [index, init] of [read, write].entries()) {
     expect(new Headers(init.headers).get("Authorization")).toBe(
-      `Bearer ${secret}`,
+      `Signed peer ${index + 1}`,
     );
     expect(init).toMatchObject({
       credentials: "omit",
@@ -76,23 +82,37 @@ it("persists one bearer secret and keeps it out of URLs and payloads", async () 
 });
 
 it("rejects invalid input before opening a thread", async () => {
-  await expect(history(-1)).rejects.toThrow();
-  await expect(send("text", " ")).rejects.toThrow();
-  await expect(send("text", "a".repeat(16001))).rejects.toThrow();
-  await expect(send("text", "hello", 1)).rejects.toThrow();
-  await expect(send("decline", "no")).rejects.toThrow();
-  await expect(send("report", "{}", 0)).rejects.toThrow();
+  await expect(history("peer", -1, signal)).rejects.toThrow();
+  await expect(send("peer", "text", " ")).rejects.toThrow();
+  await expect(send("peer", "text", "a".repeat(16001))).rejects.toThrow();
+  await expect(send("peer", "text", "hello", 1)).rejects.toThrow();
+  await expect(send("peer", "decline", "no")).rejects.toThrow();
+  await expect(send("peer", "report", "{}", 0)).rejects.toThrow();
   const file = { size: 4 * 1024 ** 3 + 1 } as File;
   await expect(
-    upload(file, vi.fn(), new AbortController().signal),
+    upload("peer", file, vi.fn(), new AbortController().signal),
   ).rejects.toThrow();
-  expect(saved).toEqual({});
+  expect(supportAuthorization).not.toHaveBeenCalled();
   expect(fetchMock).not.toHaveBeenCalled();
 });
 
-it("does not overwrite a corrupt credential", async () => {
-  saved["moksha:support:token"] = "broken";
-  await expect(history(0)).rejects.toThrow("credentials");
+it("fails closed when the active wallet changes", async () => {
+  vi.mocked(supportAuthorization).mockRejectedValueOnce(
+    new Error("wallet changed"),
+  );
+  await expect(history("peer", 0, signal)).rejects.toThrow("wallet changed");
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+
+it("requires identifying information permission even for polling", async () => {
+  vi.stubGlobal("browser", {
+    permissions: {
+      getAll: async () => ({
+        data_collection: ["personalCommunications", "technicalAndInteraction"],
+      }),
+    },
+  });
+  await expect(history("peer", 0, signal)).rejects.toThrow("permissions");
   expect(fetchMock).not.toHaveBeenCalled();
 });
 
@@ -104,7 +124,9 @@ it("rejects repeated IDs, spoofed requests and oversized pages", async () => {
     Array.from({ length: 51 }, (_, i) => ({ ...request, id: i + 1 })),
   ]) {
     fetchMock.mockResolvedValueOnce(Response.json(page));
-    await expect(history(0)).rejects.toThrow("Invalid support response");
+    await expect(history("peer", 0, signal)).rejects.toThrow(
+      "Invalid support response",
+    );
   }
 });
 
@@ -114,10 +136,15 @@ it("reuses the message key on transient failures", async () => {
     .mockRejectedValueOnce(new Error("offline"))
     .mockResolvedValueOnce(new Response(null, { status: 503 }))
     .mockResolvedValueOnce(success());
-  const sent = send("report", "{}");
+  const sent = send("peer", "report", "{}");
   await vi.runAllTimersAsync();
   await sent;
   expect(fetchMock).toHaveBeenCalledTimes(3);
+  expect(vi.mocked(supportAuthorization).mock.calls).toEqual([
+    ["peer"],
+    ["peer"],
+    ["peer"],
+  ]);
   expect(new Set(fetchMock.mock.calls.map(([, init]) => init.body)).size).toBe(
     1,
   );
@@ -125,7 +152,9 @@ it("reuses the message key on transient failures", async () => {
 
 it("does not retry or display a server rejection body", async () => {
   fetchMock.mockResolvedValueOnce(new Response("private", { status: 403 }));
-  await expect(history(0)).rejects.toThrow("Support request rejected (403).");
+  await expect(history("peer", 0, signal)).rejects.toThrow(
+    "Support request rejected (403).",
+  );
   expect(fetchMock).toHaveBeenCalledTimes(1);
 });
 
@@ -133,7 +162,7 @@ it("sends unnamed chunks and commits only the size", async () => {
   fetchMock.mockImplementation(async () => success());
   const file = new File([new Uint8Array(chunk + 5)], "private.log");
   const progress = vi.fn();
-  await upload(file, progress, new AbortController().signal);
+  await upload("peer", file, progress, new AbortController().signal);
   const [[first, a], [second, b], [path, finish]] = fetchMock.mock.calls;
   expect(path.startsWith(origin + "/logs/")).toBe(true);
   expect(path.slice(origin.length)).toMatch(/^\/logs\/[a-f0-9]{32}$/);
@@ -143,6 +172,11 @@ it("sends unnamed chunks and commits only the size", async () => {
   expect((a.body as Blob).size).toBe(chunk);
   expect((b.body as Blob).size).toBe(5);
   expect(finish.body).toBe(JSON.stringify({ size: file.size }));
+  expect(vi.mocked(supportAuthorization).mock.calls).toEqual([
+    ["peer"],
+    ["peer"],
+    ["peer"],
+  ]);
   expect(progress.mock.calls).toEqual([[chunk], [file.size]]);
 });
 
@@ -151,7 +185,7 @@ it("does not finalize an aborted upload", async () => {
   const controller = new AbortController();
   const file = new File(["test"], "private.log");
   await expect(
-    upload(file, () => controller.abort(), controller.signal),
+    upload("peer", file, () => controller.abort(), controller.signal),
   ).rejects.toMatchObject({ name: "AbortError" });
   expect(fetchMock).toHaveBeenCalledTimes(1);
 });
@@ -162,7 +196,7 @@ it("waits out the PUT rate limit and retries the same chunk", async () => {
     .mockResolvedValueOnce(new Response(null, { status: 429 }))
     .mockImplementation(async () => success());
   const file = new File(["test"], "private.log");
-  const pending = upload(file, vi.fn(), new AbortController().signal);
+  const pending = upload("peer", file, vi.fn(), new AbortController().signal);
   await vi.advanceTimersByTimeAsync(60_000);
   expect(fetchMock).toHaveBeenCalledTimes(1);
   await vi.runAllTimersAsync();
@@ -175,14 +209,20 @@ it("waits out the PUT rate limit and retries the same chunk", async () => {
 it("stops a log upload when Firefox permission is revoked", async () => {
   const permissions = {
     request: async () => true,
-    getAll: async () => ({ data_collection: ["personalCommunications"] }),
+    getAll: async () => ({
+      data_collection: ["personalCommunications", "personallyIdentifyingInfo"],
+    }),
   };
   vi.stubGlobal("browser", {
-    storage: { local: { get: async () => saved, set: async () => {} } },
     permissions,
   });
   await expect(
-    upload(new File(["test"], "log"), vi.fn(), new AbortController().signal),
+    upload(
+      "peer",
+      new File(["test"], "log"),
+      vi.fn(),
+      new AbortController().signal,
+    ),
   ).rejects.toThrow("permissions");
   expect(fetchMock).not.toHaveBeenCalled();
 });

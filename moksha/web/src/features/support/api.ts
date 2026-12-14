@@ -1,3 +1,4 @@
+import { supportAuthorization } from "@/engine-client/supportPeer";
 import { extensionApi } from "@/shared/lib/extensionApi";
 
 export type Message = {
@@ -10,16 +11,15 @@ export type Message = {
   size: number | null;
 };
 
-const tokenKey = "moksha:support:token";
 const chunkSize = 4 * 1024 ** 2;
 const maxSize = 4 * 1024 ** 3;
 
-const communications = "personalCommunications";
+const chatPermissions = ["personalCommunications", "personallyIdentifyingInfo"];
 const diagnostics = "technicalAndInteraction";
 
 export function allowChat() {
   return extensionApi().permissions.request({
-    data_collection: [communications],
+    data_collection: chatPermissions,
   });
 }
 
@@ -32,10 +32,19 @@ async function allowDiagnostics() {
     throw new Error("Permission to share diagnostic data was declined.");
 }
 
-export async function history(after: number): Promise<Message[]> {
+export async function history(
+  peerId: string,
+  after: number,
+  signal: AbortSignal,
+): Promise<Message[]> {
   if (!Number.isSafeInteger(after) || after < 0)
     throw new Error("Invalid support history cursor.");
-  const page = await request(await token(), `/messages?after=${after}`);
+  const page = await request(
+    peerId,
+    `/messages?after=${after}`,
+    undefined,
+    signal,
+  );
   if (!Array.isArray(page) || page.length > 50) throw invalidResponse();
   return page.map((item) => {
     if (!isMessage(item) || item.id <= after) throw invalidResponse();
@@ -45,6 +54,7 @@ export async function history(after: number): Promise<Message[]> {
 }
 
 export async function send(
+  peerId: string,
   kind: "text" | "report" | "decline",
   body: string,
   reply?: number,
@@ -58,7 +68,7 @@ export async function send(
     throw new Error("Invalid support message.");
   if (kind === "report") await allowDiagnostics();
   await request(
-    await token(),
+    peerId,
     "/messages",
     JSON.stringify({ key: randomHex(16), kind, body, reply: reply ?? null }),
     undefined,
@@ -67,6 +77,7 @@ export async function send(
 }
 
 export async function upload(
+  peerId: string,
   file: File,
   progress: (sent: number) => void,
   signal: AbortSignal,
@@ -76,30 +87,14 @@ export async function upload(
   if (!positive(size) || size > maxSize)
     throw new Error("Choose a nonempty log file up to 4 GiB.");
   await allowDiagnostics();
-  const secret = await token();
   const path = `/logs/${randomHex(16)}`;
   for (let start = 0; start < size; start += chunkSize) {
     const end = Math.min(start + chunkSize, size);
     const chunk = file.slice(start, end);
-    await request(secret, `${path}/${start / chunkSize}`, chunk, signal);
+    await request(peerId, `${path}/${start / chunkSize}`, chunk, signal);
     progress(end);
   }
-  await request(secret, path, JSON.stringify({ size }), signal);
-}
-
-async function token(): Promise<string> {
-  return navigator.locks.request(tokenKey, async () => {
-    const local = extensionApi().storage.local;
-    const saved = (await local.get(tokenKey))[tokenKey];
-    if (saved === undefined) {
-      const secret = randomHex(32);
-      await local.set({ [tokenKey]: secret });
-      return secret;
-    }
-    if (typeof saved !== "string" || !/^[a-f0-9]{64}$/.test(saved))
-      throw new Error("Invalid saved support credentials.");
-    return saved;
-  });
+  await request(peerId, path, JSON.stringify({ size }), signal);
 }
 
 function randomHex(bytes: number): string {
@@ -109,14 +104,14 @@ function randomHex(bytes: number): string {
 }
 
 async function request(
-  secret: string,
+  peerId: string,
   path: string,
   body?: string | Blob,
   signal?: AbortSignal,
   diagnostic = path.startsWith("/logs/"),
 ): Promise<unknown> {
   const chunk = body instanceof Blob;
-  const headers = new Headers({ Authorization: `Bearer ${secret}` });
+  const headers = new Headers();
   if (body !== undefined)
     headers.set(
       "Content-Type",
@@ -127,10 +122,15 @@ async function request(
     signal?.throwIfAborted();
     const { data_collection } = await extensionApi().permissions.getAll();
     if (
-      !data_collection?.includes(communications) ||
+      !data_collection ||
+      chatPermissions.some(
+        (permission) => !data_collection.includes(permission),
+      ) ||
       (diagnostic && !data_collection.includes(diagnostics))
     )
       throw new Error("Support permissions have changed.");
+    headers.set("Authorization", await supportAuthorization(peerId));
+    signal?.throwIfAborted();
     const timeout = AbortSignal.timeout(chunk ? 180_000 : 30_000);
     const response = await fetch(`https://support.eigenwallet.org${path}`, {
       method: chunk ? "PUT" : body === undefined ? "GET" : "POST",

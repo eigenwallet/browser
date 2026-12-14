@@ -68,6 +68,7 @@ describe("browser app shell", () => {
               content: <span>diagnostics tools</span>,
             })
           }
+          supportChat={<span>support chat</span>}
           statusBar={<span data-testid="test-status-bar">status</span>}
         >
           <span>swap surface</span>

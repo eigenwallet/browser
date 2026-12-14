@@ -32,6 +32,7 @@ import {
   selectWalletSyncErrors,
   walletIsSyncing,
 } from "@/features/wallet/walletOperationViews";
+import SupportChat from "@/features/support/SupportChat";
 import BrowserAppShell, { StartingAppShell } from "./BrowserAppShell";
 import DevAlerts from "@/features/dev-alerts/DevAlerts";
 import ReleaseNotice from "@/features/release/ReleaseNotice";
@@ -230,6 +231,7 @@ export default function BrowserTakerPage() {
             }
           />
         )}
+        supportChat={<SupportChat />}
         statusBar={
           <BrowserStatusBar
             engine={engine}
