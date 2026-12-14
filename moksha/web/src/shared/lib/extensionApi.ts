@@ -46,10 +46,7 @@ export function extensionApi() {
           isAllowedIncognitoAccess(): Promise<boolean>;
         };
         permissions: {
-          request(
-            permissions: { origins: string[] } | { data_collection: string[] },
-          ): Promise<boolean>;
-          getAll(): Promise<{ data_collection?: string[] }>;
+          request(permissions: { origins: string[] }): Promise<boolean>;
         };
         browserAction: {
           getUserSettings(): Promise<{ isOnToolbar?: boolean }>;

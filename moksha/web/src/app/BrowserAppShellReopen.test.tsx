@@ -39,7 +39,6 @@ it("keeps the page during automatic reopen and leaves setup after a manual open"
           engineState={{ tone: "success", word: "Running" }}
           setupTipsOpen={false}
           diagnostics={() => null}
-          supportChat={null}
           statusBar={null}
         >
           Home

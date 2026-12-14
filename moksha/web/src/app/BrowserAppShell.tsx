@@ -95,7 +95,6 @@ interface BrowserAppShellProps {
   engineState: { tone: Tone; word: string };
   setupTipsOpen: boolean;
   diagnostics: (page: DiagnosticsPageProps) => ReactNode;
-  supportChat: ReactNode;
   statusBar: ReactNode;
   children: ReactNode;
 }
@@ -158,7 +157,6 @@ export default function BrowserAppShell({
   engineState,
   setupTipsOpen,
   diagnostics,
-  supportChat,
   statusBar,
   children,
 }: BrowserAppShellProps) {
@@ -355,7 +353,6 @@ export default function BrowserAppShell({
               <span aria-hidden="true">)</span>
             </Typography>
           )}
-          {supportChat}
           {headerNotice}
         </>
       }

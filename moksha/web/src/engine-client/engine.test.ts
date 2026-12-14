@@ -208,35 +208,11 @@ describe("CAPTCHA handshake", () => {
   });
 });
 
-it("requests support authorization for the open wallet's peer ID", async () => {
-  const { store, worker } = await loadEngine();
-  const { supportPeerId, supportAuthorization } = await import("./supportPeer");
-  const { walletReady } = await import("@/state/walletSlice");
-  await expect(supportPeerId()).rejects.toThrow("No wallet is open");
-  store.dispatch(
-    walletReady({
-      address: "address",
-      fingerprint: "wallet-id",
-      network: "mainnet",
-      peer_id: "wallet-peer",
-    }),
-  );
-  const result = supportAuthorization(await supportPeerId());
-  const request = worker.postMessage.mock.calls.at(-1)?.[0];
-  if (request?.command.cmd !== "support_authorization")
-    throw new Error("support_authorization was not posted");
-  expect(request.command.args.peer_id).toBe("wallet-peer");
-  completeCommand(worker, request, "Wallet changed");
-  await expect(result).rejects.toThrow("Wallet changed");
-});
-
-describe("secret queries", () => {
+describe("seed phrase and wallet backup queries", () => {
   type Engine = Awaited<ReturnType<typeof loadEngine>>["engine"];
   const queries = {
     get_seed_phrase: (engine: Engine) => engine.getSeedPhrase("wallet-id"),
     get_setup_seed: (engine: Engine) => engine.getSetupSeed("setup-request"),
-    support_authorization: (engine: Engine) =>
-      engine.supportAuthorization("wallet-peer"),
     export_wallet_backup: (engine: Engine) =>
       engine.exportWalletBackup(BitcoinNetwork.Mainnet, "wallet-id"),
   };
@@ -253,12 +229,6 @@ describe("secret queries", () => {
       channelName: "SeedPhrase",
       event: { seed: "sensitive setup words" },
       expected: "sensitive setup words",
-    },
-    {
-      cmd: "support_authorization",
-      channelName: "SupportAuthorization",
-      event: { authorization: "Peer proof" },
-      expected: "Peer proof",
     },
     {
       cmd: "export_wallet_backup",
@@ -319,11 +289,6 @@ describe("secret queries", () => {
       cmd: "get_seed_phrase",
       error: null,
       thrown: "without returning a seed phrase",
-    },
-    {
-      cmd: "support_authorization",
-      error: null,
-      thrown: "without returning an authorization",
     },
     {
       cmd: "export_wallet_backup",

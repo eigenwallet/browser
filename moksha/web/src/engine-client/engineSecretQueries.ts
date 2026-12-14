@@ -2,7 +2,6 @@ import type { Command, WalletBackupExport } from "gui-shared/models";
 
 interface SecretAnswers {
   SeedPhrase: string;
-  SupportAuthorization: string;
   WalletBackup: WalletBackupExport;
 }
 type SecretKind = keyof SecretAnswers;
@@ -10,8 +9,6 @@ type SecretKind = keyof SecretAnswers;
 const MISSING: Record<SecretKind, string> = {
   SeedPhrase:
     "The engine completed the seed query without returning a seed phrase",
-  SupportAuthorization:
-    "The engine completed the support query without returning an authorization",
   WalletBackup: "The engine completed the backup without returning an archive",
 };
 

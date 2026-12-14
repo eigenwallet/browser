@@ -279,7 +279,6 @@ function engineDied(death: EngineDeath): void {
 const STORELESS_CHANNELS: ReadonlySet<EngineEvent["channelName"]> = new Set([
   "CliLog",
   "SeedPhrase",
-  "SupportAuthorization",
   "WalletBackup",
 ]);
 
@@ -465,17 +464,6 @@ function handleEngineMessage(data: string): void {
       break;
 
     case "SyncSummary":
-      break;
-
-    case "SupportAuthorization":
-      if (
-        !secretAnswerReceived(
-          "SupportAuthorization",
-          message.event.query_id,
-          message.event.authorization,
-        )
-      )
-        connectionFailed("The engine returned an unknown support query");
       break;
 
     case "WalletBackup":
@@ -762,19 +750,6 @@ export async function getSetupSeed(requestId: string): Promise<string> {
     (query_id) => ({
       cmd: "get_setup_seed",
       args: { query_id, request_id: requestId },
-    }),
-    sendCommand,
-  );
-}
-
-export async function supportAuthorization(peerId: string): Promise<string> {
-  if (installed().kind === "delegate")
-    return (await delegate("supportAuthorization", [peerId])) as string;
-  return secretQuery(
-    "SupportAuthorization",
-    (query_id) => ({
-      cmd: "support_authorization",
-      args: { query_id, peer_id: peerId },
     }),
     sendCommand,
   );
