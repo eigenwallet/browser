@@ -12,8 +12,8 @@ use crate::swap_start::{
 };
 use crate::sync::SyncSummary;
 use crate::wallet::{
-    BitcoinWalletStatus, SeedPhrase, WalletBackupExport, WalletOperationCompletion,
-    WalletOperationStarted, WalletReady, WalletTransaction,
+    BitcoinWalletStatus, SeedPhrase, SupportAuthorization, WalletBackupExport,
+    WalletOperationCompletion, WalletOperationStarted, WalletReady, WalletTransaction,
 };
 use crate::wallet_setup::WalletSetupRequest;
 use crate::withdraw::BitcoinWithdrawRequest;
@@ -76,6 +76,7 @@ pub enum EngineEvent {
     SyncSummary(SyncSummary),
     SeedPhrase(SeedPhrase),
     WalletBackup(WalletBackupExport),
+    SupportAuthorization(SupportAuthorization),
     ApolloStatus(swap_bob::apollo::ApolloStatus),
     StorageDiagnostics(StorageDiagnostics),
     ApolloRecovered {

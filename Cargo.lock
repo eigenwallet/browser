@@ -6376,7 +6376,7 @@ dependencies = [
 
 [[package]]
 name = "moksha-orchestrator"
-version = "2.0.2"
+version = "2.0.3"
 dependencies = [
  "anyhow",
  "clap 4.6.0",
@@ -6391,7 +6391,7 @@ dependencies = [
 
 [[package]]
 name = "moksha-sync-server"
-version = "2.0.2"
+version = "2.0.3"
 dependencies = [
  "anyhow",
  "axum",
