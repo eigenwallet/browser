@@ -1,4 +1,4 @@
-"""Developer chat. The only public credential is a per-conversation random secret."""
+"""Developer chat. Address wallet conversations by the authenticated libp2p peer ID."""
 
 import asyncio
 import hashlib
@@ -13,6 +13,10 @@ from contextlib import closing
 from pathlib import Path
 
 from aiohttp import web
+from base58 import b58encode
+from nacl.bindings import crypto_core_ed25519_is_valid_point
+from nacl.exceptions import BadSignatureError
+from nacl.signing import VerifyKey
 
 DB = Path(os.environ.get("SUPPORT_DB", "/data/chat.sqlite"))
 CHUNK = 4 * 1024**2
@@ -85,18 +89,35 @@ async def janitor(app):
     await asyncio.gather(task, return_exceptions=True)
 
 
+def conversation(authorization):
+    if match := re.fullmatch(r"Bearer ([0-9a-f]{64})", authorization):
+        return hashlib.sha256(match[1].encode()).hexdigest()
+
+    proof = re.fullmatch(
+        r"Peer ([0-9a-f]{64}):([0-9]{10}):([0-9a-f]{128})", authorization
+    )
+    if not proof or abs(time.time() - int(proof[2])) > 120:
+        raise web.HTTPUnauthorized()
+    key = bytes.fromhex(proof[1])
+    if not crypto_core_ed25519_is_valid_point(key):
+        raise web.HTTPUnauthorized()
+    try:
+        VerifyKey(key).verify(
+            f"moksha-support.eigenwallet.org/chat/{proof[2]}".encode(),
+            bytes.fromhex(proof[3]),
+        )
+    except BadSignatureError:
+        raise web.HTTPUnauthorized() from None
+
+    return b58encode(bytes.fromhex("002408011220") + key).decode()
+
+
 @web.middleware
 async def protect(request, handler):
     if request.path == "/health":
         return await handler(request)
-    match = re.fullmatch(
-        r"Bearer ([0-9a-f]{64})", request.headers.get("Authorization", "")
-    )
-    if not match:
-        raise web.HTTPUnauthorized()
     if request.headers.get("Content-Encoding", "identity") != "identity":
         raise web.HTTPUnsupportedMediaType()
-    request["thread"] = hashlib.sha256(match[1].encode()).hexdigest()
     address = request.headers.get("CF-Connecting-IP", request.remote)
     minute = int(time.monotonic()) // 60
     bucket = (address, minute, request.method)
@@ -106,6 +127,7 @@ async def protect(request, handler):
     rates[bucket] = count + 1
     if len(rates) > 8192:
         rates.popitem(last=False)
+    request["thread"] = conversation(request.headers.get("Authorization", ""))
     async with slots:
         async with asyncio.timeout(45):
             response = await handler(request)

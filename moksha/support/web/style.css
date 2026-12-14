@@ -248,6 +248,11 @@ kbd {
   font-weight: 580;
   font-size: 14px;
 }
+.summary .peer,
+#identity code {
+  font: 600 12px/1.5 ui-monospace, monospace;
+  font-variant-ligatures: none;
+}
 .summary small {
   margin-top: 4px;
   font-size: 13px;
@@ -318,18 +323,33 @@ main {
   flex: 1;
 }
 header {
+  height: auto;
+  min-height: 78px;
+  padding-block: 10px;
   gap: 7px;
 }
 #identity {
-  gap: 12px;
+  min-width: 0;
+  gap: 10px;
 }
 #identity strong {
   font-size: 16px;
   letter-spacing: -0.35px;
 }
-#identity small {
-  font-size: 11px;
-  font-family: ui-monospace, monospace;
+#identity code {
+  display: block;
+  overflow-wrap: anywhere;
+  user-select: all;
+  font-weight: 400;
+  color: #565752;
+}
+#identity button {
+  color: var(--muted);
+  border: 1px solid var(--rule);
+}
+#identity button:hover {
+  background: var(--peach);
+  color: var(--accent);
 }
 #files[aria-pressed="true"],
 #alerts[aria-pressed="true"] {
@@ -612,7 +632,7 @@ dialog::backdrop {
     display: flex;
   }
   header {
-    padding: 0 10px;
+    padding-inline: 10px;
   }
   #history,
   #bottom {
@@ -638,6 +658,15 @@ dialog::backdrop {
   }
   #history article {
     max-width: 87%;
+  }
+}
+@media (max-width: 520px) {
+  #identity .avatar {
+    display: none;
+  }
+  header,
+  #identity {
+    gap: 4px;
   }
 }
 @media (max-width: 395px) {
