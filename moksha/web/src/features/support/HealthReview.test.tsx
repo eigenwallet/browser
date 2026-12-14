@@ -38,7 +38,12 @@ afterEach(() => {
 async function review(message?: Message) {
   await act(async () => {
     root.render(
-      <HealthReview request={message} onSent={onSent} onClose={onClose} />,
+      <HealthReview
+        peerId="peer"
+        request={message}
+        onSent={onSent}
+        onClose={onClose}
+      />,
     );
   });
 }
@@ -66,7 +71,7 @@ it("sends only the approved snapshot as a reply to the request", async () => {
   vi.mocked(healthReport).mockResolvedValue("changed state");
   await act(async () => button("Send report").click());
   expect(send).toHaveBeenCalledOnce();
-  expect(send).toHaveBeenCalledWith("report", snapshot, request.id);
+  expect(send).toHaveBeenCalledWith("peer", "report", snapshot, request.id);
   expect(onSent).toHaveBeenCalledOnce();
 });
 
@@ -85,7 +90,7 @@ it("keeps the preview after a failed send without retrying automatically", async
   await review();
   await act(async () => button("Send report").click());
   expect(send).toHaveBeenCalledOnce();
-  expect(send).toHaveBeenCalledWith("report", snapshot, undefined);
+  expect(send).toHaveBeenCalledWith("peer", "report", snapshot, undefined);
   expect(document.querySelector("pre")?.textContent).toBe(snapshot);
   expect(document.body.textContent).not.toContain("private details");
   expect(onSent).not.toHaveBeenCalled();

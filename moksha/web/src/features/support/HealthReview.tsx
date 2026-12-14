@@ -13,10 +13,12 @@ import { send, type Message } from "./api";
 import { healthReport } from "./health";
 
 export default function HealthReview({
+  peerId,
   request,
   onSent,
   onClose,
 }: {
+  peerId: string;
   request?: Message;
   onSent: () => void;
   onClose: () => void;
@@ -45,7 +47,7 @@ export default function HealthReview({
     setSending(true);
     setError(null);
     try {
-      await send("report", report, request?.id);
+      await send(peerId, "report", report, request?.id);
     } catch {
       setError("Could not confirm delivery. Check the chat before retrying.");
       setSending(false);

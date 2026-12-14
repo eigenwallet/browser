@@ -6,6 +6,14 @@ import { allowChat, history, send, type Message } from "./api";
 import { healthReport } from "./health";
 import SupportChat from "./SupportChat";
 
+let peer: string | null;
+vi.mock("@/state/store", () => ({
+  useBrowserSelector: () => (peer ? { peer_id: peer } : null),
+}));
+vi.mock("@/state/walletSlice", () => ({ selectWallet: vi.fn() }));
+vi.mock("@/engine-client/supportPeer", () => ({
+  supportPeerId: async () => peer,
+}));
 vi.mock("./api", () => ({
   allowChat: vi.fn(),
   history: vi.fn(),
@@ -38,10 +46,12 @@ const request: Message = {
 };
 let stored: Record<string, unknown>;
 let root: Root;
+let container: HTMLDivElement;
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.useFakeTimers();
+  peer = "alice";
   stored = {};
   vi.mocked(allowChat).mockResolvedValue(true);
   vi.mocked(history).mockResolvedValue([]);
@@ -56,7 +66,7 @@ afterEach(() => {
 });
 
 async function openChat() {
-  const container = document.createElement("div");
+  container = document.createElement("div");
   root = createRoot(container);
   await act(async () => root.render(<SupportChat />));
   const launcher = container.querySelector("button");
@@ -90,6 +100,8 @@ function composer() {
 
 it("waits for consent and stops polling after pause across reloads", async () => {
   await openChat();
+  expect(document.body.textContent).toContain("alice");
+  expect(document.body.textContent).toContain("link this chat to your swaps");
   expect(allowChat).not.toHaveBeenCalled();
   vi.mocked(allowChat).mockResolvedValueOnce(false);
   await click("Connect to support");
@@ -97,7 +109,7 @@ it("waits for consent and stops polling after pause across reloads", async () =>
   expect(history).not.toHaveBeenCalled();
 
   await click("Connect to support");
-  expect(history).toHaveBeenCalledWith(0);
+  expect(history).toHaveBeenCalledWith("alice", 0, expect.any(AbortSignal));
   await advance(5000);
   expect(history).toHaveBeenCalledTimes(2);
   await click("Pause");
@@ -125,9 +137,9 @@ it("restores an unsent draft and clears it after delivery", async () => {
   expect(composer().value).toBe("Swap stalled");
   expect(send).not.toHaveBeenCalled();
   await click("Send message");
-  expect(send).toHaveBeenCalledWith("text", "Swap stalled");
+  expect(send).toHaveBeenCalledWith("alice", "text", "Swap stalled");
   expect(composer().value).toBe("");
-  expect(stored["moksha:support:draft"]).toBe("");
+  expect(stored["moksha:support:alice:draft"]).toBe("");
 });
 
 it("previews a pending request locally and sends only the decline", async () => {
@@ -142,6 +154,7 @@ it("previews a pending request locally and sends only the decline", async () => 
   await click("Decline");
   expect(send).toHaveBeenCalledOnce();
   expect(send).toHaveBeenCalledWith(
+    "alice",
     "decline",
     "Health report declined",
     request.id,
@@ -156,6 +169,53 @@ it("sends the approved preview as a reply and retires the request", async () => 
   await click("Review health report");
   await click("Send report");
   expect(send).toHaveBeenCalledOnce();
-  expect(send).toHaveBeenCalledWith("report", '{"engine":"ready"}', request.id);
+  expect(send).toHaveBeenCalledWith(
+    "alice",
+    "report",
+    '{"engine":"ready"}',
+    request.id,
+  );
   expect(document.body.textContent).not.toContain("Review health report");
+});
+
+it("drops previews and polling on wallet changes and isolates consent, drafts and read positions", async () => {
+  stored = {
+    "moksha:support:enabled": true,
+    "moksha:support:alice:draft": "private",
+  };
+  vi.mocked(history).mockResolvedValueOnce([request]);
+  await openChat();
+  expect(history).not.toHaveBeenCalled();
+  await click("Connect to support");
+  expect(composer().value).toBe("private");
+  expect(stored["moksha:support:alice:read"]).toBe(request.id);
+  await click("Review health report");
+  const signal = vi.mocked(history).mock.calls[0][2];
+  peer = null;
+  await act(async () => root.render(<SupportChat />));
+  expect(signal.aborted).toBe(true);
+  expect(container.querySelector("button")).toBeNull();
+  expect(document.querySelector("pre")).toBeNull();
+  peer = "bob";
+  await act(async () => root.render(<SupportChat />));
+  await act(async () => container.querySelector("button")?.click());
+  await advance(60000);
+  expect(history).toHaveBeenCalledOnce();
+  expect(document.body.textContent).toContain("bob");
+  await click("Connect to support");
+  expect(history).toHaveBeenLastCalledWith("bob", 0, expect.any(AbortSignal));
+  expect(composer().value).toBe("");
+  expect(stored["moksha:support:bob:read"]).toBeUndefined();
+  expect(document.body.textContent).not.toContain(request.body);
+});
+
+it("discards consent if the wallet changes during the Firefox prompt", async () => {
+  await openChat();
+  vi.mocked(allowChat).mockImplementationOnce(async () => {
+    peer = "bob";
+    return true;
+  });
+  await click("Connect to support");
+  expect(stored).toEqual({});
+  expect(history).not.toHaveBeenCalled();
 });
