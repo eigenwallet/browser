@@ -19,6 +19,7 @@ const paths = {
   bell: "M4 17h16l-2-4V9a6 6 0 0 0-12 0v4zM10 20q2 3 4 0M12 2v1",
   file: "M6 3h8l5 5v13H6zM14 3v6h5M9 13h7M9 17h5",
   download: "M12 2v13m-5-5 5 5 5-5M4 16v5h16v-5",
+  copy: "M9 9h12v12H9zM15 6V3H3v12h3",
   go: "M9 6l6 6-6 6",
 };
 function icon(name) {
@@ -52,7 +53,9 @@ const ink = [
   "#3574ab",
   "#5a802c",
 ];
-function name(id) {
+const peerId = /^12D3KooW[1-9A-HJ-NP-Za-km-z]{44}$/;
+function threadLabel(id) {
+  if (peerId.test(id)) return id.slice(0, 10) + "…" + id.slice(-7);
   const a =
     "Amber Arctic Azure Cedar Coral Copper Dune Fern Flint Hazel Jade Lake Lilac Lunar Maple Mist Moss Nova Olive Onyx Opal Pearl Pine River Sage Sand Silver Sky Solar Stone Violet Willow".split(
       " ",
@@ -68,12 +71,15 @@ function name(id) {
   );
 }
 function avatar(id) {
-  const n = parseInt(id[4], 16) % 8,
+  const digit = peerId.test(id)
+    ? (i) => id.charCodeAt(id.length - 1 - i) % 16
+    : (i) => parseInt(id[i], 16);
+  const n = digit(4) % 8,
     node = el("span", "avatar");
   let shape = "";
   for (let y = 0; y < 5; y++)
     for (let x = 0; x < 5; x++) {
-      const block = parseInt(id[5 + y * 3 + Math.min(x, 4 - x)], 16);
+      const block = digit(5 + y * 3 + Math.min(x, 4 - x));
       if (block > 6)
         shape +=
           '<rect x="' +
@@ -151,7 +157,9 @@ function choose(id) {
   else if (atBottom()) void inbox.read();
 }
 function threadList() {
-  const q = $("query").value.toLowerCase().trim();
+  const query = $("query").value.trim();
+  const exactPeer = /^12D3KooW[a-z0-9]{44}$/i.test(query);
+  const q = query.toLowerCase();
   const list = $("threads"),
     pos = list.scrollTop,
     focus = document.activeElement?.dataset.thread;
@@ -163,13 +171,26 @@ function threadList() {
   for (const { thread: id, last, unread } of inbox.threads) {
     if (onlyUnread && !unread) continue;
     const preview = (last.role === "developer" ? "You · " : "") + summary(last);
-    if (![name(id), id, preview].join(" ").toLowerCase().includes(q)) continue;
+    const peer = peerId.test(id);
+    const label = threadLabel(id);
+    const matches = exactPeer
+      ? id === query
+      : preview.toLowerCase().includes(q) ||
+        (peer
+          ? id.includes(query)
+          : label.toLowerCase().includes(q) || id.includes(q));
+    if (!matches) continue;
     const btn = button("", () => choose(id), "thread" + (unread ? " new" : ""));
     btn.dataset.thread = id;
     btn.setAttribute("aria-current", String(id === selected));
     const text = el("div", "summary"),
       when = el("span", "when", short(last.created));
-    text.append(el("strong", "", name(id)), el("small", "", preview));
+    const sender = el("strong", peer ? "peer" : "", label);
+    if (peer) {
+      sender.title = id;
+      sender.setAttribute("aria-label", "Peer ID " + id);
+    }
+    text.append(sender, el("small", "", preview));
     if (unread) when.append(el("b", "count", unread));
     btn.append(avatar(id), text, when);
     list.append(btn);
@@ -253,7 +274,7 @@ function attachment(message) {
             el(
               "small",
               "",
-              name(selected) +
+              threadLabel(selected) +
                 " · " +
                 date(message.created) +
                 " · " +
@@ -375,6 +396,27 @@ function timeline(changed) {
   else scroll.scrollTop = oldTop;
   if (!$("findbar").hidden) search(0);
 }
+function identity(id) {
+  const peer = peerId.test(id);
+  const label = peer ? "Peer ID" : "thread ID";
+  const title = el("div");
+  title.append(
+    el("strong", "", peer ? "Verified Peer ID" : threadLabel(id)),
+    el("code", "", id),
+  );
+  const copy = button("", async () => {
+    try {
+      await navigator.clipboard.writeText(id);
+      toast(peer ? "Peer ID copied" : "Thread ID copied");
+    } catch {
+      toast("Could not copy. Select the address and copy it manually.");
+    }
+  });
+  copy.title = "Copy " + label;
+  copy.setAttribute("aria-label", copy.title);
+  copy.append(icon("copy"));
+  $("identity").replaceChildren(avatar(id), title, copy);
+}
 function render() {
   const changed = selected !== inbox.selected;
   if (changed) {
@@ -384,14 +426,7 @@ function render() {
     $("findbar").hidden = true;
     $("needle").value = "";
     if (modal.open) modal.close();
-    if (selected) {
-      const title = el("div");
-      title.append(
-        el("strong", "", name(selected)),
-        el("small", "", "#" + selected.slice(0, 8).toUpperCase()),
-      );
-      $("identity").replaceChildren(avatar(selected), title);
-    }
+    if (selected) identity(selected);
     draft.value = sessionStorage.getItem(draftKey(selected)) || "";
   }
   const live = inbox.connected && !inbox.error;
@@ -474,7 +509,7 @@ function notify(row) {
   )
     return;
   const n = new Notification("New support message", {
-    body: name(row.thread),
+    body: threadLabel(row.thread),
     tag: row.thread,
   });
   n.onclick = () => {

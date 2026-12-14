@@ -84,7 +84,9 @@ def dispatch(db, watcher, request):
         return threads(db)
 
     thread = request["thread"]
-    if not isinstance(thread, str) or not re.fullmatch("[0-9a-f]{64}", thread):
+    if not isinstance(thread, str) or not re.fullmatch(
+        r"[0-9a-f]{64}|12D3KooW[1-9A-HJ-NP-Za-km-z]{44}", thread
+    ):
         raise InvalidRequest("invalid thread")
     if action == "history":
         return history(db, thread, request["before"], request["after"])

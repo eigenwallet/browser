@@ -13,6 +13,8 @@ import unittest
 from contextlib import closing
 from pathlib import Path
 
+from nacl.signing import SigningKey
+
 CHUNK = 4 * 1024 * 1024
 
 
@@ -58,12 +60,16 @@ class SupportTest(unittest.TestCase):
                 server.wait()
                 self.fail("server did not terminate")
 
-    def http(self, method, path, body=None, *, token=None, status=204):
+    def http(
+        self, method, path, body=None, *, token=None, status=204, authorization=None
+    ):
         headers = {}
         if token is None:
             token = self.token
         if token:
             headers["Authorization"] = f"Bearer {token}"
+        if authorization:
+            headers["Authorization"] = authorization
         if isinstance(body, dict):
             headers["Content-Type"] = "application/json"
             body = json.dumps(body).encode()
@@ -102,6 +108,39 @@ class SupportTest(unittest.TestCase):
                     int(time.time()),
                 ),
             ).lastrowid
+
+    def test_wallet_conversation(self):
+        key = SigningKey(bytes(range(32)))
+        other = SigningKey.generate()
+        now = int(time.time())
+
+        def proof(signer, seconds, domain="moksha-support.eigenwallet.org/chat"):
+            signature = signer.sign(f"{domain}/{seconds}".encode()).signature
+            return f"Peer {bytes(signer.verify_key).hex()}:{seconds}:{signature.hex()}"
+
+        self.thread = "12D3KooWA4Xop1JaT3MHxwYMkCepYsv4iPVopMXwCz5iHYdBfeSB"
+        auth = proof(key, now)
+        self.http("POST", "/messages", self.message(), authorization=auth)
+        self.developer("text", "reply")
+        path = "/messages?after=0"
+        result = self.http("GET", path, status=200, authorization=proof(key, now + 1))
+        self.assertEqual([m["body"] for m in json.loads(result)], ["hello", "reply"])
+        self.assertEqual(
+            self.http("GET", path, status=200, authorization=proof(other, now)), b"[]"
+        )
+        self.assertEqual(self.history(), [])
+        for invalid in (
+            self.thread,
+            proof(key, now + 300),
+            proof(key, now - 300),
+            proof(key, now, "another-service"),
+            auth.replace(bytes(key.verify_key).hex(), bytes(other.verify_key).hex()),
+            auth.replace(bytes(key.verify_key).hex(), "00" * 32),
+        ):
+            self.http("GET", path, status=401, authorization=invalid)
+            self.http(
+                "POST", "/messages", self.message(), status=401, authorization=invalid
+            )
 
     def test_authentication(self):
         log = "/logs/" + secrets.token_hex(16)
