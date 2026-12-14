@@ -76,7 +76,7 @@ async def janitor(app):
                 await asyncio.sleep(1 if removed else 60)
             except sqlite3.Error:
                 app["health"]["cleanup"] = False
-                logging.exception("Could not expire support logs")
+                logging.getLogger(__name__).exception("Could not expire support logs")
                 await asyncio.sleep(60)
 
     task = asyncio.create_task(run())

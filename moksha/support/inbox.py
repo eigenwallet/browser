@@ -2,12 +2,12 @@
 
 import argparse
 import os
-from pathlib import Path
 import secrets
 import sqlite3
 import sys
 import time
 from contextlib import closing
+from pathlib import Path
 
 CHUNK = 4 * 1024 * 1024
 
