@@ -45,11 +45,10 @@ where
             Ok(Ok(MakerAdmission::Connected)) => return Ok(()),
             Ok(Ok(MakerAdmission::LeaseRefused)) => continue,
             Ok(Err(error)) => return Err(error),
-            Err(error) => {
+            Err(_) => {
                 tracing::warn!(
                     target: "moksha_engine",
-                    %error,
-                    peer_id = %maker.peer_id,
+                    timeout_secs = MAKER_ADMISSION_NETWORK_DEADLINE.as_secs(),
                     "The maker did not connect after CAPTCHA authorization",
                 );
                 return Ok(());

@@ -14,11 +14,6 @@ pub(super) async fn fee_rate(client: &esplora::Client, target_block: u32) -> Res
 
     let Some(sat_per_vb) = esplora_client::convert_fee_rate(target_block as usize, estimates)
     else {
-        tracing::debug!(
-            target_block,
-            "esplora has no fee estimate; using the minimum relay fee rate"
-        );
-
         return Ok(FeeRate::BROADCAST_MIN);
     };
 

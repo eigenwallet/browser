@@ -2973,32 +2973,9 @@ pub fn estimate_fee(
     )
     .context("Failed to compute recommended fee rate")?;
 
-    if recommended_fee_rate > fee_rate_estimation {
-        tracing::warn!(
-            "Estimated fee was below the minimum relay fee rate. Falling back to: {} sats/vbyte",
-            recommended_fee_rate.to_sat_per_vb_ceil()
-        );
-    }
-
-    // Compute the absolute fee in satoshis for the given weight
     let recommended_fee_absolute_sats = recommended_fee_rate
         .checked_mul_by_weight(weight)
         .context("Failed to compute recommended fee rate")?;
-
-    let report = |chosen: Amount, bound: &'static str| {
-        tracing::info!(
-            ?transfer_amount,
-            %weight,
-            estimated_rate = %fee_rate_estimation,
-            applied_rate = %recommended_fee_rate.to_sat_per_vb_ceil(),
-            computed_sats = %recommended_fee_absolute_sats.to_sat(),
-            chosen_sats = %chosen.to_sat(),
-            %bound,
-            "Estimated the fee for a transaction",
-        );
-
-        chosen
-    };
 
     // If the recommended fee is above the absolute max allowed fee, we fall back to the absolute max allowed fee
     //
@@ -3015,49 +2992,14 @@ pub fn estimate_fee(
         );
 
         if recommended_fee_absolute_sats > absolute_max_allowed_fee {
-            let max_relative_tx_fee_percentage = MAX_RELATIVE_TX_FEE
-                .saturating_mul(Decimal::from(100))
-                .ceil()
-                .to_u64()
-                .expect("Max relative tx fee to fit into u64");
-
-            tracing::warn!(
-                "Relative bound of transaction fees reached. We don't want to spend more than {}% of our transfer amount on fees. Falling back to: {} sats",
-                max_relative_tx_fee_percentage,
-                absolute_max_allowed_fee.to_sat()
-            );
-
-            return Ok(report(
-                absolute_max_allowed_fee,
-                "share of the transfer amount",
-            ));
+            return Ok(absolute_max_allowed_fee);
         }
     }
 
     // Bitcoin Core has a minimum relay fee of 1000 sats, regardless of the transaction size
     // Essentially this is an extension of the minimum relay fee rate
     // but some nodes ceil the transaction size to 1000 vbytes
-    if recommended_fee_absolute_sats < MIN_ABSOLUTE_TX_FEE {
-        tracing::warn!(
-            "Recommended fee rate is below the absolute minimum relay fee. Falling back to: {} sats",
-            MIN_ABSOLUTE_TX_FEE.to_sat()
-        );
-
-        return Ok(report(MIN_ABSOLUTE_TX_FEE, "absolute minimum"));
-    }
-
-    // We have a hard limit of 100M sats on the absolute fee
-    if recommended_fee_absolute_sats > MAX_ABSOLUTE_TX_FEE {
-        tracing::warn!(
-            "Hard bound of transaction fee reached. Falling back to: {} sats",
-            MAX_ABSOLUTE_TX_FEE.to_sat()
-        );
-
-        return Ok(report(MAX_ABSOLUTE_TX_FEE, "absolute maximum"));
-    }
-
-    // Return the recommended fee without any safety margin
-    Ok(report(recommended_fee_absolute_sats, "none"))
+    Ok(recommended_fee_absolute_sats.clamp(MIN_ABSOLUTE_TX_FEE, MAX_ABSOLUTE_TX_FEE))
 }
 
 #[cfg(feature = "native")]

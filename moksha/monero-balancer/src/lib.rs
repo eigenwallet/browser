@@ -99,6 +99,16 @@ impl<T: HttpTransport> Balanced<T> {
         let count = self.nodes.len();
         let start = self.preferred.load(Ordering::Relaxed);
         let mut attempts = Vec::new();
+        let mut stalls = 0;
+        let operation = match route.trim_start_matches('/') {
+            "get_height" => "height",
+            "get_blocks.bin" => "block scan",
+            "get_transactions" => "transaction lookup",
+            "send_raw_transaction" => "transaction broadcast",
+            "get_output_distribution.bin" | "get_outs.bin" => "decoy selection",
+            "json_rpc" => "JSON-RPC",
+            _ => "other",
+        };
 
         for offset in 0..count {
             let index = (start + offset) % count;
@@ -112,6 +122,15 @@ impl<T: HttpTransport> Balanced<T> {
                 Some(Ok(bytes)) => {
                     self.preferred.store(index, Ordering::Relaxed);
 
+                    if offset > 0 {
+                        tracing::debug!(
+                            operation,
+                            failed_attempts = offset,
+                            stalls,
+                            "Monero node answered after failover"
+                        );
+                    }
+
                     return Ok(bytes);
                 }
                 Some(Err(error)) if error.verdict() == Verdict::Answer => {
@@ -119,25 +138,9 @@ impl<T: HttpTransport> Balanced<T> {
 
                     return Err(Error::Answered(error));
                 }
-                Some(Err(error)) => {
-                    tracing::debug!(
-                        url = %node.url,
-                        %route,
-                        %error,
-                        remaining = count - offset - 1,
-                        "Monero node did not answer; trying the next",
-                    );
-
-                    Failure::Reported(error)
-                }
+                Some(Err(error)) => Failure::Reported(error),
                 None => {
-                    tracing::debug!(
-                        url = %node.url,
-                        %route,
-                        seconds = self.deadline.as_secs(),
-                        "Monero node did not answer in time; trying the next",
-                    );
-
+                    stalls += 1;
                     Failure::Stalled(self.deadline)
                 }
             };
@@ -148,6 +151,12 @@ impl<T: HttpTransport> Balanced<T> {
             });
         }
 
+        tracing::warn!(
+            operation,
+            failed_attempts = count,
+            stalls,
+            "No Monero node answered"
+        );
         Err(Error::Exhausted {
             route: route.to_string(),
             attempts,

@@ -126,7 +126,7 @@ fn command_span(command: &Command) -> Span {
     };
     match Uuid::parse_str(swap_id) {
         Ok(swap_id) => swap_span(swap_id),
-        Err(_) => swap_span(swap_id),
+        Err(_) => Span::none(),
     }
 }
 
@@ -428,7 +428,7 @@ async fn execute<E: Emitter + EventLoopEmitter + SwapProgressEmitter + Clone + '
     let error = outcome.err().map(|error| command_failure(&error));
 
     if let Some(error) = &error {
-        tracing::error!(target: "moksha_engine", error = %error.message, kind = ?error.kind, command = %name, "Command failed");
+        tracing::error!(target: "moksha_engine", kind = ?error.kind, command = %name, "Command failed");
     }
 
     emitter.emit(EngineEvent::CommandDone {

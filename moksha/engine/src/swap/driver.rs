@@ -99,8 +99,6 @@ where
     };
 
     if exit == DriverExit::Cancelled {
-        tracing::info!(target: "moksha_engine", %swap_id, "Cancelled; stopping the driver");
-
         emitter.emit_swap_progress_event(
             swap_id,
             swap_bob::progress::TauriSwapProgressEvent::Released,
@@ -183,11 +181,13 @@ pub(super) fn finish_driver_run(swap_id: Uuid, state: BobState) {
     use crate::setup_error::{record_stop_before_lock, take_stop_before_lock};
 
     if !matches!(state, BobState::SafelyAborted) {
+        tracing::info!(target: "moksha_engine", %state, "Swap state machine finished");
         take_stop_before_lock(&swap_id);
         return;
     }
     let kind = take_stop_before_lock(&swap_id)
         .unwrap_or(Some(moksha_protocol::SwapSetupErrorKind::SetupInterrupted));
+    tracing::info!(target: "moksha_engine", ?kind, "Swap stopped before Bitcoin lock");
     record_stop_before_lock(swap_id, kind);
 }
 

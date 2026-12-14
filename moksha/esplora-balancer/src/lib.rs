@@ -132,49 +132,25 @@ impl Balancer {
             let index = (start + offset) % count;
             let backend = &self.backends[index];
 
-            let outcome = within(
-                operation,
-                deadline,
-                work(backend.client.clone()),
-                &backend.url,
-            )
-            .await;
+            let outcome = within(operation, deadline, work(backend.client.clone())).await;
 
             let error = match outcome {
                 Ok(value) => {
                     self.preferred.set(index);
+                    error::log_attempts(operation, &attempts, "answered");
                     return Ok(value);
                 }
                 Err(error) => error,
             };
 
             let verdict = error.verdict();
-            let throttled = error.rate_limited();
             let error: anyhow::Error = error.into();
 
             if verdict == Verdict::Answer {
                 self.preferred.set(index);
 
+                error::log_attempts(operation, &attempts, "answered");
                 return Err(Error::Answered(error));
-            }
-
-            if throttled {
-                tracing::warn!(
-                    url = %backend.url,
-                    %operation,
-                    remaining = count - offset - 1,
-                    "esplora backend is rate-limiting us; trying the next. \
-                     Requests from this address are being refused, not lost — \
-                     adding backends on the same address may not help",
-                );
-            } else {
-                tracing::debug!(
-                    url = %backend.url,
-                    %operation,
-                    error = %error,
-                    remaining = count - offset - 1,
-                    "esplora backend did not answer; trying the next",
-                );
             }
 
             attempts.push(Attempt {
@@ -183,6 +159,7 @@ impl Balancer {
             });
         }
 
+        error::log_attempts(operation, &attempts, "exhausted");
         Err(Error::Exhausted {
             operation,
             attempts,

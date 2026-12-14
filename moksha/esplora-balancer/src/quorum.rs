@@ -26,7 +26,7 @@ impl Balancer {
                 let url = backend.url.as_str();
                 let running = work(backend.client.clone());
 
-                async move { (url, within(operation, deadline, running, url).await) }
+                async move { (url, within(operation, deadline, running).await) }
             })
             .collect::<futures::stream::FuturesUnordered<_>>();
 
@@ -43,10 +43,12 @@ impl Balancer {
             }
 
             if answers.len() >= want {
+                crate::error::log_attempts(operation, &attempts, "quorum reached");
                 return Ok(answers);
             }
         }
 
+        crate::error::log_attempts(operation, &attempts, "quorum missed");
         Err(Error::Exhausted {
             operation,
             attempts,

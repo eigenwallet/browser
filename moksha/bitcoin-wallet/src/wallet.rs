@@ -219,8 +219,6 @@ async fn ensure_same_chain(client: &esplora::Client, network: Network) -> Result
 
 impl BitcoinWallet {
     pub async fn resync(&self, enable_apollo: bool, emitter: &impl Emitter) -> Result<()> {
-        tracing::info!("Syncing known addresses via esplora");
-
         self.sync().await?;
         self.report_balance(enable_apollo, emitter).await?;
 

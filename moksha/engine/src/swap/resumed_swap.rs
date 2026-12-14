@@ -49,7 +49,7 @@ pub(super) async fn prepare_resumed_swap(
     let maker_addresses = session.db.get_addresses(maker).await?;
 
     if maker_addresses.is_empty() {
-        tracing::debug!(%swap_id, peer_id = %maker, "No maker address is stored for this swap");
+        tracing::warn!(target: "moksha_engine", "No maker address is stored for this swap");
     }
 
     let maker = MakerAddress {
@@ -78,7 +78,7 @@ pub(super) async fn prepare_resumed_swap(
         bail!("Swap {swap_id} is a maker's swap, not a taker's");
     };
 
-    tracing::info!(target: "moksha_engine", %swap_id, %state, "Resuming the swap");
+    tracing::info!(target: "moksha_engine", %state, "Resuming the swap");
 
     let swap = session
         .handle

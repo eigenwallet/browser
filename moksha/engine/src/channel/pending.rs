@@ -196,7 +196,7 @@ pub(crate) async fn await_setup_response<E: Emitter>(
     let answer = PENDING_SETUP.with(|pending| pending.park(request_id.clone(), seed));
     let _parked = ParkedSetup(&request_id);
 
-    tracing::info!(target: "moksha_engine", %request_id, ?step, "Waiting for the user to answer a wallet-setup step");
+    tracing::info!(target: "moksha_engine", %request_id, "Waiting for the user to answer a wallet-setup step");
 
     emitter.emit(EngineEvent::WalletSetup(WalletSetupRequest {
         request_id: request_id.clone(),
@@ -208,7 +208,7 @@ pub(crate) async fn await_setup_response<E: Emitter>(
         anyhow!("The wallet-setup step {request_id} was dropped without an answer")
     })?;
 
-    tracing::info!(target: "moksha_engine", %request_id, ?response, "The user answered a wallet-setup step");
+    tracing::info!(target: "moksha_engine", %request_id, "The user answered a wallet-setup step");
 
     emitter.emit(EngineEvent::WalletSetup(WalletSetupRequest {
         request_id: request_id.clone(),
@@ -240,13 +240,8 @@ pub(crate) async fn await_bitcoin_approval<E: Emitter>(
     tracing::info!(
         target: "moksha_engine",
         %request_id,
-        btc_lock_amount = %details.btc_lock_amount,
-        btc_network_fee = %details.btc_network_fee,
-        xmr_receive_amount = %details.xmr_receive_amount,
-        btc_amnesty_amount = %details.btc_amnesty_amount,
-        has_full_refund_signature = details.has_full_refund_signature,
-        "Waiting for the user to approve the Bitcoin lock; the amnesty amount is only refundable \
-         with the maker's cooperation",
+        timeout_secs,
+        "Waiting for Bitcoin lock approval",
     );
 
     emitter.emit(EngineEvent::LockBitcoinApproval(LockBitcoinApproval {
@@ -301,19 +296,17 @@ async fn wallet_is_durable(swap_id: Uuid) -> bool {
         }
         .instrument(Span::current()),
     );
-    let durable = written
-        .await
-        .context("The wallet durability check stopped without a result")
-        .and_then(|durable| durable);
-    let Err(error) = durable else {
-        return true;
-    };
-    tracing::error!(
-        target: "moksha_engine",
-        %swap_id,
-        error = format!("{error:#}"),
-        "Denied the Bitcoin lock, because the wallet storage refuses writes",
-    );
+    match written.await {
+        Ok(Ok(())) => return true,
+        Ok(Err(_)) => tracing::error!(
+            target: "moksha_engine",
+            "Denied the Bitcoin lock because wallet storage refused a write",
+        ),
+        Err(_) => tracing::error!(
+            target: "moksha_engine",
+            "Denied the Bitcoin lock because the durability check stopped without a result",
+        ),
+    }
     crate::setup_error::record_stop_before_lock(
         swap_id,
         Some(SwapSetupErrorKind::StorageNotDurable),
