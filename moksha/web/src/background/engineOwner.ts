@@ -35,7 +35,6 @@ import {
   requestSwapDrivers,
   resolveApproval,
   sendCommand,
-  supportAuthorization,
 } from "@/engine-client/engine";
 import { formatJsLog, makeJsLog } from "@/engine-client/jsLog";
 import { appendLogs, readLogStorageStats } from "@/engine-client/logArchive";
@@ -493,7 +492,6 @@ export async function startEngineOwner({
       sendCommand,
       getSeedPhrase,
       getSetupSeed,
-      supportAuthorization,
       exportWalletBackup,
       confirmWebsiteStart: heldStart.confirmWebsiteStart,
       backWebsiteStart: heldStart.backWebsiteStart,
