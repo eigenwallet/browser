@@ -14,6 +14,7 @@ import subprocess
 import tarfile
 import tempfile
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 
@@ -239,6 +240,37 @@ def preflight(source, signing_key):
         raise RuntimeError(f"Secret GPG key {signing_key} is not available in the local keyring")
 
 
+def fetch_amo_signed(sign_module, keys, network, version, channel, destination):
+    """Download the signed XPI of a version that AMO already has.
+
+    Returns "missing" if AMO has no such version, "pending" while awaiting review, and "signed" after the download.
+    """
+    def get(url):
+        request = urllib.request.Request(url, headers={"Authorization": "JWT " + sign_module.amo_token(keys)})
+        with urllib.request.urlopen(request, timeout=300) as response:
+            return response.read()
+
+    addon = urllib.parse.quote(sign_module.EXTENSION_IDS[network])
+    try:
+        detail = json.loads(get(sign_module.AMO_API + f"addons/addon/{addon}/versions/v{version}/"))
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            error.close()
+            return "missing"
+        raise
+    if detail["channel"] != channel:
+        raise RuntimeError(f"AMO has {network} {version} on the {detail['channel']} channel, expected {channel}")
+    file = detail["file"]
+    if file["status"] == "unreviewed":
+        return "pending"
+    if file["status"] == "disabled":
+        raise RuntimeError(f"AMO rejected or disabled {network} {version}. Release a new version.")
+    if file["status"] != "public":
+        raise RuntimeError(f"Unexpected AMO status for {network} {version}: {file['status']}")
+    destination.write_bytes(get(file["url"]))
+    return "signed"
+
+
 def release(args):
     args.output.mkdir(parents=True, exist_ok=True)
     tag = f"moksha-{args.version}"
@@ -268,43 +300,56 @@ def release(args):
             if json.loads(pkg.read("build-info.json")) != {"version": args.version, "commit": args.commit}:
                 raise ValueError(f"Unsigned {network} package build identity does not match {args.version} ({args.commit})")
 
-    pending = []
-    for network in NETWORKS:
-        unsigned = unsigned_by_network[network]
-        destination = args.output / f"eigenwallet-{network}-{args.version}.xpi"
-        if destination.is_file():
-            verify_signed_against_unsigned(source, unsigned, destination, args.version, args.commit)
-        else:
-            pending.append(network)
+    keys = sign_module.keychain_credentials()
+    channels = {"mainnet": args.mainnet_channel, "testnet": "unlisted"}
+    errors = []
+    waiting = []
+    submit = []
+    with tempfile.TemporaryDirectory(dir=args.output) as tmp:
+        for network in NETWORKS:
+            signed = Path(tmp) / f"eigenwallet-{network}-{args.version}.xpi"
+            state = fetch_amo_signed(sign_module, keys, network, args.version, channels[network], signed)
+            if state == "missing":
+                submit.append(network)
+            elif state == "pending":
+                waiting.append(network)
+            else:
+                verify_signed_against_unsigned(source, unsigned_by_network[network], signed, args.version, args.commit)
+                signed.replace(args.output / signed.name)
 
-    if pending:
-        keys = sign_module.keychain_credentials()
-        errors = []
-        with ThreadPoolExecutor(max_workers=len(pending)) as pool:
-            futures = {
-                network: pool.submit(
-                    sign_module.sign,
-                    unsigned_by_network[network],
-                    args.output / "signing",
-                    args.commit,
-                    network,
-                    "unlisted",
-                    repo_root=source,
-                    require_tag=False,
-                    web_ext=web_ext,
-                    keys=keys,
-                )
-                for network in pending
-            }
-            for network, future in futures.items():
-                try:
-                    signed = future.result()
-                    verify_signed_against_unsigned(source, unsigned_by_network[network], signed, args.version, args.commit)
-                    shutil.copy2(signed, args.output / f"eigenwallet-{network}-{args.version}.xpi")
-                except Exception as error:
-                    errors.append(f"{network}: {error}")
-        if errors:
-            raise RuntimeError("AMO signing failed:\n" + "\n".join(errors))
+    with ThreadPoolExecutor(max_workers=len(submit) or 1) as pool:
+        futures = {
+            network: pool.submit(
+                sign_module.sign,
+                unsigned_by_network[network],
+                args.output / "signing",
+                args.commit,
+                network,
+                channels[network],
+                repo_root=source,
+                require_tag=False,
+                web_ext=web_ext,
+                keys=keys,
+            )
+            for network in submit
+        }
+        for network, future in futures.items():
+            try:
+                signed = future.result()
+                if signed is None:
+                    waiting.append(network)
+                    continue
+                verify_signed_against_unsigned(source, unsigned_by_network[network], signed, args.version, args.commit)
+                shutil.copy2(signed, args.output / f"eigenwallet-{network}-{args.version}.xpi")
+            except Exception as error:
+                errors.append(f"{network}: {error}")
+    if errors:
+        raise RuntimeError("AMO signing failed:\n" + "\n".join(errors))
+    if waiting:
+        raise SystemExit(
+            f"AMO has not signed {args.version} for {', '.join(waiting)} yet. "
+            "Nothing is tagged or published. Run the same command again after the approval."
+        )
 
     assets = []
     for network in NETWORKS:
@@ -382,6 +427,8 @@ def main():
     rel.add_argument("--commit", type=commit_hash, required=True, help="Exact 40-char commit in the release repository")
     rel.add_argument("--signing-key", type=fingerprint, required=True, help="PGP fingerprint that signs tags and artifacts")
     rel.add_argument("--output", type=Path, required=True)
+    rel.add_argument("--mainnet-channel", choices=["unlisted", "listed"], default="unlisted",
+                     help="AMO channel of the mainnet extension; listed waits for the AMO review")
     rel.add_argument("--website-repository", type=repository_slug, required=True,
                      help="GitHub OWNER/REPO whose moksha-website.yml deploys the website")
 
