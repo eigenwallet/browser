@@ -3,12 +3,14 @@ import useAddressValidation, {
   type AddressValidation,
 } from "./useAddressValidation";
 import { swapSetupModel, type SwapSetupModel } from "./swapSetupModel";
+import AccountBalanceWalletOutlinedIcon from "@mui/icons-material/AccountBalanceWalletOutlined";
 import ArrowDownwardIcon from "@mui/icons-material/ArrowDownward";
 import ArrowForwardIcon from "@mui/icons-material/ArrowForward";
 import ArrowUpwardIcon from "@mui/icons-material/ArrowUpward";
 import InfoOutlinedIcon from "@mui/icons-material/InfoOutlined";
 import {
   Alert,
+  alpha,
   Box,
   Button,
   CircularProgress,
@@ -16,7 +18,6 @@ import {
   Popover,
   Skeleton,
   TextField,
-  type Theme,
   Tooltip,
   Typography,
 } from "@mui/material";
@@ -74,6 +75,7 @@ import {
   formatSatsForBtcInput,
   minimumLockSats,
   roundPresetSats,
+  walletMaximumEstimate,
   scheduleDefaultAmount,
 } from "./swapAmount";
 import ExpandableErrorDetails from "@/shared/ui/ExpandableErrorDetails";
@@ -87,8 +89,9 @@ import {
   selectSpendableBitcoin,
   type SpendableBitcoin,
 } from "@/state/walletSlice";
+import { INSET_FOCUS } from "@/shared/ui/lines";
+import ReasonButton from "@/shared/ui/ReasonButton";
 import { BUILD_NETWORK } from "@/shared/lib/buildNetwork";
-import { BOLD_LINE } from "@/shared/ui/lines";
 
 const START_LABEL = isWidget ? "Continue in extension" : "Swap BTC for XMR";
 
@@ -172,14 +175,39 @@ export function SwapSetupWidget({
   );
 }
 
-const QUICK_AMOUNT_HEIGHT = 30;
-const QUICK_AMOUNT_GAP = 0.75;
 const QUICK_AMOUNTS_SX = {
-  display: "flex",
-  flexDirection: "column",
-  gap: QUICK_AMOUNT_GAP,
-  minHeight: (theme: Theme) =>
-    `calc(${2 * QUICK_AMOUNT_HEIGHT}px + ${theme.spacing(QUICK_AMOUNT_GAP)})`,
+  display: "grid",
+  containerType: "inline-size",
+  gridTemplateColumns: "repeat(3, minmax(0, 1fr))",
+  gap: 0.75,
+  minHeight: 30,
+  "& > span": { display: "flex", gridColumn: 2, minWidth: 0 },
+} as const;
+
+const QUICK_AMOUNT_BUTTON_SX = {
+  minHeight: 30,
+  minWidth: 0,
+  width: "100%",
+  borderRadius: 999,
+  px: 0.5,
+  py: 0.25,
+  fontSize: "0.75rem",
+  lineHeight: 1.25,
+  flexWrap: "wrap",
+  columnGap: 0.5,
+  overflowWrap: "anywhere",
+  "@container (max-width: 340px)": {
+    minHeight: 40,
+    flexDirection: "column",
+    flexWrap: "nowrap",
+    fontSize: "0.6875rem",
+    px: 0.25,
+  },
+} as const;
+
+const QUICK_AMOUNT_IDLE_SX = {
+  bgcolor: "background.default",
+  color: "text.secondary",
 } as const;
 
 const REFUSAL_SETTLE_MS = 500;
@@ -239,7 +267,6 @@ function AmountSection({
     amountEstimateError,
     amountValidationError,
     amountIsValid,
-    fractionEstimates,
     defaultEstimate,
     minEstimate,
     minimumSats,
@@ -283,21 +310,9 @@ function AmountSection({
         content: { lock_sats: quote.max_quantity },
       });
     }
-
-    for (const button of fractionEstimates) {
-      const fraction = button.expectedEntered;
-      if (fraction == null || fraction <= BITCOIN_DUST_SATS) {
-        continue;
-      }
-      request(button.purpose, {
-        type: "Entered",
-        content: { entered_sats: fraction },
-      });
-    }
   }, [
     enteredSats,
     estimateInputs,
-    fractionEstimates,
     quote,
     selectedAmount?.entered_sats,
     walletStatus,
@@ -662,13 +677,16 @@ function SwapSetupHeader() {
           display: "flex",
           alignItems: "center",
           gap: 0.75,
-          pl: 0.5,
-          pr: 1.25,
-          py: 0.375,
-          border: `${BOLD_LINE}px solid`,
-          borderColor: "divider",
+          pl: 0.75,
+          pr: 1.5,
+          py: 0.625,
           borderRadius: 999,
-          bgcolor: "background.paper",
+          bgcolor: "action.hover",
+          boxShadow: (theme) =>
+            `inset 0 1.5px 3px ${alpha(
+              theme.palette.common.black,
+              theme.palette.mode === "dark" ? 0.5 : 0.18,
+            )}`,
           whiteSpace: "nowrap",
         }}
       >
@@ -1100,98 +1118,73 @@ function QuickAmountButtons({
           minimum?.entered_sats ?? maximum.entered_sats,
           maximum.entered_sats,
         );
-  const presets: {
-    testId: string;
-    end: QuickAmountEnd | null;
-    sats: number | null;
-    estimate: BitcoinLockAmountEstimate | null;
-  }[] = [
-    {
-      testId: "swap-amount-min",
-      end: "Min",
-      sats: model.minimumSats,
-      estimate: model.minimumSats === minimum?.entered_sats ? minimum : null,
-    },
-    ...model.fractionEstimates.map((button) => ({
-      testId: button.testId,
-      end: null,
-      sats: button.expectedEntered,
-      estimate:
-        button.estimate?.entered_sats === button.expectedEntered
-          ? button.estimate
-          : null,
-    })),
-    {
-      testId: "swap-amount-max",
-      end: "Max",
-      sats: maximumSats,
-      estimate: maximumSats === maximum?.entered_sats ? maximum : null,
-    },
-  ];
-  const walletMaximumSats =
-    walletStatus.max_giveable_sats + walletStatus.max_giveable_fee_sats;
-  const seen = new Set<number>();
-  const shown = presets.flatMap(({ testId, end, sats, estimate }) => {
-    if (
-      sats == null ||
-      (estimate == null && end == null) ||
-      (estimate != null &&
-        !amountEstimateIsValid(estimate, quote, walletStatus)) ||
-      seen.has(sats)
-    ) {
-      return [];
-    }
-    seen.add(sats);
-    return [{ testId, end, sats, estimate }];
-  });
+  const balance = walletMaximumEstimate(walletStatus);
   const entered =
     model.amountValidationError == null ? null : model.enteredSats;
-  const offered = (end: QuickAmountEnd | null, sats: number) =>
-    entered != null &&
-    ((end === "Min" && entered < sats) || (end === "Max" && entered > sats));
+
+  function limit(
+    end: QuickAmountEnd,
+    sats: number | null,
+    exact: BitcoinLockAmountEstimate | null,
+  ) {
+    if (sats == null) return null;
+    const estimate = exact?.entered_sats === sats ? exact : null;
+    if (
+      estimate != null &&
+      !amountEstimateIsValid(estimate, quote, walletStatus)
+    )
+      return null;
+
+    return (
+      <QuickAmountButton
+        end={end}
+        sats={sats}
+        selected={model.amountEstimate?.entered_sats === sats}
+        affordable={
+          estimate != null
+            ? lockWithinWalletBudget(estimate, walletStatus)
+            : balance != null && sats <= balance.entered_sats
+        }
+        offered={
+          entered != null && (end === "Min" ? entered < sats : entered > sats)
+        }
+        onClick={() => (estimate != null ? onSelect(estimate) : onEnter(sats))}
+      />
+    );
+  }
 
   return (
     <Box sx={QUICK_AMOUNTS_SX}>
-      {[
-        shown.filter(({ end }) => end == null),
-        shown.filter(({ end }) => end != null),
-      ].map((line, index) => (
-        <Box
-          key={index}
-          sx={{
-            display: "flex",
-            gap: QUICK_AMOUNT_GAP,
-            minHeight: QUICK_AMOUNT_HEIGHT,
-          }}
-        >
-          {line.map(({ testId, end, sats, estimate }) => (
-            <QuickAmountButton
-              key={testId}
-              testId={testId}
-              end={end}
-              sats={sats}
-              selected={model.amountEstimate?.entered_sats === sats}
-              affordable={
-                estimate != null
-                  ? lockWithinWalletBudget(estimate, walletStatus)
-                  : sats <= walletMaximumSats
-              }
-              offered={offered(end, sats)}
-              onClick={() =>
-                estimate != null ? onSelect(estimate) : onEnter(sats)
-              }
-            />
-          ))}
-        </Box>
-      ))}
+      {limit("Min", model.minimumSats, minimum)}
+      {balance != null && (
+        <BalanceAmountButton
+          selected={model.amountEstimate?.entered_sats === balance.entered_sats}
+          refusal={balanceRefusal(balance, quote, walletStatus)}
+          onClick={() => onSelect(balance)}
+        />
+      )}
+      {limit("Max", maximumSats, maximum)}
     </Box>
   );
+}
+
+function balanceRefusal(
+  balance: BitcoinLockAmountEstimate,
+  quote: BidQuote,
+  walletStatus: SpendableBitcoin,
+): string | null {
+  if (amountEstimateIsValid(balance, quote, walletStatus)) return null;
+  if (balance.lock_sats === 0) return "Your Bitcoin wallet is empty.";
+  if (balance.lock_sats < quote.min_quantity)
+    return "Your balance is below the maker's minimum.";
+  if (balance.lock_sats > quote.max_quantity)
+    return "Your balance is above the maker's maximum.";
+  return "Your balance cannot be swapped.";
 }
 
 type QuickAmountEnd = "Min" | "Max";
 
 function QuickAmountButton({
-  testId,
   end,
   sats,
   selected,
@@ -1199,8 +1192,7 @@ function QuickAmountButton({
   offered,
   onClick,
 }: {
-  testId: string;
-  end: QuickAmountEnd | null;
+  end: QuickAmountEnd;
   sats: number;
   selected: boolean;
   affordable: boolean;
@@ -1214,22 +1206,13 @@ function QuickAmountButton({
       size="tiny"
       variant={selected ? "contained" : "secondary"}
       aria-pressed={selected}
-      data-testid={testId}
+      className={INSET_FOCUS}
+      data-testid={end === "Min" ? "swap-amount-min" : "swap-amount-max"}
       onClick={onClick}
       sx={{
-        flex: 1,
-        minWidth: 0,
-        minHeight: QUICK_AMOUNT_HEIGHT,
-        borderRadius: 999,
-        px: 1.25,
-        py: 0.25,
-        fontSize: "0.75rem",
-        whiteSpace: "nowrap",
-        ...(!selected && {
-          bgcolor: "background.default",
-          color: "text.secondary",
-          fontWeight: 400,
-        }),
+        ...QUICK_AMOUNT_BUTTON_SX,
+        gridColumn: end === "Min" ? 1 : 3,
+        ...(!selected && { ...QUICK_AMOUNT_IDLE_SX, fontWeight: 400 }),
         opacity: affordable ? 1 : 0.6,
         ...(offered && {
           position: "relative",
@@ -1255,31 +1238,47 @@ function QuickAmountButton({
         }),
       }}
     >
-      {offered ? (
-        <>
-          <OfferIcon sx={{ fontSize: "0.9rem", mr: 0.5 }} />
-          <Box
-            component="span"
-            sx={{
-              mr: 0.75,
-              fontSize: "0.625rem",
-              fontWeight: 700,
-              letterSpacing: "0.08em",
-              textTransform: "uppercase",
-            }}
-          >
-            Use {end}{" "}
-          </Box>
-        </>
-      ) : (
-        end != null && (
-          <Box component="span" sx={{ mr: "auto", fontWeight: 700 }}>
-            {end}{" "}
-          </Box>
-        )
-      )}
-      {formatSatsForBtcInput(sats)} BTC
+      <Box
+        component="span"
+        sx={{ display: "inline-flex", alignItems: "center", fontWeight: 700 }}
+      >
+        {offered && <OfferIcon sx={{ fontSize: "0.9rem", mr: 0.5 }} />}
+        {offered ? `Use ${end} ` : `${end} `}
+      </Box>
+      <span>{formatSatsForBtcInput(sats)} BTC</span>
     </Button>
+  );
+}
+
+function BalanceAmountButton({
+  selected,
+  refusal,
+  onClick,
+}: {
+  selected: boolean;
+  refusal: string | null;
+  onClick: () => void;
+}) {
+  const pressed = selected && refusal === null;
+
+  return (
+    <ReasonButton
+      size="tiny"
+      variant={pressed ? "contained" : "secondary"}
+      className={INSET_FOCUS}
+      aria-pressed={pressed}
+      disabledReason={refusal}
+      data-testid="swap-amount-balance"
+      onClick={onClick}
+      sx={{
+        ...QUICK_AMOUNT_BUTTON_SX,
+        fontWeight: 700,
+        ...(!pressed && QUICK_AMOUNT_IDLE_SX),
+      }}
+    >
+      <AccountBalanceWalletOutlinedIcon sx={{ fontSize: "1rem" }} />
+      My balance
+    </ReasonButton>
   );
 }
 

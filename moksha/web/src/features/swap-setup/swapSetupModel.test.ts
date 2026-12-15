@@ -168,25 +168,6 @@ describe("swapSetupModel", () => {
     ).toBe(true);
   });
 
-  it("rounds the fraction presets of the maker's maximum", () => {
-    const maximum = estimate(BitcoinLockEstimatePurpose.Max, 101_000, 100_000);
-    const model = swapSetupModel(
-      inputs({ estimates: { [BitcoinLockEstimatePurpose.Max]: maximum } }),
-    );
-
-    expect(model.makerMaximum).toBe(maximum);
-    expect(
-      model.fractionEstimates.map(({ testId, expectedEntered }) => [
-        testId,
-        expectedEntered,
-      ]),
-    ).toEqual([
-      ["swap-amount-25", 25_000],
-      ["swap-amount-50", 50_000],
-      ["swap-amount-75", 70_000],
-    ]);
-  });
-
   it("rounds the minimum up only while it stays below the maker's maximum", () => {
     const minimumSats = (maximumLock: number) =>
       swapSetupModel(

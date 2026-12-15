@@ -28,7 +28,7 @@ const Entered = BitcoinLockEstimatePurpose.Entered;
 
 const estimate: BitcoinLockAmountEstimate = {
   query_id: "query",
-  purpose: BitcoinLockEstimatePurpose.Half,
+  purpose: BitcoinLockEstimatePurpose.Max,
   entered_sats: 50_000,
   lock_sats: 49_000,
   fee_sats: 1_000,

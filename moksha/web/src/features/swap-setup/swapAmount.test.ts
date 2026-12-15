@@ -12,7 +12,6 @@ import {
   bitcoinDepositSats,
   bitcoinDepositUri,
   formatSatsForBtcInput,
-  fractionOfMaximum,
   maximumEstimate,
   parseBtcToSats,
   roundPresetSats,
@@ -212,10 +211,9 @@ describe("fee-inclusive swap amounts", () => {
     });
   });
 
-  it("floors percentages with integer arithmetic and leaves sub-minimum results invalid", () => {
-    expect(fractionOfMaximum(101_003, 25)).toBe(25_250);
+  it("rejects amounts below the minimum", () => {
     const belowMinimum = estimate(
-      BitcoinLockEstimatePurpose.Quarter,
+      BitcoinLockEstimatePurpose.Entered,
       9_999,
       8_999,
     );
