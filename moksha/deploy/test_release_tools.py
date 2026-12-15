@@ -135,6 +135,10 @@ class AmoMetadataTests(unittest.TestCase):
         self.assertEqual(sign.EXTENSION_IDS["testnet"], "moksha-testnet@eigenwallet.org")
 
 
+def amo_version(channel, status):
+    return io.BytesIO(json.dumps({"channel": channel, "file": {"status": status, "url": "https://addons.example/file.xpi"}}).encode())
+
+
 class SignatureTests(unittest.TestCase):
     """Signs only with throwaway keys in a temporary GNUPGHOME, never with the operator's keyring."""
 
@@ -217,13 +221,18 @@ class SignatureTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "revoked or expired"):
             deploy.check_signature(path, signature, expired)
 
-    def test_release_builds_signs_tags_and_publishes_both_networks(self):
+    def run_release(self, mainnet_channel, responses=None):
+        """Run release() with fake builds, a fake AMO and fake git and gh. Returns the commands it ran."""
         version, commit = "1.2.3", "a" * 40
         source = self.root / "source"
-        source.mkdir()
+        web_ext = source / "node_modules/.bin/web-ext"
+        web_ext.parent.mkdir(parents=True, exist_ok=True)
+        web_ext.touch()
+        if responses is None:
+            responses = [urllib.error.HTTPError("", 404, "Not Found", None, None) for _ in deploy.NETWORKS]
         args = argparse.Namespace(repository="owner/releases", version=version, commit=commit, signing_key=self.key, output=self.output,
-                                  website_repository="owner/releases")
-        commands = []
+                                  mainnet_channel=mainnet_channel, website_repository="owner/releases")
+        commands = self.commands = []
         real_run = subprocess.run
 
         def fake_build_ext(src, out, network, ver, sha):
@@ -234,7 +243,9 @@ class SignatureTests(unittest.TestCase):
             return self.package(f"moksha-{network}-{ver}-unsigned.xpi", files)
 
         def fake_sign(pkg, out, sha, network, channel, **kwargs):
-            self.assertEqual(channel, "unlisted")
+            self.assertEqual(channel, mainnet_channel if network == "mainnet" else "unlisted")
+            if channel == "listed":
+                return None
             files = {
                 "manifest.json": json.dumps({"version": version, "browser_specific_settings": {"gecko": {"id": sign.EXTENSION_IDS[network]}}}),
                 "build-info.json": json.dumps({"version": version, "commit": sha}),
@@ -257,6 +268,8 @@ class SignatureTests(unittest.TestCase):
 
         fake_sign_mod = argparse.Namespace(
             sign=fake_sign,
+            AMO_API=sign.AMO_API,
+            amo_token=sign.amo_token,
             EXTENSION_IDS=sign.EXTENSION_IDS,
             keychain_credentials=lambda: {"jwt_issuer": "iss", "jwt_secret": "sec"},
         )
@@ -272,11 +285,17 @@ class SignatureTests(unittest.TestCase):
              patch.object(deploy, "preflight"), \
              patch.object(deploy, "load_module", side_effect=load_side_effect), \
              patch.object(deploy, "build_extension", side_effect=fake_build_ext), \
+             patch.object(deploy.urllib.request, "urlopen", side_effect=responses), \
              patch.object(deploy, "build_orchestrator", side_effect=fake_orch), \
-             patch.object(deploy.Path, "is_file", side_effect=lambda p: p.name == "web-ext", autospec=True), \
+             patch.object(deploy, "ROOT", source), \
              patch.object(deploy.subprocess, "run", side_effect=fake_run), \
              contextlib.redirect_stdout(io.StringIO()):
             deploy.release(args)
+        return commands
+
+    def test_release_builds_signs_tags_and_publishes_both_networks(self):
+        version = "1.2.3"
+        commands = self.run_release("unlisted")
 
         tag_cmd = next(c for c in commands if c[:2] == ["git", "tag"])
         self.assertIn("-s", tag_cmd)
@@ -293,6 +312,45 @@ class SignatureTests(unittest.TestCase):
         dispatch = next(i for i, c in enumerate(commands) if c[:3] == ["gh", "workflow", "run"])
         self.assertLess(publish, dispatch)
         self.assertEqual(commands[dispatch], ["gh", "workflow", "run", "moksha-website.yml", "-R", "owner/releases", "--ref", "master"])
+
+    def test_listed_mainnet_stops_before_tag_and_publish_until_amo_signs(self):
+        with self.assertRaisesRegex(SystemExit, "mainnet"):
+            self.run_release("listed")
+        self.assertEqual(self.commands, [])
+        self.assertTrue((self.output / "eigenwallet-testnet-1.2.3.xpi").is_file())
+        self.assertFalse((self.output / "eigenwallet-mainnet-1.2.3.xpi").exists())
+
+    def test_version_in_amo_review_is_not_submitted_again(self):
+        with self.assertRaisesRegex(SystemExit, "mainnet, testnet"):
+            self.run_release("listed", [amo_version("listed", "unreviewed"), amo_version("unlisted", "unreviewed")])
+        self.assertEqual(self.commands, [])
+
+    def test_cached_unlisted_release_cannot_be_published_as_listed(self):
+        self.run_release("unlisted")
+        with self.assertRaisesRegex(RuntimeError, "unlisted channel, expected listed"):
+            self.run_release("listed", [amo_version("unlisted", "public")])
+        self.assertEqual(self.commands, [])
+
+    def test_listed_release_resumes_after_approval(self):
+        with self.assertRaisesRegex(SystemExit, "mainnet"):
+            self.run_release("listed")
+        mainnet = self.output / "eigenwallet-mainnet-1.2.3.xpi"
+        testnet = self.output / "eigenwallet-testnet-1.2.3.xpi"
+        unsigned = self.output / "moksha-mainnet-1.2.3-unsigned.xpi"
+        with self.assertRaisesRegex(ValueError, "missing the Mozilla signature"):
+            self.run_release("listed", [amo_version("listed", "public"), io.BytesIO(unsigned.read_bytes())])
+        self.assertFalse(mainnet.exists())
+        self.assertEqual(self.commands, [])
+
+        signed = io.BytesIO(unsigned.read_bytes())
+        with zipfile.ZipFile(signed, "a") as archive:
+            archive.writestr("META-INF/cose.sig", "sig")
+        commands = self.run_release("listed", [
+            amo_version("listed", "public"), io.BytesIO(signed.getvalue()),
+            amo_version("unlisted", "public"), io.BytesIO(testnet.read_bytes()),
+        ])
+        self.assertEqual(mainnet.read_bytes(), signed.getvalue())
+        self.assertTrue(any(c[:3] == ["gh", "release", "edit"] for c in commands))
 
     def test_release_fails_fast_when_tag_points_to_other_commit(self):
         args = argparse.Namespace(repository="owner/releases", version="1.2.3", commit="a" * 40, signing_key=self.key, output=self.output)
@@ -325,6 +383,51 @@ class SignatureTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "not valid"):
             self.verify(lambda package: deploy.sign_detached(other, self.key).read_bytes())
         self.assertFalse((self.output / "verification-mainnet.json").exists())
+
+
+
+class AmoFetchTests(unittest.TestCase):
+    keys = {"jwt_issuer": "user:1", "jwt_secret": "secret"}
+    version_url = "https://addons.mozilla.org/api/v5/addons/addon/moksha%40eigenwallet.org/versions/v1.2.3/"
+
+    def fetch(self, responses):
+        with tempfile.TemporaryDirectory() as tmp:
+            destination = Path(tmp) / "signed.xpi"
+            with patch.object(deploy.urllib.request, "urlopen", side_effect=responses) as urlopen:
+                state = deploy.fetch_amo_signed(sign, self.keys, "mainnet", "1.2.3", "listed", destination)
+            content = destination.read_bytes() if destination.exists() else None
+        return state, content, [call.args[0] for call in urlopen.call_args_list]
+
+    def test_version_unknown_to_amo_is_missing(self):
+        missing = urllib.error.HTTPError(self.version_url, 404, "Not Found", None, None)
+        state, content, requests = self.fetch([missing])
+        self.assertEqual((state, content), ("missing", None))
+        self.assertEqual(requests[0].full_url, self.version_url)
+        self.assertTrue(requests[0].get_header("Authorization").startswith("JWT "))
+
+    def test_unsigned_version_is_pending_and_not_downloaded(self):
+        version = amo_version("listed", "unreviewed")
+        state, content, requests = self.fetch([version])
+        self.assertEqual((state, content), ("pending", None))
+        self.assertEqual(len(requests), 1)
+
+    def test_disabled_version_requires_a_new_version(self):
+        with self.assertRaisesRegex(RuntimeError, "disabled mainnet 1.2.3.*new version"):
+            self.fetch([amo_version("listed", "disabled")])
+
+    def test_unknown_status_stops_release(self):
+        with self.assertRaisesRegex(RuntimeError, "Unexpected AMO status"):
+            self.fetch([amo_version("listed", "unknown")])
+
+    def test_signed_version_is_downloaded(self):
+        version = amo_version("listed", "public")
+        state, content, requests = self.fetch([version, io.BytesIO(b"signed bytes")])
+        self.assertEqual((state, content), ("signed", b"signed bytes"))
+        self.assertEqual(requests[1].full_url, "https://addons.example/file.xpi")
+
+    def test_other_amo_errors_are_not_hidden(self):
+        with self.assertRaises(urllib.error.HTTPError):
+            self.fetch([urllib.error.HTTPError(self.version_url, 503, "Service Unavailable", None, None)])
 
 
 if __name__ == "__main__":
