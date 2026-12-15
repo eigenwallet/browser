@@ -50,9 +50,6 @@ function bitcoinLockEstimateStatuses(): Record<
     [BitcoinLockEstimatePurpose.Entered]: idleEngineQuery(),
     [BitcoinLockEstimatePurpose.Min]: idleEngineQuery(),
     [BitcoinLockEstimatePurpose.Max]: idleEngineQuery(),
-    [BitcoinLockEstimatePurpose.Quarter]: idleEngineQuery(),
-    [BitcoinLockEstimatePurpose.Half]: idleEngineQuery(),
-    [BitcoinLockEstimatePurpose.ThreeQuarters]: idleEngineQuery(),
   };
 }
 

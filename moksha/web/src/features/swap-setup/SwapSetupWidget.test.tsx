@@ -221,6 +221,65 @@ function engineAnswers(store: ReturnType<typeof form>, holdMaximum = false) {
   return () => heldMaximum.splice(0).forEach((answer) => answer());
 }
 
+it("keeps the balance button focused and explains why it cannot act", async () => {
+  const store = form();
+  engineAnswers(store);
+  const page = await render(
+    store,
+    <SwapSetupWidget engine={engine} quote={quote} />,
+  );
+  try {
+    const balance = page.byTestId<HTMLButtonElement>("swap-amount-balance")!;
+    const amount = page.byTestId<HTMLInputElement>("swap-sats")!;
+    const updateWallet = async (lock: number) => {
+      await act(async () =>
+        store.dispatch(
+          engineEvent({
+            channelName: "BitcoinWalletStatus",
+            event: {
+              ...store.getState().wallet.bitcoin!,
+              confirmed_sats: lock + 1_234,
+              max_giveable_sats: lock,
+              max_giveable_fee_sats: 1_234,
+            },
+          }),
+        ),
+      );
+    };
+    const reason = () =>
+      document.getElementById(balance.getAttribute("aria-describedby")!)
+        ?.textContent;
+
+    expect(
+      Array.from(
+        page.element.querySelectorAll('[data-testid^="swap-amount-"]'),
+        (button) => button.getAttribute("data-testid"),
+      ),
+    ).toEqual(["swap-amount-min", "swap-amount-balance", "swap-amount-max"]);
+    await act(async () => balance.focus());
+    expect(document.activeElement).toBe(balance);
+    expect(reason()).toBe("Your Bitcoin wallet is empty.");
+
+    await updateWallet(50_000);
+    await act(async () => balance.click());
+    expect(amount.value).toBe("0.00051234");
+    expect(balance.getAttribute("aria-pressed")).toBe("true");
+
+    await updateWallet(9_999);
+    expect(document.activeElement).toBe(balance);
+    expect(balance.getAttribute("aria-disabled")).toBe("true");
+    expect(reason()).toBe("Your balance is below the maker's minimum.");
+    await act(async () => balance.click());
+    expect(amount.value).toBe("0.00051234");
+
+    await updateWallet(100_001);
+    expect(reason()).toBe("Your balance is above the maker's maximum.");
+  } finally {
+    vi.mocked(requestBitcoinLockEstimate).mockReset();
+    await page.stop();
+  }
+});
+
 it("fills in the round total of the maker's minimum, by default and on a tap", async () => {
   const store = form();
   engineAnswers(store);

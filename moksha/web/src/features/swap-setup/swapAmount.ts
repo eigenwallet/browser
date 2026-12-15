@@ -97,19 +97,6 @@ export function maximumEstimate(
     : null;
 }
 
-export function fractionOfMaximum(
-  maximumEnteredSats: number,
-  percentage: 25 | 50 | 75,
-): number {
-  if (!Number.isSafeInteger(maximumEnteredSats) || maximumEnteredSats < 0) {
-    throw new Error(
-      "The maximum must be a non-negative integer satoshi amount",
-    );
-  }
-
-  return Number((BigInt(maximumEnteredSats) * BigInt(percentage)) / 100n);
-}
-
 export function roundPresetSats(
   exactSats: number,
   minSats: number,

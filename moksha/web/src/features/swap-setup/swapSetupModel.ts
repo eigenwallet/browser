@@ -9,11 +9,9 @@ import {
   amountEstimateIsValid,
   amountEstimateValidationError,
   BITCOIN_DUST_SATS,
-  fractionOfMaximum,
   maximumEstimate,
   minimumLockSats,
   parseBtcToSats,
-  roundPresetSats,
   roundUpToThreeDigits,
 } from "./swapAmount";
 
@@ -30,13 +28,6 @@ export interface SwapSetupInputs {
   isWidget: boolean;
 }
 
-export type FractionEstimate = {
-  purpose: BitcoinLockEstimatePurpose;
-  testId: string;
-  expectedEntered: number | null;
-  estimate: BitcoinLockAmountEstimate | null;
-};
-
 export interface SwapSetupModel {
   enteredSats: number | null;
   amountEstimate: BitcoinLockAmountEstimate | null;
@@ -49,27 +40,8 @@ export interface SwapSetupModel {
   minEstimate: BitcoinLockAmountEstimate | null;
   minimumSats: number | null;
   makerMaximum: BitcoinLockAmountEstimate | null;
-  fractionEstimates: FractionEstimate[];
   defaultEstimate: BitcoinLockAmountEstimate | null;
 }
-
-const FRACTIONS = [
-  {
-    percentage: 25,
-    purpose: BitcoinLockEstimatePurpose.Quarter,
-    testId: "swap-amount-25",
-  },
-  {
-    percentage: 50,
-    purpose: BitcoinLockEstimatePurpose.Half,
-    testId: "swap-amount-50",
-  },
-  {
-    percentage: 75,
-    purpose: BitcoinLockEstimatePurpose.ThreeQuarters,
-    testId: "swap-amount-75",
-  },
-] as const;
 
 export function swapSetupModel({
   quote,
@@ -165,23 +137,6 @@ export function swapSetupModel({
     walletStatus == null
       ? null
       : maximumEstimate(walletStatus, quote, makerMaximum);
-  const fractionEstimates: FractionEstimate[] = FRACTIONS.map(
-    ({ percentage, purpose, testId }) => ({
-      purpose,
-      testId,
-      expectedEntered:
-        makerMaximum == null
-          ? null
-          : roundPresetSats(
-              fractionOfMaximum(makerMaximum.entered_sats, percentage),
-              minEstimate?.lock_sats === quote.min_quantity
-                ? minEstimate.entered_sats
-                : quote.min_quantity,
-              makerMaximum.entered_sats,
-            ),
-      estimate: estimates[purpose] ?? null,
-    }),
-  );
   const defaultEstimate =
     maxEstimate == null
       ? null
@@ -203,7 +158,6 @@ export function swapSetupModel({
     minEstimate,
     minimumSats,
     makerMaximum,
-    fractionEstimates,
     defaultEstimate,
   };
 }
