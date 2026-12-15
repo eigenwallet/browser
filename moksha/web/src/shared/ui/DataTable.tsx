@@ -32,6 +32,8 @@ export type DataColumn<Row> = {
 
 export const NARROW_INDENT = "48px";
 
+const ROW_HEIGHT = 60;
+
 export function dateColumn<Row>(
   text: (row: Row) => string | null,
 ): DataColumn<Row> {
@@ -67,6 +69,7 @@ export function DataTable<Row>({
   rowTestId,
   rowAction,
   loading,
+  empty,
   narrowColumns,
 }: {
   label: string;
@@ -76,12 +79,15 @@ export function DataTable<Row>({
   rowTestId: (row: Row) => string;
   rowAction?: (row: Row) => (() => void) | undefined;
   loading?: { rows: number; label: string; testId: string };
+  empty?: { rows: number; note: ReactNode };
   narrowColumns: string;
 }) {
   const loadingRows = loading?.rows ?? 0;
+  const blankRows =
+    rows.length === 0 && loadingRows === 0 ? (empty?.rows ?? 0) : 0;
   const fixed = columns.some((column) => column.width !== undefined);
   return (
-    <Box sx={{ containerType: "inline-size" }}>
+    <Box sx={{ containerType: "inline-size", position: "relative" }}>
       {loading !== undefined && loading.rows > 0 && (
         <Typography
           role="status"
@@ -98,7 +104,7 @@ export function DataTable<Row>({
           sx={{
             tableLayout: fixed ? "fixed" : undefined,
             "& td, & th": { px: 2, py: 1 },
-            "& tbody tr": { height: 60 },
+            "& tbody tr": { height: ROW_HEIGHT },
             "& tbody tr:last-of-type td": { borderBottom: 0 },
             [NARROW]: {
               display: "block",
@@ -119,6 +125,7 @@ export function DataTable<Row>({
               "& tbody tr:last-of-type": { borderBottom: 0 },
               "& td": { display: "block", p: 0, border: 0 },
               "& td:empty": { display: "none" },
+              "& tbody tr[data-blank]": { minHeight: ROW_HEIGHT },
             },
           }}
         >
@@ -195,9 +202,36 @@ export function DataTable<Row>({
                 ))}
               </TableRow>
             ))}
+            {Array.from({ length: blankRows }, (_, index) => (
+              <TableRow key={`blank-${index}`} aria-hidden data-blank>
+                {columns.map((column) => (
+                  <TableCell key={column.key} />
+                ))}
+              </TableRow>
+            ))}
           </TableBody>
         </Table>
       </TableContainer>
+      {empty !== undefined && blankRows > 0 && (
+        <Typography
+          variant="body2"
+          color="text.secondary"
+          sx={{
+            position: "absolute",
+            left: 0,
+            right: 0,
+            bottom: 0,
+            height: blankRows * ROW_HEIGHT,
+            display: "grid",
+            placeItems: "center",
+            textAlign: "center",
+            px: 2,
+            [NARROW]: { top: 0, height: "auto" },
+          }}
+        >
+          {empty.note}
+        </Typography>
+      )}
     </Box>
   );
 }
