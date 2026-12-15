@@ -1061,7 +1061,7 @@ where
             }
         }
         AliceState::XmrRefundTxPublished {
-            state3,
+            mut state3,
             xmr_refund_tx,
         } => {
             let xmr_refund_tx_hash = monero::TxHash::from_tx(&xmr_refund_tx);
@@ -1074,6 +1074,12 @@ where
                 )
                 .await
                 .context("Failed to wait for Monero refund transaction confirmation")?;
+
+            if state3.btc_amnesty_amount.is_some()
+                && let Some(withhold) = event_loop_handle.get_burn_on_refund_instruction().await
+            {
+                state3.should_publish_tx_withhold = Some(withhold);
+            }
 
             AliceState::XmrRefunded {
                 state3: Some(state3),

@@ -172,7 +172,7 @@ mod connection {
                 // If we don't, this will kill it on next iteration.
                 let _ = to_kucoin.lock().await.close().await;
 
-                return Err(Error::RemoteError(data));
+                return Err(Error::Remote(data));
             }
             Ok(wire::Event::Message { data }) => data.best_ask,
             Err(error) => {
@@ -195,7 +195,7 @@ mod connection {
         #[error("KuCoin didn't give us any Websocket servers")]
         NoWebsocketServers,
         #[error("KuCoin remote error: {0}")]
-        RemoteError(String),
+        Remote(String),
     }
 
     const SUBSCRIBE_XMR_BTC_TICKER_PAYLOAD: &str =

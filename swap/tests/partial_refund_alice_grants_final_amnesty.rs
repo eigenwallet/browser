@@ -1,7 +1,5 @@
 pub mod harness;
 
-use std::time::Duration;
-
 use harness::FastAmnestyConfig;
 use harness::bob;
 use rust_decimal::Decimal;
@@ -17,8 +15,6 @@ use crate::harness::bob_run_until;
 
 /// Bob locks Btc and Alice locks Xmr. Alice does not act so Bob does a partial
 /// refund. Alice withholds the deposit, then later grants mercy to Bob.
-/// NOTE: This test cannot pass yet because we haven't implemented the manual
-/// trigger for mercy. BtcWithholdConfirmed is currently terminal.
 #[tokio::test]
 async fn given_partial_refund_alice_grants_mercy() {
     // Use 5% anti-spam deposit ratio - Bob gets 95% immediately, 5% locked in amnesty
@@ -61,19 +57,16 @@ async fn given_partial_refund_alice_grants_mercy() {
             let swap_id = alice_swap.swap_id;
             let alice_swap = tokio::spawn(alice::run(alice_swap, FixedRate::default()));
 
-            // Give alice time to publish TxWithhold before restarting bob
-            tokio::time::sleep(Duration::from_secs(20)).await;
-
-            let (bob_swap, bob_app_handle) = ctx
-                .stop_and_resume_bob_from_db(bob_app_handle, swap_id)
-                .await;
-            let bob_state = tokio::spawn(bob::run(bob_swap)); // Bob should stop automatically after BtcWithheld
-
             let alice_state = alice_swap.await??;
             assert!(matches!(
                 alice_state,
                 AliceState::BtcWithholdConfirmed { .. }
             ));
+
+            let (bob_swap, bob_app_handle) = ctx
+                .stop_and_resume_bob_from_db(bob_app_handle, swap_id)
+                .await;
+            let bob_state = tokio::spawn(bob::run(bob_swap));
 
             let bob_state = bob_state.await??;
             assert!(matches!(bob_state, BobState::BtcWithheld(..)));
@@ -88,19 +81,23 @@ async fn given_partial_refund_alice_grants_mercy() {
             let (bob_swap, _) = ctx
                 .stop_and_resume_bob_from_db(bob_app_handle, swap_id)
                 .await;
-            assert!(matches!(bob_swap.state, BobState::BtcWithheld(..)));
+            let BobState::BtcWithheld(state) = &bob_swap.state else {
+                panic!("Expected a withheld deposit");
+            };
 
             let alice_state = alice_swap.await??;
-            // Only start bob again after alice published the tx. otherwise bob immediately
-            // terminates when not finding the tx.
-            // TODO: maybe make bob check for a few minutes before giving up?
-            let bob_state = tokio::spawn(bob::run(bob_swap));
-            let bob_state = bob_state.await??;
 
             assert!(
                 matches!(alice_state, AliceState::BtcMercyConfirmed { .. }),
                 "Actual state: {alice_state}"
             );
+            bob_swap
+                .bitcoin_wallet
+                .subscribe_to(Box::new(state.construct_tx_mercy()?))
+                .await
+                .wait_until_confirmed_with(1u32)
+                .await?;
+            let bob_state = bob::run(bob_swap).await?;
             assert!(
                 matches!(bob_state, bob::BobState::BtcMercyConfirmed(..)),
                 "Actual state: {bob_state}"

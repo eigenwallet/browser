@@ -16,9 +16,6 @@ pub enum BitcoinLockEstimatePurpose {
     Entered,
     Min,
     Max,
-    Quarter,
-    Half,
-    ThreeQuarters,
 }
 
 #[typeshare]

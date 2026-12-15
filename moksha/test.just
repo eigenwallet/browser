@@ -98,7 +98,7 @@ e2e-headless test_name="":
 
 [private]
 _headless-tests:
-	@grep -l '^use harness::bob\b' swap/tests/*.rs | xargs grep -L '\.desktop()' | sort
+	@grep -l '^use harness::bob\b' swap/tests/*.rs | xargs grep -LE '\.(desktop|bob_swap_with_pool)\(' | sort
 
 [private]
 _engine-build:
