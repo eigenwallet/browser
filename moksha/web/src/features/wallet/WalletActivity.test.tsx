@@ -192,7 +192,7 @@ describe("WalletActivity", () => {
 
     const lock = row("aa".repeat(32)).textContent;
     expect(lock).toContain("Bitcoin locked for a swap");
-    expect(lock).toContain("Swap");
+    expect(lock).toContain("Swap swap-");
     expect(lock).toContain("→ 141671940000 piconero");
     expect(lock).toContain("−0.00111000 BTC");
     expect(lock).not.toContain("Pending");
@@ -287,9 +287,10 @@ describe("WalletActivity", () => {
 
   it("says where Bitcoin arrives while there are no transactions", async () => {
     await render([]);
-    expect(document.body.textContent).toBe(
+    expect(document.body.textContent).toContain(
       "No transactions yet. Bitcoin sent to your wallet address shows here.",
     );
+    expect(document.querySelectorAll("tbody tr[data-blank]")).toHaveLength(3);
   });
 
   it("shows no fee on a deposit, as the sender paid it", async () => {

@@ -328,7 +328,9 @@ function EntryCell({ entry }: { entry: ActivityEntry }) {
           }}
         >
           {title}
-          {swap !== undefined && <Tag tone="swap">Swap</Tag>}
+          {swap !== undefined && (
+            <Tag tone="swap">Swap {swap.swap_id.slice(0, 5)}</Tag>
+          )}
         </Typography>
         <Typography
           component="div"
@@ -526,6 +528,7 @@ export function WalletActivity({
   const shown = activityEntries(transactions);
   const { show, details } = useRowDetails(shown, (entry) => entry.txid);
   const loading = status.type === "pending" && transactions.length === 0;
+  const empty = !loading && status.type !== "failed" && shown.length === 0;
 
   return (
     <Box
@@ -538,12 +541,7 @@ export function WalletActivity({
         onRetry={onRetry}
         engineDied={engineDied}
       />
-      {!loading && status.type !== "failed" && shown.length === 0 && (
-        <Typography variant="body2" color="text.secondary">
-          No transactions yet. Bitcoin sent to your wallet address shows here.
-        </Typography>
-      )}
-      {(loading || shown.length > 0) && (
+      {(loading || shown.length > 0 || empty) && (
         <DataTable
           label="Transactions"
           columns={activityColumns(now, show)}
@@ -555,6 +553,10 @@ export function WalletActivity({
             rows: loading ? 3 : 0,
             label: "Loading transactions",
             testId: "wallet-activity-loading",
+          }}
+          empty={{
+            rows: 3,
+            note: "No transactions yet. Bitcoin sent to your wallet address shows here.",
           }}
           narrowColumns="minmax(0, 1fr) auto auto"
         />

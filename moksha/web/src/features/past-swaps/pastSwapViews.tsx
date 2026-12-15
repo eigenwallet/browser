@@ -429,7 +429,8 @@ function InProgressDetails({
 }
 
 type HistoryRow =
-  PagePastSwapRow | { type: "InProgress"; content: InProgressSwap };
+  | PagePastSwapRow
+  | { type: "InProgress"; content: InProgressSwap };
 
 const ROW_TEST_ID_PREFIX: Record<HistoryRow["type"], string> = {
   Readable: "past-swap-",
@@ -594,6 +595,10 @@ function PastSwapTable({
           label: "Loading past swaps",
           testId: "past-swaps-loading",
         }}
+        empty={{
+          rows: 3,
+          note: "No swaps yet. A swap that you start on a swap site shows here.",
+        }}
         narrowColumns="minmax(0, 1fr) auto auto"
       />
       {details && (
@@ -656,12 +661,7 @@ export function PastSwapHistory({
         </Box>
       ) : null}
 
-      {empty && (
-        <Typography variant="body2" color="text.secondary">
-          No swaps yet. A swap that you start on a swap site shows here.
-        </Typography>
-      )}
-      {(rows.length > 0 || loading) && (
+      {(rows.length > 0 || loading || empty) && (
         <PastSwapTable
           rows={rows}
           loadingRows={loading ? (rows.length === 0 ? 3 : 1) : 0}
