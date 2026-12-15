@@ -12,7 +12,7 @@ import {
   type WalletTransactionSwap,
 } from "gui-shared/models";
 import { act } from "react";
-import { createRoot } from "react-dom/client";
+import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { untilDialogGone } from "@/shared/test/testSupport";
@@ -46,9 +46,22 @@ beforeEach(() => {
   stored.state.history = { resumableSwaps: [], walletTransactions: [] };
   stored.state.swaps = { drivers: {} };
 });
-afterEach(() => {
+const roots: Root[] = [];
+afterEach(async () => {
+  await act(async () => {
+    for (const root of roots.splice(0)) root.unmount();
+  });
   vi.unstubAllGlobals();
 });
+
+function mount() {
+  document.body.innerHTML = "";
+  const element = document.createElement("div");
+  document.body.append(element);
+  const root = createRoot(element);
+  roots.push(root);
+  return root;
+}
 
 const finished: PastSwap = {
   swap_id: "finished-swap",
@@ -86,11 +99,9 @@ const unreadable = {
 };
 
 async function history(swaps: Parameters<typeof PastSwapHistory>[0]["swaps"]) {
-  document.body.innerHTML = "";
-  const element = document.createElement("div");
-  document.body.append(element);
+  const root = mount();
   await act(async () =>
-    createRoot(element).render(
+    root.render(
       <PastSwapHistory
         swaps={swaps}
         status={{ type: "ready" }}
@@ -107,11 +118,9 @@ async function click(selector: string) {
 async function details(
   swap: Parameters<typeof SwapRecordDetailsDialog>[0]["swap"],
 ) {
-  document.body.innerHTML = "";
-  const element = document.createElement("div");
-  document.body.append(element);
+  const root = mount();
   await act(async () =>
-    createRoot(element).render(
+    root.render(
       <SwapRecordDetailsDialog swap={swap} open onClose={() => {}} />,
     ),
   );
@@ -350,10 +359,7 @@ describe("PastSwapHistory", () => {
   });
 
   it("shows the swap of the open details as the list has it now", async () => {
-    document.body.innerHTML = "";
-    const element = document.createElement("div");
-    document.body.append(element);
-    const root = createRoot(element);
+    const root = mount();
     const render = (swap: PastSwap) =>
       act(async () =>
         root.render(
@@ -373,7 +379,6 @@ describe("PastSwapHistory", () => {
     );
     expect(dialog?.textContent).toContain("4new-address");
     expect(dialog?.textContent).not.toContain("4receive-address");
-    await act(async () => root.unmount());
   });
 });
 

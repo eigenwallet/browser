@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { SwapSetupErrorKind } from "gui-shared/models";
 import { act } from "react";
-import { createRoot } from "react-dom/client";
+import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import SwapSetupFailureDialog from "./SwapSetupFailureDialog";
 import {
@@ -13,7 +13,11 @@ import {
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true;
 
-afterEach(() => {
+const roots: Root[] = [];
+afterEach(async () => {
+  await act(async () => {
+    for (const root of roots.splice(0)) root.unmount();
+  });
   document.body.innerHTML = "";
 });
 
@@ -21,6 +25,7 @@ async function show(element: React.ReactElement) {
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
+  roots.push(root);
   await act(async () => root.render(element));
   return root;
 }
