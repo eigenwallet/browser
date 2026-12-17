@@ -45,10 +45,15 @@ struct Inner {
     client: esplora::Client,
     cache_key: String,
     subscriptions: RefCell<HashMap<(Txid, ScriptBuf), watch::Sender<ScriptStatus>>>,
+    funds_updates: watch::Sender<()>,
     requires_full_scan: bool,
 }
 
 impl BitcoinWallet {
+    pub fn funds_updates(&self) -> watch::Receiver<()> {
+        self.0.funds_updates.subscribe()
+    }
+
     pub fn network(&self) -> Result<Network> {
         Ok(self
             .0
@@ -159,6 +164,7 @@ impl BitcoinWallet {
             client,
             cache_key,
             subscriptions: RefCell::new(HashMap::new()),
+            funds_updates: watch::channel(()).0,
             requires_full_scan: requires_full_scan(origin, scanned),
         })))
     }
@@ -268,6 +274,7 @@ impl BitcoinWallet {
                 wallet_status_snapshot(wallet, apollo)
             })?
             .context("Failed to apply the chain update")?;
+        self.0.funds_updates.send_replace(());
 
         self.persist_staged().await?;
         mark_full_scan(&self.0.cache_key).await?;
@@ -329,6 +336,7 @@ impl BitcoinWallet {
 
         self.with_wallet(|wallet| wallet.apply_update(update))?
             .context("Failed to apply the chain update")?;
+        self.0.funds_updates.send_replace(());
 
         self.persist_staged().await
     }

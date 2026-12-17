@@ -8,6 +8,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 mod btc_wallet;
 mod esplora;
+mod funds;
 mod wallet;
 
 pub use btc_wallet::lock_fee::{

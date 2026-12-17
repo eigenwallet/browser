@@ -9,6 +9,26 @@ use swap_bob::EventLoopHandle;
 
 const MAKER_ADMISSION_NETWORK_DEADLINE: Duration = Duration::from_secs(60);
 
+pub(super) fn admission_keys() -> Result<transport::AdmissionKeys> {
+    Ok(transport::AdmissionKeys {
+        identity: open_wallet::identity()?,
+        funds_updates: open_wallet::bitcoin()?.funds_updates(),
+        prove: |peer, request| {
+            anyhow::ensure!(
+                open_wallet::identity()?.public().to_peer_id() == peer,
+                "The open wallet changed"
+            );
+            let wallet = open_wallet::bitcoin()?;
+            wallet.prove_funds(
+                request.challenge(wallet.network()?),
+                request.min_sats,
+                request.min_confirmations,
+                request.max_inputs,
+            )
+        },
+    })
+}
+
 enum MakerAdmission {
     Connected,
     LeaseRefused,
@@ -28,7 +48,7 @@ where
 
     loop {
         let refusals = transport::captcha_refusal_receivers(&maker.multiaddrs);
-        transport::ensure_lease(maker, &open_wallet::identity()?, true, emitter).await?;
+        transport::ensure_lease(maker, &admission_keys()?, true, emitter).await?;
         let connection = peer_connection_receiver(maker.peer_id);
         handle
             .refresh()

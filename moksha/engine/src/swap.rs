@@ -245,7 +245,7 @@ pub async fn solve_captcha(
 ) -> Result<()> {
     let (mut session, maker) = connect(maker_addrs, Default::default(), emitter).await?;
     let emitter = emitter.clone();
-    let taker = open_wallet::identity()?;
+    let taker = admission::admission_keys()?;
     wasm_bindgen_futures::spawn_local(async move {
         let result = transport::ensure_lease(&maker, &taker, false, &emitter).await;
         let result = match result {

@@ -2911,10 +2911,12 @@ dependencies = [
  "tokio",
  "tracing",
  "url",
+ "utxo-ownership-proof",
  "uuid",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+ "web-time",
 ]
 
 [[package]]
