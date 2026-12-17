@@ -550,7 +550,7 @@ it("says that it waits for the maker, until the setup error replaces it", async 
   expect(testId("swap-setup-stopped-offered-swap")).toBeNull();
 });
 
-it("shows a CAPTCHA only when a swap start waits for it", async () => {
+it("offers Solve CAPTCHA when a swap start waits and opens the dialog on click", async () => {
   stubBrowser();
   const store = makeStore();
   holdWebsiteStart(store, "deposit");
@@ -570,9 +570,16 @@ it("shows a CAPTCHA only when a swap start waits for it", async () => {
       }),
     );
   });
+  expect(testId("captcha-reopen")).toBeNull();
   expect(testId("maker-captcha-modal")).toBeNull();
 
   await act(async () => waitForOffer(store));
+  expect(testId("captcha-reopen")).not.toBeNull();
+  expect(testId("maker-captcha-modal")).toBeNull();
+
+  await act(async () => {
+    (testId("captcha-reopen") as HTMLElement).click();
+  });
   expect(testId("maker-captcha-modal")).not.toBeNull();
 });
 
