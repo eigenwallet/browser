@@ -211,29 +211,55 @@ jobs:
         if: always()
         run: just moksha test prune
 
+  moksha_headless_tests:
+    name: Moksha / list headless swaps
+    runs-on: [self-hosted, ubuntu-22.04]
+    timeout-minutes: 10
+    if: github.event_name == 'push' || !github.event.pull_request.draft
+    outputs:
+      tests: ${{ steps.list.outputs.tests }}
+    steps:
+      - uses: actions/checkout@v4.4.0
+      - uses: taiki-e/install-action@v2.90.3
+        with:
+          tool: just@1.42.4
+      - id: list
+        shell: bash
+        run: |
+          tests=$(just moksha test _headless-tests | jq -Rsc '
+            split("\n") | map(select(length > 0) | ltrimstr("swap/tests/") | rtrimstr(".rs"))
+            | if length == 0 then error("no headless swap tests discovered") else . end')
+          echo "tests=$tests" >> "$GITHUB_OUTPUT"
+
   moksha_headless_swaps:
-    name: Moksha / headless swaps (${{ matrix.shard }}/4)
+    name: Moksha / headless swap (${{ matrix.test_name }})
+    needs: [moksha_headless_tests]
     runs-on: [self-hosted, ubuntu-22.04]
     timeout-minutes: 120
-    if: github.event_name == 'push' || !github.event.pull_request.draft
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        test_name: ${{ fromJSON(needs.moksha_headless_tests.outputs.tests) }}
     steps:
       - uses: actions/checkout@v4.4.0
       - uses: $/.github/actions/setup-build-environment
         with:
           host: ubuntu-22.04
           wasm: "true"
-      - name: Run headless swap shard ${{ matrix.shard }}/4
-        run: just moksha test e2e-headless-shard ${{ matrix.shard }} 4
-      - name: Upload shard logs on failure
-        if: ${{ !success() }}
+      - name: Run headless swap
+        shell: bash
+        env:
+          TEST_NAME: ${{ matrix.test_name }}
+        run: |
+          trap 'rm -f "target/debug/deps/$TEST_NAME"-????????????????' EXIT
+          mkdir -p target/moksha-headless
+          just moksha test e2e-headless "$TEST_NAME" 2>&1 | tee "target/moksha-headless/$TEST_NAME.log"
+      - name: Upload swap log on failure
+        if: failure()
         uses: actions/upload-artifact@v4.6.2
         with:
-          name: moksha-headless-shard-${{ matrix.shard }}
-          path: target/moksha-headless
+          name: moksha-headless-${{ matrix.test_name }}
+          path: target/moksha-headless/${{ matrix.test_name }}.log
           retention-days: 14
       - name: Prune leftover Docker containers
         if: always()
@@ -252,6 +278,7 @@ jobs:
       - moksha_build
       - moksha_firefox_unit
       - moksha_ui_e2e
+      - moksha_headless_tests
       - moksha_headless_swaps
     steps:
       - name: Fail if any required job did not succeed
