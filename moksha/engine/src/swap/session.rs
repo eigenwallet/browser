@@ -80,8 +80,9 @@ fn start_event_loop(
         emitter.clone(),
     )?;
 
-    let identity = open_wallet::identity()?;
-    let (transport, relay) = transport::build(&identity, emitter.clone())?;
+    let taker = super::admission::admission_keys()?;
+    let (transport, relay) = transport::build(&taker, emitter.clone())?;
+    let identity = taker.identity;
 
     let behaviour = Behaviour::new(
         env_config,
