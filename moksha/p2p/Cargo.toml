@@ -19,7 +19,8 @@ moksha-store = { path = "../store" }
 moksha-time = { path = "../time" }
 
 anyhow = "1"
-bitcoin = "0.32"
+bitcoin = { version = "0.32", features = ["serde"] }
+utxo-ownership-proof = { path = "../../utxo-ownership-proof" }
 data-encoding = "2"
 futures = "0.3"
 serde = { version = "1", features = ["derive"] }
@@ -30,6 +31,7 @@ tokio = { version = "1", default-features = false, features = ["sync"] }
 tracing = "0.1"
 url = "2"
 uuid = { version = "1", features = ["v4", "js"] }
+web-time = "1"
 js-sys = "0.3"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"

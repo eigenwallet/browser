@@ -1,7 +1,10 @@
+mod funds;
 use anyhow::{bail, ensure, Context, Result};
 use bitcoin::hex::FromHex;
 use core::time::Duration;
 use data_encoding::BASE64URL_NOPAD;
+pub use funds::{AdmissionKeys, FundsRequest};
+use funds::{ProvenUtxo, UtxoProofOffer};
 use futures::channel::oneshot;
 use futures::future::{BoxFuture, LocalBoxFuture};
 use futures::{
@@ -41,6 +44,7 @@ enum ServerControl {
         timeout_secs: u64,
         captcha: CaptchaOffer,
         peer_signature: Option<PeerSignatureOffer>,
+        utxo_proof: Option<UtxoProofOffer>,
     },
     Authorized {
         request_id: String,
@@ -73,16 +77,28 @@ struct PeerSignatureOffer {
 }
 
 #[derive(Serialize)]
+struct PeerSignature {
+    public_key: String,
+    signature: String,
+}
+
+#[derive(Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum ClientControl {
+    SubmitUtxoProof {
+        request_id: String,
+        utxos: Vec<ProvenUtxo>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        peer_signature: Option<PeerSignature>,
+    },
     SubmitCaptcha {
         request_id: String,
         token: String,
     },
     SubmitPeerSignature {
         request_id: String,
-        public_key: String,
-        signature: String,
+        #[serde(flatten)]
+        proof: PeerSignature,
     },
     Cancel {
         request_id: String,
@@ -94,11 +110,13 @@ enum ClientControl {
 enum VerificationMethod {
     Captcha,
     PeerSignature,
+    UtxoProof,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum DeclineReason {
+    InsufficientFunds,
     NotTrusted,
     InvalidProof,
     Unavailable,
@@ -107,6 +125,7 @@ enum DeclineReason {
 impl fmt::Display for DeclineReason {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
+            Self::InsufficientFunds => "insufficient funds",
             Self::NotTrusted => "this wallet is not on the maker's trusted peer list",
             Self::InvalidProof => "the proof was invalid or expired",
             Self::Unavailable => "verification is unavailable",
@@ -161,12 +180,14 @@ fn verification_timed_out() -> CaptchaError {
 #[error("The swarm dial has no CAPTCHA reconnect lease")]
 pub(crate) struct NoCaptchaLease;
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, Copy, thiserror::Error)]
 #[error("The CAPTCHA was cancelled")]
 pub struct CaptchaCancelled;
 
+type LeaseResult = Result<Option<String>, CaptchaCancelled>;
+
 struct PeerProof {
-    identity: identity::Keypair,
+    keys: AdmissionKeys,
     maker: PeerId,
 }
 
@@ -190,7 +211,7 @@ impl ConnectionOutcome {
 
 enum CaptchaLeaseState {
     Available(String),
-    Solving(Vec<oneshot::Sender<Option<String>>>),
+    Solving(Vec<oneshot::Sender<LeaseResult>>),
     Discarded,
 }
 
@@ -210,7 +231,7 @@ type OpenLeaseSocket = fn(Multiaddr) -> LocalBoxFuture<'static, Result<LeaseSock
 
 enum EnsureLeaseAction {
     Ready,
-    Wait(oneshot::Receiver<Option<String>>),
+    Wait(oneshot::Receiver<LeaseResult>),
     Solve(CaptchaSolve),
 }
 
@@ -218,6 +239,7 @@ struct ChallengePrompt {
     request_id: String,
     site_key: String,
     timeout_secs: u64,
+    funds: Option<(UtxoProofOffer, PeerProof)>,
 }
 
 enum CaptchaOutcome {
@@ -332,7 +354,7 @@ fn is_websocket(address: &Multiaddr) -> bool {
 }
 
 pub fn build<E>(
-    identity: &identity::Keypair,
+    keys: &AdmissionKeys,
     emitter: E,
 ) -> Result<(
     libp2p::core::transport::Boxed<(PeerId, StreamMuxerBox)>,
@@ -341,7 +363,8 @@ pub fn build<E>(
 where
     E: Emitter + Clone + Send + Sync + 'static,
 {
-    let taker = identity.clone();
+    let identity = &keys.identity;
+    let taker = keys.clone();
     let websocket_transport = LeaseDialTransport.and_then(move |mut connection, endpoint| {
         let emitter = emitter.clone();
         let taker = taker.clone();
@@ -435,9 +458,8 @@ async fn dial_captcha_guard(
 }
 
 fn captcha_dial_address(remote_address: &Multiaddr) -> Multiaddr {
-    let lease = match captcha_lease_action(remote_address) {
-        CaptchaLeaseAction::Resume(lease) => lease,
-        CaptchaLeaseAction::Wait | CaptchaLeaseAction::Missing => String::new(),
+    let CaptchaLeaseAction::Resume(lease) = captcha_lease_action(remote_address) else {
+        return remote_address.clone();
     };
     let path = format!("{CAPTCHA_PATH}?lease={lease}");
     remote_address
@@ -467,7 +489,7 @@ async fn complete_captcha_handshake<C, E>(
     connection: &mut C,
     emitter: &E,
     remote_address: &Multiaddr,
-    taker: &identity::Keypair,
+    taker: &AdmissionKeys,
     open_socket: OpenLeaseSocket,
 ) -> Result<()>
 where
@@ -505,7 +527,7 @@ async fn captcha_handshake<C, E>(
     connection: &mut C,
     emitter: &E,
     remote_address: &Multiaddr,
-    taker: &identity::Keypair,
+    taker: &AdmissionKeys,
     open_socket: OpenLeaseSocket,
 ) -> Result<()>
 where
@@ -551,7 +573,7 @@ where
 fn show_captcha<E>(
     remote_address: &Multiaddr,
     emitter: &E,
-    taker: &identity::Keypair,
+    taker: &AdmissionKeys,
     open_socket: OpenLeaseSocket,
 ) where
     E: Emitter + Clone + 'static,
@@ -633,7 +655,7 @@ fn open_lease_socket(remote_address: Multiaddr) -> LocalBoxFuture<'static, Resul
 
 pub async fn ensure_lease<E>(
     maker: &MakerAddress,
-    taker: &identity::Keypair,
+    taker: &AdmissionKeys,
     required: bool,
     emitter: &E,
 ) -> Result<()>
@@ -657,7 +679,7 @@ where
             EnsureLeaseAction::Wait(waiter) => {
                 let lease = waiter
                     .await
-                    .context("The in-flight CAPTCHA attempt was dropped")?;
+                    .context("The in-flight CAPTCHA attempt was dropped")??;
                 if lease.is_some() {
                     return Ok(());
                 }
@@ -681,7 +703,7 @@ async fn complete_captcha_solve<C, E>(
     connection: &mut C,
     emitter: &E,
     solve: CaptchaSolve,
-    proof: PeerProof,
+    mut proof: PeerProof,
     required: bool,
 ) -> Result<()>
 where
@@ -695,13 +717,20 @@ where
     )
     .await
     .map_err(|elapsed| anyhow::anyhow!("{elapsed}"))??;
-    let (request_id, timeout_secs, captcha, peer_signature) = match offer {
+    let (request_id, timeout_secs, captcha, peer_signature, utxo_proof) = match offer {
         ServerControl::ChallengeOffer {
             request_id,
             timeout_secs,
             captcha,
             peer_signature,
-        } => (request_id, timeout_secs, captcha, peer_signature),
+            utxo_proof,
+        } => (
+            request_id,
+            timeout_secs,
+            captcha,
+            peer_signature,
+            utxo_proof,
+        ),
         ServerControl::Authorized {
             request_id: _,
             lease,
@@ -724,20 +753,34 @@ where
         "The CAPTCHA guard asked for a {timeout_secs}s challenge, longer than the supported \
          {MAX_CAPTCHA_TIMEOUT_SECS}s window"
     );
-    let mut running = vec![VerificationMethod::Captcha];
-    if let Some(offer) = peer_signature {
+    let started = web_time::Instant::now();
+    let mut running = Vec::new();
+    let signature = peer_signature.and_then(|offer| {
         match peer_signature_submission(&proof, &request_id, offer) {
-            Ok(Some(submission)) => {
-                send_control(connection, &submission).await?;
-                running.push(VerificationMethod::PeerSignature);
+            Ok(signature) => signature,
+            Err(_) => {
+                tracing::warn!("Could not prepare the peer signature");
+                None
             }
-            Ok(None) => {}
-            Err(_) => tracing::warn!(
-                method = ?VerificationMethod::PeerSignature,
-                "Could not prepare a verification method; the other methods continue",
-            ),
         }
+    });
+    let mut pending_offer = utxo_proof;
+    let automatic = submit_proofs(
+        connection,
+        &request_id,
+        &mut proof,
+        signature,
+        &mut pending_offer,
+        &mut running,
+    );
+    if let Some(outcome) = swap_p2p::timer::timeout(Duration::from_secs(timeout_secs), automatic)
+        .await
+        .context(verification_timed_out())??
+    {
+        return finish_captcha_answer(solve, outcome).await;
     }
+    running.push(VerificationMethod::Captcha);
+    let timeout_secs = timeout_secs.saturating_sub(started.elapsed().as_secs());
     tracing::info!(
         timeout_secs,
         required,
@@ -748,8 +791,77 @@ where
         request_id,
         site_key: captcha.site_key,
         timeout_secs,
+        funds: pending_offer.map(|offer| (offer, proof)),
     };
     solve_captcha(connection, emitter, solve, prompt, running, required).await
+}
+
+async fn submit_proofs<C>(
+    connection: &mut C,
+    request_id: &str,
+    proof: &mut PeerProof,
+    mut signature: Option<PeerSignature>,
+    funds: &mut Option<UtxoProofOffer>,
+    running: &mut Vec<VerificationMethod>,
+) -> Result<Option<CaptchaOutcome>>
+where
+    C: AsyncRead + AsyncWrite + Unpin,
+{
+    let wait_for_proofs = funds.is_some();
+    if signature.is_some() {
+        running.push(VerificationMethod::PeerSignature);
+    }
+    loop {
+        let utxos = funds.take().and_then(|offer| {
+            proof.keys.funds_updates.mark_unchanged();
+            match offer.submission(proof, request_id) {
+                Ok(Some(utxos)) => Some(utxos),
+                Ok(None) => {
+                    *funds = Some(offer);
+                    None
+                }
+                Err(_) => {
+                    tracing::warn!("Could not prepare the UTXO proof");
+                    None
+                }
+            }
+        });
+        let submission = match (utxos, signature.take()) {
+            (Some(utxos), peer_signature) => {
+                running.push(VerificationMethod::UtxoProof);
+                ClientControl::SubmitUtxoProof {
+                    request_id: request_id.to_owned(),
+                    utxos,
+                    peer_signature,
+                }
+            }
+            (None, Some(proof)) => ClientControl::SubmitPeerSignature {
+                request_id: request_id.to_owned(),
+                proof,
+            },
+            (None, None) => return Ok(None),
+        };
+        send_control(connection, &submission).await?;
+        while wait_for_proofs && !running.is_empty() {
+            let message = receive_control(connection).await?;
+            let ServerControl::MethodDeclined {
+                request_id: id,
+                method,
+                ..
+            } = message
+            else {
+                return captcha_outcome(message, request_id).map(Some);
+            };
+            ensure!(
+                id == request_id && running.contains(&method),
+                "Unexpected verification decline"
+            );
+            running.retain(|pending| *pending != method);
+        }
+        if funds.is_none() || !proof.keys.funds_updates.borrow().has_changed() {
+            return Ok(None);
+        }
+    }
 }
 
 async fn solve_captcha<C, E>(
@@ -766,29 +878,25 @@ where
 {
     let page_request_id = Uuid::new_v4().to_string();
     let completion = CaptchaCompletion::new(emitter, &page_request_id);
-    let mut cancelled = false;
     let result = swap_p2p::timer::timeout(Duration::from_secs(prompt.timeout_secs), async {
         let answer = answer_captcha(
             connection,
             emitter,
             &page_request_id,
-            &prompt,
+            prompt,
             running,
             required,
         )
         .await?;
-        cancelled = matches!(answer, CaptchaOutcome::Cancelled);
         finish_captcha_answer(solve, answer).await
     })
     .await
     .context(verification_timed_out())
     .and_then(|result| result);
-    let resolution = if cancelled {
-        CaptchaResolution::Cancelled
-    } else if let Err(error) = &result {
-        CaptchaResolution::Failed(format!("{error:#}"))
-    } else {
-        CaptchaResolution::Verified
+    let resolution = match &result {
+        Err(error) if error.is::<CaptchaCancelled>() => CaptchaResolution::Cancelled,
+        Err(error) => CaptchaResolution::Failed(format!("{error:#}")),
+        Ok(()) => CaptchaResolution::Verified,
     };
     completion.finish(resolution);
     result
@@ -796,8 +904,11 @@ where
 
 async fn finish_captcha_answer(solve: CaptchaSolve, answer: CaptchaOutcome) -> Result<()> {
     match answer {
-        CaptchaOutcome::Cancelled => {
-            solve.finish(None).await?;
+        CaptchaOutcome::Cancelled
+        | CaptchaOutcome::Rejected {
+            reason: RejectionReason::Cancelled,
+        } => {
+            solve.cancel();
             Err(CaptchaCancelled.into())
         }
         CaptchaOutcome::Authorized { lease, connection } => {
@@ -887,7 +998,7 @@ async fn persist_captcha_lease(remote_address: &Multiaddr, lease: String) -> Res
     validate_captcha_lease(&lease)?;
     let lease_scope = captcha_lease_scope(remote_address);
     let persistence = spawn_captcha_lease_put(lease_scope, lease.clone());
-    finish_captcha_solve(remote_address, Some(lease));
+    finish_captcha_solve(remote_address, Ok(Some(lease)));
     await_captcha_lease_cache(persistence, "store").await;
     Ok(())
 }
@@ -919,7 +1030,7 @@ async fn discard_captcha_lease(remote_address: &Multiaddr) -> Result<()> {
     Ok(())
 }
 
-fn finish_captcha_solve(remote_address: &Multiaddr, lease: Option<String>) {
+fn finish_captcha_solve(remote_address: &Multiaddr, result: LeaseResult) {
     let lease_scope = captcha_lease_scope(remote_address);
     let waiters = CAPTCHA_LEASES.with(|leases| {
         let mut leases = leases.borrow_mut();
@@ -927,13 +1038,13 @@ fn finish_captcha_solve(remote_address: &Multiaddr, lease: Option<String>) {
             Some(CaptchaLeaseState::Solving(waiters)) => waiters,
             _ => Vec::new(),
         };
-        if let Some(lease) = lease.clone() {
-            leases.insert(lease_scope, CaptchaLeaseState::Available(lease));
+        if let Ok(Some(lease)) = &result {
+            leases.insert(lease_scope, CaptchaLeaseState::Available(lease.clone()));
         }
         waiters
     });
     for waiter in waiters {
-        let _ = waiter.send(lease.clone());
+        let _ = waiter.send(result.clone());
     }
 }
 
@@ -1043,19 +1154,24 @@ impl CaptchaSolve {
         let persistence = lease
             .as_ref()
             .map(|lease| spawn_captcha_lease_put(self.remote_address.clone(), lease.clone()));
-        finish_captcha_solve(&self.remote_address, lease);
+        finish_captcha_solve(&self.remote_address, Ok(lease));
         self.finished = true;
         if let Some(persistence) = persistence {
             await_captcha_lease_cache(persistence, "store").await;
         }
         Ok(())
     }
+
+    fn cancel(mut self) {
+        finish_captcha_solve(&self.remote_address, Err(CaptchaCancelled));
+        self.finished = true;
+    }
 }
 
 impl Drop for CaptchaSolve {
     fn drop(&mut self) {
         if !self.finished {
-            finish_captcha_solve(&self.remote_address, None);
+            finish_captcha_solve(&self.remote_address, Ok(None));
         }
     }
 }
@@ -1092,7 +1208,7 @@ async fn answer_captcha<C, E>(
     connection: &mut C,
     emitter: &E,
     page_request_id: &str,
-    prompt: &ChallengePrompt,
+    prompt: ChallengePrompt,
     mut running: Vec<VerificationMethod>,
     required: bool,
 ) -> Result<CaptchaOutcome>
@@ -1116,10 +1232,18 @@ where
     };
     let captcha = crate::captcha::await_captcha_response(emitter, challenge.clone()).fuse();
     let mut captcha = std::pin::pin!(captcha);
+    let funds = async {
+        let (offer, proof) = prompt.funds?;
+        offer.after_sync(proof, &prompt.request_id).await
+    }
+    .fuse();
+    let mut funds = std::pin::pin!(funds);
     let mut closed = false;
+    let mut queued_captcha = None;
     loop {
         futures::select_biased! {
             token = captcha => {
+                funds.set(futures::future::Fuse::terminated());
                 let Some(token) = token? else {
                     closed = true;
                     running.retain(|method| *method != VerificationMethod::Captcha);
@@ -1128,19 +1252,20 @@ where
                         page_request_id,
                         CaptchaResolution::Cancelled,
                     );
-                    if running.is_empty() {
+                    if running.is_empty() || running.contains(&VerificationMethod::UtxoProof) {
                         return cancel_admission(&mut writer, &prompt.request_id).await;
                     }
                     continue;
                 };
-                send_control(
-                    &mut writer,
-                    &ClientControl::SubmitCaptcha {
-                        request_id: prompt.request_id.clone(),
-                        token,
-                    },
-                )
-                .await?;
+                let answer = ClientControl::SubmitCaptcha {
+                    request_id: prompt.request_id.clone(),
+                    token,
+                };
+                if running.contains(&VerificationMethod::UtxoProof) {
+                    queued_captcha = Some(answer);
+                } else {
+                    send_control(&mut writer, &answer).await?;
+                }
             }
             message = messages.select_next_some() => {
                 let message = message?;
@@ -1162,6 +1287,11 @@ where
                     "The maker declined a verification method",
                 );
                 running.retain(|running| *running != method);
+                if method == VerificationMethod::UtxoProof {
+                    if let Some(answer) = queued_captcha.take() {
+                        send_control(&mut writer, &answer).await?;
+                    }
+                }
                 if method == VerificationMethod::Captcha {
                     crate::captcha::finish_captcha(
                         emitter,
@@ -1172,7 +1302,7 @@ where
                     );
                     captcha.set(futures::future::Fuse::terminated());
                 }
-                if running == [VerificationMethod::Captcha] {
+                if challenge.other_methods_running && running == [VerificationMethod::Captcha] {
                     crate::captcha::update_captcha(
                         emitter,
                         CaptchaChallenge {
@@ -1189,6 +1319,12 @@ where
                     CaptchaError::Rejected("The maker declined every verification method".into())
                 );
             }
+            submission = funds => {
+                if let Some(submission) = submission {
+                    send_control(&mut writer, &submission).await?;
+                    running.push(VerificationMethod::UtxoProof);
+                }
+            }
         }
     }
 }
@@ -1197,17 +1333,20 @@ async fn cancel_admission<W>(writer: &mut W, request_id: &str) -> Result<Captcha
 where
     W: AsyncWrite + Unpin,
 {
-    send_control(
+    if let Err(error) = send_control(
         writer,
         &ClientControl::Cancel {
             request_id: request_id.to_owned(),
         },
     )
-    .await?;
+    .await
+    {
+        tracing::debug!(%error, "Could not send cancellation to the guard");
+    }
     Ok(CaptchaOutcome::Cancelled)
 }
 
-fn peer_proof(taker: &identity::Keypair, remote_address: &Multiaddr) -> Result<PeerProof> {
+fn peer_proof(taker: &AdmissionKeys, remote_address: &Multiaddr) -> Result<PeerProof> {
     let maker = remote_address
         .iter()
         .find_map(|protocol| match protocol {
@@ -1216,7 +1355,7 @@ fn peer_proof(taker: &identity::Keypair, remote_address: &Multiaddr) -> Result<P
         })
         .context("The guarded address does not name the maker's peer id")?;
     Ok(PeerProof {
-        identity: taker.clone(),
+        keys: taker.clone(),
         maker,
     })
 }
@@ -1225,7 +1364,7 @@ fn peer_signature_submission(
     proof: &PeerProof,
     request_id: &str,
     offer: PeerSignatureOffer,
-) -> Result<Option<ClientControl>> {
+) -> Result<Option<PeerSignature>> {
     if offer.maker_peer_id != proof.maker.to_string() {
         tracing::warn!("The guard asked for a peer signature for another maker");
         return Ok(None);
@@ -1233,6 +1372,7 @@ fn peer_signature_submission(
     let nonce = <[u8; 32]>::from_hex(&offer.nonce)
         .context("The peer signature challenge nonce is invalid")?;
     let signature = proof
+        .keys
         .identity
         .sign(&peer_signature_payload(
             &proof.maker,
@@ -1241,9 +1381,8 @@ fn peer_signature_submission(
             offer.expires_at,
         )?)
         .context("Could not sign the peer signature challenge")?;
-    Ok(Some(ClientControl::SubmitPeerSignature {
-        request_id: request_id.to_owned(),
-        public_key: BASE64URL_NOPAD.encode(&proof.identity.public().encode_protobuf()),
+    Ok(Some(PeerSignature {
+        public_key: BASE64URL_NOPAD.encode(&proof.keys.identity.public().encode_protobuf()),
         signature: BASE64URL_NOPAD.encode(&signature),
     }))
 }

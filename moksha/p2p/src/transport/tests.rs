@@ -295,7 +295,7 @@ fn guarded_paths_and_maker_addresses_parse_strictly() {
 }
 
 #[wasm_bindgen_test::wasm_bindgen_test]
-fn the_dial_address_carries_the_stored_lease_or_an_empty_one() {
+fn a_fresh_dial_requests_all_methods_and_a_redial_sends_the_lease() {
     let remote_address = guarded_address("dial.example");
     forget_captcha_lease(&remote_address);
     let dial_path = || {
@@ -308,7 +308,14 @@ fn the_dial_address_carries_the_stored_lease_or_an_empty_one() {
             .expect("the dial address should keep its WebSocket path")
     };
 
-    assert_eq!(dial_path(), "/captcha-protected?lease=");
+    assert_eq!(dial_path(), CAPTCHA_PATH);
+    let EnsureLeaseAction::Solve(solve) =
+        captcha_ensure_action(std::slice::from_ref(&remote_address))
+    else {
+        panic!("expected a new challenge");
+    };
+    assert_eq!(dial_path(), CAPTCHA_PATH);
+    drop(solve);
     remember_captcha_lease(&remote_address, "stored-lease".to_owned()).expect("remember lease");
     assert_eq!(dial_path(), "/captcha-protected?lease=stored-lease");
     forget_captcha_lease(&remote_address);
@@ -736,7 +743,7 @@ async fn ensure_lease_shares_one_scripted_solve_and_keeps_required() {
     .await
     .expect("the solve should authorize");
     assert_eq!(
-        waiter.await.expect("the waiter should finish"),
+        waiter.await.expect("the waiter should finish").unwrap(),
         Some("shared-lease".to_owned())
     );
     assert!(matches!(
@@ -944,8 +951,10 @@ fn protocol_fixtures_match_the_guard() {
         },
         ClientControl::SubmitPeerSignature {
             request_id: "request-id".to_owned(),
-            public_key: "public-key".to_owned(),
-            signature: "signature".to_owned(),
+            proof: PeerSignature {
+                public_key: "public-key".to_owned(),
+                signature: "signature".to_owned(),
+            },
         },
     ]
     .map(|message| serde_json::to_value(message).unwrap());
@@ -1152,13 +1161,19 @@ async fn a_peer_signature_admits_while_the_captcha_is_shown() {
     assert_eq!(controls.len(), 1);
     assert_eq!(controls[0]["type"], "submit_peer_signature");
     assert_eq!(controls[0]["request_id"], GUARD_REQUEST_ID);
+    assert_peer_signature(&controls[0]);
+    assert_lease(&remote_address, "trusted-lease");
+    forget_captcha_lease(&remote_address);
+}
+
+fn assert_peer_signature(signature: &serde_json::Value) {
     let public_key = identity::PublicKey::try_decode_protobuf(
         &BASE64URL_NOPAD
-            .decode(controls[0]["public_key"].as_str().unwrap().as_bytes())
+            .decode(signature["public_key"].as_str().unwrap().as_bytes())
             .unwrap(),
     )
     .unwrap();
-    assert_eq!(public_key, taker().public());
+    assert_eq!(public_key, taker().identity.public());
     let payload = peer_signature_payload(
         &MAKER_PEER.parse().unwrap(),
         GUARD_REQUEST_ID,
@@ -1169,11 +1184,9 @@ async fn a_peer_signature_admits_while_the_captcha_is_shown() {
     assert!(public_key.verify(
         &payload,
         &BASE64URL_NOPAD
-            .decode(controls[0]["signature"].as_str().unwrap().as_bytes())
+            .decode(signature["signature"].as_str().unwrap().as_bytes())
             .unwrap()
     ));
-    assert_lease(&remote_address, "trusted-lease");
-    forget_captcha_lease(&remote_address);
 }
 
 #[wasm_bindgen_test::wasm_bindgen_test]
@@ -1303,8 +1316,13 @@ fn offer(timeout_secs: u64, peer_signature: Option<&str>) -> serde_json::Value {
     offer
 }
 
-fn taker() -> identity::Keypair {
-    identity::Keypair::ed25519_from_bytes([7; 32]).expect("the test identity should decode")
+fn taker() -> AdmissionKeys {
+    AdmissionKeys {
+        identity: identity::Keypair::ed25519_from_bytes([7; 32])
+            .expect("the test identity should decode"),
+        prove: |_, _| Ok(Vec::new()),
+        funds_updates: watch::channel(()).1,
+    }
 }
 
 fn proof(remote_address: &Multiaddr) -> PeerProof {
@@ -1441,4 +1459,324 @@ fn remember_captcha_lease(remote_address: &Multiaddr, lease: String) -> Result<(
             .insert(lease_scope, CaptchaLeaseState::Available(lease));
     });
     Ok(())
+}
+
+fn funds_offer() -> serde_json::Value {
+    let mut challenge = offer(120, Some(MAKER_PEER));
+    challenge["utxo_proof"] = serde_json::json!({
+        "maker_peer_id": MAKER_PEER,
+        "nonce": data_encoding::HEXLOWER.encode(&std::array::from_fn::<_, 32, _>(|i| i as u8)),
+        "expires_at": 4_000_000_000u64,
+        "min_sats": 150_000,
+        "min_confirmations": 0,
+        "max_inputs": 10,
+    });
+    challenge
+}
+
+fn sign_funds(
+    request: &FundsRequest,
+) -> Result<
+    Vec<(
+        bitcoin::OutPoint,
+        bitcoin::TxOut,
+        utxo_ownership_proof::OwnershipProof,
+    )>,
+> {
+    use bitcoin::hashes::Hash;
+    use bitcoin::{Amount, Network, OutPoint, ScriptBuf, TxOut, Txid, WPubkeyHash};
+    assert_eq!(request.min_confirmations, 0);
+    let key = bitcoin::secp256k1::SecretKey::from_slice(&[1; 32])?;
+    let proof = utxo_ownership_proof::sign(&key, request.challenge(Network::Bitcoin));
+    Ok(vec![(
+        OutPoint::new(Txid::from_byte_array([0x11; 32]), 0),
+        TxOut {
+            value: Amount::from_sat(150_000),
+            script_pubkey: ScriptBuf::new_p2wpkh(&WPubkeyHash::hash(&proof.public_key.serialize())),
+        },
+        proof,
+    )])
+}
+
+#[wasm_bindgen_test::wasm_bindgen_test]
+async fn utxo_proof_precedes_the_prompt() {
+    moksha_test_storage::install();
+    let fixtures: serde_json::Value =
+        serde_json::from_str(include_str!("../../tests/fixtures/captcha-control.json")).unwrap();
+    for (host, first_decline, fallback) in [
+        ("trusted-funded.example", None, false),
+        ("funded.example", Some("peer_signature"), false),
+        ("spent.example", Some("peer_signature"), true),
+        ("busy.example", Some("utxo_proof"), true),
+    ] {
+        let (address, solve) = solve_for(host);
+        let mut peer = proof(&address);
+        peer.keys.prove = |_, request| sign_funds(request);
+        let connection = SharedConnection::new(ScriptedConnection::offering(funds_offer()));
+        let mut socket = connection.clone();
+        let emitter = RecordingEmitter::answering("captcha-token");
+        let mut handshake = Box::pin(complete_captcha_solve(
+            &mut socket,
+            &emitter,
+            solve,
+            peer,
+            true,
+        ));
+        assert!(futures::poll!(handshake.as_mut()).is_pending());
+        assert_eq!(connection.types(), ["submit_utxo_proof"]);
+        let mut submission = written_controls(&connection.0.borrow()).remove(0);
+        let signature = submission
+            .as_object_mut()
+            .unwrap()
+            .remove("peer_signature")
+            .unwrap();
+        assert_peer_signature(&signature);
+        assert_eq!(submission, fixtures["bitcoin_funds_vector"]["submission"]);
+        assert!(emitter.events.borrow().is_empty());
+        if let Some(method) = first_decline {
+            let (reason, other, other_reason) = if method == "peer_signature" {
+                ("not_trusted", "utxo_proof", "insufficient_funds")
+            } else {
+                ("unavailable", "peer_signature", "not_trusted")
+            };
+            connection.0.borrow_mut().decline(method, reason);
+            assert!(futures::poll!(handshake.as_mut()).is_pending());
+            assert!(emitter.events.borrow().is_empty());
+            if fallback {
+                connection.0.borrow_mut().decline(other, other_reason);
+                assert!(futures::poll!(handshake.as_mut()).is_pending());
+                assert_eq!(connection.types(), ["submit_utxo_proof", "submit_captcha"]);
+            }
+        }
+        connection
+            .0
+            .borrow_mut()
+            .authorize("funds-lease", "accepted");
+        handshake.await.unwrap();
+        assert_eq!(emitter.events.borrow().is_empty(), !fallback);
+        assert_eq!(connection.types().len(), if fallback { 2 } else { 1 });
+        assert_lease(&address, "funds-lease");
+        forget_captcha_lease(&address);
+    }
+}
+
+#[wasm_bindgen_test::wasm_bindgen_test]
+async fn a_deposit_during_peer_verification_skips_the_prompt() {
+    moksha_test_storage::install();
+    let (address, solve) = solve_for("syncing.example");
+    let mut peer = proof(&address);
+    let (sync, updates) = watch::channel(());
+    peer.keys.funds_updates = updates;
+    peer.keys.prove = |_, request| {
+        thread_local! {
+            static FIRST: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+        }
+        if FIRST.replace(false) {
+            Ok(Vec::new())
+        } else {
+            sign_funds(request)
+        }
+    };
+    let emitter = RecordingEmitter::default();
+    let connection = SharedConnection::new(ScriptedConnection::offering(funds_offer()));
+    let mut socket = connection.clone();
+    let mut handshake = Box::pin(complete_captcha_solve(
+        &mut socket,
+        &emitter,
+        solve,
+        peer,
+        true,
+    ));
+    assert!(futures::poll!(handshake.as_mut()).is_pending());
+    assert_eq!(connection.types(), ["submit_peer_signature"]);
+    sync.send(()).unwrap();
+    connection
+        .0
+        .borrow_mut()
+        .decline("peer_signature", "not_trusted");
+    assert!(futures::poll!(handshake.as_mut()).is_pending());
+    assert_eq!(
+        connection.types(),
+        ["submit_peer_signature", "submit_utxo_proof"]
+    );
+    assert!(written_controls(&connection.0.borrow())[1]
+        .get("peer_signature")
+        .is_none());
+    connection
+        .0
+        .borrow_mut()
+        .authorize("funds-lease", "accepted");
+    handshake.await.unwrap();
+    assert!(emitter.events.borrow().is_empty());
+    assert_lease(&address, "funds-lease");
+    forget_captcha_lease(&address);
+}
+
+#[wasm_bindgen_test::wasm_bindgen_test]
+async fn a_deposit_can_resolve_an_open_captcha() {
+    enum Reply {
+        Wait,
+        Answer,
+        Cancel,
+    }
+    thread_local! {
+        static FUNDED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    moksha_test_storage::install();
+    for (host, declined, reply) in [
+        ("deposit.example", false, Reply::Wait),
+        ("unseen.example", true, Reply::Wait),
+        ("queue.example", false, Reply::Answer),
+        ("fallback.example", true, Reply::Answer),
+        ("cancel.example", false, Reply::Cancel),
+    ] {
+        let (address, solve) = solve_for(host);
+        let mut peer = proof(&address);
+        let (sync, updates) = watch::channel(());
+        peer.keys.funds_updates = updates;
+        FUNDED.set(false);
+        peer.keys.prove = |_, request| {
+            if FUNDED.get() {
+                sign_funds(request)
+            } else {
+                Ok(Vec::new())
+            }
+        };
+        let emitter = RecordingEmitter::default();
+        let connection = SharedConnection::new(ScriptedConnection::offering(funds_offer()));
+        connection
+            .0
+            .borrow_mut()
+            .decline("peer_signature", "not_trusted");
+        let mut socket = connection.clone();
+        let mut handshake = Box::pin(complete_captcha_solve(
+            &mut socket,
+            &emitter,
+            solve,
+            peer,
+            false,
+        ));
+        assert!(futures::poll!(handshake.as_mut()).is_pending());
+        let id = challenges(&emitter).remove(0);
+        let maker = MakerAddress::new(address.clone()).unwrap();
+        let keys = taker();
+        let mut waiter = Box::pin(ensure_lease(&maker, &keys, true, &emitter));
+        assert!(futures::poll!(waiter.as_mut()).is_pending());
+        sync.send(()).unwrap();
+        assert!(futures::poll!(handshake.as_mut()).is_pending());
+        assert_eq!(connection.types(), ["submit_peer_signature"]);
+        FUNDED.set(true);
+        sync.send(()).unwrap();
+        assert!(futures::poll!(handshake.as_mut()).is_pending());
+        sync.send_replace(());
+        assert!(futures::poll!(handshake.as_mut()).is_pending());
+        assert_eq!(
+            connection.types(),
+            ["submit_peer_signature", "submit_utxo_proof"]
+        );
+        if matches!(reply, Reply::Cancel) {
+            crate::captcha::resolve_captcha(&id, None).unwrap();
+            assert!(handshake.await.unwrap_err().is::<CaptchaCancelled>());
+            assert!(waiter.await.unwrap_err().is::<CaptchaCancelled>());
+            assert_eq!(connection.types().last().unwrap(), "cancel");
+            assert!(matches!(
+                captcha_lease_action(&address),
+                CaptchaLeaseAction::Missing
+            ));
+            continue;
+        }
+        if matches!(reply, Reply::Answer) {
+            crate::captcha::resolve_captcha(&id, Some("token".into())).unwrap();
+            assert!(futures::poll!(handshake.as_mut()).is_pending());
+            assert_eq!(
+                connection.types(),
+                ["submit_peer_signature", "submit_utxo_proof"]
+            );
+        }
+        if declined {
+            connection
+                .0
+                .borrow_mut()
+                .decline("utxo_proof", "invalid_proof");
+            assert!(futures::poll!(handshake.as_mut()).is_pending());
+            assert_eq!(challenges(&emitter), std::slice::from_ref(&id));
+            if matches!(reply, Reply::Wait) {
+                crate::captcha::resolve_captcha(&id, Some("token".into())).unwrap();
+                assert!(futures::poll!(handshake.as_mut()).is_pending());
+            }
+            assert_eq!(
+                connection.types(),
+                [
+                    "submit_peer_signature",
+                    "submit_utxo_proof",
+                    "submit_captcha"
+                ]
+            );
+        }
+        connection
+            .0
+            .borrow_mut()
+            .authorize("deposit-lease", "accepted");
+        handshake.await.unwrap();
+        waiter.await.unwrap();
+        if !declined {
+            assert_eq!(
+                connection.types(),
+                ["submit_peer_signature", "submit_utxo_proof"]
+            );
+        }
+        assert_eq!(
+            emitter.events.borrow().last(),
+            Some(&RecordedCaptchaEvent::Finished {
+                request_id: id,
+                resolution: CaptchaResolution::Verified,
+            })
+        );
+        assert_lease(&address, "deposit-lease");
+        forget_captcha_lease(&address);
+    }
+}
+
+#[wasm_bindgen_test::wasm_bindgen_test]
+async fn no_eligible_coins_goes_straight_to_captcha_after_peer_decline() {
+    moksha_test_storage::install();
+    let address = guarded_address("empty.example");
+    let mut connection = ScriptedConnection::offering(funds_offer());
+    connection.decline("peer_signature", "not_trusted");
+    connection.authorize("captcha-lease", "accepted");
+    solve_offer(
+        &address,
+        &mut connection,
+        &RecordingEmitter::answering("token"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        control_types(&connection),
+        ["submit_peer_signature", "submit_captcha"]
+    );
+    forget_captcha_lease(&address);
+}
+
+#[wasm_bindgen_test::wasm_bindgen_test]
+async fn a_funds_only_offer_needs_no_peer_signature() {
+    moksha_test_storage::install();
+    let (address, solve) = solve_for("funds-only.example");
+    let mut peer = proof(&address);
+    peer.keys.prove = |_, request| sign_funds(request);
+    let mut offer = funds_offer();
+    offer.as_object_mut().unwrap().remove("peer_signature");
+    let mut connection = ScriptedConnection::offering(offer);
+    connection.authorize("funds-lease", "accepted");
+    let emitter = RecordingEmitter::default();
+    complete_captcha_solve(&mut connection, &emitter, solve, peer, true)
+        .await
+        .unwrap();
+    assert_eq!(control_types(&connection), ["submit_utxo_proof"]);
+    assert!(written_controls(&connection)[0]
+        .get("peer_signature")
+        .is_none());
+    assert!(emitter.events.borrow().is_empty());
+    assert_lease(&address, "funds-lease");
+    forget_captcha_lease(&address);
 }
