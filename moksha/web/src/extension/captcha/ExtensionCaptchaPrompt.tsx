@@ -6,7 +6,10 @@ import { cancelCaptcha } from "@/engine-client/engine";
 import { selectDelegatedChallenges } from "@/state/captchaSlice";
 import { useBrowserSelector } from "@/state/store";
 import { selectConnectedOrigins } from "@/state/websitesSlice";
-import { openExtensionSite, usePreferredSwapSite } from "@/extension/sites/extensionSite";
+import {
+  openExtensionSite,
+  usePreferredSwapSite,
+} from "@/extension/sites/extensionSite";
 
 export default function ExtensionCaptchaPrompt({
   requestId,
@@ -37,10 +40,15 @@ export default function ExtensionCaptchaPrompt({
     }
   };
   return (
-    <Box data-testid="captcha-dialog" sx={{ display: "grid", gap: 2 }}>
+    <Box
+      data-testid="captcha-dialog"
+      sx={{ display: "flex", flexDirection: "column", gap: 2, flex: 1 }}
+    >
       <Box data-testid="extension-captcha-prompt">
         <Box sx={{ display: "flex", alignItems: "center", gap: 1.25 }}>
-          <VerifiedUserOutlined sx={{ color: "primary.main", fontSize: 28, flexShrink: 0 }} />
+          <VerifiedUserOutlined
+            sx={{ color: "primary.main", fontSize: 28, flexShrink: 0 }}
+          />
           <Typography component="h2" variant="h6">
             The maker needs a CAPTCHA
           </Typography>
@@ -49,22 +57,24 @@ export default function ExtensionCaptchaPrompt({
           Complete it on the swap website.
         </Typography>
       </Box>
-      {request.submitted ? (
-        <CircularProgressWithSubtitle description="Waiting for the maker…" />
-      ) : (
-        origins.map((origin) => (
-          <Button
-            key={origin}
-            variant="contained"
-            endIcon={<OpenInNew />}
-            sx={{ textTransform: "none", overflowWrap: "anywhere" }}
-            disabled={opening}
-            onClick={() => void open(origin)}
-          >
-            {`Open ${new URL(origin).hostname}`}
-          </Button>
-        ))
-      )}
+      <Box sx={{ display: "grid", gap: 2, my: "auto" }}>
+        {request.submitted ? (
+          <CircularProgressWithSubtitle description="Waiting for the maker…" />
+        ) : (
+          origins.map((origin) => (
+            <Button
+              key={origin}
+              variant="contained"
+              endIcon={<OpenInNew />}
+              sx={{ textTransform: "none", overflowWrap: "anywhere" }}
+              disabled={opening}
+              onClick={() => void open(origin)}
+            >
+              {`Open ${new URL(origin).hostname}`}
+            </Button>
+          ))
+        )}
+      </Box>
       {error !== null && <Alert severity="error">{error}</Alert>}
       {request.error !== null && (
         <Alert severity="error">{request.error}</Alert>
