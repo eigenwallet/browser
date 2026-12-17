@@ -247,6 +247,7 @@ jobs:
           host: ubuntu-22.04
           wasm: "true"
       - name: Run headless swap
+        timeout-minutes: 110
         shell: bash
         env:
           TEST_NAME: ${{ matrix.test_name }}
@@ -254,8 +255,8 @@ jobs:
           trap 'rm -f "target/debug/deps/$TEST_NAME"-????????????????' EXIT
           mkdir -p target/moksha-headless
           just moksha test e2e-headless "$TEST_NAME" 2>&1 | tee "target/moksha-headless/$TEST_NAME.log"
-      - name: Upload swap log on failure
-        if: failure()
+      - name: Upload swap log
+        if: always()
         uses: actions/upload-artifact@v4.6.2
         with:
           name: moksha-headless-${{ matrix.test_name }}
