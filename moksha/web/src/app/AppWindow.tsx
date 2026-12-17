@@ -1,4 +1,4 @@
-import { Box, ButtonBase, Paper, Typography } from "@mui/material";
+import { Box, ButtonBase, Link, Paper, Typography } from "@mui/material";
 import type { MouseEvent, ReactNode } from "react";
 import EigenwalletMark from "@/shared/ui/EigenwalletMark";
 import { BOLD_LINE } from "@/shared/ui/lines";
@@ -28,6 +28,7 @@ export default function AppWindow({
   headerEnd?: ReactNode;
   children?: ReactNode;
 }) {
+  const version = import.meta.env.VITE_MOKSHA_VERSION;
   return (
     <Box
       data-testid="app-desk"
@@ -73,7 +74,18 @@ export default function AppWindow({
                 minWidth: 0,
               }}
             >
-              <Box sx={{ gridColumn: 2, display: "flex" }}>
+              <Link
+                href={`https://github.com/eigenwallet/browser/releases/tag/moksha-${version}`}
+                target="_blank"
+                rel="noopener"
+                title={`View Eigenwallet ${version} on GitHub`}
+                color="text.secondary"
+                underline="hover"
+                sx={{ justifySelf: "start", fontSize: 13, py: 1 }}
+              >
+                v{version}
+              </Link>
+              <Box sx={{ display: "flex" }}>
                 <ButtonBase
                   component="a"
                   href="#"

@@ -1,4 +1,4 @@
-import { Alert, Box, Button, GlobalStyles, Typography } from "@mui/material";
+import { Alert, Box, Button, Typography } from "@mui/material";
 import { CircularProgressWithSubtitle } from "gui-shared/components";
 import { useState, type ReactNode } from "react";
 import {
@@ -8,13 +8,12 @@ import {
 import { useBrowserSelector } from "@/state/store";
 import { isWidget } from "@/extension/platform/extensionRole";
 import { answerWebsiteCaptcha } from "@/website/websiteCaptcha";
-import CaptchaFrame, { CHALLENGE_HEIGHT } from "@/CaptchaFrame";
+import CaptchaFrame from "@/CaptchaFrame";
 import { widgetSite } from "@/widgetTransport";
 import { MakerConnectionRetryView } from "@/features/swap/MakerRedialCountdown";
 import ExtensionCaptchaPrompt from "@/extension/captcha/ExtensionCaptchaPrompt";
 
 export const CAPTCHA_EXPIRY_GRACE_SECS = 2;
-const CHALLENGE_DIALOG_CHROME = 140;
 export const CAPTCHA_EXPIRED_ERROR =
   "The CAPTCHA challenge expired before the maker confirmed it.";
 
@@ -52,8 +51,8 @@ export function HcaptchaChallengeView({
         flexDirection: "column",
         gap: 2,
         width: "100%",
-        minHeight: challengeOpen ? 0 : undefined,
-        flex: challengeOpen ? undefined : "none",
+        flex: 1,
+        minHeight: challengeOpen ? 0 : "auto",
       }}
     >
       <Box
@@ -72,7 +71,7 @@ export function HcaptchaChallengeView({
         </Typography>
       </Box>
       {submitting ? (
-        <Box data-testid="captcha-verifying">
+        <Box data-testid="captcha-verifying" sx={{ my: "auto" }}>
           <CircularProgressWithSubtitle description="Verifying the CAPTCHA with the maker…" />
         </Box>
       ) : (
@@ -81,6 +80,7 @@ export function HcaptchaChallengeView({
           sx={{
             display: "flex",
             flexDirection: "column",
+            my: "auto",
             minHeight: challengeOpen ? 0 : undefined,
           }}
         >
@@ -173,31 +173,20 @@ function WidgetHcaptchaChallenge({
     );
   const open = challengeOpen && !request.submitted;
   return (
-    <>
-      {open && (
-        <GlobalStyles
-          styles={{
-            '[data-testid="swap-widget"]': {
-              minHeight: CHALLENGE_HEIGHT + CHALLENGE_DIALOG_CHROME,
-            },
-          }}
+    <HcaptchaChallengeView
+      submitting={request.submitted}
+      error={request.error}
+      challengeOpen={open}
+      onCancel={() => submit()}
+      onSetAside={onSetAside}
+      widget={
+        <CaptchaFrame
+          url={widgetSite().captchaUrl}
+          siteKey={challenge.site_key}
+          onToken={submit}
+          onChallenge={setChallengeOpen}
         />
-      )}
-      <HcaptchaChallengeView
-        submitting={request.submitted}
-        error={request.error}
-        challengeOpen={open}
-        onCancel={() => submit()}
-        onSetAside={onSetAside}
-        widget={
-          <CaptchaFrame
-            url={widgetSite().captchaUrl}
-            siteKey={challenge.site_key}
-            onToken={submit}
-            onChallenge={setChallengeOpen}
-          />
-        }
-      />
-    </>
+      }
+    />
   );
 }
