@@ -104,58 +104,6 @@ _headless-tests:
 _engine-build:
 	cd moksha/engine && env -u CC -u CXX cargo test --locked --release --lib --no-run --target wasm32-unknown-unknown
 
-[private]
-e2e-headless-shard shard total:
-	#!/usr/bin/env bash
-	set -euo pipefail
-	cd "{{ root }}"
-	(( {{ shard }} >= 1 && {{ shard }} <= {{ total }} )) || { echo "invalid shard {{ shard }}/{{ total }}" >&2; exit 2; }
-	just=("{{ just_executable() }}" --justfile "{{ root }}/justfile" --working-directory "{{ root }}")
-	discovered="$("${just[@]}" moksha test _headless-tests)"
-	all_tests=()
-	while IFS= read -r line; do
-		[[ -n "$line" ]] && all_tests+=("$line")
-	done <<< "$discovered"
-	(( ${#all_tests[@]} > 0 )) || { echo "no headless swap tests discovered" >&2; exit 1; }
-	selected=()
-	for i in "${!all_tests[@]}"; do
-		if (( (i % {{ total }}) + 1 == {{ shard }} )); then
-			selected+=("$(basename "${all_tests[$i]}" .rs)")
-		fi
-	done
-	(( ${#selected[@]} > 0 )) || { echo "shard {{ shard }}/{{ total }} selected no tests" >&2; exit 1; }
-	"${just[@]}" moksha test _engine-build
-	logs="{{ root }}/target/moksha-headless"
-	mkdir -p "$logs"
-	if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
-		{
-			echo "### Moksha headless swaps (shard {{ shard }}/{{ total }})"
-			echo ""
-			echo "| Test | Result | Time |"
-			echo "| --- | --- | ---: |"
-		} >> "$GITHUB_STEP_SUMMARY"
-	fi
-	failed=()
-	for name in "${selected[@]}"; do
-		echo "=== [shard {{ shard }}/{{ total }}] $name ==="
-		start=$SECONDS
-		if SWAP_TEST_TAKER=moksha RUST_BACKTRACE=1 cargo test --package swap --test "$name" -- --nocapture \
-			>"$logs/$name.log" 2>&1; then
-			result="PASS"
-		else
-			result="FAIL"
-			failed+=("$name")
-			tail -n 60 "$logs/$name.log" || true
-		fi
-		rm -f "{{ root }}/target/debug/deps/$name"-????????????????
-		elapsed=$((SECONDS - start))
-		echo "$result $name (${elapsed}s)"
-		if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
-			echo "| \`$name\` | $result | ${elapsed}s |" >> "$GITHUB_STEP_SUMMARY"
-		fi
-	done
-	(( ${#failed[@]} == 0 )) || { echo "Failed headless tests: ${failed[*]}" >&2; exit 1; }
-
 [doc("Remove leftover Docker test containers, networks, and volumes")]
 prune:
 	python3 "{{ root }}/moksha/engine/dev/test-prune" "{{ root }}"

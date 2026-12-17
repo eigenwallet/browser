@@ -256,7 +256,9 @@ it.each([
     ["app-tab-row", "app-status-bar", "content-frame"].map(count),
   ).toEqual([0, 0, 0]);
   expect(document.querySelector("main, [role=tab], button")).toBeNull();
-  expect(document.body.textContent).toBe("Eigenwallet");
+  expect(document.body.textContent).toBe(
+    `v${import.meta.env.VITE_MOKSHA_VERSION}Eigenwallet`,
+  );
 });
 
 it("shows the window, its header and the name once when the engine is ready", async () => {
