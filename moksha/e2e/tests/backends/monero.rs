@@ -297,12 +297,19 @@ async fn all_nodes_failing_reports_exhaustion_and_stalled_flag(
         !info_a.any_stalled,
         "Expected any_stalled=false, got {info_a:?}"
     );
+    let message = &info_a.message;
     ensure!(
-        info_a.message.contains(p1.url()) && info_a.message.contains(p2.url()),
-        "Expected error message to name both URLs ({}, {}), got: {}",
+        message.contains("attempt 1: ")
+            && message.contains("attempt 2: ")
+            && message.contains("HTTP 502")
+            && message.contains("HTTP 500"),
+        "Expected error message to name both attempts and their HTTP status, got: {message}"
+    );
+    ensure!(
+        !message.contains(p1.url()) && !message.contains(p2.url()),
+        "Expected error message to leave out the URLs ({}, {}), got: {message}",
         p1.url(),
-        p2.url(),
-        info_a.message
+        p2.url()
     );
     ensure!(p1.app_request_count() == 1, "p1 count: {}", p1.app_request_count());
     ensure!(p2.app_request_count() == 1, "p2 count: {}", p2.app_request_count());
