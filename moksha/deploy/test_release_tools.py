@@ -229,7 +229,7 @@ class SignatureTests(unittest.TestCase):
         web_ext.parent.mkdir(parents=True, exist_ok=True)
         web_ext.touch()
         if responses is None:
-            responses = [urllib.error.HTTPError("", 404, "Not Found", None, None) for _ in deploy.NETWORKS]
+            responses = [urllib.error.HTTPError("", 404, "Not Found", None, io.BytesIO()) for _ in deploy.NETWORKS]
         args = argparse.Namespace(repository="owner/releases", version=version, commit=commit, signing_key=self.key, output=self.output,
                                   mainnet_channel=mainnet_channel, website_repository="owner/releases")
         commands = self.commands = []
@@ -367,7 +367,7 @@ class SignatureTests(unittest.TestCase):
         def urlopen(request, timeout):
             path = request.full_url.removeprefix("https://site.invalid")
             if path not in site:
-                raise urllib.error.HTTPError(request.full_url, 400 if path.startswith("/sync/") else 404, "", {}, None)
+                raise urllib.error.HTTPError(request.full_url, 400 if path.startswith("/sync/") else 404, "", {}, io.BytesIO())
             return contextlib.nullcontext(io.BytesIO(site[path]))
         args = argparse.Namespace(version="1.2.3", commit="a" * 40, site_url="https://site.invalid",
                                   network="mainnet", output=self.output, signing_key=self.key)
@@ -399,7 +399,7 @@ class AmoFetchTests(unittest.TestCase):
         return state, content, [call.args[0] for call in urlopen.call_args_list]
 
     def test_version_unknown_to_amo_is_missing(self):
-        missing = urllib.error.HTTPError(self.version_url, 404, "Not Found", None, None)
+        missing = urllib.error.HTTPError(self.version_url, 404, "Not Found", None, io.BytesIO())
         state, content, requests = self.fetch([missing])
         self.assertEqual((state, content), ("missing", None))
         self.assertEqual(requests[0].full_url, self.version_url)
@@ -427,7 +427,7 @@ class AmoFetchTests(unittest.TestCase):
 
     def test_other_amo_errors_are_not_hidden(self):
         with self.assertRaises(urllib.error.HTTPError):
-            self.fetch([urllib.error.HTTPError(self.version_url, 503, "Service Unavailable", None, None)])
+            self.fetch([urllib.error.HTTPError(self.version_url, 503, "Service Unavailable", None, io.BytesIO())])
 
 
 if __name__ == "__main__":
