@@ -98,9 +98,6 @@ export function readRelease(json: string): Release {
       signatureUrl: checkAsset(signature, tag).url,
     });
   }
-  for (const { os, name } of OSES) {
-    if (!downloads.some((download) => download.os === os)) throw new Error(`release ${tag} has no installer for ${name}`);
-  }
   return { version, tag, date: published.slice(0, 10), url, downloads };
 }
 
@@ -120,6 +117,9 @@ function checkAsset(asset: Asset, tag: string): { readonly url: string; readonly
 export function downloadRows(release: Release): string {
   return OSES.map(({ os, name }) => {
     const rows = release.downloads.filter((download) => download.os === os).map(downloadRow);
+    if (rows.length === 0) {
+      rows.push(`            <tr><td colspan="4" class="note">No installer listed yet. <a href="${escapeHtml(release.url)}">Check the GitHub release</a>.</td></tr>`);
+    }
     if (os === "linux") rows.push(FLATPAK_ROW, AUR_ROW);
     return `<tbody>
             <tr class="os"><th colspan="4" scope="rowgroup"><svg class="ic" aria-hidden="true"><use href="#os-${os}"/></svg>${name}</th></tr>
