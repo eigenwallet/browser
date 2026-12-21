@@ -393,21 +393,31 @@ mod tests {
         let mut tracker = BackoffTracker::new(Duration::from_secs(1), Duration::from_secs(10), 2.0);
         let peer_id = PeerId::random();
 
-        // Initial increment
         let backoff1 = tracker.increment(&peer_id);
-        // With default randomization factor 0.5, it can be down to 0.5 * initial
-        assert!(backoff1 >= Duration::from_millis(500));
+        assert!(backoff1 >= Duration::from_millis(500) && backoff1 <= Duration::from_millis(1500));
+        assert_eq!(
+            tracker.get(&peer_id).current_interval,
+            Duration::from_secs(2)
+        );
 
-        // Next increment increases
         let backoff2 = tracker.increment(&peer_id);
-        assert!(backoff2 > backoff1);
+        assert!(backoff2 >= Duration::from_secs(1) && backoff2 <= Duration::from_secs(3));
+        assert_eq!(
+            tracker.get(&peer_id).current_interval,
+            Duration::from_secs(4)
+        );
 
-        // Reset
         tracker.reset(&peer_id);
+        assert_eq!(
+            tracker.get(&peer_id).current_interval,
+            Duration::from_secs(1)
+        );
 
-        // After reset, it should start over
         let backoff_after_reset = tracker.increment(&peer_id);
-        assert!(backoff_after_reset < backoff2);
+        assert!(
+            backoff_after_reset >= Duration::from_millis(500)
+                && backoff_after_reset <= Duration::from_millis(1500)
+        );
     }
 
     #[test]
