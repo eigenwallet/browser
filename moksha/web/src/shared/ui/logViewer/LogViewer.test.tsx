@@ -1,14 +1,16 @@
 // @vitest-environment jsdom
 import { act } from "react";
+import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { ThemeProvider } from "@mui/material/styles";
 import { SnackbarProvider } from "notistack";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { CliLog } from "gui-shared/models";
-import type { HashedLog } from "gui-shared/store";
+import { hashLogs, type HashedLog } from "gui-shared/store";
 import { Theme } from "gui-shared/components";
 import { browserThemes } from "@/app/theme";
 import LogViewer from "./LogViewer";
+import { linesText, toLogLine } from "./logLines";
 
 let container: HTMLDivElement;
 let root: Root;
@@ -32,6 +34,9 @@ afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  vi.useRealTimers();
 });
 
 let second = 0;
@@ -278,4 +283,194 @@ it("moves the cursor with Home and End and names it as the active option", async
   expect(
     active()?.querySelectorAll('button:not([aria-hidden="true"])'),
   ).toHaveLength(0);
+});
+
+it("selects and expands only the chosen occurrence of an identical line", async () => {
+  const logs = hashLogs(["A", "B", "A"]);
+  await show(undefined, logs);
+  const list = container.querySelector('[role="listbox"]')!;
+  const options = () =>
+    [...list.querySelectorAll<HTMLElement>('[role="option"]')];
+  const selected = () =>
+    options().map((row) => row.getAttribute("aria-selected"));
+  const [first, middle] = options();
+  await press(first);
+  expect(selected()).toEqual(["true", "false", "false"]);
+  expect(list.getAttribute("aria-activedescendant")).toBe(first.id);
+  await press(first.querySelector(".log-toggle"));
+  expect(list.querySelectorAll(".log-details")).toHaveLength(1);
+
+  await act(async () =>
+    middle.dispatchEvent(
+      new MouseEvent("click", { bubbles: true, shiftKey: true }),
+    ),
+  );
+  expect(selected()).toEqual(["true", "true", "false"]);
+
+  await show(undefined, [...logs.slice(1), ...hashLogs(["A"])]);
+  expect(selected()).toEqual(["true", "false", "false"]);
+  expect(list.getAttribute("aria-activedescendant")).toBe(options()[0].id);
+  expect(list.querySelector(".log-details")).toBeNull();
+});
+
+it("copies the selected folded group without a later identical line", async () => {
+  const repeated = engineLine("WARN", "repeated").log;
+  const logs = hashLogs([repeated, repeated, "separator", repeated]);
+  await show(undefined, logs);
+  const list = container.querySelector('[role="listbox"]')!;
+  expect(list.querySelectorAll('[role="option"]')).toHaveLength(3);
+  await press(list.querySelector('[role="option"]'));
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("navigator", { clipboard: { writeText } });
+  await act(async () =>
+    list.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "c", ctrlKey: true, bubbles: true }),
+    ),
+  );
+  expect(writeText).toHaveBeenCalledWith(
+    linesText(logs.slice(0, 2).map(toLogLine)),
+  );
+});
+
+it("keeps each line of a selected folded group selected when unfolded", async () => {
+  const repeated = engineLine("WARN", "repeated").log;
+  const logs = hashLogs([repeated, repeated, "separator"]);
+  await show(undefined, logs);
+  const list = container.querySelector('[role="listbox"]')!;
+  await press(list.querySelector('[role="option"]'));
+  await press(byTestId("log-fold-repeats"));
+  expect(list.querySelectorAll('[role="option"]')).toHaveLength(3);
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("navigator", { clipboard: { writeText } });
+  await act(async () =>
+    list.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "c", ctrlKey: true, bubbles: true }),
+    ),
+  );
+  expect(writeText).toHaveBeenCalledWith(
+    linesText(logs.slice(0, 2).map(toLogLine)),
+  );
+});
+
+function mockDownload() {
+  const create = vi.fn((_blob: Blob) => "blob:log");
+  const revoke = vi.fn();
+  vi.stubGlobal(
+    "URL",
+    class extends URL {
+      static createObjectURL = create;
+      static revokeObjectURL = revoke;
+    },
+  );
+  return { create, revoke };
+}
+
+function saveButton() {
+  return [...container.querySelectorAll("button")].find(
+    (button) => button.textContent === "Save .txt",
+  )!;
+}
+
+it("disables empty exports until a matching line arrives", async () => {
+  const logs = hashLogs(["hidden"]);
+  await show(undefined, logs);
+  await press(byTestId("log-origin"));
+  await press(byTestId("log-origin-js"));
+  await closeMenu();
+
+  const copy = [...container.querySelectorAll("button")].find((button) =>
+    button.textContent?.includes("shown line"),
+  )!;
+  expect(shownLines()).toBe("Copy 0 shown lines");
+  expect(copy.disabled).toBe(true);
+  expect(saveButton().disabled).toBe(true);
+
+  await show(undefined, [...logs, jsLine("matching")]);
+  expect(shownLines()).toBe("Copy 1 shown line");
+  expect(copy.disabled).toBe(false);
+  expect(saveButton().disabled).toBe(false);
+});
+
+function readText(blob: Blob) {
+  const reader = new FileReader();
+  const text = new Promise((resolve, reject) => {
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = reject;
+  });
+  reader.readAsText(blob);
+  return text;
+}
+
+it("uses the current search for Copy and Save immediately after input", async () => {
+  await show(undefined, hashLogs(["included", "other"]));
+  const input = byTestId("log-search")!;
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("navigator", { clipboard: { writeText } });
+  const { create } = mockDownload();
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  vi.useFakeTimers();
+
+  await act(async () => {
+    flushSync(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!
+        .set!.call(input, "included");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    [...container.querySelectorAll("button")]
+      .find((button) => button.textContent?.includes("shown line"))!
+      .click();
+    saveButton().click();
+  });
+  vi.useRealTimers();
+  expect(writeText).toHaveBeenCalledWith("included");
+  expect(await readText(create.mock.calls[0][0])).toBe("included");
+});
+
+it("saves all filtered lines including folded repeats despite selection", async () => {
+  const first = engineLine("WARN", "repeated");
+  const entries = [
+    first,
+    { ...first, hash: "repeat" },
+    engineLine("INFO", "last"),
+  ];
+  await show(undefined, [...entries, jsLine("excluded")]);
+  await press(byTestId("log-origin"));
+  await press(byTestId("log-origin-engine"));
+  await closeMenu();
+  const options = container.querySelectorAll<HTMLElement>('[role="option"]');
+  expect(options.length).toBe(2);
+  await press(options[1]);
+  expect(options[1].getAttribute("aria-selected")).toBe("true");
+  const { create } = mockDownload();
+  const background = document.implementation.createHTMLDocument();
+  vi.stubEnv("VITE_EXTENSION_BROWSER", "firefox");
+  vi.stubGlobal("browser", {
+    extension: { getBackgroundPage: () => ({ document: background }) },
+  });
+  const click = vi
+    .spyOn(HTMLAnchorElement.prototype, "click")
+    .mockImplementation(() => {});
+  vi.useFakeTimers();
+  await press(saveButton());
+  expect(click).toHaveBeenCalledOnce();
+  expect(click.mock.contexts[0]).toMatchObject({
+    ownerDocument: background,
+    download: expect.stringMatching(/^log-.*\.txt$/),
+  });
+  vi.useRealTimers();
+  const blob = create.mock.calls[0][0];
+  expect(blob.type).toBe("text/plain");
+  expect(await readText(blob)).toBe(linesText(entries.map(toLogLine)));
+});
+
+it("releases the log URL and reports a failed save", async () => {
+  await show();
+  const { revoke } = mockDownload();
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {
+    throw new Error("blocked");
+  });
+  await press(saveButton());
+  expect(revoke).toHaveBeenCalledWith("blob:log");
+  expect(document.querySelector('a[href="blob:log"]')).toBeNull();
+  expect(document.body.textContent).toContain("Could not save log");
 });

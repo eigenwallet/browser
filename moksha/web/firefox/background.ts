@@ -6,8 +6,9 @@ import {
   PROMPT_PAGE,
   PROMPT_SHOWN,
 } from "../src/extension/platform/walletTab";
+import { BROWSER_NAME } from "../src/shared/lib/browserName";
 import type { VerifyPopup, WidgetVerification } from "../src/widgetHost";
-import { VERIFY_GREEN } from "../src/widgetProtocol";
+import { FAILED_RED, VERIFY_GREEN } from "../src/widgetProtocol";
 import {
   installSiteAccess,
   siteOrigin,
@@ -29,6 +30,7 @@ let promptWindow: {
   shown: Set<string>;
 } | null = null;
 let openingPrompt: Promise<void> | null = null;
+let lastClosedPromptId: number | null = null;
 type VerifyInfo = WidgetVerification & { wallet: string | null };
 interface VerifyRequest {
   url: string;
@@ -46,8 +48,49 @@ async function promptCorner() {
     windowTypes: ["normal"],
   });
   if (left === undefined || top === undefined || width === undefined)
-    throw new Error("Firefox did not report the browser window's position");
-  return { right: left + width, top };
+    throw new Error(`${BROWSER_NAME} did not report the browser window's position`);
+  return { left, right: left + width, top };
+}
+
+function outsideScreen(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    error.message ===
+      "Invalid value for bounds. Bounds must be at least 50% within visible screen space."
+  );
+}
+
+async function createPopup(options: Parameters<typeof browser.windows.create>[0]) {
+  try {
+    return await browser.windows.create(options);
+  } catch (error) {
+    if (!outsideScreen(error)) throw error;
+    const { url, type, width, height, incognito } = options;
+    return browser.windows.create({ url, type, width, height, incognito });
+  }
+}
+
+async function alignPopup(
+  id: number,
+  width: number,
+  requestedWidth: number,
+  parent: Awaited<ReturnType<typeof promptCorner>>,
+) {
+  if (BROWSER_NAME === "Chrome") {
+    width = (await browser.windows.get(id)).width ?? width;
+    if (width === requestedWidth) return;
+  }
+  const vertical = BROWSER_NAME === "Chrome" ? {} : { top: parent.top };
+  try {
+    await browser.windows.update(id, { left: parent.right - width, ...vertical });
+  } catch (error) {
+    if (!outsideScreen(error)) throw error;
+    try {
+      await browser.windows.update(id, { left: parent.left, ...vertical });
+    } catch (retry) {
+      if (!outsideScreen(retry)) throw retry;
+    }
+  }
 }
 
 async function windowOpen(id: number) {
@@ -68,6 +111,7 @@ async function raisePrompt(id: number) {
     await browser.windows.update(id, { state: "normal", focused: true });
   } catch (error) {
     if (await windowOpen(id)) throw error;
+    handlePromptClose(id);
   }
 }
 
@@ -76,27 +120,36 @@ async function showPrompt() {
     await raisePrompt(promptWindow.id);
     return;
   }
-  const { right, top } = await promptCorner();
-  const { id, width } = await browser.windows.create({
+  const parent = await promptCorner();
+  const { id, width } = await createPopup({
     url: browser.runtime.getURL(PROMPT_PAGE),
     type: "popup",
     width: PROMPT_WIDTH,
     height: PROMPT_HEIGHT,
-    left: right - PROMPT_WIDTH,
-    top,
+    left: parent.right - PROMPT_WIDTH,
+    top: parent.top,
     incognito: false,
   });
-  if (id === undefined) throw new Error("Firefox opened a popup without an id");
+  if (id === undefined) throw new Error(`${BROWSER_NAME} opened a popup without an id`);
   if (width === undefined)
-    throw new Error("Firefox opened a popup without a width");
+    throw new Error(`${BROWSER_NAME} opened a popup without a width`);
   promptWindow = { id, shown: new Set() };
-  await browser.windows.update(id, { left: right - width, top });
+  try {
+    await alignPopup(id, width, PROMPT_WIDTH, parent);
+  } catch (error) {
+    if (!isWindowGone(error, id) && (await windowOpen(id))) throw error;
+    handlePromptClose(id);
+  }
 }
 export function openPrompt(): Promise<void> {
-  openingPrompt ??= showPrompt().finally(() => {
-    openingPrompt = null;
-  });
-  return openingPrompt;
+  if (openingPrompt !== null) return openingPrompt;
+  const opening = Promise.resolve()
+    .then(showPrompt)
+    .finally(() => {
+      if (openingPrompt === opening) openingPrompt = null;
+    });
+  openingPrompt = opening;
+  return opening;
 }
 
 function verifyWindowGone() {
@@ -107,7 +160,30 @@ function verifyWindowGone() {
 }
 
 function isWindowGone(error: unknown, id: number) {
-  return error instanceof Error && error.message === `Invalid window ID: ${id}`;
+  if (!(error instanceof Error)) return false;
+  return (
+    error.message === `Invalid window ID: ${id}` ||
+    error.message === `No window with id: ${id}.`
+  );
+}
+
+
+export function showStartupFailure(): void {
+  const button = browser.browserAction as
+    | ExtensionBrowser["browserAction"]
+    | undefined;
+  if (button === undefined) return;
+  const ignore = () => undefined;
+  void button.setBadgeBackgroundColor?.({ color: FAILED_RED }).catch(ignore);
+  void button.setBadgeTextColor?.({ color: "#ffffff" }).catch(ignore);
+  void button.setBadgeText?.({ text: "!" }).catch(ignore);
+}
+
+export function clearStartupFailure(): void {
+  const button = browser.browserAction as
+    | ExtensionBrowser["browserAction"]
+    | undefined;
+  void button?.setBadgeText?.({ text: "" }).catch(() => undefined);
 }
 
 export function openVerifyWidget(
@@ -134,18 +210,18 @@ export function openVerifyWidget(
 }
 
 async function createVerifyWindow(url: string, privateWindow: boolean) {
-  const { right, top } = await promptCorner();
-  const { id, width } = await browser.windows.create({
+  const parent = await promptCorner();
+  const { id, width } = await createPopup({
     url,
     type: "popup",
     width: VERIFY_WIDTH,
     height: VERIFY_HEIGHT,
-    left: right - VERIFY_WIDTH,
-    top,
-    incognito: privateWindow,
+    left: parent.right - VERIFY_WIDTH,
+    top: parent.top,
+    incognito: privateWindow && BROWSER_NAME !== "Chrome",
   });
-  if (id === undefined) throw new Error("Firefox opened a popup without an id");
-  return { id, width, right, top };
+  if (id === undefined) throw new Error(`${BROWSER_NAME} opened a popup without an id`);
+  return { id, width, parent };
 }
 
 async function removeVerifyWindow(id: number) {
@@ -175,7 +251,7 @@ async function showVerify(
     id: null,
   };
   verifyWindow = request;
-  const { id, width, right, top } = await createVerifyWindow(
+  const { id, width, parent } = await createVerifyWindow(
     request.url,
     privateWindow,
   ).catch((error: unknown) => {
@@ -186,8 +262,8 @@ async function showVerify(
   if (verifyWindow === request) popup.opened();
   try {
     if (width === undefined)
-      throw new Error("Firefox opened a popup without a width");
-    await browser.windows.update(id, { left: right - width, top });
+      throw new Error(`${BROWSER_NAME} opened a popup without a width`);
+    await alignPopup(id, width, VERIFY_WIDTH, parent);
   } catch (error) {
     if (isWindowGone(error, id)) {
       if (verifyWindow === request) verifyWindowGone();
@@ -213,17 +289,26 @@ export function setPromptQuestions(engine: PromptQuestions) {
   questions = engine;
 }
 
+function handlePromptClose(windowId: number) {
+  void promptClosed(windowId).catch((error: unknown) => {
+    console.error("Could not cancel the questions of the closed prompt", error);
+  });
+}
+
 async function promptClosed(windowId: number) {
   if (windowId !== promptWindow?.id) return;
+  lastClosedPromptId = windowId;
   const { shown } = promptWindow;
+  const closedOpening = openingPrompt;
+  openingPrompt = null;
   promptWindow = null;
   if (questions === null)
     throw new Error("The prompt window closed before the engine loaded");
   const engine = questions;
-  const results = [
-    ...(await Promise.allSettled([engine.cancel(shown)])),
-    ...(await Promise.allSettled([reopenForUnshown(engine, shown)])),
-  ];
+  const results = await Promise.allSettled([engine.cancel(shown)]);
+  if (closedOpening !== null) await Promise.allSettled([closedOpening]);
+  if (lastClosedPromptId === windowId)
+    results.push(...(await Promise.allSettled([reopenForUnshown(engine, shown)])));
   const failures = results.flatMap((result) =>
     result.status === "rejected" ? [result.reason] : [],
   );
@@ -235,8 +320,8 @@ async function reopenForUnshown(
   engine: PromptQuestions,
   shown: ReadonlySet<string>,
 ) {
+  if (promptWindow !== null || openingPrompt !== null) return;
   if (!engine.waiting().some((id) => !shown.has(id))) return;
-  if (openingPrompt !== null) await Promise.allSettled([openingPrompt]);
   await openPrompt();
 }
 
@@ -264,14 +349,14 @@ async function promptShown(ids: unknown, sender: ExtensionSender) {
   return { tracked: true };
 }
 
-async function closeIdlePrompt(sender: ExtensionSender) {
-  const { windowId } = promptSender(sender);
+async function idlePromptTab(sender: ExtensionSender) {
+  const { id, windowId } = promptSender(sender);
   if (questions === null)
     throw new Error("The wallet engine has not loaded yet");
-  if (questions.pending()) return { closed: false };
+  if (openingPrompt !== null) await Promise.allSettled([openingPrompt]);
+  if (questions.pending()) return null;
   if (windowId === promptWindow?.id) promptWindow = null;
-  await browser.windows.remove(windowId);
-  return { closed: true };
+  return id;
 }
 
 export interface BackgroundConfig extends SiteAccessConfig {
@@ -306,15 +391,10 @@ export function installBackground({
   });
   browser.windows.onRemoved.addListener((windowId) => {
     if (windowId === verifyWindow?.id) verifyWindowGone();
-    void promptClosed(windowId).catch((error: unknown) => {
-      console.error(
-        "Could not cancel the questions of the closed prompt",
-        error,
-      );
-    });
+    handlePromptClose(windowId);
   });
   browser.runtime.onMessage.addListener((message, sender) => {
-    if (message?.type === PROMPT_IDLE) return closeIdlePrompt(sender);
+    if (message?.type === PROMPT_IDLE) return idlePromptTab(sender);
     if (message?.type === PROMPT_SHOWN) return promptShown(message.ids, sender);
     if (message?.type === OPEN_EXTENSION_TAB)
       return openFromInstallPage(sender);

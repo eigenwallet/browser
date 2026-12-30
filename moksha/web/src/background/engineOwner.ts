@@ -21,24 +21,32 @@ import {
   waitingQuestionIds,
   type PromptQuestion,
 } from "@/extension/website-control/promptQuestions";
-import { RECOVERY_STARTUP_KEY } from "@/extension/home/recoveryMode";
+import {
+  consumeRecoveryRequest,
+  requestRecovery,
+} from "@/extension/home/recoveryMode";
 import defaultMoneroNodes from "../../../default-monero-nodes.json";
 import {
   answerSent,
   beginEngineRestart,
   cancelEngineRestart,
-  cancelSwap,
+  cancelSetup,
+  suspendSwap,
   exportWalletBackup,
   getSeedPhrase,
   getSetupSeed,
   installEngineConnection,
   requestSwapDrivers,
   resolveApproval,
+  restoreWalletBackup,
   sendCommand,
 } from "@/engine-client/engine";
 import { formatJsLog, makeJsLog } from "@/engine-client/jsLog";
 import { appendLogs, readLogStorageStats } from "@/engine-client/logArchive";
-import { selectStartBeforeLock, selectStartFlows } from "@/state/swapsSlice";
+import {
+  selectAnySwapDriverLive,
+  selectStartBeforeLock,
+} from "@/state/swapsSlice";
 import {
   selectFirstSwapSetupError,
   swapCardCollapsedChanged,
@@ -55,10 +63,14 @@ import { BUILD_NETWORK } from "@/shared/lib/buildNetwork";
 import {
   setupWalletCommand,
   walletSetupFailed,
+  walletStoreLost,
   selectWallet,
   selectWalletSetup,
+  selectWalletSetupError,
+  selectWalletStoreLost,
   selectActiveWalletOperation,
 } from "@/state/walletSlice";
+import { selectWithdrawalRunning } from "@/state/withdrawSlice";
 import {
   activeWalletCleared,
   activeWalletKept,
@@ -89,14 +101,18 @@ import {
   type WidgetVerification,
 } from "@/widgetHost";
 import { loadSwapOrigins } from "@/swapOrigins";
+import { forgetLostWalletStore } from "./walletStore";
+import { createSyncRecovery } from "./syncRecovery";
 import { createWalletUiHost } from "./walletUiHost";
 import { startDevAlerts } from "./devAlerts";
 import { devAlertsLoaded } from "@/state/devAlertsSlice";
+import { nextRestartDelay } from "./restartBackoff";
 import { startReleaseCheck } from "./releaseCheck";
 import { releaseRead, releaseReadFailed } from "@/state/releaseSlice";
 import type { BrowserStorageDiagnostics } from "@/protocol/storageDiagnostics";
 
 let owner: WorkerConnection | null = null;
+let walletUiHost: ReturnType<typeof createWalletUiHost> | null = null;
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -109,6 +125,27 @@ function promptQuestionState() {
     swaps: state.swaps,
     engineRunning: selectEngineLifecycle(state).phase !== "dead",
   };
+}
+
+function filesStored(): boolean {
+  const files = owner?.storageTelemetry().file;
+  return (
+    files === undefined ||
+    (files.queueDepth === 0 && files.lastWrite !== "failed")
+  );
+}
+
+export function walletIdle(): boolean {
+  const state = store.getState();
+  return (
+    !selectAnySwapDriverLive(state) &&
+    !promptPending() &&
+    !selectWithdrawalRunning(state) &&
+    (selectActiveWalletOperation(state) === null ||
+      selectWalletSetup(state)?.step.type === "ChooseSeed") &&
+    selectConnectedWebsites(state).length === 0 &&
+    filesStored()
+  );
 }
 
 export function promptQuestionsWaiting(): string[] {
@@ -124,7 +161,7 @@ function cancelQuestionsWhere(
       sent: answerSent,
       closeStart: async (id) => heldStart.closeWebsiteStart(id),
       declineOffer: (requestId) => resolveApproval(requestId, false),
-      cancelSetup: (swapId) => cancelSwap(swapId, true),
+      cancelSetup,
     },
     include,
   );
@@ -194,12 +231,29 @@ async function storageDiagnostics(): Promise<BrowserStorageDiagnostics> {
   };
 }
 
+const RESTART_SETTINGS_DEADLINE_MS = 10_000;
+
+function within<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
+  void promise.catch(() => undefined);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Error(`${what} within ${ms / 1000} s`)),
+      ms,
+    );
+  });
+  return Promise.race([promise, deadline]).finally(() => clearTimeout(timer));
+}
+
 export function reportWebsiteFailure(
   _origin: string | null,
   error: unknown,
 ): void {
-  const message = `Website request failed: ${errorMessage(error)}`;
-  const stack = error instanceof Error ? error.stack : undefined;
+  const withoutAddress = (text: string) =>
+    text.replace(/https?:\/\/\S+/g, "<address>");
+  const message = `Website request failed: ${withoutAddress(errorMessage(error))}`;
+  const stack =
+    error instanceof Error ? withoutAddress(error.stack ?? "") : undefined;
   void appendLogs([
     formatJsLog(makeJsLog("background", "WARN", message, stack)),
   ]).catch((writeError: unknown) => {
@@ -216,8 +270,16 @@ export async function restartInRecovery(): Promise<void> {
     );
   beginEngineRestart();
   try {
-    await saveSettings();
-    await extensionApi().storage.session.set({ [RECOVERY_STARTUP_KEY]: true });
+    await within(
+      saveSettings(),
+      RESTART_SETTINGS_DEADLINE_MS,
+      "The settings were not saved",
+    );
+    await within(
+      requestRecovery(),
+      RESTART_SETTINGS_DEADLINE_MS,
+      "Recovery mode was not stored",
+    );
   } catch (error) {
     cancelEngineRestart();
     throw error;
@@ -233,8 +295,6 @@ export async function reloadEngine(): Promise<void> {
   await restartOwner(false);
 }
 
-let announceRestart: () => void = () => {};
-
 async function restartOwner(clearWallet: boolean): Promise<void> {
   if (extensionRole !== "owner" || persistor === null)
     throw new Error("Only the extension's background page restarts its engine");
@@ -243,10 +303,13 @@ async function restartOwner(clearWallet: boolean): Promise<void> {
   try {
     if (clearWallet) store.dispatch(activeWalletCleared());
     try {
-      await saveSettings();
+      await within(
+        saveSettings(),
+        RESTART_SETTINGS_DEADLINE_MS,
+        "The settings were not saved",
+      );
     } catch (error) {
-      if (clearWallet && activeWallet !== null)
-        store.dispatch(activeWalletKept(activeWallet));
+      if (clearWallet) store.dispatch(activeWalletKept(activeWallet));
       throw new Error(
         `The settings could not be saved, so nothing was restarted: ${errorMessage(error)}`,
       );
@@ -256,6 +319,21 @@ async function restartOwner(clearWallet: boolean): Promise<void> {
     throw error;
   }
   await reloadOwnerPage();
+}
+
+function restartAfterCrash(): void {
+  const restart = () =>
+    setTimeout(() => {
+      void reloadEngine().catch((error: unknown) => {
+        console.error("The automatic engine restart failed", error);
+        restart();
+      });
+    }, nextRestartDelay());
+  const unsubscribe = store.subscribe(() => {
+    if (selectEngineLifecycle(store.getState()).phase !== "dead") return;
+    unsubscribe();
+    restart();
+  });
 }
 
 const RESTART_STORAGE_DEADLINE_MS = 10_000;
@@ -269,7 +347,9 @@ async function reloadOwnerPage(): Promise<void> {
   if (
     !(await settlesWithin(owner.storageSettled(), RESTART_STORAGE_DEADLINE_MS))
   )
-    await reportUnfinishedStorageWrite();
+    await reportRestartWarning(
+      `A wallet storage write did not finish within ${RESTART_STORAGE_DEADLINE_MS / 1000} s, so the engine restarted without it. The engine did not act on this write.`,
+    );
   const restartLog = appendLogs([
     formatJsLog(
       makeJsLog(
@@ -280,12 +360,23 @@ async function reloadOwnerPage(): Promise<void> {
     ),
   ]).catch(() => undefined);
   await settlesWithin(restartLog, RESTART_LOG_DEADLINE_MS);
-  announceRestart();
+  try {
+    await within(
+      saveSettings(),
+      RESTART_SETTINGS_DEADLINE_MS,
+      "The settings were not saved",
+    );
+  } catch (error) {
+    walletUiHost?.stopTakingChanges();
+    await reportRestartWarning(
+      `Settings changed during restart may not have been saved: ${errorMessage(error)}`,
+    );
+  }
+  walletUiHost?.announceRestart();
   setTimeout(() => location.reload(), 0);
 }
 
-async function reportUnfinishedStorageWrite(): Promise<void> {
-  const message = `A wallet storage write did not finish within ${RESTART_STORAGE_DEADLINE_MS / 1000} s, so the engine restarted without it. The engine did not act on this write. The browser runs it before any storage request of the restarted engine.`;
+async function reportRestartWarning(message: string): Promise<void> {
   console.error(message);
   const stored = appendLogs([
     formatJsLog(makeJsLog("background", "WARN", message)),
@@ -304,6 +395,26 @@ function settlesWithin(promise: Promise<void>, ms: number): Promise<boolean> {
       resolve(true);
     });
   });
+}
+
+const SETUP_RETRY_FIRST_MS = 5_000;
+const SETUP_RETRY_MAX_MS = 60_000;
+
+let setupWallet: string | null = null;
+
+function openWalletSetup(fingerprint: string | null): Promise<void> {
+  setupWallet = fingerprint;
+  const state = store.getState();
+  return sendCommand(
+    setupWalletCommand(
+      selectEndpoints(state).esploraUrl,
+      selectSyncServers(state),
+      BUILD_NETWORK,
+      selectMoneroLockConfirmations(state),
+      selectOnChainBackup(state),
+      fingerprint,
+    ),
+  );
 }
 
 async function startWalletSetup(hydrated: Promise<void>): Promise<void> {
@@ -325,71 +436,87 @@ async function startWalletSetup(hydrated: Promise<void>): Promise<void> {
   });
   if (!loaded) return;
 
-  const unsubscribe =
-    fingerprint === null
-      ? () => {}
-      : store.subscribe(() => {
-          const state = store.getState();
-          if (
-            selectEngineLifecycle(state).phase === "dead" ||
-            selectWallet(state) !== null
-          ) {
-            unsubscribe();
-            return;
-          }
-          const request = selectWalletSetup(state);
-          if (request === null || request.answered) return;
-          unsubscribe();
-          if (request.step.type === "ChooseSeed")
-            store.dispatch(
-              activeWalletMissing(
-                "The wallet opened last time is no longer stored in this browser. Choose how to continue.",
-              ),
-            );
-        });
-  const state = store.getState();
-  try {
-    await sendCommand(
-      setupWalletCommand(
-        selectEndpoints(state).esploraUrl,
-        selectSyncServers(state),
-        BUILD_NETWORK,
-        selectMoneroLockConfirmations(state),
-        selectOnChainBackup(state),
-        fingerprint,
-      ),
-    );
-  } catch (error) {
-    unsubscribe();
-    store.dispatch(walletSetupFailed(errorMessage(error)));
-  }
+  const open = () =>
+    openWalletSetup(fingerprint).catch((error: unknown) => {
+      store.dispatch(walletSetupFailed(errorMessage(error)));
+    });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let delay = SETUP_RETRY_FIRST_MS;
+  const cancel = () => {
+    clearTimeout(timer);
+    timer = undefined;
+  };
+  const unsubscribe = store.subscribe(() => {
+    const state = store.getState();
+    const request = selectWalletSetup(state);
+    if (
+      selectEngineLifecycle(state).phase === "dead" ||
+      selectWallet(state) !== null ||
+      selectWalletStoreLost(state) ||
+      request !== null
+    ) {
+      unsubscribe();
+      cancel();
+      if (request?.step.type === "ChooseSeed" && setupWallet !== null)
+        store.dispatch(
+          activeWalletMissing(
+            "The wallet opened last time is no longer stored in this browser. Choose how to continue.",
+          ),
+        );
+      return;
+    }
+    if (
+      selectWalletSetupError(state) === null ||
+      selectActiveWalletOperation(state) !== null
+    ) {
+      cancel();
+      return;
+    }
+    timer ??= setTimeout(() => {
+      timer = undefined;
+      delay = Math.min(delay * 2, SETUP_RETRY_MAX_MS);
+      void open();
+    }, delay);
+  });
+  await open();
 }
+
+const ANNOUNCE_RETRY_MS = 1_000;
 
 function announceQuestions(
   focusWallet: () => Promise<unknown>,
   focusPrompt: () => Promise<unknown>,
 ): void {
   const announced = new Set<string>();
+  const retried = new Set<string>();
   const announce = (id: string, focus: () => Promise<unknown>) => {
     announced.add(id);
     focus().catch((error: unknown) => {
       console.error(`Could not open the wallet for request ${id}`, error);
+      if (retried.has(id)) return;
+      retried.add(id);
+      setTimeout(() => {
+        if (answerSent(id)) return;
+        announced.delete(id);
+        check();
+      }, ANNOUNCE_RETRY_MS);
     });
   };
   const check = () => {
     const state = store.getState();
-    const approvals = [
-      ...Object.values(state.rpc.state.approvalRequests)
-        .filter((approval) => approval.request_status.state === "Pending")
-        .map((approval) => approval.request_id),
-      ...Object.values(selectStartFlows(state))
-        .filter((flow) => flow.request.step.type === "Approve")
-        .map((flow) => flow.request.request_id),
-    ];
-    for (const id of approvals)
-      if (id != null && !announced.has(id)) announce(id, focusPrompt);
+    const approvals = state.rpc.state.approvalRequests;
+    const challenges = selectCaptchaChallenges(state);
+    for (const ids of [announced, retried])
+      for (const id of ids) {
+        if (!approvals[id] && !challenges.some((c) => c.request_id === id))
+          ids.delete(id);
+      }
+    if (selectEngineLifecycle(state).phase === "dead") return;
+    for (const { request_id, request_status } of Object.values(approvals))
+      if (request_status.state === "Pending" && !announced.has(request_id))
+        announce(request_id, focusPrompt);
     if (selectConnectedWebsites(state).length > 0) return;
-    for (const { request_id } of selectCaptchaChallenges(state))
+    for (const { request_id } of challenges)
       if (
         !selectCaptchaOtherMethodsRunning(state).includes(request_id) &&
         !announced.has(request_id)
@@ -428,7 +555,7 @@ export async function startEngineOwner({
   const hydrated = persistSettings(
     await loadExtensionSettingsStorage(PERSISTED_KEYS),
   );
-  const worker = createWorkerConnection();
+  const worker = createWorkerConnection(() => store.dispatch(walletStoreLost()));
   owner = worker;
   installEngineConnection({
     ...worker,
@@ -437,13 +564,9 @@ export async function startEngineOwner({
       heldStart.endWebsiteStart();
     },
   });
-  const session = extensionApi().storage.session;
-  const recovering =
-    (await session.get(RECOVERY_STARTUP_KEY))[RECOVERY_STARTUP_KEY] === true;
-  if (recovering) {
-    await session.remove(RECOVERY_STARTUP_KEY);
-    store.dispatch(recoveryModeStarted());
-  }
+  const recovering = await consumeRecoveryRequest();
+  if (recovering) store.dispatch(recoveryModeStarted());
+  else restartAfterCrash();
   const origins = await loadSwapOrigins(extensionApi().storage.local);
   const openWallet = () => (promptPending() ? focusPrompt() : focusWallet());
   const widgets = createWidgetHost({
@@ -488,11 +611,17 @@ export async function startEngineOwner({
   announceQuestions(focusWallet, focusPrompt);
   const walletUi = createWalletUiHost({
     store,
+    onFirstConnection: createSyncRecovery(store, () =>
+      sendCommand({ cmd: "sync_wallet" }),
+    ),
     calls: {
       sendCommand,
+      suspendSwap,
+      retryWalletSetup: () => openWalletSetup(null),
       getSeedPhrase,
       getSetupSeed,
       exportWalletBackup,
+      restoreWalletBackup,
       confirmWebsiteStart: heldStart.confirmWebsiteStart,
       backWebsiteStart: heldStart.backWebsiteStart,
       closeWebsiteStart: heldStart.closeWebsiteStart,
@@ -500,11 +629,15 @@ export async function startEngineOwner({
       cancelCaptcha: (requestId: string) => extensionCaptchas.submit(requestId),
       storageDiagnostics,
       closeWallet,
+      startAfterStoreLoss: async () => {
+        await forgetLostWalletStore();
+        await closeWallet();
+      },
       restartInRecovery,
       reloadEngine,
     },
   });
-  announceRestart = walletUi.announceRestart;
+  walletUiHost = walletUi;
   const alertUrl = import.meta.env.VITE_ALERT_URL;
   if (typeof alertUrl === "string")
     void hydrated.then(() => {

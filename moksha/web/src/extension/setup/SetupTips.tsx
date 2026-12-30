@@ -3,6 +3,8 @@ import { InfoOutlined } from "@mui/icons-material";
 import { useEffect, useState, type ReactNode } from "react";
 import { extensionApi } from "@/shared/lib/extensionApi";
 
+const CHROME = import.meta.env.VITE_EXTENSION_BROWSER === "chrome";
+
 export type SetupTipsState =
   | { type: "loading" }
   | { type: "ready"; pinned: boolean | undefined; privateWindows: boolean }
@@ -116,18 +118,32 @@ export function SetupTips({ settings }: { settings: SetupTipsState }) {
         >
           {settings.pinned === false && (
             <Tip title="Pin to your toolbar">
-              Open the browser’s Extensions menu, select the gear next to
-              Eigenwallet, then choose <strong>Pin to Toolbar</strong>.
+              {CHROME ? (
+                <>Open the Extensions menu and click the pin next to Eigenwallet.</>
+              ) : (
+                <>
+                  Open the Extensions menu, select the gear next to Eigenwallet,
+                  then choose <strong>Pin to Toolbar</strong>.
+                </>
+              )}
             </Tip>
           )}
-          {!settings.privateWindows && (
-            <Tip title="Allow in private windows">
-              For swap sites in private windows or Tor Browser, open{" "}
-              <code>about:addons</code>, select <strong>Eigenwallet</strong>,
-              and set <strong>Run in Private Windows</strong> to{" "}
-              <strong>Allow</strong>.
-            </Tip>
-          )}
+          {!settings.privateWindows &&
+            (CHROME ? (
+              <Tip title="Allow in Incognito">
+                For swap sites in Incognito windows, open{" "}
+                <code>chrome://extensions</code>, select{" "}
+                <strong>Eigenwallet</strong>, open <strong>Details</strong>,
+                and turn on <strong>Allow in Incognito</strong>.
+              </Tip>
+            ) : (
+              <Tip title="Allow in private windows">
+                For swap sites in private windows or Tor Browser, open{" "}
+                <code>about:addons</code>, select <strong>Eigenwallet</strong>,
+                and set <strong>Run in Private Windows</strong> to{" "}
+                <strong>Allow</strong>.
+              </Tip>
+            ))}
         </Box>
       )}
     </Paper>

@@ -6,8 +6,9 @@ import {
 } from "@mui/icons-material";
 import type { HashedLog } from "gui-shared/store";
 import { useSnackbar } from "notistack";
-import { useDeferredValue, useMemo, useState, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { writeClipboard } from "@/shared/lib/clipboard";
+import { downloadBlob } from "@/shared/lib/downloadBlob";
 import LogList, { type Selecting } from "./LogList";
 import { LevelMenu, OptionToggle, OriginMenu } from "./LogFilters";
 import {
@@ -47,20 +48,20 @@ export default function LogViewer({
   const [levels, setLevels] = useState(DEFAULT_LEVELS);
   const [source, setSource] = useState<SourceFilter>("all");
   const [foldRepeats, setFoldRepeats] = useState(true);
-  const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
-  const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
-  const [anchor, setAnchor] = useState<string | null>(null);
-  const [cursorHash, setCursorHash] = useState<string | null>(null);
+  const [open, setOpen] = useState<ReadonlySet<number>>(new Set());
+  const [selected, setSelected] = useState<ReadonlySet<number>>(new Set());
+  const [anchor, setAnchor] = useState<number | null>(null);
+  const [cursorOrder, setCursorOrder] = useState<number | null>(null);
   const [seenUntil, setSeenUntil] = useState<HashedLog | null>(null);
 
-  const needle = useDeferredValue(query.trim().toLowerCase());
+  const needle = query.trim().toLowerCase();
   const lines = useMemo(() => logs.map(toLogLine), [logs]);
   const { rows, counts } = useMemo(
     () => viewLines(lines, { query: needle, levels, source, foldRepeats }),
     [lines, needle, levels, source, foldRepeats],
   );
   const indexOf = useMemo(
-    () => new Map(rows.map((row, index) => [row.head.hash, index])),
+    () => new Map(rows.map((row, index) => [row.head.order, index])),
     [rows],
   );
 
@@ -70,8 +71,9 @@ export default function LogViewer({
   const setFollowing = (on: boolean) =>
     setSeenUntil(on ? null : (logs.at(-1) ?? null));
 
-  const cursor = cursorHash === null ? null : (indexOf.get(cursorHash) ?? null);
-  const selectedRows = rows.filter((row) => selected.has(row.head.hash));
+  const cursor =
+    cursorOrder === null ? null : (indexOf.get(cursorOrder) ?? null);
+  const selectedRows = rows.filter((row) => selected.has(row.head.order));
   const selectedLines = selectedRows.flatMap((row) => row.lines);
   const shownLines = rows.flatMap((row) => row.lines);
 
@@ -85,47 +87,53 @@ export default function LogViewer({
     );
 
   const save = () => {
-    const url = URL.createObjectURL(
-      new Blob([linesText(shownLines)], { type: "text/plain" }),
-    );
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `${fileName}-${new Date().toISOString()}.txt`;
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    try {
+      downloadBlob(
+        new Blob([linesText(shownLines)], { type: "text/plain" }),
+        `${fileName}-${new Date().toISOString()}.txt`,
+      );
+    } catch {
+      enqueueSnackbar("Could not save log", { variant: "error" });
+    }
   };
 
+  const orders = (picked: typeof rows) =>
+    picked.flatMap((row) => row.lines.map((line) => line.order));
+
   const select = (index: number, { add, range }: Selecting) => {
-    const hash = rows[index].head.hash;
+    const order = rows[index].head.order;
     const from = anchor === null ? undefined : indexOf.get(anchor);
     if (following) setFollowing(false);
-    setCursorHash(hash);
+    setCursorOrder(order);
     if (range && from !== undefined) {
       const [low, high] = from < index ? [from, index] : [index, from];
       const next = new Set(add ? selected : []);
-      for (const row of rows.slice(low, high + 1)) next.add(row.head.hash);
+      for (const line of orders(rows.slice(low, high + 1))) next.add(line);
       setSelected(next);
       return;
     }
-    setAnchor(hash);
+    setAnchor(order);
     if (!add) {
-      setSelected(new Set([hash]));
+      setSelected(new Set(orders([rows[index]])));
       return;
     }
     const next = new Set(selected);
-    if (!next.delete(hash)) next.add(hash);
+    const picked = next.has(order);
+    for (const line of orders([rows[index]]))
+      if (picked) next.delete(line);
+      else next.add(line);
     setSelected(next);
   };
 
   const toggleOpen = (index: number) => {
-    const hash = rows[index].head.hash;
+    const order = rows[index].head.order;
     const next = new Set(open);
-    if (next.delete(hash)) {
+    if (next.delete(order)) {
       setOpen(next);
       return;
     }
     if (following) setFollowing(false);
-    next.add(hash);
+    next.add(order);
     setOpen(next);
   };
 
@@ -227,9 +235,7 @@ export default function LogViewer({
         label={label}
         onFollowingChange={setFollowing}
         onSelect={select}
-        onSelectAll={() =>
-          setSelected(new Set(rows.map((row) => row.head.hash)))
-        }
+        onSelectAll={() => setSelected(new Set(orders(rows)))}
         onClearSelection={() => setSelected(new Set())}
         onCopySelection={() => void copy(selectedLines)}
         onCopyRow={(row: LogRow) => void copy(row.lines)}
@@ -256,10 +262,18 @@ export default function LogViewer({
           </>
         )}
         <Box sx={{ flex: 1 }} />
-        <Button variant="outlined" onClick={() => void copy(shownLines)}>
+        <Button
+          variant="outlined"
+          disabled={shownLines.length === 0}
+          onClick={() => void copy(shownLines)}
+        >
           Copy {plural(shownLines.length, "shown line")}
         </Button>
-        <Button variant="outlined" onClick={save}>
+        <Button
+          variant="outlined"
+          disabled={shownLines.length === 0}
+          onClick={save}
+        >
           Save .txt
         </Button>
         {actions}

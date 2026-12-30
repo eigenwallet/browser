@@ -85,7 +85,10 @@ async function inject(register: (message: object) => Promise<unknown>) {
       ? vi.advanceTimersByTimeAsync(0)
       : new Promise((resolve) => setTimeout(resolve));
   await settled();
-  const frame = (tag: Element) => roots.get(tag)?.querySelector("iframe");
+  const frame = (tag: Element) => {
+    const host = roots.get(tag)?.querySelector("div");
+    return host ? (roots.get(host)?.querySelector("iframe") ?? null) : null;
+  };
   const nonce = (tag: Element) =>
     frame(tag)?.getAttribute("src")?.split("#")[1];
   const fallback = (tag: Element) =>
@@ -107,6 +110,7 @@ async function inject(register: (message: object) => Promise<unknown>) {
   const load = (tag: Element) => frame(tag)!.dispatchEvent(new Event("load"));
   return {
     runtime,
+    receive,
     roots,
     frame,
     nonce,
@@ -153,7 +157,11 @@ it("puts the widget frame in a closed shadow root that hides the fallback", asyn
   expect(root.mode).toBe("closed");
   expect(root.querySelector("slot")).toBeNull();
   expect(tag.innerHTML).toBe("<p>Install the extension</p>");
-  expect(root.querySelectorAll("iframe")).toHaveLength(1);
+  expect(root.querySelectorAll("iframe")).toHaveLength(0);
+  const host = root.querySelector("div")!;
+  expect(host).not.toBeNull();
+  expect(roots.get(host)!.mode).toBe("closed");
+  expect(roots.get(host)!.querySelectorAll("iframe")).toHaveLength(1);
   expect(frame(tag)!.getAttribute("src")).toBe(
     `moz-extension://wallet/widget.html#${"ab".repeat(16)}`,
   );
@@ -214,11 +222,25 @@ it("takes the shadow root that the content script of an earlier start of the ext
 
   for (const observer of observers.splice(0)) observer.disconnect();
   Reflect.deleteProperty(globalThis, MARKER);
+  dead.setAttribute("src", `chrome-extension://earlier/widget.html#${"a".repeat(32)}`);
   const second = await inject(accept("b".repeat(32)));
 
   expect(second.runtime.sendMessage).toHaveBeenCalledOnce();
   expect(second.nonce(tag)).toBe("b".repeat(32));
   expect(dead.isConnected).toBe(false);
+});
+
+it("takes back a swap tag that was left showing its fallback", async () => {
+  const tag = swapTag();
+  const root = pageAttachShadow.call(tag, { mode: "closed" });
+  roots.set(tag, root);
+  const style = document.createElement("style");
+  style.textContent = ":host{display:block}";
+  root.replaceChildren(style, document.createElement("slot"));
+
+  const taken = await inject(accept("cd".repeat(16)));
+  expect(taken.runtime.sendMessage).toHaveBeenCalledOnce();
+  expect(taken.nonce(tag)).toBe("cd".repeat(16));
 });
 
 it.each([
@@ -502,6 +524,27 @@ it("mounts the widgets again when the page comes back from the back-forward cach
   expect(nonce(shown)).toBe(nth(2));
 });
 
+it("gives a widget that worked the full number of tries after each back-forward cache restore", async () => {
+  vi.useFakeTimers();
+  const shown = swapTag();
+  const { runtime, nonce, fallback, ready, settled } = await inject(nonces());
+  const [, listener] = windowListeners.find(([type]) => type === "pageshow")!;
+  const restore = async () => {
+    (listener as EventListener)({ isTrusted: true, persisted: true } as never);
+    await vi.advanceTimersByTimeAsync(10_000);
+  };
+
+  for (let n = 1; n <= 5; n += 1) {
+    ready(nth(n));
+    await settled();
+    expect(runtime.sendMessage).toHaveBeenCalledTimes(n);
+    expect(nonce(shown)).toBe(nth(n));
+    await restore();
+  }
+  expect(fallback(shown)).toBe(false);
+  expect(nonce(shown)).toBe(nth(6));
+});
+
 it("ignores a pageshow event that the page dispatches", async () => {
   vi.useFakeTimers();
   const shown = swapTag();
@@ -629,6 +672,47 @@ it("leaves a frame alone while its tag is out of the page", async () => {
   expect(nonce(tag)).toBe(nth(1));
 });
 
+it("mounts a tag again whose widget iframe the page took out of it", async () => {
+  const tag = swapTag();
+  const { runtime, roots, nonce, ready, retry, settled } =
+    await inject(nonces());
+  ready(nth(1));
+  const host = roots.get(tag)!.querySelector("div")!;
+  host.remove();
+
+  retry();
+  await settled();
+  expect(runtime.sendMessage).toHaveBeenCalledTimes(2);
+  expect(nonce(tag)).toBe(nth(2));
+});
+
+it("takes a moved widget iframe out of the page when it mounts again", async () => {
+  const tag = swapTag();
+  const { runtime, roots, nonce, ready, retry, settled } =
+    await inject(nonces());
+  ready(nth(1));
+  const host = roots.get(tag)!.querySelector("div")!;
+  document.body.append(host);
+
+  retry();
+  await settled();
+  expect(runtime.sendMessage).toHaveBeenCalledTimes(2);
+  expect(nonce(tag)).toBe(nth(2));
+  expect(host.isConnected).toBe(false);
+});
+
+it("ends a moved widget iframe when the page removes its swap tag", async () => {
+  const tag = swapTag();
+  const { roots, ready, settled } = await inject(nonces());
+  ready(nth(1));
+  const host = roots.get(tag)!.querySelector("div")!;
+  document.body.append(host);
+
+  tag.remove();
+  await settled();
+  expect(host.isConnected).toBe(false);
+});
+
 it("drops the timers and frames of tags that the page removed", async () => {
   vi.useFakeTimers();
   const waiting = swapTag();
@@ -728,4 +812,38 @@ it("does nothing when it is injected a second time", async () => {
   const second = await inject(accept());
   expect(second.runtime.sendMessage).not.toHaveBeenCalled();
   expect(second.runtime.onMessage.addListener).not.toHaveBeenCalled();
+});
+
+it("checks access again when a refused tag returns from the cache", async () => {
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  let enabled = false;
+  const tag = swapTag();
+  const { runtime, fallback, nonce, settled } = await inject(async () => {
+    if (!enabled) throw new Error("Website access is disabled");
+    return { session: ONE, nonce: nth(1) };
+  });
+  const [, listener] = windowListeners.find(([type]) => type === "pageshow")!;
+  const restore = async () => {
+    (listener as EventListener)({ isTrusted: true, persisted: true } as never);
+    await settled();
+  };
+
+  expect(fallback(tag)).toBe(true);
+  await restore();
+  expect(fallback(tag)).toBe(true);
+  expect(runtime.sendMessage).toHaveBeenCalledTimes(2);
+
+  enabled = true;
+  await restore();
+  expect(runtime.sendMessage).toHaveBeenCalledTimes(3);
+  expect(nonce(tag)).toBe(nth(1));
+});
+
+it("answers a background presence check without mounting any widgets", async () => {
+  const { receive, runtime } = await inject(accept());
+  const message = { type: "moksha-content-present" };
+  expect(await receive(message, { id: "moksha" })).toBe(true);
+  expect(receive(message, { id: "moksha", tab: {} })).toBeUndefined();
+  expect(receive(message, { id: "other" })).toBeUndefined();
+  expect(runtime.sendMessage).not.toHaveBeenCalled();
 });

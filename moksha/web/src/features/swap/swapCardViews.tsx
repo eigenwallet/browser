@@ -54,7 +54,8 @@ import {
   type BrowserStartFlow,
   type BrowserSwapDriver,
 } from "@/state/swapsSlice";
-import { cancelSwap, resumeSwap } from "@/engine-client/engine";
+import { cancelSetup, resumeSwap, suspendSwap, wakeRetry } from "@/engine-client/engine";
+import { useSwapAction } from "./useSwapAction";
 import RetryBackoffAlert, { activeRetryDeadline } from "./RetryBackoffAlert";
 import LockBitcoinApprovalReceipt from "./LockBitcoinApprovalReceipt";
 import SwapAmountsToolbar, { selectSwapAmounts } from "./SwapAmountsToolbar";
@@ -72,6 +73,7 @@ import SwapCardFrame from "./SwapCardFrame";
 import SwapDetailsDialog, {
   runningSwapPrivateDetails,
 } from "@/features/past-swaps/SwapDetailsDialog";
+import { storedSwapMakerAddress } from "@/makerConfig";
 import SwapSetupStopped from "@/features/swap-setup/SwapSetupStopped";
 import SwapLogsDialog from "./SwapLogsDialog";
 import SwapStartChecklist from "@/features/swap-setup/SwapStartChecklist";
@@ -267,6 +269,12 @@ function BrowserSwapCard({
     ),
   );
   const retryDeadline = activeRetryDeadline(state, driver);
+  const retryId =
+    state?.curr.type === "Released" ? state.curr.content.retry_id : undefined;
+  const retry = useSwapAction(
+    () => wakeRetry(swapId, retryId),
+    `${driver?.runId}:${retryId}:${retryDeadline}`,
+  );
   const setupBtcAmount =
     state?.curr.type === "SwapSetupInflight"
       ? state.curr.content.btc_lock_amount
@@ -296,7 +304,10 @@ function BrowserSwapCard({
     <SwapDetailsDialog
       swapId={swapId}
       details={{
-        makerAddress: maker.trim() || null,
+        makerAddress: storedSwapMakerAddress(
+          maker,
+          stored?.maker_peer_id ?? durableDetails?.maker_peer_id,
+        ),
         btcAmount:
           approvedDetails?.btc_lock_amount ??
           amounts?.btc_amount ??
@@ -335,6 +346,12 @@ function BrowserSwapCard({
           <>
             <SwapLogsDialog swapId={swapId} details={details} />
             <SwapPlaybackButton
+              key={
+                driver?.phase == null ||
+                driver.phase === SwapDriverPhase.Stopping
+                  ? "idle"
+                  : (driver.runId ?? "live")
+              }
               engine={engine}
               swapId={swapId}
               driver={driver}
@@ -377,7 +394,9 @@ function BrowserSwapCard({
               <Box sx={{ mb: collapsed ? 2 : 0 }}>
                 <RetryBackoffAlert
                   deadlineMs={retryDeadline}
-                  onResume={() => resumeSwap(swapId)}
+                  pending={retry.pending}
+                  error={retry.error}
+                  onResume={retryId ? retry.run : undefined}
                 />
               </Box>
             )}
@@ -513,30 +532,17 @@ function SwapPlaybackButton({
 }) {
   const { enqueueSnackbar } = useSnackbar();
   const [suspendOpen, setSuspendOpen] = useState(false);
-  const [disableAutoResume, setDisableAutoResume] = useState(false);
   const action = selectSwapPlaybackAction(driver, canResume);
   const [, play, playPending] = useActionState(async () => {
     try {
       await resumeSwap(swapId);
     } catch (error: unknown) {
-      enqueueSnackbar(
-        `Could not resume swap: ${error instanceof Error ? error.message : String(error)}`,
-        { variant: "error" },
-      );
+      enqueueSnackbar(error instanceof Error ? error.message : String(error), {
+        variant: "error",
+      });
     }
     return null;
   }, null);
-  const [lastSuspendError, suspend, suspending] = useActionState(async () => {
-    try {
-      await cancelSwap(swapId, disableAutoResume);
-    } catch (error: unknown) {
-      return error instanceof Error ? error.message : String(error);
-    }
-    setSuspendOpen(false);
-    return null;
-  }, null);
-  const suspendError = suspending ? null : lastSuspendError;
-
   if (action.type === "none") {
     return null;
   }
@@ -554,7 +560,7 @@ function SwapPlaybackButton({
             aria-label="Cancel swap"
             data-testid={`swap-cancel-${swapId}`}
             onClick={() =>
-              void cancelSwap(swapId, true).catch((error: unknown) =>
+              void cancelSetup(swapId).catch((error: unknown) =>
                 enqueueSnackbar(
                   `Could not cancel the swap: ${error instanceof Error ? error.message : String(error)}`,
                   { variant: "error" },
@@ -599,53 +605,87 @@ function SwapPlaybackButton({
           </IconButton>
         </span>
       </Tooltip>
-      <Dialog open={suspendOpen} onClose={() => setSuspendOpen(false)}>
-        <DialogTitle>Suspend running swap?</DialogTitle>
-        <DialogContent>
-          <DialogContentText>
-            This stops the driver without aborting or refunding the swap. Its
-            durable state remains available to resume.
-          </DialogContentText>
-          <FormControlLabel
-            control={
-              <Checkbox
-                checked={disableAutoResume}
-                onChange={(event) => setDisableAutoResume(event.target.checked)}
-              />
-            }
-            label="Don't auto resume on startup"
-          />
-          {suspendError != null && (
-            <Alert
-              severity="error"
-              data-testid={`swap-suspend-error-${swapId}`}
-            >
-              {suspendError}
-            </Alert>
-          )}
-        </DialogContent>
-        <DialogActions>
-          <Button variant="outlined" onClick={() => setSuspendOpen(false)}>
-            Keep running
-          </Button>
-          <span>
-            <Button
-              variant="contained"
-              disabled={suspending}
-              endIcon={
-                suspending ? (
-                  <CircularProgress size={24} color="inherit" />
-                ) : undefined
-              }
-              onClick={() => startTransition(suspend)}
-              data-testid={`swap-suspend-confirm-${swapId}`}
-            >
-              Suspend
-            </Button>
-          </span>
-        </DialogActions>
-      </Dialog>
+      {suspendOpen && (
+        <SuspendDialog
+          swapId={swapId}
+          runId={driver?.runId ?? null}
+          onClose={() => setSuspendOpen(false)}
+        />
+      )}
     </>
+  );
+}
+
+function SuspendDialog({
+  swapId,
+  runId,
+  onClose,
+}: {
+  swapId: string;
+  runId: string | null;
+  onClose: () => void;
+}) {
+  const [disableAutoResume, setDisableAutoResume] = useState(false);
+  const {
+    error: suspendError,
+    run: suspend,
+    pending: suspending,
+    dismiss,
+  } = useSwapAction(async () => {
+    await suspendSwap(swapId, disableAutoResume, runId);
+    onClose();
+  });
+
+  function close() {
+    dismiss();
+    onClose();
+  }
+
+  return (
+    <Dialog open onClose={suspending ? undefined : close}>
+      <DialogTitle>Suspend running swap?</DialogTitle>
+      <DialogContent>
+        <DialogContentText>
+          This stops the driver without aborting or refunding the swap. Its
+          durable state remains available to resume.
+        </DialogContentText>
+        <FormControlLabel
+          control={
+            <Checkbox
+              disabled={suspending}
+              checked={disableAutoResume}
+              onChange={(event) => setDisableAutoResume(event.target.checked)}
+            />
+          }
+          label="Don't auto resume on startup"
+        />
+        {suspendError != null && (
+          <Alert severity="error" data-testid={`swap-suspend-error-${swapId}`}>
+            {suspendError}
+          </Alert>
+        )}
+      </DialogContent>
+      <DialogActions>
+        <Button variant="outlined" disabled={suspending} onClick={close}>
+          Keep running
+        </Button>
+        <span>
+          <Button
+            variant="contained"
+            disabled={suspending}
+            endIcon={
+              suspending ? (
+                <CircularProgress size={24} color="inherit" />
+              ) : undefined
+            }
+            onClick={() => startTransition(suspend)}
+            data-testid={`swap-suspend-confirm-${swapId}`}
+          >
+            Suspend
+          </Button>
+        </span>
+      </DialogActions>
+    </Dialog>
   );
 }
 
@@ -660,15 +700,18 @@ function SwapTerminalActionButton({
 }) {
   const dispatch = useAppDispatch();
   const action = selectSwapCardAction(driver);
-  const terminal = driver?.terminal;
-  if (action.type !== "dismiss" || terminal == null) {
+  if (action.type !== "dismiss" || driver?.terminal == null) {
     return null;
   }
 
   return (
     <Button
       variant={variant}
-      onClick={() => dispatch(swapTerminalCardDismissed(swapId))}
+      onClick={() =>
+        dispatch(
+          swapTerminalCardDismissed({ swapId, terminalId: driver.terminalId }),
+        )
+      }
       data-testid={`swap-dismiss-${swapId}`}
       sx={{
         minHeight: 48,
@@ -771,7 +814,7 @@ function SwapOfferWait({
   const accepted = step.type === "Approve" && step.content.answer === true;
   const stopping = driver?.phase === SwapDriverPhase.Stopping;
   const cancel = () => {
-    cancelSwap(flow.swap_id, true).catch((error: unknown) => {
+    cancelSetup(flow.swap_id).catch((error: unknown) => {
       enqueueSnackbar(
         `Could not cancel the swap: ${error instanceof Error ? error.message : String(error)}`,
         { variant: "error" },

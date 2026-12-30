@@ -5,7 +5,9 @@ import {
   openMokshaSwaps,
   openPrompt,
   openVerifyWidget,
+  clearStartupFailure,
   setPromptQuestions,
+  showStartupFailure,
 } from "../../firefox/background";
 import { extensionRole } from "@/extension/platform/extensionRole";
 import { appendLogs } from "@/engine-client/logArchive";
@@ -14,6 +16,7 @@ import {
   installJsLogReceiver,
 } from "@/engine-client/jsLog";
 import { installBootstrap } from "./backgroundBootstrap";
+import { nextRestartDelay } from "./restartBackoff";
 import { installWalletUiPort } from "./walletUiHost";
 
 if (extensionRole !== "owner") {
@@ -34,6 +37,11 @@ const focusPrompt = async () => {
 };
 
 const engineOwner = import("./engineOwner");
+export const walletIdle = () =>
+  engineOwner.then(
+    (owner) => owner.walletIdle(),
+    () => true,
+  );
 const started = engineOwner.then(
   ({
     promptPending,
@@ -56,10 +64,13 @@ const started = engineOwner.then(
 );
 const widgets = started.then(({ widgets }) => {
   console.info("Extension engine owner ready");
+  clearStartupFailure();
   return widgets;
 });
 widgets.catch((error: unknown) => {
   console.error("The wallet engine failed to start", error);
+  showStartupFailure();
+  setTimeout(() => location.reload(), nextRestartDelay());
 });
 installBootstrap(started, () => location.reload());
 installWalletUiPort(started);

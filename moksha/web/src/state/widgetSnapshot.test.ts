@@ -13,7 +13,7 @@ import { engineSlice } from "./engineSlice";
 import { captchaSlice } from "./captchaSlice";
 import { makerSlice } from "./makerSlice";
 import { walletSlice } from "./walletSlice";
-import { historySlice } from "./historySlice";
+import { historySlice, pastSwapsSlice } from "./historySlice";
 import { swapsSlice } from "./swapsSlice";
 import engineQueriesReducer from "./engineQueriesSlice";
 import {
@@ -52,6 +52,7 @@ const readyRow = (swap_id: string) => ({
     swap_id,
     btc_amount: 1,
     xmr_amount: 2,
+    maker_peer_id: "maker",
     btc_lock_fee: 3,
     cancel_timelock: 4,
     punish_timelock: 5,
@@ -95,6 +96,7 @@ const details = (swapId: string) => ({
 
 function filled(): WidgetSource & {
   history: ReturnType<typeof historySlice.reducer>;
+  pastSwaps: ReturnType<typeof pastSwapsSlice.reducer>;
 } {
   const init = { type: "init" };
   return {
@@ -108,6 +110,7 @@ function filled(): WidgetSource & {
         {
           request_id: "open",
           site_key: "site-key",
+          maker_address: "/dns4/maker.test/tcp/443/wss/p2p/12D3KooWMaker",
           timeout_secs: 120,
           required: true,
           received_at_ms: 1_000,
@@ -115,6 +118,7 @@ function filled(): WidgetSource & {
         {
           request_id: "elsewhere",
           site_key: "site-key",
+          maker_address: "/dns4/maker.test/tcp/443/wss/p2p/12D3KooWMaker",
           timeout_secs: 120,
           required: false,
           received_at_ms: 2_000,
@@ -122,10 +126,12 @@ function filled(): WidgetSource & {
       ],
       captchaOtherMethodsRunning: ["elsewhere"],
       captchaError: `/home/${SECRET} failed`,
-      captchaErrorRequest: "open",
+      captchaErrorRequest: { request_id: "open", required: true },
+      captchaErrorMaker: `/dns4/maker.test/tcp/443/wss/p2p/${MINE}`,
+      captchaRetryFailures: 2,
       captchaRequest: withFutureField({
-        type: "failed" as const,
-        error: `/home/${SECRET} failed`,
+        type: "pending" as const,
+        retryOf: "open",
       }),
       captchaAside: { request_id: "open", starts: ["flow"] },
     },
@@ -176,10 +182,13 @@ function filled(): WidgetSource & {
           },
         },
       ],
-      pastSwaps: [
+      walletTransactions: [{ txid: SECRET }] as never,
+    },
+    pastSwaps: {
+      ...pastSwapsSlice.reducer(undefined, init),
+      rows: [
         { type: "Unreadable", content: { swap_id: "mine", error: SECRET } },
       ] as never,
-      walletTransactions: [{ txid: SECRET }] as never,
     },
     engineQueries: {
       ...engineQueriesReducer(undefined, init),
@@ -216,6 +225,7 @@ function filled(): WidgetSource & {
         mine: withFutureField({
           kind: SwapDriverKind.Start,
           flow_id: "flow-mine",
+          runId: SECRET,
           phase: null,
           terminal: {
             type: "Failed" as const,
@@ -272,8 +282,9 @@ it("gives a widget exactly these fields", () => {
         { request_id: "open", site_key: "site-key", required: true },
       ],
       captchaError: PRIVATE_ENGINE_ERROR,
-      captchaErrorRequest: "open",
-      captchaRequest: { type: "failed", error: PRIVATE_ENGINE_ERROR },
+      captchaErrorRequest: { request_id: "open", required: true },
+      captchaRetryFailures: 2,
+      captchaRequest: { type: "pending", retryOf: "open" },
     },
     maker: {
       quotes: { [MINE]: quote(1) },
@@ -318,10 +329,12 @@ it("gives a widget exactly these fields", () => {
 it("gives a widget none of the parts that no code of the widget reads", () => {
   const snapshot = sent(widgetSnapshot(filled(), scope));
   expect(snapshot).not.toHaveProperty("history");
+  expect(snapshot).not.toHaveProperty("pastSwaps");
   expect(snapshot.engineQueries).not.toHaveProperty("resumableSwaps");
   expect(snapshot.swaps).not.toHaveProperty("approvedAmounts");
   expect(snapshot.swaps).not.toHaveProperty("approvedDetails");
   expect(snapshot.swaps.drivers.mine).not.toHaveProperty("flow_id");
+  expect(snapshot.swaps.drivers.mine).not.toHaveProperty("runId");
   expect(Object.keys(snapshot.swaps.progress.mine)).toEqual(["curr", "prev"]);
 });
 
@@ -367,6 +380,25 @@ it("gives a widget nothing of the connected websites or their makers", () => {
     "held-start",
   ])
     expect(snapshot).not.toContain(value);
+});
+
+it("gives a widget the CAPTCHA failure of its own maker only", () => {
+  const state = filled();
+  const failed = {
+    ...state,
+    captcha: {
+      ...state.captcha,
+      captchaErrorMaker: `/dns4/maker.test/tcp/443/wss/p2p/${OTHER}`,
+    },
+  };
+  const own = widgetSnapshot(failed, { ...scope, makerPeer: OTHER }).captcha;
+  expect(own.captchaError).toBe(PRIVATE_ENGINE_ERROR);
+  expect(own.captchaErrorRequest?.request_id).toBe("open");
+  const other = widgetSnapshot(failed, scope).captcha;
+  expect(other.captchaError).toBeNull();
+  expect(other.captchaErrorRequest).toBeNull();
+  expect(other.captchaRequest).toEqual({ type: "pending", retryOf: null });
+  expect(other.captchaRetryFailures).toBe(0);
 });
 
 it("gives a widget only its own maker's quote and redial timer", () => {
@@ -493,4 +525,15 @@ it("gives a widget only the connection state of its own maker", () => {
     channelName: "PeerConnection",
     event: { peer_id: MINE, change: connected },
   });
+});
+
+it("identifies a pending retry only for the widget's current failure", () => {
+  const state = filled();
+  state.captcha.captchaRequest = { type: "pending", retryOf: "open" };
+  const pending = (makerPeer: string) =>
+    sent(widgetSnapshot(state, { ...scope, makerPeer })).captcha.captchaRequest;
+  expect(pending(MINE)).toEqual({ type: "pending", retryOf: "open" });
+  expect(pending(OTHER)).toEqual({ type: "pending", retryOf: null });
+  state.captcha.captchaErrorRequest = { request_id: "newer", required: true };
+  expect(pending(MINE)).toEqual({ type: "pending", retryOf: null });
 });

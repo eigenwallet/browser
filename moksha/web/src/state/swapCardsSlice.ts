@@ -31,9 +31,10 @@ export const PERSISTED_SWAP_CARDS_FIELDS = [
   "expandedCards",
 ] as const satisfies readonly (keyof SwapCardsState)[];
 
-export const swapTerminalCardDismissed = createAction<string>(
-  "swapCards/terminalCardDismissed",
-);
+export const swapTerminalCardDismissed = createAction<{
+  swapId: string;
+  terminalId: string | undefined;
+}>("swapCards/terminalCardDismissed");
 
 function initialState(): SwapCardsState {
   return {
@@ -195,7 +196,7 @@ export function selectFirstSwapSetupError(
   return selectStoppedSetups(state)[0] ?? null;
 }
 
-function swapSetupError(
+export function swapSetupError(
   driver: BrowserSwapDriver | null | undefined,
   progress: SwapState | null | undefined,
 ): SwapSetupErrorView | null {

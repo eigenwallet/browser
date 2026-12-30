@@ -34,6 +34,7 @@ describe("captchaSlice", () => {
       (request_id, index) => ({
         request_id,
         site_key: "site-key",
+        maker_address: deploymentMaker(BUILD_NETWORK).address,
         timeout_secs: 120,
         required: true,
         received_at_ms: 1_000 * (index + 1),
@@ -105,6 +106,7 @@ describe("captchaSlice", () => {
     const challenge = {
       request_id: "failed-captcha",
       site_key: "site-key",
+      maker_address: deploymentMaker(BUILD_NETWORK).address,
       timeout_secs: 120,
       required: true,
       other_methods_running: false,
@@ -133,6 +135,7 @@ describe("captchaSlice", () => {
     const redial = {
       request_id: "redial-captcha",
       site_key: "site-key",
+      maker_address: deploymentMaker(BUILD_NETWORK).address,
       timeout_secs: 120,
       required: true,
       received_at_ms: 3_000,
@@ -150,6 +153,7 @@ describe("captchaSlice", () => {
     const challenge = {
       request_id: "parallel-captcha",
       site_key: "site-key",
+      maker_address: deploymentMaker(BUILD_NETWORK).address,
       timeout_secs: 120,
       required: true,
       received_at_ms: 1_000,
@@ -183,6 +187,7 @@ describe("captchaSlice", () => {
         challengeEvent({
           request_id,
           site_key: "site-key",
+          maker_address: deploymentMaker(BUILD_NETWORK).address,
           timeout_secs: 120,
           required: true,
           other_methods_running: false,
@@ -218,6 +223,7 @@ describe("captchaSlice", () => {
       challengeEvent({
         request_id: "timed-out",
         site_key: "site-key",
+        maker_address: deploymentMaker(BUILD_NETWORK).address,
         timeout_secs: 120,
         required: true,
         other_methods_running: false,
@@ -239,21 +245,129 @@ describe("captchaSlice", () => {
     expect(state.captchaError).toBeNull();
   });
 
-  it("settles an optional CAPTCHA request from the engine result", () => {
-    let state = reduce(undefined, { type: "init" });
-    state = reduce(state, settledEvent("could not reach the guard"));
-    expect(state.captchaRequest).toEqual({
-      type: "failed",
-      error: "could not reach the guard",
-    });
+  it("clears the failure of another maker's CAPTCHA only when that maker connects", () => {
+    const buildPeer = deploymentMaker(BUILD_NETWORK)
+      .address.split("/p2p/")
+      .at(-1)!;
+    const other = "/dns4/other.test/tcp/443/wss/p2p/12D3KooWOther";
+    let state = reduce(
+      undefined,
+      challengeEvent({ ...challenge("site", 1_000), maker_address: other }),
+    );
+    state = reduce(
+      state,
+      finishedEvent({
+        request_id: "site",
+        resolution: { type: "Failed", content: "timeout elapsed" },
+      }),
+    );
+    expect(state.captchaErrorMaker).toBe(other);
 
+    state = reduce(state, connected(buildPeer));
+    expect(state.captchaError).not.toBeNull();
+
+    state = reduce(state, connected("12D3KooWOther"));
+    expect(state.captchaError).toBeNull();
+    expect(state.captchaErrorMaker).toBeNull();
+  });
+
+  it("keeps a failure through another maker's challenge and verification", () => {
+    let state = reduce(undefined, challengeEvent(challenge("build", 1_000)));
+    state = reduce(
+      state,
+      finishedEvent({
+        request_id: "build",
+        resolution: { type: "Failed", content: "timeout elapsed" },
+      }),
+    );
+    state = reduce(
+      state,
+      challengeEvent({
+        ...challenge("other", 2_000),
+        maker_address: "/dns4/other.test/tcp/443/wss/p2p/12D3KooWOther",
+        other_methods_running: true,
+      }),
+    );
+    expect(state.captchaErrorRequest?.request_id).toBe("build");
+    const aside = { request_id: "build", starts: [] };
+    state = reduce(state, captchaSetAside(aside));
+    state = reduce(
+      state,
+      finishedEvent({
+        request_id: "other",
+        resolution: { type: "Verified" },
+      }),
+    );
+    expect(state.captchaErrorRequest?.request_id).toBe("build");
+    expect(state.captchaAside).toEqual(aside);
+  });
+
+  it("keeps a failure when a request for another maker settles", () => {
+    let state = reduce(undefined, challengeEvent(challenge("build", 1_000)));
+    state = reduce(
+      state,
+      finishedEvent({
+        request_id: "build",
+        resolution: { type: "Failed", content: "timeout elapsed" },
+      }),
+    );
+    expect(state.captchaRetryFailures).toBe(0);
+
+    state = reduce(state, captchaRequested("12D3KooWOther"));
+    expect(state.captchaRequest).toEqual({ type: "pending", retryOf: null });
+    expect(state.captchaRetryFailures).toBe(0);
+    state = reduce(state, settledEvent(undefined, "12D3KooWOther"));
+    expect(state.captchaRetryFailures).toBe(0);
+    expect(state.captchaError).toBe("timeout elapsed");
+    expect(state.captchaRequest).toEqual({ type: "idle" });
+
+    state = reduce(state, captchaRequested("12D3KooWOther"));
+    state = reduce(state, settledEvent("offline", "12D3KooWOther"));
+    expect(state.captchaRetryFailures).toBe(0);
+    expect(state.captchaRequest).toEqual({ type: "idle" });
+
+    state = reduce(state, captchaRequested(BUILD_PEER));
+    state = reduce(state, settledEvent("offline"));
+    expect(state.captchaRetryFailures).toBe(1);
+    state = reduce(state, captchaRequested("12D3KooWOther"));
+    expect(state.captchaRetryFailures).toBe(1);
+    state = reduce(state, settledEvent("offline", "12D3KooWOther"));
+    expect(state.captchaRetryFailures).toBe(1);
+    expect(state.captchaError).toBe("offline");
+
+    state = reduce(state, captchaRequested(BUILD_PEER));
     state = reduce(state, settledEvent(undefined));
+    expect(state.captchaError).toBeNull();
+  });
+
+  it("does not clear a newer failure when an older retry succeeds", () => {
+    let state = reduce(undefined, challengeEvent(challenge("first", 1_000)));
+    state = reduce(state, captchaRequested(BUILD_PEER));
+    state = reduce(
+      state,
+      finishedEvent({
+        request_id: "first",
+        resolution: { type: "Failed", content: "expired" },
+      }),
+    );
+    state = reduce(state, settledEvent(undefined));
+    expect(state.captchaError).toBe("expired");
+    expect(state.captchaRetryFailures).toBe(0);
+    state = reduce(state, captchaRequested(BUILD_PEER));
+    state = reduce(state, settledEvent(undefined));
+    expect(state.captchaError).toBeNull();
+    expect(state.captchaErrorRequest).toBeNull();
+  });
+
+  it("settles an optional CAPTCHA request from the engine result", () => {
+    const asked = reduce(undefined, captchaRequested(BUILD_PEER));
+    const state = reduce(asked, settledEvent("could not reach the guard"));
     expect(state.captchaRequest).toEqual({ type: "idle" });
   });
 
   it("takes the page's own end of an expired CAPTCHA and its failed request", () => {
     let state = reduce(undefined, challengeEvent(challenge("expired", 1_000)));
-    state = reduce(state, captchaRequested());
+    state = reduce(state, captchaRequested(BUILD_PEER));
     state = reduce(
       state,
       captchaFinished({
@@ -261,14 +375,14 @@ describe("captchaSlice", () => {
         resolution: { type: "Failed", content: "expired" },
       }),
     );
-    state = reduce(state, captchaRequestSettled("the guard refused"));
+    state = reduce(state, captchaRequestSettled({
+      makerPeer: BUILD_PEER,
+      error: "the guard refused",
+    }));
 
     expect(state.captchaChallenges).toEqual([]);
     expect(state.captchaError).toBe("expired");
-    expect(state.captchaRequest).toEqual({
-      type: "failed",
-      error: "the guard refused",
-    });
+    expect(state.captchaRequest).toEqual({ type: "idle" });
   });
 
   it("forgets the challenges when the engine dies, and the failure on a reconnect", () => {
@@ -288,20 +402,21 @@ describe("captchaSlice", () => {
         resolution: { type: "Failed", content: "lease rejected" },
       }),
     );
-    state = reduce(state, captchaRequested());
+    state = reduce(state, captchaRequested(BUILD_PEER));
     state = reduce(state, captchaSetAside({ request_id: "open", starts: [] }));
 
     const dead = reduce(state, engineDeathReceived({ reason: "trap" }));
     expect(dead).toEqual({
       ...reduce(undefined, { type: "init" }),
       captchaError: "lease rejected",
-      captchaErrorRequest: "failed",
+      captchaErrorRequest: { request_id: "failed", required: true },
+      captchaErrorMaker: deploymentMaker(BUILD_NETWORK).address,
     });
 
     const reconnected = reduce(state, extensionReconnected());
     expect(reconnected).toEqual({
       ...reduce(undefined, { type: "init" }),
-      captchaRequest: { type: "pending" },
+      captchaRequest: { type: "pending", retryOf: "failed" },
     });
   });
 });
@@ -343,8 +458,10 @@ it("gives a widget the open challenges, the failure and the request, and keeps i
         ].map(({ other_methods_running: _, ...open }) => open),
         captchaOtherMethodsRunning: ["other"],
         captchaError: "/home/user/secret failed",
-        captchaErrorRequest: "open",
-        captchaRequest: { type: "failed", error: "/home/user/secret failed" },
+        captchaErrorRequest: { request_id: "open", required: true },
+        captchaErrorMaker: "/dns4/maker.test/tcp/443/wss/p2p/maker-peer",
+        captchaRetryFailures: 2,
+        captchaRequest: { type: "pending", retryOf: "open" },
         captchaAside: { request_id: "open", starts: ["flow"] },
         delegatedChallenges: {
           open: {
@@ -378,16 +495,15 @@ it("gives a widget the open challenges, the failure and the request, and keeps i
     ],
     captchaError:
       "The operation failed. Open the extension's logs for details.",
-    captchaErrorRequest: "open",
-    captchaRequest: {
-      type: "failed",
-      error: "The operation failed. Open the extension's logs for details.",
-    },
+    captchaErrorRequest: { request_id: "open", required: true },
+    captchaRetryFailures: 2,
+    captchaRequest: { type: "pending", retryOf: "open" },
   });
 
   store.dispatch(widgetSnapshotReceived(snapshot));
   expect(store.getState().captcha).toEqual({
     ...snapshot.captcha,
+    captchaErrorMaker: null,
     captchaOtherMethodsRunning: [],
     captchaAside: { request_id: "site", starts: [] },
     delegatedChallenges: {},
@@ -409,6 +525,7 @@ function challenge(requestId: string, receivedAtMs: number) {
   return {
     request_id: requestId,
     site_key: "site-key",
+    maker_address: deploymentMaker(BUILD_NETWORK).address,
     timeout_secs: 120,
     required: true,
     other_methods_running: false,
@@ -428,10 +545,12 @@ function finishedEvent(event: CaptchaFinished) {
   return engineEvent({ channelName: "CaptchaFinished", event });
 }
 
-function settledEvent(error: string | undefined) {
+const BUILD_PEER = deploymentMaker(BUILD_NETWORK).address.split("/p2p/").at(-1)!;
+
+function settledEvent(error: string | undefined, maker_peer_id = BUILD_PEER) {
   return engineEvent({
     channelName: "CaptchaRequestSettled",
-    event: error === undefined ? {} : { error },
+    event: error === undefined ? { maker_peer_id } : { maker_peer_id, error },
   });
 }
 

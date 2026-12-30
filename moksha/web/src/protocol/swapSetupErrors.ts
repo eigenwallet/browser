@@ -53,7 +53,7 @@ export const SWAP_SETUP_ERROR_COPY: Record<
   },
   [SwapSetupErrorKind.SetupInterrupted]: {
     title: "The setup was interrupted",
-    body: "The maker did not confirm the swap in time, or the wallet restarted during the setup. Try again.",
+    body: "The wallet could not finish setting up this swap. You can try again.",
     action: "start",
   },
   [SwapSetupErrorKind.ExtensionDisconnected]: {

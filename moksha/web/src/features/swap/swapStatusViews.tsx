@@ -137,10 +137,10 @@ export function SwapSetupErrors({
 }) {
   const dispatch = useAppDispatch();
   const swapError = useBrowserSelector(selectFirstSwapSetupError);
-  const terminal = useBrowserSelector((state) =>
+  const driver = useBrowserSelector((state) =>
     swapError === null
       ? null
-      : selectSwapDriver(state, swapError.swapId)?.terminal,
+      : selectSwapDriver(state, swapError.swapId),
   );
   const shown =
     startError !== null
@@ -149,12 +149,17 @@ export function SwapSetupErrors({
           error: startError,
           close: () => onStartErrorClosed?.(),
         }
-      : swapError !== null && terminal != null
+      : swapError !== null && driver?.terminal != null
         ? {
             key: swapError.swapId,
             error: swapError.error,
             close: () =>
-              dispatch(swapTerminalCardDismissed(swapError.swapId)),
+              dispatch(
+                swapTerminalCardDismissed({
+                  swapId: swapError.swapId,
+                  terminalId: driver.terminalId,
+                }),
+              ),
           }
         : null;
   if (shown === null) return null;

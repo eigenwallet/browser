@@ -38,14 +38,14 @@ import {
   SwapSetupProgress,
 } from "gui-shared/models";
 import {
-  cancelSwap,
+  cancelSetup,
   closeWebsiteStart,
   confirmWebsiteStart,
   sendCommand,
   requestAutoResume,
   requestSwapDrivers,
 } from "@/engine-client/engine";
-import { historySlice } from "@/state/historySlice";
+import { historySlice, pastSwapsSlice } from "@/state/historySlice";
 
 vi.mock("@/shared/lib/extensionApi", () => {
   const listeners = { addListener: () => {}, removeListener: () => {} };
@@ -68,6 +68,7 @@ vi.mock("@/state/store", async () => ({
 }));
 vi.mock("@/engine-client/engine", () => ({
   sendCommand: vi.fn(async () => {}),
+  cancelSetup: vi.fn(async () => {}),
   cancelSwap: vi.fn(async () => {}),
   requestAutoResume: vi.fn(),
   requestSwapDrivers: vi.fn(),
@@ -93,6 +94,7 @@ it("shows a saved swap without a live driver and resumes its exact ID from the e
       websites: websitesSlice.reducer,
       captcha: captchaSlice.reducer,
       history: historySlice.reducer,
+      pastSwaps: pastSwapsSlice.reducer,
       wallet: walletSlice.reducer,
       widget: widgetSlice.reducer,
       browserSettings: browserSettingsSlice.reducer,
@@ -125,6 +127,7 @@ it("shows a saved swap without a live driver and resumes its exact ID from the e
         swap_id: "saved-swap",
         btc_amount: 100000,
         xmr_amount: 2000000000000,
+        maker_peer_id: "maker",
         btc_lock_fee: 1000,
         cancel_timelock: 20,
         punish_timelock: 40,
@@ -212,6 +215,7 @@ it("asks for a website swap's addresses first in the popup, and only a valid ans
       websites: websitesSlice.reducer,
       captcha: captchaSlice.reducer,
       history: historySlice.reducer,
+      pastSwaps: pastSwapsSlice.reducer,
       wallet: walletSlice.reducer,
       widget: widgetSlice.reducer,
       browserSettings: browserSettingsSlice.reducer,
@@ -342,6 +346,7 @@ it.each([false, true])(
         websites: websitesSlice.reducer,
         captcha: captchaSlice.reducer,
         history: historySlice.reducer,
+        pastSwaps: pastSwapsSlice.reducer,
         wallet: walletSlice.reducer,
         widget: widgetSlice.reducer,
         browserSettings: browserSettingsSlice.reducer,
@@ -356,6 +361,7 @@ it.each([false, true])(
     });
     const driver = {
       swap_id: "starting-swap",
+      run_id: "run",
       flow_id: "starting-flow",
       kind: SwapDriverKind.Start,
       phase: SwapDriverPhase.Initiating,
@@ -425,7 +431,7 @@ it.each([false, true])(
         negotiating ? "ExchangingKeys" : "Starting",
       );
       await act(async () => button.click());
-      expect(cancelSwap).toHaveBeenCalledWith(driver.swap_id, true);
+      expect(cancelSetup).toHaveBeenCalledWith(driver.swap_id);
       await act(async () =>
         store.dispatch(
           engineEvent({

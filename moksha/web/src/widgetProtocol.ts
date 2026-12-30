@@ -17,6 +17,8 @@ export const WIDGET_PORT_CLOSED = "moksha-widget-closed";
 
 export const VERIFY_GREEN = "#2e7d32";
 
+export const FAILED_RED = "#b3261e";
+
 export const WIDGET_THEMES = [
   "light",
   "dark",

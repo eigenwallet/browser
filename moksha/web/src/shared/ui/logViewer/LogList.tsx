@@ -58,8 +58,8 @@ export default function LogList({
 }: {
   rows: LogRow[];
   query: string;
-  open: ReadonlySet<string>;
-  selected: ReadonlySet<string>;
+  open: ReadonlySet<number>;
+  selected: ReadonlySet<number>;
   hasSelection: boolean;
   cursor: number | null;
   following: boolean;
@@ -255,8 +255,8 @@ export default function LogList({
             row={rows[index]}
             index={index}
             query={query}
-            open={open.has(rows[index].head.hash)}
-            selected={selected.has(rows[index].head.hash)}
+            open={open.has(rows[index].head.order)}
+            selected={selected.has(rows[index].head.order)}
             current={cursor === index}
             onSelect={onSelect}
             onToggleOpen={onToggleOpen}

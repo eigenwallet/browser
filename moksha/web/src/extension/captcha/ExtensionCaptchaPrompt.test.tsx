@@ -18,6 +18,42 @@ import {
   setPreferredSwapSite,
 } from "@/state/browserSettingsSlice";
 
+function stubBrowser(open: (message: unknown) => unknown) {
+  const origins = ["https://configured.test", "https://picked.test"];
+  let enabled = origins;
+  let changed: (changes: object, area: string) => void = () => {};
+  vi.stubGlobal("browser", {
+    runtime: {
+      connect: () => ({
+        onMessage: { addListener: (ready: () => void) => ready() },
+        onDisconnect: { addListener: vi.fn() },
+        disconnect: vi.fn(),
+      }),
+      sendMessage: async (message: { type: string }) =>
+        message.type === "moksha-list-sites"
+          ? origins.map((origin) => ({
+              origin,
+              enabled: enabled.includes(origin),
+              standard: true,
+              unreachedTabs: 0,
+            }))
+          : open(message),
+    },
+    storage: {
+      onChanged: {
+        addListener: (listener: typeof changed) => {
+          changed = listener;
+        },
+        removeListener: vi.fn(),
+      },
+    },
+  });
+  return (sites: string[]) => {
+    enabled = sites;
+    changed({}, "session");
+  };
+}
+
 function button(root: HTMLElement, text: string): HTMLButtonElement {
   const found = [...root.querySelectorAll("button")].find(
     (candidate) => candidate.textContent === text,
@@ -83,7 +119,7 @@ it.each([
   "shows the error when the background page %s",
   async (_name, reply, shown) => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-    vi.stubGlobal("browser", { runtime: { sendMessage: vi.fn(reply) } });
+    stubBrowser(vi.fn(reply));
     vi.stubEnv("VITE_SITE_URL", "https://configured.test/");
     const { store, registry } = captchaStore();
     registry.sync(
@@ -91,6 +127,7 @@ it.each([
         {
           request_id: "pending",
           site_key: "key",
+          maker_address: "/dns4/maker.test/tcp/443/wss/p2p/12D3KooWMaker",
           required: true,
           timeout_secs: 120,
         },
@@ -117,10 +154,124 @@ it.each([
   },
 );
 
+it("offers enabled sites when the preferred site loses access", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const sendMessage = vi.fn(async () => ({ ok: true }));
+  const enable = stubBrowser(sendMessage);
+  const { store, registry } = captchaStore();
+  store.dispatch(setPreferredSwapSite("https://picked.test"));
+  registry.sync(
+    [
+      {
+        request_id: "pending",
+        site_key: "key",
+        maker_address: "/dns4/maker.test/tcp/443/wss/p2p/12D3KooWMaker",
+        required: true,
+        timeout_secs: 120,
+      },
+    ],
+    async () => {},
+  );
+  const element = document.createElement("div");
+  const root = createRoot(element);
+  const render = () =>
+    act(async () =>
+      root.render(
+        <Provider store={store}>
+          <ExtensionCaptchaPrompt requestId="pending" onSetAside={() => {}} />
+        </Provider>,
+      ),
+    );
+  try {
+    enable(["https://configured.test"]);
+    await render();
+    expect(openButton(element).textContent).toBe("Open configured.test");
+    await act(async () => openButton(element).click());
+    expect(sendMessage).toHaveBeenLastCalledWith({
+      type: "moksha-open-site",
+      origin: "https://configured.test",
+    });
+    await act(async () => enable([]));
+    expect(element.textContent).toContain("Enable a swap site");
+    expect(element.textContent).not.toContain("Open ");
+    await act(async () => enable(["https://picked.test", "https://configured.test"]));
+    expect(openButton(element).textContent).toBe("Open picked.test");
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it("opens once and drops a late refusal when its site disappears", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const replies: ((error: Error) => void)[] = [];
+  const sendMessage = vi.fn(
+    () => new Promise<never>((_, fail) => replies.push(fail)),
+  );
+  stubBrowser(sendMessage);
+  const { store, registry } = captchaStore();
+  registry.sync(
+    [
+      {
+        request_id: "pending",
+        site_key: "key",
+        maker_address: "/dns4/maker.test/tcp/443/wss/p2p/12D3KooWMaker",
+        required: true,
+        timeout_secs: 120,
+      },
+    ],
+    async () => {},
+  );
+  const first = { origin: "https://first.test", makers: [] };
+  const second = { origin: "https://second.test", makers: [] };
+  store.dispatch(connectedWebsitesChanged([first, second]));
+  const element = document.createElement("div");
+  const root = createRoot(element);
+  try {
+    await act(async () =>
+      root.render(
+        <Provider store={store}>
+          <ExtensionCaptchaPrompt requestId="pending" onSetAside={() => {}} />
+        </Provider>,
+      ),
+    );
+    await act(async () => {
+      const open = button(element, "Open first.test");
+      open.click();
+      open.click();
+    });
+    expect(sendMessage).toHaveBeenCalledOnce();
+    expect(button(element, "Open second.test").disabled).toBe(true);
+    await act(async () => {
+      store.dispatch(connectedWebsitesChanged([second]));
+    });
+    expect(openButton(element).disabled).toBe(false);
+    await act(async () => openButton(element).click());
+    expect(sendMessage).toHaveBeenCalledTimes(2);
+    await act(async () => replies[0](new Error("First site disabled")));
+    expect(openButton(element).disabled).toBe(true);
+    expect(element.querySelector('[role="alert"]')).toBeNull();
+    await act(async () => replies[1](new Error("Second site unavailable")));
+    expect(element.querySelector('[role="alert"]')?.textContent).toBe(
+      "Second site unavailable",
+    );
+    await act(async () => {
+      store.dispatch(connectedWebsitesChanged([first]));
+    });
+    expect(element.querySelector('[role="alert"]')).toBeNull();
+    await act(async () => {
+      store.dispatch(connectedWebsitesChanged([first, second]));
+    });
+    expect(button(element, "Open first.test").disabled).toBe(false);
+    expect(element.querySelector('[role="alert"]')).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
 it("shows a website prompt without an iframe and cancels through the shared registry", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const sendMessage = vi.fn(async () => ({ ok: true }));
-  vi.stubGlobal("browser", { runtime: { sendMessage } });
+  stubBrowser(sendMessage);
   vi.stubEnv("VITE_SITE_URL", "https://configured.test/");
   const answer = vi.fn(async () => {});
   const setAside = vi.fn();
@@ -130,6 +281,7 @@ it("shows a website prompt without an iframe and cancels through the shared regi
       {
         request_id: "pending",
         site_key: "key",
+        maker_address: "/dns4/maker.test/tcp/443/wss/p2p/12D3KooWMaker",
         required: true,
         timeout_secs: 120,
       },

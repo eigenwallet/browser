@@ -52,3 +52,37 @@ it.each([
   await expect(loadExtensionSettingsStorage(["config"])).rejects.toThrow();
   expect(set).not.toHaveBeenCalled();
 });
+
+it("writes one preference in the order it was asked, however storage settles", async () => {
+  const written: string[] = [];
+  const settle: (() => void)[] = [];
+  const local = {
+    get: vi.fn(async () => ({})),
+    set: vi.fn(
+      (values: Record<string, unknown>) =>
+        new Promise<void>((resolve) => {
+          settle.push(() => {
+            written.push(String(Object.values(values)[0]));
+            resolve();
+          });
+        }),
+    ),
+    remove: vi.fn(async () => {}),
+  };
+  vi.stubGlobal("browser", { storage: { local } });
+  const storage = await loadExtensionSettingsStorage([]);
+
+  const first = storage.setItem("wallet", "old");
+  const second = storage.setItem("wallet", "new");
+  const tick = () => new Promise((resolve) => setTimeout(resolve));
+  await tick();
+  expect(settle).toHaveLength(1);
+  settle.shift()!();
+  await first;
+  await tick();
+  settle.shift()!();
+  await second;
+
+  expect(written).toEqual(["old", "new"]);
+  vi.unstubAllGlobals();
+});

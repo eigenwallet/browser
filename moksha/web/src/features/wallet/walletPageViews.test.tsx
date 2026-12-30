@@ -253,3 +253,31 @@ it("says Syncing and Synced to screen readers, and names its cards with headings
     ]),
   );
 });
+
+it("stops showing a cached balance as syncing when the first scan fails", async () => {
+  const store = openWallet();
+  store.dispatch(walletReady(store.getState().wallet.wallet!));
+  await renderTab(engineWith(WalletOperationKind.Setup), store);
+  expect(item("bitcoin-balance")?.textContent).toBe("1000 sats");
+  expect(syncSpinner()).not.toBeNull();
+
+  await act(async () => {
+    store.dispatch(
+      engineEvent({
+        channelName: "WalletOperationFinished",
+        event: {
+          operation: WalletOperationKind.Setup,
+          outcome: { type: "Failed", content: { error: "Chain check failed" } },
+        },
+      }),
+    );
+  });
+  await renderTab(engineWith(null), store);
+  expect(syncSpinner()).toBeNull();
+  expect(item("bitcoin-balance")?.textContent).toBe("—");
+  expect(refreshState()).toBe("ready");
+
+  await renderTab(engineWith(WalletOperationKind.Sync), store);
+  expect(syncSpinner()).not.toBeNull();
+  expect(item("bitcoin-balance")?.textContent).toBe("1000 sats");
+});

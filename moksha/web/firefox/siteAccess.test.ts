@@ -61,8 +61,9 @@ function fixture(
   hostLoaded: Promise<void> = Promise.resolve(),
   hosts: string[] = [],
   grantLoopback = false,
+  seedSession: Record<string, unknown> = {},
 ) {
-  const session: Record<string, unknown> = {};
+  const session: Record<string, unknown> = { ...seedSession };
   const local: Record<string, unknown> = {};
   const hostAccess = new Set(hosts);
   const scripts = new Map<string, Record<string, unknown>>();
@@ -96,6 +97,7 @@ function fixture(
             windowId: number;
             url?: string;
             title?: string;
+            pendingUrl?: string;
             incognito?: boolean;
             discarded?: boolean;
             status?: "loading" | "complete";
@@ -239,8 +241,11 @@ function fixture(
       await new Promise((resolve) => setTimeout(resolve));
       hostAccess.add(pattern);
     },
-    loadTab: (id: number) => {
-      for (const fn of tabsUpdated) fn(id, { status: "loading" });
+    loadTab: (id: number, url?: string) => {
+      for (const fn of tabsUpdated) fn(id, { status: "loading", url });
+    },
+    finishTab: (id: number) => {
+      for (const fn of tabsUpdated) fn(id, { status: "complete" });
     },
     navigateTab: (id: number, url: string) => {
       for (const fn of tabsUpdated) fn(id, { url });
@@ -1192,6 +1197,39 @@ it("drops the grant of a site whose host permission Firefox took back, and close
   await expect(f.register(OTHER)).rejects.toThrow("not enabled");
 });
 
+it("forgets a grant whose host permission went while nothing was listening", async () => {
+  const f = fixture([SITE], false, Promise.resolve(), [], false, {
+    [OTHER_GRANT]: true,
+  });
+  await vi.waitFor(() => expect(f.session[OTHER_GRANT]).toBe(false));
+  expect([...f.scripts.keys()]).not.toContain(OTHER);
+  await expect(f.register(OTHER)).rejects.toThrow("not enabled");
+});
+
+it.each(["moksha-list-sites", "moksha-list-open-tabs"])(
+  "answers the first %s after checking grants at startup",
+  async (type) => {
+    const f = fixture([SITE], false, Promise.resolve(), [], false, {
+      [OTHER_GRANT]: true,
+    });
+    f.api.scripting.getRegisteredContentScripts.mockReturnValueOnce(
+      new Promise(() => {}),
+    );
+    f.api.tabs.query.mockResolvedValue([{ id: 1, windowId: 7, url: OTHER }]);
+    expect(await f.send({ type }, walletSender)).toContainEqual(
+      expect.objectContaining({ origin: OTHER, enabled: false }),
+    );
+  },
+);
+
+it("keeps a grant whose host permission is still held at startup", async () => {
+  const f = fixture([SITE], false, Promise.resolve(), [`${OTHER}/*`], false, {
+    [OTHER_GRANT]: true,
+  });
+  await new Promise((resolve) => setTimeout(resolve));
+  expect(f.session[OTHER_GRANT]).toBe(true);
+});
+
 it("creates no grant key when Firefox removes a permission no site used", async () => {
   const f = fixture();
   f.removeHost("https://other.test/*");
@@ -1760,4 +1798,599 @@ it.each([
   expect(f.session).toEqual({});
   expect(f.local).toEqual({});
   expect(f.host.closeSites).not.toHaveBeenCalled();
+});
+
+it("shares simultaneous website opens and lets both callers retry a failure", async () => {
+  const f = fixture();
+  const open = (id: number) =>
+    f.send(
+      { type: "moksha-open-site", origin: SITE },
+      { ...walletSender, tab: { id, windowId: 7 } },
+    );
+  f.api.tabs.create.mockRejectedValueOnce(new Error("Window closed"));
+  const results = await Promise.allSettled([open(3), open(4)]);
+  expect(results).toEqual([
+    { status: "rejected", reason: new Error("Window closed") },
+    { status: "rejected", reason: new Error("Window closed") },
+  ]);
+  expect(f.api.tabs.create).toHaveBeenCalledOnce();
+  expect(await Promise.all([open(3), open(4)])).toEqual([
+    { ok: true },
+    { ok: true },
+  ]);
+  expect(f.api.tabs.create).toHaveBeenCalledTimes(2);
+  expect(f.api.windows.update).toHaveBeenCalledOnce();
+});
+
+it("keeps simultaneous website opens separate by origin and window kind", async () => {
+  const f = fixture([SITE, OTHER]);
+  const open = (origin: string, incognito: boolean) =>
+    f.send(
+      { type: "moksha-open-site", origin },
+      { ...walletSender, tab: { id: 3, windowId: incognito ? 8 : 7, incognito } },
+    );
+  await Promise.all([open(SITE, true), open(SITE, false), open(OTHER, false)]);
+  expect(f.api.tabs.create).toHaveBeenCalledTimes(3);
+});
+
+it("focuses a new Chrome tab while the website is still loading", async () => {
+  const f = fixture();
+  f.api.tabs.query.mockResolvedValue([
+    { id: 1, windowId: 7, url: "", pendingUrl: OTHER + "/", status: "loading" },
+    { id: 2, windowId: 7, url: "", pendingUrl: SITE + "/", status: "loading" },
+  ]);
+  await f.send({ type: "moksha-open-site", origin: SITE }, walletSender);
+  expect(f.api.tabs.update).toHaveBeenCalledWith(2, { active: true });
+  expect(f.api.tabs.create).not.toHaveBeenCalled();
+});
+
+it("prefers an open swap over a pending Chrome tab", async () => {
+  const f = fixture();
+  f.api.tabs.query.mockResolvedValue([
+    { id: 1, windowId: 7, url: "", pendingUrl: SITE + "/", status: "loading" },
+    { id: 2, windowId: 7, url: SITE + "/offer" },
+  ]);
+  await f.send({ type: "moksha-open-site", origin: SITE }, walletSender);
+  expect(f.api.tabs.update).toHaveBeenCalledWith(2, { active: true });
+});
+
+it("opens the website again after Escape stops Chrome's first navigation", async () => {
+  const f = fixture();
+  f.api.tabs.query.mockResolvedValue([
+    { id: 1, windowId: 7, url: "", pendingUrl: SITE + "/", status: "complete" },
+  ]);
+  await f.send({ type: "moksha-open-site", origin: SITE }, walletSender);
+  expect(f.api.tabs.update).not.toHaveBeenCalled();
+  expect(f.api.tabs.create).toHaveBeenCalledWith({
+    url: SITE,
+    windowId: 7,
+    active: true,
+  });
+});
+
+it("skips tabs leaving the website but keeps same-site navigations", async () => {
+  const f = fixture();
+  const tab = { windowId: 7, url: SITE + "/", status: "loading" } as const;
+  f.api.tabs.query.mockResolvedValue([
+    { ...tab, id: 1, pendingUrl: OTHER + "/" },
+    { ...tab, id: 2, pendingUrl: SITE + "/offer" },
+  ]);
+  await f.send({ type: "moksha-open-site", origin: SITE }, walletSender);
+  expect(f.api.tabs.update).toHaveBeenCalledWith(2, { active: true });
+  expect(f.api.tabs.create).not.toHaveBeenCalled();
+});
+
+it("keeps a shared grant without recording a private visit", async () => {
+  const f = fixture();
+  await f.grantHost(`${OTHER}/*`);
+  await f.setSite(true, OTHER);
+  const sender = { tab: { id: 2, incognito: true } };
+  await f.register(SITE, sender);
+  await f.register(OTHER, sender);
+  f.closeTab(2);
+  expect(f.session).toEqual({ [OTHER_GRANT]: true });
+  expect((await f.register(OTHER, sender)).nonce).toBeTruthy();
+});
+
+it("lists a private loopback site only while its tabs are open", async () => {
+  const f = fixture([], true);
+  const origin = "http://localhost:1423";
+  const list = () => f.send({ type: "moksha-list-sites" }, walletSender);
+  const settings = f.openSettings();
+  for (const id of [1, 2]) {
+    const sender = { tab: { id, incognito: true } };
+    await f.connect((await f.register(origin, sender)).nonce, sender);
+    await vi.waitFor(() => expect(f.host.serve).toHaveBeenCalledTimes(id));
+  }
+  expect(await list()).toEqual([expect.objectContaining({ origin })]);
+  f.closeTab(1);
+  expect(await list()).toHaveLength(1);
+  settings.port.postMessage.mockClear();
+  f.loadTab(2);
+  expect(await list()).toEqual([]);
+  expect(settings.port.postMessage).toHaveBeenCalled();
+  expect(f.session).toEqual({});
+});
+
+it("keeps an explicit switch after a private loopback tab closes", async () => {
+  const f = fixture([], true);
+  const origin = "http://localhost:1423";
+  const sender = { tab: { id: 2, incognito: true } };
+  await f.register(origin, sender);
+  await f.setSite(false, origin);
+  f.closeTab(2);
+  expect(await f.send({ type: "moksha-list-sites" }, walletSender)).toEqual([
+    expect.objectContaining({ origin, enabled: false }),
+  ]);
+  expect(f.session).toEqual({});
+});
+
+it("skips a closed tab even if its widget disconnects after engine startup", async () => {
+  let loaded!: () => void;
+  const f = fixture(
+    [SITE],
+    true,
+    new Promise<void>((resolve) => (loaded = resolve)),
+  );
+  const origin = "http://localhost:1423";
+  const tab = { id: 2, incognito: true };
+  const { nonce } = await f.register(origin, { tab });
+  const frame = widgetPort({
+    id: "moksha",
+    url: `${WIDGET_URL}#${nonce}`,
+    frameId: 5,
+    tab,
+  });
+  f.accept(frame.port);
+  frame.say({ type: "hello", nonce });
+  const other = f.connect((await f.register()).nonce);
+  f.closeTab(2);
+  loaded();
+  const survivor = await other;
+  await vi.waitFor(() => expect(f.host.serve).toHaveBeenCalledWith(
+    survivor.port,
+    expect.objectContaining({ origin: SITE }),
+  ));
+  frame.drop();
+  expect(f.host.serve).toHaveBeenCalledOnce();
+  expect(await f.send({ type: "moksha-list-sites" }, walletSender)).toEqual([
+    expect.objectContaining({ origin: SITE }),
+  ]);
+});
+
+it("forgets unclaimed widget registrations only for the closed tab", async () => {
+  const f = fixture();
+  const sender = { tab: { id: 2, incognito: true } };
+  const first = await f.register(SITE, sender);
+  const second = await f.register(SITE, sender);
+  const other = await f.register();
+  f.closeTab(2);
+
+  for (const { nonce } of [first, second]) {
+    const frame = await f.connect(nonce, sender);
+    expect(frame.port.disconnect).toHaveBeenCalledOnce();
+  }
+  expect(f.host.serve).not.toHaveBeenCalled();
+  await f.connect(other.nonce);
+  expect(f.host.serve).toHaveBeenCalledOnce();
+});
+
+it("cancels pending widget registrations only for the closed tab", async () => {
+  const f = fixture();
+  const sender = { tab: { id: 2, incognito: true } };
+  const first = f.register(SITE, sender);
+  const second = f.register(SITE, sender);
+  const other = f.register();
+  f.closeTab(2);
+
+  for (const pending of [first, second])
+    await expect(pending).rejects.toThrow("tab closed");
+  await f.connect((await other).nonce);
+  expect(f.host.serve).toHaveBeenCalledTimes(1);
+});
+
+it("checks for tab closure after recording a site visit", async () => {
+  const f = fixture();
+  vi.spyOn(f.api.storage.session, "set").mockImplementationOnce(async () => {
+    f.closeTab(1);
+  });
+  await expect(f.register()).rejects.toThrow("tab closed");
+});
+
+it("injects on return to a page cached before its site was granted", async () => {
+  const f = fixture();
+  const url = OTHER + "/offer";
+  f.loadTab(1, url);
+  await f.grantHost(OTHER + "/*");
+  await f.setSite(true, OTHER);
+
+  f.loadTab(1, SITE);
+  f.loadTab(1, OTHER + ":8443/offer");
+  f.navigateTab(1, url + "#details");
+  f.loadTab(1, url);
+  expect(f.api.scripting.executeScript.mock.calls).toEqual([
+    [{ target: { tabId: 1, frameIds: [0] }, files: ["content.js"] }],
+  ]);
+  expect(f.api.tabs.sendMessage).not.toHaveBeenCalled();
+
+  await f.setSite(false, OTHER);
+  f.loadTab(1, url);
+  expect(f.api.scripting.executeScript).toHaveBeenCalledOnce();
+});
+
+it("keeps only the latest navigation while injecting into each tab", async () => {
+  const f = fixture();
+  await f.grantHost(OTHER + "/*");
+  await f.setSite(true, OTHER);
+  const inject = f.api.scripting.executeScript;
+
+  for (const id of [1, 2, 3]) {
+    for (let i = 0; i < 100; i++) f.loadTab(id, OTHER + "/" + i);
+  }
+  f.closeTab(2);
+  f.loadTab(3, SITE);
+  expect(inject).toHaveBeenCalledTimes(3);
+  await vi.waitFor(() => expect(inject).toHaveBeenCalledTimes(4));
+  expect(inject).toHaveBeenLastCalledWith({
+    target: { tabId: 1, frameIds: [0] },
+    files: ["content.js"],
+  });
+});
+
+it("drops a queued injection when the user revokes access", async () => {
+  const f = fixture();
+  await f.grantHost(OTHER + "/*");
+  await f.setSite(true, OTHER);
+  let release!: () => void;
+  const held = new Promise<[]>((resolve) => {
+    release = () => resolve([]);
+  });
+  const inject = f.api.scripting.executeScript.mockReturnValueOnce(held);
+  f.loadTab(1, OTHER);
+  f.loadTab(1, OTHER + "/back");
+  await f.setSite(false, OTHER);
+  release();
+  await new Promise((resolve) => setTimeout(resolve));
+  expect(inject).toHaveBeenCalledOnce();
+});
+
+async function missedPage() {
+  const f = fixture();
+  await f.grantHost(OTHER + "/*");
+  f.api.tabs.query.mockResolvedValue([{ id: 1, windowId: 7, url: OTHER }]);
+  f.api.scripting.executeScript.mockRejectedValue(new Error("No access"));
+  await f.setSite(true, OTHER);
+  await vi.waitFor(async () => expect(await tabsToReload(f)).toBe(1));
+  return f;
+}
+
+it("keeps the reload hint across Chrome history updates until injection succeeds", async () => {
+  const f = await missedPage();
+  const settings = f.openSettings();
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  f.loadTab(1, OTHER + "/changed");
+  await vi.waitFor(() => expect(warn).toHaveBeenCalledOnce());
+  warn.mockRestore();
+  expect(await tabsToReload(f)).toBe(1);
+  expect(settings.port.postMessage).toHaveBeenCalledOnce();
+
+  f.api.scripting.executeScript.mockResolvedValue([]);
+  f.loadTab(1, OTHER + "/next");
+  await vi.waitFor(async () => expect(await tabsToReload(f)).toBe(0));
+  expect(settings.port.postMessage).toHaveBeenCalledTimes(2);
+});
+
+it("keeps the reload hint when only a superseded injection succeeds", async () => {
+  const f = await missedPage();
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  f.api.scripting.executeScript.mockResolvedValueOnce([]);
+  f.loadTab(1, OTHER + "/first");
+  f.loadTab(1, OTHER + "/second");
+  await vi.waitFor(() => expect(warn).toHaveBeenCalledOnce());
+  warn.mockRestore();
+  expect(await tabsToReload(f)).toBe(1);
+  f.loadTab(1, SITE);
+  expect(await tabsToReload(f)).toBe(0);
+});
+
+it("keeps the reload hint from a newer grant after an old injection succeeds", async () => {
+  const f = await missedPage();
+  let release!: () => void;
+  f.api.scripting.executeScript.mockImplementationOnce(
+    () => new Promise((resolve) => (release = () => resolve([]))),
+  );
+  f.loadTab(1, OTHER + "/changed");
+  await f.setSite(false, OTHER);
+  expect(await tabsToReload(f)).toBe(0);
+  await f.grantHost(OTHER + "/*");
+  await f.setSite(true, OTHER);
+  await vi.waitFor(async () => expect(await tabsToReload(f)).toBe(1));
+  release();
+  await new Promise((resolve) => setTimeout(resolve));
+  expect(await tabsToReload(f)).toBe(1);
+});
+
+it.each([true, false])(
+  "keeps a failed attach across Chrome history changes (attach fails first: %s)",
+  async (attachFirst) => {
+    const f = fixture();
+    await f.grantHost(OTHER + "/*");
+    f.api.tabs.query.mockResolvedValue([{ id: 1, windowId: 7, url: OTHER }]);
+    const fail = heldAttaches(f);
+    await f.setSite(true, OTHER);
+    await vi.waitFor(() => expect(fail).toHaveLength(1));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    f.loadTab(1, OTHER + "/edit");
+    expect(await tabsToReload(f)).toBe(0);
+    if (attachFirst) {
+      fail[0]();
+      await vi.waitFor(() => expect(f.reportFailure).toHaveBeenCalledOnce());
+      fail[1]();
+    } else {
+      fail[1]();
+      await vi.waitFor(() => expect(warn).toHaveBeenCalledOnce());
+      fail[0]();
+    }
+    await vi.waitFor(() => {
+      expect(warn).toHaveBeenCalledOnce();
+      expect(f.reportFailure).toHaveBeenCalledOnce();
+    });
+    warn.mockRestore();
+    expect(await tabsToReload(f)).toBe(1);
+  },
+);
+
+it("forgets a pending attach when Chrome injects the widget on navigation", async () => {
+  const f = fixture();
+  await f.grantHost(OTHER + "/*");
+  f.api.tabs.query.mockResolvedValue([{ id: 1, windowId: 7, url: OTHER }]);
+  const fail = heldAttaches(f);
+  await f.setSite(true, OTHER);
+  await vi.waitFor(() => expect(fail).toHaveLength(1));
+  f.api.scripting.executeScript.mockResolvedValue([]);
+  f.loadTab(1, OTHER + "/edit");
+  await vi.waitFor(() => expect(f.api.scripting.executeScript).toHaveBeenCalledTimes(2));
+  fail[0]();
+  await vi.waitFor(() => expect(f.reportFailure).toHaveBeenCalledOnce());
+  expect(await tabsToReload(f)).toBe(0);
+});
+
+it("ignores a late reload request after the browser revokes site access", async () => {
+  const f = fixture();
+  await f.grantHost(OTHER + "/*");
+  f.api.tabs.query.mockResolvedValue([{ id: 1, windowId: 7, url: OTHER }]);
+  const fail = heldAttaches(f);
+  await f.setSite(true, OTHER);
+  await vi.waitFor(() => expect(fail).toHaveLength(1));
+  f.removeHost(OTHER + "/*");
+  await vi.waitFor(() => expect(f.scripts.size).toBe(0));
+  const settings = f.openSettings();
+  settings.port.postMessage.mockClear();
+  fail[0]();
+  await vi.waitFor(() => expect(f.reportFailure).toHaveBeenCalledOnce());
+  expect(settings.port.postMessage).not.toHaveBeenCalled();
+  expect(await tabsToReload(f)).toBe(0);
+});
+
+it("shows a failed attach only on pages still missing the content script", async () => {
+  const f = await missedPage();
+  const settings = f.openSettings();
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  f.api.tabs.sendMessage.mockResolvedValueOnce(true);
+  f.loadTab(1, OTHER + "/empty");
+  await vi.waitFor(async () => expect(await tabsToReload(f)).toBe(0));
+  expect(f.api.tabs.sendMessage).toHaveBeenLastCalledWith(
+    1,
+    { type: "moksha-content-present" },
+    { frameId: 0 },
+  );
+  f.loadTab(1, OTHER + "/offer");
+  await vi.waitFor(async () => expect(await tabsToReload(f)).toBe(1));
+  expect(settings.port.postMessage).toHaveBeenCalledTimes(3);
+  expect(warn).toHaveBeenCalledTimes(2);
+  warn.mockRestore();
+});
+
+it("ignores a content script answer after a newer navigation", async () => {
+  const f = await missedPage();
+  const settings = f.openSettings();
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  let answer!: () => void;
+  f.api.tabs.sendMessage.mockImplementationOnce(
+    () => new Promise((resolve) => (answer = () => resolve(true))),
+  );
+  f.loadTab(1, OTHER + "/empty");
+  await vi.waitFor(() => expect(answer).toBeDefined());
+  f.loadTab(1, OTHER + "/offer");
+  answer();
+  await vi.waitFor(() => expect(warn).toHaveBeenCalledTimes(2));
+  expect(await tabsToReload(f)).toBe(1);
+  expect(settings.port.postMessage).toHaveBeenCalledOnce();
+  warn.mockRestore();
+});
+
+it.each([false, true])("restores the reload hint on Back after injection (widget: %s)", async (widget) => {
+  const f = await missedPage();
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  f.api.scripting.executeScript.mockResolvedValueOnce([]);
+  f.loadTab(1, OTHER + "/empty");
+  await vi.waitFor(async () => expect(await tabsToReload(f)).toBe(0));
+  if (widget) {
+    await f.connect((await f.register(OTHER)).nonce);
+    expect(f.host.serve).toHaveBeenCalledOnce();
+  }
+  f.loadTab(1, OTHER + "/offer");
+  await vi.waitFor(() => expect(warn).toHaveBeenCalledOnce());
+  warn.mockRestore();
+  expect(await tabsToReload(f)).toBe(1);
+});
+
+it("restores the reload hint on Back when the original attach fails after widget service", async () => {
+  const f = fixture();
+  await f.grantHost(OTHER + "/*");
+  f.api.tabs.query.mockResolvedValue([{ id: 1, windowId: 7, url: OTHER }]);
+  const fail = heldAttaches(f);
+  await f.setSite(true, OTHER);
+  await vi.waitFor(() => expect(fail).toHaveLength(1));
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  f.api.scripting.executeScript.mockResolvedValueOnce([]);
+  f.loadTab(1, OTHER + "/empty");
+  await f.connect((await f.register(OTHER)).nonce);
+  expect(f.host.serve).toHaveBeenCalledOnce();
+  fail[0]();
+  await vi.waitFor(() => expect(f.reportFailure).toHaveBeenCalledOnce());
+  expect(await tabsToReload(f)).toBe(0);
+  f.api.scripting.executeScript.mockRejectedValue(new Error("No access"));
+  f.loadTab(1, OTHER + "/offer");
+  await vi.waitFor(() => expect(warn).toHaveBeenCalledOnce());
+  warn.mockRestore();
+  expect(await tabsToReload(f)).toBe(1);
+});
+
+it.each([false, true])(
+  "ignores negative checks after a widget connects (queued navigation: %s)",
+  async (queued) => {
+    const f = await missedPage();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    let answer!: () => void;
+    f.api.tabs.sendMessage.mockImplementationOnce(
+      () => new Promise((resolve) => (answer = () => resolve(false))),
+    );
+    f.loadTab(1, OTHER + "/empty");
+    await vi.waitFor(() => expect(answer).toBeDefined());
+    if (queued) f.loadTab(1, OTHER + "/widget");
+    await f.connect((await f.register(OTHER)).nonce);
+    expect(f.host.serve).toHaveBeenCalledOnce();
+    expect(await tabsToReload(f)).toBe(0);
+    answer();
+    await vi.waitFor(() => expect(warn).toHaveBeenCalledTimes(queued ? 2 : 1));
+    expect(await tabsToReload(f)).toBe(0);
+    f.loadTab(1, OTHER + "/offer");
+    await vi.waitFor(async () => expect(await tabsToReload(f)).toBe(1));
+    warn.mockRestore();
+  },
+);
+
+it("notifies Settings once when a private loopback widget clears a reload hint", async () => {
+  const f = fixture([], true);
+  const origin = "http://localhost:1423";
+  const sender = { tab: { id: 1, incognito: true } };
+  f.api.tabs.query.mockResolvedValue([
+    { ...sender.tab, windowId: 7, url: origin + "/" },
+  ]);
+  f.api.scripting.executeScript.mockRejectedValue(new Error("No access"));
+  await vi.waitFor(async () => expect(await tabsToReload(f, origin)).toBe(1));
+  const settings = f.openSettings();
+  settings.port.postMessage.mockClear();
+  await f.connect((await f.register(origin, sender)).nonce, sender);
+  expect(await tabsToReload(f, origin)).toBe(0);
+  expect(settings.port.postMessage).toHaveBeenCalledOnce();
+  expect(f.session).toEqual({});
+});
+
+it("restores the reload hint on Back when each load starts without a URL", async () => {
+  const f = await missedPage();
+  const settings = f.openSettings();
+  settings.port.postMessage.mockClear();
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  f.api.scripting.executeScript.mockClear();
+  f.api.scripting.executeScript.mockResolvedValueOnce([]);
+  f.loadTab(1);
+  expect(await tabsToReload(f)).toBe(0);
+  f.loadTab(1, OTHER + "/empty");
+  f.finishTab(1);
+  await vi.waitFor(() =>
+    expect(f.api.scripting.executeScript).toHaveBeenCalledOnce(),
+  );
+  expect(await tabsToReload(f)).toBe(0);
+  expect(settings.port.postMessage).toHaveBeenCalledOnce();
+
+  f.loadTab(1);
+  f.loadTab(1, OTHER + "/");
+  await vi.waitFor(() => expect(warn).toHaveBeenCalledOnce());
+  warn.mockRestore();
+  expect(await tabsToReload(f)).toBe(1);
+  expect(f.api.scripting.executeScript).toHaveBeenCalledTimes(2);
+  expect(settings.port.postMessage).toHaveBeenCalledTimes(2);
+});
+
+it.each([true, false])(
+  "checks the page when a load ends without a URL (script: %s)",
+  async (script) => {
+    const f = await missedPage();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    if (script) f.api.scripting.executeScript.mockResolvedValue([]);
+    f.loadTab(1);
+    expect(await tabsToReload(f)).toBe(0);
+    f.api.scripting.executeScript.mockClear();
+    f.finishTab(1);
+    await vi.waitFor(async () =>
+      expect(await tabsToReload(f)).toBe(script ? 0 : 1),
+    );
+    expect(f.api.scripting.executeScript).toHaveBeenCalledOnce();
+    f.finishTab(1);
+    expect(f.api.scripting.executeScript).toHaveBeenCalledOnce();
+    warn.mockRestore();
+  },
+);
+
+it("ignores an injection that fails after the next load starts without a URL", async () => {
+  const f = await missedPage();
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const fail = heldAttaches(f);
+  f.loadTab(1, OTHER + "/changed");
+  await vi.waitFor(() => expect(fail).toHaveLength(1));
+  f.loadTab(1);
+  fail[0]();
+  await vi.waitFor(() => expect(warn).toHaveBeenCalledOnce());
+  expect(await tabsToReload(f)).toBe(0);
+  f.api.scripting.executeScript.mockResolvedValue([]);
+  f.loadTab(1, OTHER + "/next");
+  await vi.waitFor(() => expect(fail).toHaveLength(1));
+  expect(await tabsToReload(f)).toBe(0);
+  warn.mockRestore();
+});
+
+it.each([true, false])(
+  "keeps the reload request of a site of the build until its page has the script (reload: %s)",
+  async (reload) => {
+    const f = fixture();
+    f.api.tabs.query.mockResolvedValue([{ id: 1, windowId: 7, url: SITE }]);
+    f.api.scripting.executeScript.mockRejectedValue(new Error("No access"));
+    await vi.waitFor(async () => expect(await tabsToReload(f, SITE)).toBe(1));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const load = () => {
+      if (reload) {
+        f.loadTab(1);
+        f.finishTab(1);
+      } else f.loadTab(1, SITE + "/changed");
+    };
+    load();
+    await vi.waitFor(() => expect(warn).toHaveBeenCalledOnce());
+    expect(await tabsToReload(f, SITE)).toBe(1);
+    f.api.scripting.executeScript.mockResolvedValue([]);
+    load();
+    await vi.waitFor(async () => expect(await tabsToReload(f, SITE)).toBe(0));
+    f.api.scripting.executeScript.mockClear();
+    f.loadTab(2, SITE + "/other");
+    expect(f.api.scripting.executeScript).not.toHaveBeenCalled();
+    warn.mockRestore();
+  },
+);
+
+it("keeps a queued injection when the next load stops without a URL", async () => {
+  const f = fixture();
+  await f.grantHost(OTHER + "/*");
+  await f.setSite(true, OTHER);
+  const settle: (() => void)[] = [];
+  f.api.scripting.executeScript.mockClear();
+  f.api.scripting.executeScript.mockImplementation(
+    () => new Promise((resolve) => settle.push(() => resolve([]))),
+  );
+  f.loadTab(2, OTHER + "/first");
+  f.loadTab(2, OTHER + "/cached");
+  f.loadTab(2);
+  f.finishTab(2);
+  settle[0]();
+  await vi.waitFor(() => expect(settle).toHaveLength(2));
 });

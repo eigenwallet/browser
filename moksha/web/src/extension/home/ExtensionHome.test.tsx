@@ -38,7 +38,7 @@ import { useEngine } from "@/engine-client/useEngine";
 import { browserSettingsSlice } from "@/state/browserSettingsSlice";
 import { openWaitingStep } from "@/engine-client/engine";
 import { engineEvent } from "@/protocol/engineEvent";
-import { historySlice } from "@/state/historySlice";
+import { historySlice, pastSwapsSlice } from "@/state/historySlice";
 vi.stubEnv("VITE_SITE_URL", "https://atomic.orangefren.com/");
 
 vi.mock("@/state/store", async () => ({
@@ -46,6 +46,7 @@ vi.mock("@/state/store", async () => ({
 }));
 vi.mock("@/engine-client/engine", () => ({
   sendCommand: vi.fn(async () => {}),
+  cancelSetup: vi.fn(async () => {}),
   cancelSwap: vi.fn(async () => {}),
   requestAutoResume: vi.fn(),
   requestSwapDrivers: vi.fn(),
@@ -97,6 +98,7 @@ function walletStore(websites?: WebsitesState) {
       websites: websitesSlice.reducer,
       captcha: captchaSlice.reducer,
       history: historySlice.reducer,
+      pastSwaps: pastSwapsSlice.reducer,
       wallet: walletSlice.reducer,
       browserSettings: browserSettingsSlice.reducer,
       swaps: swapsSlice.reducer,
@@ -702,6 +704,7 @@ const receiveCaptcha = (store: ReturnType<typeof walletStore>) =>
       event: {
         request_id: "pending",
         site_key: "key",
+        maker_address: "/dns4/maker.test/tcp/443/wss/p2p/12D3KooWMaker",
         required: true,
         other_methods_running: false,
         timeout_secs: 120,
@@ -782,6 +785,7 @@ function stoppedSetupStore() {
       websites: websitesSlice.reducer,
       captcha: captchaSlice.reducer,
       history: historySlice.reducer,
+      pastSwaps: pastSwapsSlice.reducer,
       wallet: walletSlice.reducer,
       browserSettings: browserSettingsSlice.reducer,
       swaps: swapsSlice.reducer,
@@ -816,6 +820,7 @@ function stoppedSetupStore() {
       channelName: "SwapDriverTransition",
       event: {
         swap_id: "stopped-swap",
+        run_id: "run",
         kind: SwapDriverKind.Start,
         flow_id: "stopped-flow",
         transition: {

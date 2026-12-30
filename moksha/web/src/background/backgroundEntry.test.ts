@@ -1,12 +1,13 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { isBackgroundPage } from "@/extension/platform/extensionRole";
 import type { ExtensionPort } from "@/shared/lib/extensionApi";
-import { WALLET_UI_PORT } from "@/protocol/walletUiProtocol";
+import { WALLET_UI_PORT } from "@/extension/platform/walletTab";
 import { WIDGET_PORT } from "@/widgetProtocol";
 import { createWalletUiHost } from "./walletUiHost";
 
 const startEngineOwner = vi.hoisted(() => vi.fn());
 const installBackground = vi.hoisted(() => vi.fn());
+const showStartupFailure = vi.hoisted(() => vi.fn());
 const role = vi.hoisted(() => ({ current: "rejected" }));
 vi.mock("@/extension/platform/extensionRole", async (original) => ({
   ...(await original<typeof import("@/extension/platform/extensionRole")>()),
@@ -26,6 +27,8 @@ vi.mock("../../firefox/background", () => ({
   openPrompt: vi.fn(),
   openVerifyWidget: vi.fn(),
   setPromptQuestions: vi.fn(),
+  showStartupFailure,
+  clearStartupFailure: vi.fn(),
 }));
 vi.mock("virtual:moksha-site-config", () => ({
   default: {
@@ -178,6 +181,8 @@ it("serves a wallet tab that connects while the engine owner starts", async () =
 
 it("closes a waiting wallet tab's port when the engine owner fails to start", async () => {
   vi.spyOn(console, "error").mockImplementation(() => undefined);
+  vi.stubGlobal("sessionStorage", { getItem: () => null, setItem: vi.fn() });
+  vi.stubGlobal("location", { reload: vi.fn() });
   const background = await startingBackground();
   const tab = background.connect(walletTab);
   await new Promise((resolve) => setTimeout(resolve, 0));
@@ -186,6 +191,7 @@ it("closes a waiting wallet tab's port when the engine owner fails to start", as
   background.fail(new Error("Failed to fetch dynamically imported module"));
   await vi.waitFor(() => expect(tab.isOpen()).toBe(false));
   expect(tab.received).toEqual([]);
+  await vi.waitFor(() => expect(showStartupFailure).toHaveBeenCalled());
 });
 
 it("serves no wallet tab that closed while the engine owner started", async () => {

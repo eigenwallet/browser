@@ -17,6 +17,7 @@ const redeemTxid =
   "7a3f91c04be2d6a81f9c3e57d0b2a4c6e8f1023d5b7a9c1e3f5d7b9a1c3ec91e";
 const stored: WalletTransactionSwap = {
   swap_id: "done-swap",
+  maker_peer_id: "maker",
   kind: SwapTransactionKind.MoneroRedeem,
   btc_amount: amounts.btc_amount,
   xmr_amount: amounts.xmr_amount,

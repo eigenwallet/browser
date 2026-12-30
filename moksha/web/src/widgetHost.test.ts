@@ -9,6 +9,8 @@ import {
 import { engineEvent } from "@/protocol/engineEvent";
 import {
   BitcoinLockEstimatePurpose,
+  SwapDriverKind,
+  SwapDriverPhase,
   SwapSetupErrorKind,
   type Command,
 } from "gui-shared/models";
@@ -22,6 +24,7 @@ import {
 import { PRIVATE_ENGINE_ERROR } from "@/state/extensionProtocol";
 import type { WidgetSnapshot } from "@/state/widgetSnapshot";
 import {
+  backWebsiteStart,
   closeWebsiteStart,
   confirmWebsiteStart,
   endWebsiteStart,
@@ -41,6 +44,7 @@ import { makerSlice, type MakerState } from "@/state/makerSlice";
 import { captchaSlice } from "@/state/captchaSlice";
 import { walletSlice, type WalletState } from "@/state/walletSlice";
 import { historySlice } from "@/state/historySlice";
+import { swapCardsSlice } from "@/state/swapCardsSlice";
 import { swapsSlice, type BrowserStartFlow } from "@/state/swapsSlice";
 import engineQueriesReducer from "@/state/engineQueriesSlice";
 import {
@@ -83,6 +87,7 @@ function fixture(moneroNodes = ["https://configured-node.test"]) {
     wallet: walletSlice.reducer(undefined, init),
     history: historySlice.reducer(undefined, init),
     swaps: swapsSlice.reducer(undefined, init),
+    swapCards: swapCardsSlice.reducer(undefined, init),
     engineQueries: engineQueriesReducer(undefined, init),
     setupSite: null as WebsiteSite | null,
   };
@@ -366,6 +371,135 @@ it("shows a widget only the swaps that started on its website", () => {
   expect(flows(f.serve(false, "https://other.test"))).toEqual(["other"]);
 });
 
+it("skips a dismissed stop only for widgets that start listening later", async () => {
+  const f = fixture();
+  f.recorded.set("swap", "https://orange.test");
+  const live = {
+    kind: SwapDriverKind.Start,
+    phase: SwapDriverPhase.Running,
+    terminal: null,
+  };
+  f.state.swaps = {
+    ...f.state.swaps,
+    drivers: { swap: live },
+    progress: {
+      swap: {
+        swapId: "swap",
+        curr: { type: "RetrievingMoneroBlockheight" },
+        prev: null,
+        quote: null,
+      },
+    },
+  };
+  const waiting = f.serve();
+  const late = f.open();
+  const stopped = {
+    type: "StoppedBeforeLock",
+    content: { kind: SwapSetupErrorKind.SetupInterrupted },
+  } as const;
+  f.state.swaps = {
+    ...f.state.swaps,
+    drivers: { swap: { ...live, phase: null, terminal: stopped } },
+  };
+  f.state.swapCards = {
+    ...f.state.swapCards,
+    dismissedCards: { swap: { type: "hidden" } },
+  };
+  f.publish();
+  await Promise.resolve();
+  const swaps = (site: Site) => site.snapshots().at(-1)!.swaps;
+  expect(swaps(waiting).drivers.swap.terminal).toEqual(stopped);
+  late.receive({ type: "listen" });
+  expect(swaps(late)).toEqual({ drivers: {}, progress: {}, startFlows: {} });
+
+  const other = f.serve(false, "https://other.test");
+  f.state.swaps = swapsSlice.reducer(
+    f.state.swaps,
+    engineEvent({
+      channelName: "SwapDrivers",
+      event: [
+        {
+          swap_id: "swap",
+          run_id: "run",
+          kind: SwapDriverKind.Start,
+          phase: SwapDriverPhase.Running,
+        },
+      ],
+    }),
+  );
+  f.publish();
+  await Promise.resolve();
+  expect(late.snapshots()).toHaveLength(1);
+
+  f.state.swaps = { ...f.state.swaps, drivers: { swap: live } };
+  f.publish();
+  await Promise.resolve();
+  expect(swaps(late).drivers.swap.phase).toBe(SwapDriverPhase.Running);
+  expect(swaps(other).drivers).toEqual({});
+
+  f.state.swaps = {
+    ...f.state.swaps,
+    drivers: { swap: { ...live, phase: null, terminal: { ...stopped } } },
+  };
+  f.publish();
+  await Promise.resolve();
+  expect(swaps(late).drivers.swap.terminal).toEqual(stopped);
+});
+
+it("keeps resume failures and reveals late lock progress after setup dismissal", async () => {
+  const f = fixture();
+  const terminal = {
+    type: "Failed",
+    content: { kind: SwapSetupErrorKind.Other, error: "private details" },
+  } as const;
+  const start = { kind: SwapDriverKind.Start, phase: null, terminal };
+  const released = {
+    type: "Released",
+    content: { next_auto_resume_at_unix_ms: 1000 },
+  } as const;
+  const setup = { type: "CheckingMoneroNodeConnectivity" } as const;
+  const lock = { type: "BtcLockPublishInflight" } as const;
+  for (const id of ["early", "swap", "resume"]) {
+    f.recorded.set(id, "https://orange.test");
+    f.state.swapCards = swapCardsSlice.reducer(
+      f.state.swapCards,
+      swapCardsSlice.actions.swapCardHidden(id),
+    );
+  }
+  f.state.swaps = {
+    ...f.state.swaps,
+    drivers: {
+      early: { ...start, terminal: { ...terminal } },
+      swap: start,
+      resume: { ...start, kind: SwapDriverKind.Resume },
+    },
+    progress: {
+      swap: { swapId: "swap", curr: released, prev: setup, quote: null },
+    },
+  };
+  const site = f.serve();
+  const swaps = () => site.snapshots().at(-1)!.swaps;
+  expect(Object.keys(swaps().drivers)).toEqual(["resume"]);
+  expect(swaps().progress).toEqual({});
+
+  for (const event of [lock, released]) {
+    f.state.swaps = swapsSlice.reducer(
+      f.state.swaps,
+      engineEvent({
+        channelName: "SwapProgress",
+        event: { swap_id: "swap", event },
+      }),
+    );
+  }
+  f.publish();
+  await Promise.resolve();
+  expect(swaps().progress.swap.prev).toEqual(lock);
+  expect(swaps().drivers.swap.terminal).toEqual({
+    type: "Failed",
+    content: { kind: SwapSetupErrorKind.Other, error: PRIVATE_ENGINE_ERROR },
+  });
+});
+
 it("names the makers of each connected site, without the rest of the tag", () => {
   const f = fixture();
   const connected = () => selectConnectedWebsites(f.websites.getState());
@@ -495,6 +629,7 @@ it.each([
 
 it.each([
   ["resume_swap", { swap_id: "swap" }],
+  ["wake_retry", { swap_id: "swap", retry_id: "wait" }],
   ["cancel_swap", { swap_id: "swap", disable_auto_resume: true }],
 ])("refuses %s, which only the wallet tab does", async (cmd, args) => {
   const f = fixture();
@@ -757,6 +892,27 @@ function newStatus(f: ReturnType<typeof fixture>, status: WalletState["bitcoin"]
   );
   f.publish();
 }
+
+it("waits for address confirmation before estimating again after Back", async () => {
+  const f = startFixture({ flow: startFlow("flow", "swap") });
+  f.state.wallet = { ...f.state.wallet, bitcoin: holding(10_900, 9_400) };
+  requestStart(f.serve());
+  await vi.waitFor(() => expect(f.heldNow()?.step).toBe("details"));
+  const id = f.heldNow()!.id;
+  confirmWebsiteStart(id);
+  await vi.waitFor(() => expect(f.heldNow()?.step).toBe("deposit"));
+
+  backWebsiteStart(id);
+  await vi.waitFor(() => expect(f.heldNow()?.step).toBe("details"));
+  newStatus(f, holding(11_000, 10_000));
+  const { Entered } = BitcoinLockEstimatePurpose;
+  const lock = f.websites.getState().bitcoinLock;
+  expect(lock.bitcoinLockEstimateStatus[Entered].type).toBe("idle");
+  expect(f.execute).not.toHaveBeenCalled();
+
+  confirmWebsiteStart(id);
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(1));
+});
 
 it("ends a waiting deposit when the next fee estimate fails", async () => {
   const f = startFixture({ flow: startFlow("flow", "swap") });

@@ -1,5 +1,6 @@
 export interface EngineDeath {
   reason: string;
+  connectionLost?: true;
 }
 
 export type EngineLoad =

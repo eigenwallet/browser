@@ -29,5 +29,5 @@
       "gui-shared/utils": ["../../../src-gui-shared/src/utils.ts"]
     }
   },
-  "include": ["src", "firefox", "site", "package-wasm.ts", "e2e-storage-host.ts", "firefox-extension.ts", "firefox-dev.ts", "firefox-dev.test.ts", "firefoxPermissions.test.ts"]
+  "include": ["src", "firefox", "chrome", "site", "package-wasm.ts", "e2e-storage-host.ts", "firefox-extension.ts", "chrome-extension.ts", "firefox-dev.ts", "firefox-dev.test.ts", "firefoxPermissions.test.ts"]
 }

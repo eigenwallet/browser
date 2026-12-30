@@ -20,6 +20,7 @@ import { makerSlice } from "@/state/makerSlice";
 import { devAlertsSlice } from "@/state/devAlertsSlice";
 import { captchaSlice } from "@/state/captchaSlice";
 import {
+  bitcoinLockEstimateFailed,
   bitcoinLockEstimateRequested,
   bitcoinLockSlice,
 } from "@/state/bitcoinLockSlice";
@@ -53,6 +54,7 @@ vi.mock("@/state/store", async () => ({
 }));
 vi.mock("@/engine-client/engine", () => ({
   sendCommand: vi.fn(async () => {}),
+  cancelSetup: vi.fn(async () => {}),
   cancelSwap: vi.fn(async () => {}),
   reloadEngine: vi.fn(async () => {}),
 }));
@@ -271,15 +273,17 @@ it.each([
     (store: Store) =>
       store.dispatch(engineDeathReceived({ reason: stopReason })),
     stopReason,
+    "The engine stopped",
   ],
   [
     "the wait, when the background page is lost",
     waitForOffer,
     "swap-start-waiting-swap",
     loseBackgroundPage,
-    "The extension's background page stopped.",
+    "lost its connection",
+    "Connection lost",
   ],
-])("replaces %s", async (_name, step, stepId, stop, reason) => {
+])("replaces %s", async (_name, step, stepId, stop, reason, title) => {
   const browser = stubBrowser();
   const store = makeStore();
   step(store);
@@ -291,7 +295,11 @@ it.each([
   });
 
   const stopped = testId("prompt-engine-stopped");
-  expect(stopped?.textContent).toContain("The engine stopped");
+  expect(stopped?.textContent).toContain(title);
+  expect(testId("prompt-reconnect") !== null).toBe(title === "Connection lost");
+  expect(stopped?.textContent?.includes("Swaps are not being executed")).toBe(
+    title === "The engine stopped",
+  );
   expect(stopped?.textContent).toContain(reason);
   expect(testId(stepId)).toBeNull();
   expect(document.body.textContent).not.toContain("Offer ends in");
@@ -312,6 +320,23 @@ it.each([
   });
   expect(browser.windows.update).toHaveBeenCalledWith(2, { focused: true });
   expect(testId("prompt-engine-stopped")).not.toBeNull();
+  expectClosedTimes(0);
+});
+
+it("reconnects a disconnected prompt by reloading only its page", async () => {
+  const browser = stubBrowser();
+  const store = makeStore();
+  holdWebsiteStart(store, "details");
+  await render(store);
+  await act(async () => loseBackgroundPage(store));
+
+  const reload = vi.fn();
+  vi.stubGlobal("location", { reload });
+  expect(testId("swap-addresses-cancel")).toBeNull();
+  expect(reload).not.toHaveBeenCalled();
+  (testId("prompt-reconnect") as HTMLElement).click();
+  expect(reload).toHaveBeenCalledTimes(1);
+  expect(browser.tabs.create).not.toHaveBeenCalled();
   expectClosedTimes(0);
 });
 
@@ -353,6 +378,41 @@ it("fills the popup window without the wallet tab's window frame", async () => {
   expect(testId("lock-bitcoin-receipt")).not.toBeNull();
   expect(testId("app-desk")).toBeNull();
   expect(testId("browser-app")).toBeNull();
+});
+
+it("lets the offer heading and actions wrap in a zoomed popup", async () => {
+  stubBrowser();
+  const store = makeStore();
+  offerSwap(store);
+  await render(store);
+  const title = testId("lock-bitcoin-receipt")!.querySelector("h1")!;
+  expect(getComputedStyle(title).whiteSpace).not.toBe("nowrap");
+  for (const id of ["lock-bitcoin-deny", "lock-bitcoin-confirm"]) {
+    expect(getComputedStyle(testId(id)!).whiteSpace).not.toBe("nowrap");
+  }
+});
+
+it("reveals the offer actions on Tab without moving them on focus", async () => {
+  stubBrowser();
+  const store = makeStore();
+  offerSwap(store);
+  await render(store);
+  const cancel = testId("lock-bitcoin-deny") as HTMLButtonElement;
+  const footer = testId("lock-bitcoin-receipt")!.lastElementChild!;
+  footer.scrollIntoView = vi.fn();
+
+  await act(async () => cancel.focus());
+  expect(document.activeElement).toBe(cancel);
+  const release = (key: string, shiftKey = false) =>
+    cancel.dispatchEvent(
+      new KeyboardEvent("keyup", { key, shiftKey, bubbles: true }),
+    );
+  release("Shift");
+  expect(footer.scrollIntoView).not.toHaveBeenCalled();
+  release("Tab");
+  release("Tab", true);
+  expect(footer.scrollIntoView).toHaveBeenCalledTimes(2);
+  expect(footer.scrollIntoView).toHaveBeenCalledWith({ block: "nearest" });
 });
 
 it("reports each step once, after it is on the screen", async () => {
@@ -431,6 +491,7 @@ it("explains an expired offer and stays open until the person closes it", async 
         channelName: "SwapDriverTransition",
         event: {
           swap_id: "offered-swap",
+          run_id: "run",
           kind: SwapDriverKind.Start,
           flow_id: "offered-flow",
           transition: {
@@ -528,6 +589,7 @@ it("says that it waits for the maker, until the setup error replaces it", async 
         channelName: "SwapDriverTransition",
         event: {
           swap_id: "offered-swap",
+          run_id: "run",
           kind: SwapDriverKind.Start,
           flow_id: "offered-flow",
           transition: {
@@ -542,11 +604,19 @@ it("says that it waits for the maker, until the setup error replaces it", async 
   expect(testId("swap-setup-failure-dialog")?.textContent).toContain(
     "The setup was interrupted",
   );
+  expect(testId("swap-setup-failure-dialog")?.textContent).toContain(
+    "The wallet could not finish setting up this swap. You can try again.",
+  );
+  expect(testId("swap-setup-failure-action")?.textContent).toBe("Done");
   expectFrameShowsOnlyTheStep(SwapSetupErrorKind.SetupInterrupted);
 
   await act(async () => {
     (testId("swap-setup-failure-action") as HTMLElement).click();
   });
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(1_500);
+  });
+  expectClosedTimes(1);
   expect(testId("swap-setup-stopped-offered-swap")).toBeNull();
 });
 
@@ -563,6 +633,7 @@ it("offers Solve CAPTCHA when a swap start waits and opens the dialog on click",
         event: {
           request_id: "background",
           site_key: "site-key",
+          maker_address: "/dns4/maker.test/tcp/443/wss/p2p/12D3KooWMaker",
           timeout_secs: 120,
           required: false,
           other_methods_running: false,
@@ -583,7 +654,7 @@ it("offers Solve CAPTCHA when a swap start waits and opens the dialog on click",
   expect(testId("maker-captcha-modal")).not.toBeNull();
 });
 
-it("asks for what the maker's minimum still needs when the balance covers the total", async () => {
+async function renderDeposit() {
   stubBrowser();
   const store = makeStore();
   holdWebsiteStart(store, "deposit");
@@ -633,9 +704,79 @@ it("asks for what the maker's minimum still needs when the balance covers the to
     }),
   );
   await render(store);
+  return store;
+}
 
+it("asks for what the maker's minimum still needs when the balance covers the total", async () => {
+  await renderDeposit();
   expect(testId("swap-deposit-amount")?.textContent).toBe("0.000011 BTC");
   expect(testId("swap-deposit-missing")?.textContent).toContain("0.000011 BTC");
+});
+
+it("hides the deposit amount and QR while estimating the fee again", async () => {
+  const store = await renderDeposit();
+  await act(async () => {
+    (testId("swap-deposit-qr-open") as HTMLElement).click();
+  });
+  expect(testId("swap-deposit-qr")).not.toBeNull();
+
+  const purpose = BitcoinLockEstimatePurpose.Entered;
+  await act(async () => {
+    store.dispatch(
+      engineEvent({
+        channelName: "BitcoinWalletStatus",
+        event: {
+          confirmed_sats: 99_900,
+          pending_sats: 0,
+          max_giveable_sats: 800,
+          max_giveable_fee_sats: 99_100,
+          address: "tb1qwallet",
+          chain_height: 101,
+        },
+      }),
+    );
+    store.dispatch(bitcoinLockEstimateRequested({ purpose, request_id: "new" }));
+  });
+  expect(testId("swap-deposit-pane")).not.toBeNull();
+  expect(testId("swap-deposit-back")).not.toBeNull();
+  expect(testId("swap-deposit-amount")).toBeNull();
+  expect(testId("swap-deposit-missing")).toBeNull();
+  expect(testId("swap-deposit-qr")).toBeNull();
+  expect(testId("swap-deposit-qr-open")).toBeNull();
+
+  await act(async () => {
+    store.dispatch(
+      engineEvent({
+        channelName: "BitcoinLockAmountEstimate",
+        event: {
+          query_id: "new",
+          purpose,
+          entered_sats: 100_000,
+          lock_sats: 98_000,
+          fee_sats: 2_000,
+        },
+      }),
+    );
+  });
+  expect(testId("swap-deposit-amount")?.textContent).toBe("0.000022 BTC");
+  expect(testId("swap-deposit-qr")).toBeNull();
+});
+
+it("shows a fee query failure even if its estimate arrived first", async () => {
+  const store = await renderDeposit();
+  await act(async () => {
+    store.dispatch(
+      bitcoinLockEstimateFailed({
+        purpose: BitcoinLockEstimatePurpose.Entered,
+        request_id: "total",
+        error: "Query interrupted",
+      }),
+    );
+  });
+  expect(testId("swap-deposit-amount")).toBeNull();
+  expect(testId("swap-deposit-estimate-failed")?.textContent).toContain(
+    "Query interrupted",
+  );
 });
 
 it("focuses a wallet tab that is already open", async () => {

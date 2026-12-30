@@ -53,33 +53,123 @@ export function extensionCsp(frameSources: readonly string[]): string {
   return [
     "default-src 'self'",
     "script-src 'self' 'wasm-unsafe-eval'",
+    "worker-src 'self'",
     "style-src 'self' 'unsafe-inline'",
     "font-src 'self' data:",
     "img-src 'self' data: blob:",
-    "connect-src 'self' https: http: wss: ws:",
+    "connect-src 'self' blob: https: http: wss: ws:",
     `frame-src ${frameSources.join(" ")}`,
     "object-src 'none'",
     "base-uri 'self'",
   ].join("; ");
 }
 
-export function firefoxExtension(engineDirectory: string): Plugin {
-  let outputDirectory: string;
-  let siteUrl: URL;
-  let development: boolean;
-  let grantLoopback: boolean;
-  let siteMatches: string[];
-  let siteOrigins: string[];
-  let installMatches: string[];
-  let nodeMatches: string[];
-  const siteConfig = () => ({
-    network: process.env.VITE_NETWORK === "mainnet" ? "mainnet" : "testnet",
+export interface ExtensionTargets {
+  development: boolean;
+  grantLoopback: boolean;
+  siteMatches: string[];
+  siteOrigins: string[];
+  installMatches: string[];
+  nodeMatches: string[];
+  siteUrl: URL;
+}
+
+export function extensionTargets(
+  siteUrlFromEnv: string | undefined,
+): ExtensionTargets {
+  const release = extensionSettings();
+  const developmentFlag = process.env.MOKSHA_EXTENSION_DEV;
+  if (developmentFlag !== undefined && developmentFlag !== "1")
+    throw new Error("MOKSHA_EXTENSION_DEV must be unset or 1");
+  const development = developmentFlag === "1";
+  const grantFlag = process.env.MOKSHA_EXTENSION_DEV_GRANT_SITE;
+  if (grantFlag !== undefined && grantFlag !== "1")
+    throw new Error("MOKSHA_EXTENSION_DEV_GRANT_SITE must be unset or 1");
+  const grantLoopback = grantFlag === "1";
+  if (grantLoopback && !development)
+    throw new Error(
+      "MOKSHA_EXTENSION_DEV_GRANT_SITE needs MOKSHA_EXTENSION_DEV=1",
+    );
+  const siteMatches = standardOrigins.map((origin) => `${origin}/*`);
+  const installMatches = installOrigins.map((origin) => `${origin}/*`);
+  if (development && !grantLoopback) {
+    const loopback = localhostNames.flatMap((host: string) => [
+      `http://${host}/*`,
+      `https://${host}/*`,
+    ]);
+    siteMatches.push(...loopback);
+    installMatches.push(...loopback);
+  }
+  const siteOrigins = [
+    ...standardOrigins,
+    ...developmentSiteOrigins(development, grantLoopback, siteUrlFromEnv),
+  ];
+  const nodeMatches = [
+    ...new Set(
+      [
+        ...defaultEsploraUrls.mainnet,
+        ...defaultEsploraUrls.testnet,
+        ...defaultMoneroNodes.mainnet,
+        ...defaultMoneroNodes.stagenet,
+        ...release.syncServerUrls,
+      ].map((url) => {
+        const { protocol, hostname } = new URL(url);
+        return `${protocol}//${hostname}/*`;
+      }),
+    ),
+  ].filter(
+    (match) =>
+      !siteMatches.includes(match) && !installMatches.includes(match),
+  );
+  const siteUrl = new URL(release.siteUrl);
+  if (!siteAllowed(siteUrl.origin, standardOrigins, development))
+    throw new Error(
+      "The extension release site URL is outside its allowed sites",
+    );
+  return {
     development,
     grantLoopback,
-    standardOrigins: siteOrigins,
-    defaultOrigins: [siteUrl.origin],
+    siteMatches,
+    siteOrigins,
+    installMatches,
+    nodeMatches,
+    siteUrl,
+  };
+}
+
+export function siteConfigOf(targets: ExtensionTargets) {
+  return {
+    network: process.env.VITE_NETWORK === "mainnet" ? "mainnet" : "testnet",
+    development: targets.development,
+    grantLoopback: targets.grantLoopback,
+    standardOrigins: targets.siteOrigins,
+    defaultOrigins: [targets.siteUrl.origin],
     installOrigins,
-  });
+  };
+}
+
+export function checkStandardOrigins(): void {
+  for (const origin of standardOrigins as string[]) {
+    const url = new URL(origin);
+    if (url.origin !== origin || !["https:", "http:"].includes(url.protocol)) {
+      throw new Error(
+        `Standard sites must be exact HTTP(S) origins: ${origin}`,
+      );
+    }
+  }
+  for (const origin of installOrigins) {
+    const url = new URL(origin);
+    if (url.origin !== origin || url.protocol !== "https:")
+      throw new Error(
+        `An install site must be an exact HTTPS origin: ${origin}`,
+      );
+  }
+}
+
+export function firefoxExtension(engineDirectory: string): Plugin {
+  let outputDirectory: string;
+  let targets: ExtensionTargets;
+  const siteConfig = () => siteConfigOf(targets);
   return {
     name: "firefox-extension",
     apply: "build",
@@ -91,82 +181,14 @@ export function firefoxExtension(engineDirectory: string): Plugin {
       return `export default ${JSON.stringify(siteConfig())};`;
     },
     configResolved(config) {
-      const release = extensionSettings();
-      const developmentFlag = process.env.MOKSHA_EXTENSION_DEV;
-      if (developmentFlag !== undefined && developmentFlag !== "1")
-        throw new Error("MOKSHA_EXTENSION_DEV must be unset or 1");
-      development = developmentFlag === "1";
-      const grantFlag = process.env.MOKSHA_EXTENSION_DEV_GRANT_SITE;
-      if (grantFlag !== undefined && grantFlag !== "1")
-        throw new Error("MOKSHA_EXTENSION_DEV_GRANT_SITE must be unset or 1");
-      grantLoopback = grantFlag === "1";
-      if (grantLoopback && !development)
-        throw new Error(
-          "MOKSHA_EXTENSION_DEV_GRANT_SITE needs MOKSHA_EXTENSION_DEV=1",
-        );
-      siteMatches = standardOrigins.map((origin) => `${origin}/*`);
-      installMatches = installOrigins.map((origin) => `${origin}/*`);
-      if (development && !grantLoopback) {
-        const loopback = localhostNames.flatMap((host: string) => [
-          `http://${host}/*`,
-          `https://${host}/*`,
-        ]);
-        siteMatches.push(...loopback);
-        installMatches.push(...loopback);
-      }
-      siteOrigins = [
-        ...standardOrigins,
-        ...developmentSiteOrigins(
-          development,
-          grantLoopback,
-          config.env.VITE_SITE_URL,
-        ),
-      ];
-      const syncServers = release.syncServerUrls;
-      nodeMatches = [
-        ...new Set(
-          [
-            ...defaultEsploraUrls.mainnet,
-            ...defaultEsploraUrls.testnet,
-            ...defaultMoneroNodes.mainnet,
-            ...defaultMoneroNodes.stagenet,
-            ...syncServers,
-          ].map((url) => {
-            const { protocol, hostname } = new URL(url);
-            return `${protocol}//${hostname}/*`;
-          }),
-        ),
-      ].filter(
-        (match) =>
-          !siteMatches.includes(match) && !installMatches.includes(match),
-      );
+      targets = extensionTargets(config.env.VITE_SITE_URL);
       outputDirectory = path.resolve(config.root, config.build.outDir);
-      siteUrl = new URL(release.siteUrl);
-      if (!siteAllowed(siteUrl.origin, standardOrigins, development))
-        throw new Error(
-          "The extension release site URL is outside its allowed sites",
-        );
     },
     async generateBundle() {
       const mainnet = process.env.VITE_NETWORK === "mainnet";
-      for (const origin of standardOrigins as string[]) {
-        const url = new URL(origin);
-        if (
-          url.origin !== origin ||
-          !["https:", "http:"].includes(url.protocol)
-        ) {
-          throw new Error(
-            `Standard sites must be exact HTTP(S) origins: ${origin}`,
-          );
-        }
-      }
-      for (const origin of installOrigins) {
-        const url = new URL(origin);
-        if (url.origin !== origin || url.protocol !== "https:")
-          throw new Error(
-            `An install site must be an exact HTTPS origin: ${origin}`,
-          );
-      }
+      const { development, grantLoopback, siteMatches, installMatches, nodeMatches } =
+        targets;
+      checkStandardOrigins();
       const fill = (script: string) =>
         script
           .replace("__MOKSHA_NETWORK__", mainnet ? "mainnet" : "testnet")

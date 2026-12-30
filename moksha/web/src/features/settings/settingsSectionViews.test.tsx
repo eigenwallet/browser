@@ -510,6 +510,7 @@ describe("settings that apply after a restart", () => {
           event: [
             {
               swap_id: "running-swap",
+              run_id: "run",
               kind: SwapDriverKind.Resume,
               phase: SwapDriverPhase.Running,
             },

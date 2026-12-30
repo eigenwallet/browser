@@ -19,11 +19,42 @@ export interface WithdrawState {
     flowId: string;
     step: BitcoinWithdrawStep;
   } | null;
+  fingerprint: string | null;
 }
+
+export const PERSISTED_WITHDRAW_FIELDS = ["shown", "fingerprint"] as const;
 
 const EMPTY_DRAFT: WithdrawDraft = { address: "", amount: "", all: false };
 
-const initialState: WithdrawState = { draft: EMPTY_DRAFT, shown: null };
+const initialState: WithdrawState = {
+  draft: EMPTY_DRAFT,
+  shown: null,
+  fingerprint: null,
+};
+
+const emptied = ({ fingerprint }: WithdrawState): WithdrawState => ({
+  ...initialState,
+  fingerprint,
+});
+
+export function engineStopped(step: BitcoinWithdrawStep): BitcoinWithdrawStep {
+  if (isLastStep(step)) return step;
+  return {
+    type: "Failed",
+    content: {
+      error: "The wallet engine stopped before the withdrawal ended.",
+      maybe_published: step.type === "Publishing",
+    },
+  };
+}
+
+function canEnter(shown: WithdrawState["shown"]): boolean {
+  return (
+    shown === null ||
+    shown.step.type === "Failed" ||
+    shown.step.type === "Discarded"
+  );
+}
 
 function isLastStep(step: BitcoinWithdrawStep): boolean {
   switch (step.type) {
@@ -43,6 +74,7 @@ export const withdrawSlice = createSlice({
   initialState,
   reducers: {
     withdrawDraftChanged(slice, action: PayloadAction<Partial<WithdrawDraft>>) {
+      if (!canEnter(slice.shown)) return;
       slice.draft = { ...slice.draft, ...action.payload };
     },
     withdrawRequested: {
@@ -54,6 +86,7 @@ export const withdrawSlice = createSlice({
           amountSats: number | null;
         }>,
       ) {
+        if (!canEnter(slice.shown)) return;
         slice.shown = {
           flowId: action.payload.flowId,
           step: { type: "Building" },
@@ -67,7 +100,11 @@ export const withdrawSlice = createSlice({
       slice,
       action: PayloadAction<{ flowId: string; error: string }>,
     ) {
-      if (slice.shown?.flowId !== action.payload.flowId) return;
+      if (
+        slice.shown?.flowId !== action.payload.flowId ||
+        slice.shown.step.type !== "Building"
+      )
+        return;
       slice.shown.step = {
         type: "Failed",
         content: {
@@ -76,44 +113,50 @@ export const withdrawSlice = createSlice({
         },
       };
     },
-    withdrawFinished(slice) {
-      finishShown(slice);
+    withdrawFinished(slice, action: PayloadAction<string>) {
+      if (
+        slice.shown?.flowId === action.payload &&
+        (slice.shown.step.type === "Published" ||
+          slice.shown.step.type === "Failed")
+      )
+        return emptied(slice);
     },
   },
   extraReducers: (builder) =>
     builder
-      .addCase(walletReady, () => initialState)
+      .addCase(walletReady, (slice, action) => {
+        const { fingerprint } = action.payload;
+        const step = slice.shown && engineStopped(slice.shown.step);
+        if (
+          slice.fingerprint !== fingerprint ||
+          step?.type !== "Failed" ||
+          !step.content.maybe_published
+        )
+          return { ...initialState, fingerprint };
+        slice.shown!.step = step;
+      })
       .addCase(engineDeathReceived, (slice) => {
-        if (slice.shown === null || isLastStep(slice.shown.step)) return;
-        slice.shown.step = {
-          type: "Failed",
-          content: {
-            error: "The wallet engine stopped before the withdrawal ended.",
-            maybe_published: slice.shown.step.type === "Publishing",
-          },
-        };
+        if (slice.shown !== null)
+          slice.shown.step = engineStopped(slice.shown.step);
       })
       .addMatcher(onEngine("BitcoinWithdraw"), (slice, action) => {
         const { flow_id, step } = action.payload.event;
         if (slice.shown?.flowId !== flow_id) return;
-        slice.shown.step = step;
         if (
           step.type === "Discarded" &&
           step.content.reason === BitcoinWithdrawDiscardReason.Rejected
         )
-          finishShown(slice);
+          return emptied(slice);
+        slice.shown.step = step;
       }),
   selectors: {
     selectWithdrawDraft: (slice) => slice.draft,
+    selectShownWithdrawal: (slice) => slice.shown,
+    selectWithdrawalRunning: (slice) =>
+      slice.shown !== null && !isLastStep(slice.shown.step),
     selectShownWithdrawStep: (slice) => slice.shown?.step ?? null,
   },
 });
-
-function finishShown(slice: WithdrawState) {
-  if (slice.shown === null || !isLastStep(slice.shown.step)) return;
-  slice.shown = null;
-  slice.draft = EMPTY_DRAFT;
-}
 
 export const {
   withdrawDraftChanged,
@@ -122,5 +165,9 @@ export const {
   withdrawFinished,
 } = withdrawSlice.actions;
 
-export const { selectWithdrawDraft, selectShownWithdrawStep } =
-  withdrawSlice.selectors;
+export const {
+  selectWithdrawDraft,
+  selectShownWithdrawal,
+  selectShownWithdrawStep,
+  selectWithdrawalRunning,
+} = withdrawSlice.selectors;

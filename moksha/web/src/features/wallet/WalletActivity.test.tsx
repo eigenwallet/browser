@@ -19,6 +19,7 @@ const seconds = (date: Date) => Math.floor(date.getTime() / 1_000);
 
 const swap = {
   swap_id: "swap-1",
+  maker_peer_id: "maker",
   btc_amount: 109_000,
   xmr_amount: 141_671_940_000,
   state_name: "btc is locked",
@@ -202,6 +203,43 @@ describe("WalletActivity", () => {
     expect(row("sent").textContent).toContain("Sent");
     expect(row("sent").textContent).toContain("to bc1qxg37…jqzsa");
     expect(row("sent").textContent).toContain("−0.00050200 BTC");
+  });
+
+  it("shows a zero net spend without a credit sign", async () => {
+    await render([
+      { ...transactions[0], sent_sats: transactions[0].received_sats },
+    ]);
+    expect(row("pending").textContent).toContain("Sent");
+    expect(
+      row("pending").querySelector('[data-testid="wallet-activity-amount"]')
+        ?.textContent,
+    ).toBe("0.00000000 BTC");
+  });
+
+  it("titles a transaction by its net amount when it also spends", async () => {
+    await render([
+      {
+        ...transactions[0],
+        txid: "joint",
+        received_sats: 90_000,
+        sent_sats: 40_000,
+        fee_sats: 1_000,
+      },
+    ]);
+    expect(row("joint").textContent).toContain("Received");
+    expect(row("joint").textContent).not.toContain("Sent");
+    expect(row("joint").textContent).toContain("+0.00050000 BTC");
+    expect(row("joint").textContent).toContain("bc1q0g9l…4rrqa");
+    expect(row("joint").textContent).not.toContain("to bc1q");
+
+    await click("wallet-activity-details-joint");
+    const text = document.querySelector<HTMLElement>(
+      '[data-testid="wallet-transaction-details-dialog-joint"]',
+    )!.textContent;
+    expect(text).toContain("TypeReceived");
+    expect(text).toContain("Amount+0.00050000 BTC");
+    expect(text).not.toContain("network fee");
+    expect(text).toContain("Received atbc1q0g9l");
   });
 
   it("keeps a confirmed transaction with an unusable time", async () => {
@@ -390,6 +428,31 @@ describe("WalletActivity", () => {
 
     expect(date(redeemTxid)).toBe("");
     expect(row(redeemTxid).textContent).toContain("Pending");
+  });
+
+  it("keeps pending redeems in the order of their Bitcoin transactions", async () => {
+    const otherTxid = "dd".repeat(32);
+    const second: WalletTransaction = {
+      ...transactions[2],
+      swap: {
+        ...swap,
+        swap_id: "swap-2",
+        kind: SwapTransactionKind.BitcoinLock,
+        transactions: [
+          { kind: SwapTransactionKind.BitcoinLock, txid: transactions[2].txid },
+          { kind: SwapTransactionKind.MoneroRedeem, txid: otherTxid },
+        ],
+      },
+    };
+    await render([withRedeem()[1], second]);
+    expect(
+      [...document.querySelectorAll("tbody tr")]
+        .slice(0, 2)
+        .map((item) => item.getAttribute("data-testid")),
+    ).toEqual([
+      `wallet-activity-${redeemTxid}`,
+      `wallet-activity-${otherTxid}`,
+    ]);
   });
 
   it("links every transaction to the block explorer, apart from its details", async () => {

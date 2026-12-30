@@ -10,6 +10,7 @@ interface ExtensionSender {
 }
 
 interface ExtensionTab {
+  pendingUrl?: string;
   id: number;
   windowId: number;
   url?: string;
@@ -90,7 +91,10 @@ interface ExtensionBrowser {
       options: { frameId: number },
     ): Promise<unknown>;
     onUpdated: ExtensionEvent<
-      (tabId: number, change: { status?: "loading" | "complete" }) => void
+      (
+        tabId: number,
+        change: { status?: "loading" | "complete"; url?: string },
+      ) => void
     >;
     onRemoved: ExtensionEvent<(tabId: number) => void>;
   };

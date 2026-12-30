@@ -247,6 +247,7 @@ describe("status bar", () => {
                 swap_id: "saved-swap",
                 btc_amount: 100_000,
                 xmr_amount: 2_000_000_000_000,
+                maker_peer_id: "maker",
                 btc_lock_fee: 1_000,
                 cancel_timelock: 72,
                 punish_timelock: 144,

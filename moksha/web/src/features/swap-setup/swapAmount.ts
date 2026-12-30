@@ -179,6 +179,14 @@ export function bitcoinDepositSats(
   return Math.max(0, enteredSats - (status.confirmed_sats + status.pending_sats));
 }
 
+export function websiteQuote(quote: BidQuote | undefined): BidQuote | undefined {
+  return quote?.price === 0 &&
+    quote.min_quantity === 0 &&
+    quote.max_quantity === 0
+    ? undefined
+    : quote;
+}
+
 export function websiteSwapFunded(
   estimate: BitcoinLockAmountEstimate,
   status: BitcoinWalletStatus,

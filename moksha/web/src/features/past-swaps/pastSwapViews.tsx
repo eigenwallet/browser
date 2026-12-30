@@ -29,7 +29,7 @@ import {
   getBitcoinTxExplorerUrl,
   getMoneroTxExplorerUrl,
 } from "gui-shared/utils";
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode, type Ref } from "react";
 import { ActivityTile } from "@/shared/ui/activityTiles";
 import {
   DataTable,
@@ -50,7 +50,6 @@ import {
   SwapProgressTile,
 } from "./SwapDetailsDialog";
 import { EngineQueryFailureAlert } from "@/shared/ui/EngineQueryFailureAlert";
-import { useRowDetails } from "@/shared/ui/useRowDetails";
 import { TESTNET } from "@/shared/lib/buildNetwork";
 import { formatFinishedAt } from "@/shared/lib/formatTime";
 import { HOME, routeHref } from "@/app/routes";
@@ -78,6 +77,16 @@ function pastSwapResult(stateName: string): PastSwapResult {
       return "other";
   }
 }
+
+const REFUND_CONFIRMED_STATES = new Set<string>([
+  BobStateName.BtcPartiallyRefunded,
+  BobStateName.BtcAmnestyPublished,
+  BobStateName.BtcWithholdPublished,
+  BobStateName.BtcWithheld,
+  BobStateName.BtcMercyPublished,
+  BobStateName.WaitingForReclaimTimelockExpiration,
+  BobStateName.ReclaimTimelockExpired,
+]);
 
 const RESULT_TITLE: Record<Exclude<PastSwapResult, "other">, string> = {
   complete: "Swap complete",
@@ -163,22 +172,13 @@ export function SwapRecordDetailsDialog({
   swap,
   open,
   onClose,
+  onExited,
 }: {
-  swap: SwapRecordDetails;
+  swap: SwapRecordDetails | { swap_id: string; loading: true };
   open: boolean;
   onClose: () => void;
+  onExited?: (node: HTMLElement) => void;
 }) {
-  const result = pastSwapResult(swap.state_name);
-  const running = swap.finished_at_micros === undefined;
-  const btc = `${exactAmount(swap.btc_amount, 8)} BTC`;
-  const xmr = `${exactAmount(swap.xmr_amount, 12)} XMR`;
-  const [lead, detail] =
-    result === "complete"
-      ? [xmr, `for ${btc}`]
-      : running
-        ? [btc, `→ ${xmr}`]
-        : [btc, "locked"];
-
   return (
     <DetailsDialogFrame
       title="Swap details"
@@ -186,7 +186,31 @@ export function SwapRecordDetailsDialog({
       testId={`past-swap-details-dialog-${swap.swap_id}`}
       open={open}
       onClose={onClose}
+      onExited={onExited}
     >
+      {"loading" in swap ? (
+        <Typography role="status">Loading swap details…</Typography>
+      ) : (
+        <SwapDetailTiles swap={swap} />
+      )}
+    </DetailsDialogFrame>
+  );
+}
+
+function SwapDetailTiles({ swap }: { swap: SwapRecordDetails }) {
+  const result = pastSwapResult(swap.state_name);
+  const running = swap.finished_at_micros === undefined;
+  const btc = `${exactAmount(swap.btc_amount, 8)} BTC`;
+  const xmr = `${exactAmount(swap.xmr_amount, 12)} XMR`;
+  const [lead, detail] =
+    result === "complete"
+      ? [xmr, `for ${btc}`]
+      : running && !REFUND_CONFIRMED_STATES.has(swap.state_name)
+        ? [btc, `→ ${xmr}`]
+        : [btc, "locked"];
+
+  return (
+    <>
       <ActivityTile label="Result" component="div">
         <Box sx={{ display: "flex", alignItems: "center", gap: 1.5, p: 1.75 }}>
           <ResultIcon result={result} />
@@ -246,7 +270,7 @@ export function SwapRecordDetailsDialog({
           <MonospaceCopy value={swap.swap_id} copyLabel="Copy swap ID" />
         </DetailsRow>
       </ActivityTile>
-    </DetailsDialogFrame>
+    </>
   );
 }
 
@@ -348,10 +372,12 @@ function MoneroCell({ amount, lead }: { amount: number; lead: boolean }) {
 }
 
 function ViewDetailsButton({
+  buttonRef,
   testId,
   row,
   onClick,
 }: {
+  buttonRef?: Ref<HTMLButtonElement>;
   testId: string;
   row: string;
   onClick: () => void;
@@ -363,6 +389,7 @@ function ViewDetailsButton({
       startIcon={<InfoOutlined />}
       aria-label={`View details: ${row}`}
       data-testid={testId}
+      ref={buttonRef}
       onClick={onClick}
       sx={{ whiteSpace: "nowrap" }}
     >
@@ -449,7 +476,9 @@ function rowAmounts(row: HistoryRow): RowAmounts | null {
   if (row.type === "InProgress")
     return {
       bitcoin: row.content.btc_amount,
-      monero: row.content.xmr_amount,
+      monero: REFUND_CONFIRMED_STATES.has(row.content.state_name)
+        ? null
+        : row.content.xmr_amount,
       lead: "bitcoin",
     };
   const result = pastSwapResult(row.content.state_name);
@@ -469,14 +498,21 @@ function rowRecord(row: HistoryRow): SwapRecordDetails | null {
 function PastSwapTable({
   rows,
   loadingRows,
+  refreshing,
 }: {
   rows: HistoryRow[];
   loadingRows: number;
+  refreshing: boolean;
 }) {
-  const { show, details } = useRowDetails(
-    rows.flatMap((row) => rowRecord(row) ?? []),
-    (swap) => swap.swap_id,
-  );
+  const [shown, setShown] = useState<{ id: string; open: boolean } | null>(null);
+  const opener = useRef<HTMLButtonElement>(null);
+  const show = (swap: SwapRecordDetails) =>
+    setShown({ id: swap.swap_id, open: true });
+  const selected = shown && rows.find((row) => row.content.swap_id === shown.id);
+  const record = selected && rowRecord(selected);
+  if (shown && !record && (selected || !refreshing || !shown.open))
+    setShown(null);
+
   const columns: DataColumn<HistoryRow>[] = [
     dateColumn((row) =>
       row.type === "InProgress"
@@ -560,6 +596,7 @@ function PastSwapTable({
         const swap = row.content;
         return (
           <ViewDetailsButton
+            buttonRef={shown?.id === swap.swap_id ? opener : undefined}
             testId={`past-swap-details-open-${swap.swap_id}`}
             row={`${resultTitle(swap.state_name)}, ${formatFinishedAt(swap.finished_at_micros)}`}
             onClick={() => show(swap)}
@@ -601,11 +638,16 @@ function PastSwapTable({
         }}
         narrowColumns="minmax(0, 1fr) auto auto"
       />
-      {details && (
+      {shown && (
         <SwapRecordDetailsDialog
-          swap={details.row}
-          open={details.open}
-          onClose={details.onClose}
+          swap={record ?? { swap_id: shown.id, loading: true }}
+          open={shown.open}
+          onClose={() => setShown({ ...shown, open: false })}
+          onExited={(node) => {
+            const active = document.activeElement;
+            if (active === document.body || node.contains(active))
+              opener.current?.focus();
+          }}
         />
       )}
     </>
@@ -616,12 +658,14 @@ export function PastSwapHistory({
   swaps,
   status,
   onRetry,
+  hasMore = false,
   engineDied = false,
   syncing = false,
 }: {
   swaps: PagePastSwapRow[];
   status: EngineQueryStatus;
   onRetry: () => void;
+  hasMore?: boolean;
   engineDied?: boolean;
   syncing?: boolean;
 }) {
@@ -664,6 +708,7 @@ export function PastSwapHistory({
       {(rows.length > 0 || loading || empty) && (
         <PastSwapTable
           rows={rows}
+          refreshing={!engineDied && (loading || (status.type === "ready" && hasMore))}
           loadingRows={loading ? (rows.length === 0 ? 3 : 1) : 0}
         />
       )}

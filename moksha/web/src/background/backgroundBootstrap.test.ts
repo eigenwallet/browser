@@ -152,3 +152,34 @@ it("reloads a wallet tab when the background page never answers", async () => {
     vi.useRealTimers();
   }
 });
+
+it("bounds the startup diagnosis when the owner never answers", async () => {
+  vi.useFakeTimers();
+  try {
+    const sendMessage = vi.fn(() => new Promise(() => undefined));
+    const failed = backgroundStartupFailure({ runtime: { sendMessage } } as never);
+    const rejected = expect(failed).rejects.toThrow("did not answer");
+    await vi.advanceTimersByTimeAsync(2_000);
+    await rejected;
+    expect(sendMessage).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("reloads once when a failed owner never acknowledges its retry", async () => {
+  vi.useFakeTimers();
+  try {
+    const sendMessage = vi.fn()
+      .mockResolvedValueOnce({ state: "failed", error: "module missing" })
+      .mockImplementationOnce(() => new Promise(() => undefined));
+    const reload = vi.fn();
+    const recovering = recoverBackground(reload, { runtime: { sendMessage } } as never);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(reload).toHaveBeenCalledOnce();
+    await recovering;
+    expect(sendMessage).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});

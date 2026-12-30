@@ -27,6 +27,8 @@ export interface BrowserSwapDriver {
   flow_id?: string;
   phase: SwapDriverPhase | null;
   terminal: TerminalSwapDriverTransition | null;
+  terminalId?: string;
+  runId?: string;
 }
 
 export type SwapPlaybackAction =
@@ -216,11 +218,14 @@ export const swapsSlice = createSlice({
             flow_id: snapshot.flow_id,
             phase: snapshot.phase,
             terminal: slice.drivers[snapshot.swap_id]?.terminal ?? null,
+            terminalId: slice.drivers[snapshot.swap_id]?.terminalId,
+            runId: snapshot.run_id,
           };
         }
       })
       .addMatcher(onEngine("SwapDriverTransition"), (slice, action) => {
-        const { swap_id, kind, flow_id, transition } = action.payload.event;
+        const { swap_id, kind, flow_id, run_id, transition } =
+          action.payload.event;
 
         switch (transition.type) {
           case "Started":
@@ -232,6 +237,7 @@ export const swapsSlice = createSlice({
                   ? SwapDriverPhase.Initiating
                   : SwapDriverPhase.Running,
               terminal: null,
+              runId: run_id,
             };
             return;
           case "Running":
@@ -240,6 +246,7 @@ export const swapsSlice = createSlice({
               flow_id,
               phase: SwapDriverPhase.Running,
               terminal: null,
+              runId: run_id,
             };
             return;
           case "WaitingRetry":
@@ -248,6 +255,7 @@ export const swapsSlice = createSlice({
               flow_id,
               phase: SwapDriverPhase.WaitingRetry,
               terminal: null,
+              runId: run_id,
             };
             return;
           case "Stopping":
@@ -256,6 +264,7 @@ export const swapsSlice = createSlice({
               flow_id,
               phase: SwapDriverPhase.Stopping,
               terminal: null,
+              runId: run_id,
             };
             return;
           case "Completed":
@@ -280,6 +289,7 @@ export const swapsSlice = createSlice({
               flow_id,
               phase: null,
               terminal: transition,
+              terminalId: action.meta.transitionId,
             };
             return;
           default:

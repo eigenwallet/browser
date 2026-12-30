@@ -36,19 +36,21 @@ export default function ReleaseNotice() {
         <AlertTitle>Eigenwallet {version} is available</AlertTitle>
         Version {import.meta.env.VITE_MOKSHA_VERSION} is installed.
       </Box>
-      <Button
-        component="a"
-        href={websiteUrl}
-        target="_blank"
-        rel="noopener"
-        variant="outlined"
-        color="inherit"
-        size="small"
-        data-testid="release-notice-link"
-        sx={{ flex: "none", ml: "auto" }}
-      >
-        Get the update
-      </Button>
+      {import.meta.env.VITE_EXTENSION_BROWSER !== "chrome" && (
+        <Button
+          component="a"
+          href={websiteUrl}
+          target="_blank"
+          rel="noopener"
+          variant="outlined"
+          color="inherit"
+          size="small"
+          data-testid="release-notice-link"
+          sx={{ flex: "none", ml: "auto" }}
+        >
+          Get the update
+        </Button>
+      )}
     </Alert>
   );
 }

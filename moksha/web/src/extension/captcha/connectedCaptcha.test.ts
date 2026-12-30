@@ -24,6 +24,7 @@ function createRegistry() {
 const challenge = {
   request_id: "challenge",
   site_key: "site",
+  maker_address: "/dns4/maker.test/tcp/443/wss/p2p/12D3KooWMaker",
   timeout_secs: 120,
   required: true,
 };

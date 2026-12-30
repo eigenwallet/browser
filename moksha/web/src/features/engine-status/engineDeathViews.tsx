@@ -14,15 +14,16 @@ import {
   DialogTitle,
   Typography,
 } from "@mui/material";
+import type { EngineDeath } from "@/protocol/engineLifecycle";
 import { useState } from "react";
 import { restartInRecovery } from "@/engine-client/engine";
 import { EngineState, useReloadEngine } from "@/engine-client/useEngine";
 
 export function PromptEngineStopped({
-  reason,
+  death,
   step,
 }: {
-  reason: string;
+  death: EngineDeath;
   step: 1 | 2 | 3;
 }) {
   const [openError, setOpenError] = useState<string | null>(null);
@@ -38,22 +39,37 @@ export function PromptEngineStopped({
     <SwapStepFrame
       testId="prompt-engine-stopped"
       step={step}
-      title={ENGINE_STOPPED_TITLE}
+      title={death.connectionLost ? "Connection lost" : ENGINE_STOPPED_TITLE}
       footer={
-        <Button
-          variant="contained"
-          data-testid="prompt-open-wallet"
-          onClick={open}
-        >
-          Open wallet
-        </Button>
+        <>
+          <Button
+            variant={death.connectionLost ? "outlined" : "contained"}
+            data-testid="prompt-open-wallet"
+            onClick={open}
+          >
+            Open wallet
+          </Button>
+          {death.connectionLost && (
+            <Button
+              variant="contained"
+              data-testid="prompt-reconnect"
+              onClick={() => location.reload()}
+            >
+              Reconnect
+            </Button>
+          )}
+        </>
       }
     >
-      <CrashStorageWarning />
+      {!death.connectionLost && <CrashStorageWarning />}
       <Alert severity="error">
-        <EngineDeathReason reason={reason} />
+        <EngineDeathReason reason={death.reason} />
       </Alert>
-      <Typography color="text.secondary">{ENGINE_STOPPED_SWAPS}</Typography>
+      <Typography color="text.secondary">
+        {death.connectionLost
+          ? "Reconnect to see if the wallet still needs an answer. This won’t resend your last action."
+          : ENGINE_STOPPED_SWAPS}
+      </Typography>
       {openError !== null && <Alert severity="error">{openError}</Alert>}
     </SwapStepFrame>
   );
@@ -139,7 +155,14 @@ export function EngineDeathPane({ engine }: { engine: EngineState }) {
             diagnostics first.
           </DialogContentText>
         </DialogContent>
-        <DialogActions>
+        <DialogActions
+          disableSpacing
+          sx={{
+            flexDirection: { xs: "column", sm: "row" },
+            alignItems: { xs: "stretch", sm: "center" },
+            gap: 1,
+          }}
+        >
           <Button
             variant="outlined"
             onClick={() => setIgnored(true)}
@@ -167,6 +190,7 @@ export function EngineDeathPane({ engine }: { engine: EngineState }) {
       <Alert
         severity="error"
         data-testid="engine-died"
+        sx={{ "& .MuiAlert-message": { maxHeight: "30vh", overflowY: "auto" } }}
         action={
           <Button color="inherit" size="small" onClick={restart.reload}>
             Reload

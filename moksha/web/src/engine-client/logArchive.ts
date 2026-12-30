@@ -97,14 +97,18 @@ function parseChunk(value: unknown, key: string): string[] {
   return value;
 }
 
+function chunkKeys(first: number, last: number): string[] {
+  return Array.from({ length: last - first + 1 }, (_, offset) =>
+    logChunkKey(first + offset),
+  );
+}
+
 async function readChunkRange(
   storage: LogStorageArea,
   first: number,
   last: number,
 ): Promise<string[]> {
-  const keys = Array.from({ length: last - first + 1 }, (_, offset) =>
-    logChunkKey(first + offset),
-  );
+  const keys = chunkKeys(first, last);
   const stored = await storage.get(keys);
   return keys.flatMap((key) => parseChunk(stored[key], key));
 }
@@ -228,50 +232,45 @@ export function observeLocalLogs(
     queue = next.catch(() => undefined);
   }
 
-  async function readAllChunks(at: LogIndex): Promise<string[]> {
-    if (at.total === 0) return [];
-    return readChunkRange(storage!, at.first, at.last);
-  }
-
   async function sync(): Promise<void> {
     if (!active) return;
     try {
-      const storedIndex = await storage!.get(LOG_INDEX_KEY);
-      const at = parseIndex(storedIndex[LOG_INDEX_KEY]);
+      const index = await storage!.get(LOG_INDEX_KEY);
+      const plan = parseIndex(index[LOG_INDEX_KEY]);
       if (!active) return;
-
-      if (
-        cursorNext === null ||
-        at.total === 0 ||
-        at.next < cursorNext ||
-        at.next - cursorNext > at.total
-      ) {
-        const all = await readAllChunks(at);
-        if (!active) return;
-        cursorNext = at.next;
-        listener({ retained: all });
+      if (plan.total === 0) {
+        cursorNext = plan.next;
+        listener({ retained: [] });
         return;
       }
 
-      const newCount = at.next - cursorNext;
-      if (newCount === 0) return;
+      const delta = cursorNext === null ? null : plan.next - cursorNext;
+      if (delta === 0) return;
+      const first =
+        delta === null || delta < 0 || delta > plan.total
+          ? plan.first
+          : Math.max(plan.first, plan.last - Math.ceil(delta / CHUNK_LINES));
 
-      const neededChunks = Math.ceil(newCount / CHUNK_LINES) + 1;
-      const startChunk = Math.max(at.first, at.last - neededChunks + 1);
-      const tail = await readChunkRange(storage!, startChunk, at.last);
+      const keys = chunkKeys(first, plan.last);
+      const stored = await storage!.get([LOG_INDEX_KEY, ...keys]);
       if (!active) return;
+      const at = parseIndex(stored[LOG_INDEX_KEY]);
+      if (at.last !== plan.last || at.first !== plan.first) return;
 
-      if (tail.length < newCount) {
-        const all = await readAllChunks(at);
-        if (!active) return;
-        cursorNext = at.next;
-        listener({ retained: all });
-        return;
+      const lines = keys.flatMap((key) => parseChunk(stored[key], key));
+      const count = cursorNext === null ? null : at.next - cursorNext;
+      if (first === at.first && lines.length !== at.total) {
+        throw new Error("Incomplete log archive in storage");
       }
-
-      const appended = tail.slice(-newCount);
-      cursorNext = at.next;
-      listener({ appended });
+      if (count !== null && count > 0 && count <= lines.length) {
+        cursorNext = at.next;
+        listener({ appended: lines.slice(-count) });
+      } else if (first === at.first) {
+        cursorNext = at.next;
+        listener({ retained: lines });
+      } else if (at.next === plan.next) {
+        throw new Error("Incomplete log tail in storage");
+      }
     } catch (error) {
       if (active) {
         listener({ failure: asError(error) });

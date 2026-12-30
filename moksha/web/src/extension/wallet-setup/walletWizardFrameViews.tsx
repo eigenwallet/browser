@@ -18,6 +18,7 @@ import {
   UploadFileOutlined,
 } from "@mui/icons-material";
 import { useEffect, useRef, type ReactNode } from "react";
+import { revealOnTab } from "@/shared/lib/revealOnTab";
 import { WalletSetupRoute } from "gui-shared/models";
 import { extensionDocsUrl } from "@/shared/lib/docs";
 import SegmentedStepper, { type WizardStep } from "@/shared/ui/SegmentedStepper";
@@ -218,7 +219,13 @@ export function WizardFrame({
   const mainRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
-    mainRef.current?.focus({ preventScroll: true });
+    const section = mainRef.current;
+    if (!section) return;
+    section.focus({ preventScroll: true });
+    const { top, bottom } = section.getBoundingClientRect();
+    if (top < 0 || bottom > window.innerHeight) {
+      section.scrollIntoView({ block: "start" });
+    }
   }, []);
 
   const px = { xs: 2.5, sm: 3.5 };
@@ -275,6 +282,7 @@ export function WizardFrame({
       <Divider />
       <Box
         component="footer"
+        onKeyUp={revealOnTab}
         sx={{
           flexShrink: 0,
           px,

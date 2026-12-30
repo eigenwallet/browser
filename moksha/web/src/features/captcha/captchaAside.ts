@@ -18,7 +18,7 @@ export const selectStarts = (state: CaptchaPlacementState) =>
 export function keptAside(
   aside: CaptchaAside | null,
   starts: string[],
-  check: BrowserCaptchaChallenge,
+  check: Pick<BrowserCaptchaChallenge, "request_id" | "required">,
 ): boolean {
   if (aside === null) return false;
   if (starts.some((flowId) => !aside.starts.includes(flowId))) return false;

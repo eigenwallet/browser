@@ -1,3 +1,4 @@
+import type { EngineWorker } from "@/background/engineConnection";
 import { appendLogs, RETAINED_LINES } from "@/engine-client/logArchive";
 
 interface AppendLogsRequest {
@@ -7,7 +8,7 @@ interface AppendLogsRequest {
 
 export function logStorageBridge(
   append: (lines: string[]) => Promise<void> = appendLogs,
-): (worker: Worker) => void {
+): (worker: EngineWorker) => void {
   return (worker) => {
     worker.addEventListener("message", (event) => {
       const request = (

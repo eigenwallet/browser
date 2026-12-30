@@ -1,11 +1,16 @@
 import type { UnknownAction } from "@reduxjs/toolkit";
 import { extensionApi, type ExtensionPort } from "@/shared/lib/extensionApi";
-import { fromWalletUi } from "@/extension/platform/walletTab";
+import { fromWalletUi, WALLET_UI_PORT } from "@/extension/platform/walletTab";
 import {
-  WALLET_UI_PORT,
   type WalletUiClientMessage,
   type WalletUiHostMessage,
 } from "@/protocol/walletUiProtocol";
+import {
+  isFileLink,
+  packFile,
+  releaseFile,
+  unpackFile,
+} from "@/protocol/portFile";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type WalletUiCalls = Record<string, (...args: any[]) => unknown>;
@@ -40,6 +45,7 @@ export type WalletUiHost = ReturnType<typeof createWalletUiHost>;
 export function createWalletUiHost({
   store,
   calls,
+  onFirstConnection,
 }: {
   store: {
     getState(): object;
@@ -47,21 +53,46 @@ export function createWalletUiHost({
     subscribe(listener: () => void): () => void;
   };
   calls: WalletUiCalls;
+  onFirstConnection?: () => () => void;
 }) {
+  let onLastDisconnect: (() => void) | undefined;
   const restartNotices = new Set<() => void>();
+  let restarting = false;
+
+  function stopTakingChanges() {
+    restarting = true;
+  }
 
   function serve(port: ExtensionPort) {
+    if (restarting) {
+      port.disconnect();
+      return;
+    }
     let closed = false;
     let ack = 0;
     let sentAck = -1;
     let sent: Record<string, unknown> = {};
     let queued = false;
     let stateInFlight = false;
+    const files = new Map<number, unknown>();
+    const release = (id: number) => {
+      releaseFile(files.get(id));
+      files.delete(id);
+    };
     const post = (message: WalletUiHostMessage) => {
       if (closed) return;
       try {
         port.postMessage(message);
       } catch (error) {
+        if (message.type === "result") {
+          release(message.id);
+          post({
+            type: "error",
+            id: message.id,
+            error: `The wallet finished the request but could not send the result. ${error instanceof Error ? error.message : String(error)}`,
+          });
+          return;
+        }
         console.error("A wallet tab's connection closed", error);
         close();
       }
@@ -70,16 +101,25 @@ export function createWalletUiHost({
       queued = false;
       if (closed || stateInFlight) return;
       const state = store.getState() as Record<string, unknown>;
-      const slices: Record<string, string> = {};
-      for (const [key, value] of Object.entries(state)) {
-        if (sent[key] === value) continue;
-        slices[key] = JSON.stringify(value);
+      try {
+        const slices: Record<string, string> = {};
+        for (const [key, value] of Object.entries(state)) {
+          if (sent[key] === value) continue;
+          slices[key] = JSON.stringify(value);
+        }
+        sent = { ...state };
+        if (Object.keys(slices).length === 0 && ack === sentAck) return;
+        port.postMessage({ type: "state", slices, ack } satisfies WalletUiHostMessage);
+        sentAck = ack;
+        stateInFlight = true;
+      } catch {
+        if (sentAck !== -1) {
+          close();
+          return;
+        }
+        post({ type: "state-unavailable" });
+        detach();
       }
-      sent = { ...state };
-      if (Object.keys(slices).length === 0 && ack === sentAck) return;
-      sentAck = ack;
-      stateInFlight = true;
-      post({ type: "state", slices, ack });
     };
     const schedule = () => {
       if (queued || closed || stateInFlight) return;
@@ -89,13 +129,27 @@ export function createWalletUiHost({
     const unsubscribeStore = store.subscribe(schedule);
     const announce = () => post({ type: "restarting" });
     restartNotices.add(announce);
-    const close = () => {
+    if (restartNotices.size === 1) onLastDisconnect = onFirstConnection?.();
+    const detach = () => {
       if (closed) return;
       closed = true;
+      sent = {};
+      for (const id of [...files.keys()]) release(id);
       restartNotices.delete(announce);
+      if (restartNotices.size === 0) {
+        onLastDisconnect?.();
+        onLastDisconnect = undefined;
+      }
       unsubscribeStore();
     };
-    port.onDisconnect.addListener(close);
+    const close = () => {
+      detach();
+      try {
+        port.disconnect();
+      } catch {
+      }
+    };
+    port.onDisconnect.addListener(detach);
     port.onMessage.addListener((raw) => {
       if (closed) return;
       const message = raw as unknown as WalletUiClientMessage;
@@ -105,8 +159,8 @@ export function createWalletUiHost({
         return;
       }
       if (message.type === "action") {
+        if (restarting) return;
         if (message.seq !== ack + 1) {
-          port.disconnect();
           close();
           return;
         }
@@ -118,13 +172,23 @@ export function createWalletUiHost({
         }
         return;
       }
+      if (message.type === "file-received") {
+        release(message.id);
+        return;
+      }
       if (message.type === "call") {
+        const { id } = message;
         void call(message.name, message.args).then(
-          (value) => post({ type: "result", id: message.id, value }),
+          (result) => {
+            if (closed) return;
+            const value = packFile(result);
+            if (isFileLink(value)) files.set(id, value);
+            post({ type: "result", id, value });
+          },
           (error: unknown) =>
             post({
               type: "error",
-              id: message.id,
+              id,
               error: error instanceof Error ? error.message : String(error),
               name: error instanceof Error ? error.name : undefined,
             }),
@@ -141,12 +205,15 @@ export function createWalletUiHost({
       !Array.isArray(args)
     )
       throw new Error(`The extension has no wallet call ${String(name)}`);
-    return await calls[name](...args);
+    if (!args.some(isFileLink)) return calls[name](...args);
+    return calls[name](...(await Promise.all(args.map(unpackFile))));
   }
 
   return {
     serve,
+    stopTakingChanges,
     announceRestart() {
+      stopTakingChanges();
       for (const announce of restartNotices) announce();
     },
   };

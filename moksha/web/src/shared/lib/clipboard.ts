@@ -1,7 +1,10 @@
+let latestWrite = 0;
+
 export function writeClipboard(content: string): Promise<void> {
+  const attempt = ++latestWrite;
   if (navigator.clipboard?.writeText != null) {
     return navigator.clipboard.writeText(content).catch((error: unknown) => {
-      if (copyThroughSelection(content)) return;
+      if (attempt === latestWrite && copyThroughSelection(content)) return;
       throw error;
     });
   }
@@ -22,8 +25,12 @@ function copyThroughSelection(content: string): boolean {
   area.style.top = "0";
   area.style.left = "-9999px";
   area.style.opacity = "0";
-  document.body.append(area);
+  const previous = document.activeElement;
+  const dialog = previous?.closest('dialog, [role="dialog"]');
+  (dialog ?? document.body).append(area);
   try {
+    area.focus({ preventScroll: true });
+    if (document.activeElement !== area) return false;
     const range = document.createRange();
     range.selectNodeContents(area);
     const selection = window.getSelection();
@@ -36,5 +43,6 @@ function copyThroughSelection(content: string): boolean {
   } finally {
     area.remove();
     window.getSelection()?.removeAllRanges();
+    if (previous instanceof HTMLElement) previous.focus({ preventScroll: true });
   }
 }

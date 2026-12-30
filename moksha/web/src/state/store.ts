@@ -23,12 +23,14 @@ import {
   PURGE,
   REGISTER,
   REHYDRATE,
+  createTransform,
   persistReducer,
   persistStore,
   type Persistor,
 } from "redux-persist";
 import {
   swapCardsSlice,
+  swapTerminalCardDismissed,
   PERSISTED_SWAP_CARDS_FIELDS,
 } from "./swapCardsSlice";
 import {
@@ -54,9 +56,14 @@ import { engineResourcesSlice } from "@/features/diagnostics/engineResourcesSlic
 import { walletSyncSlice } from "./walletSyncSlice";
 import { devAlertsSlice, PERSISTED_DEV_ALERTS_FIELDS } from "./devAlertsSlice";
 import { PERSISTED_RELEASE_FIELDS, releaseSlice } from "./releaseSlice";
-import { withdrawSlice } from "./withdrawSlice";
+import {
+  engineStopped,
+  PERSISTED_WITHDRAW_FIELDS,
+  withdrawSlice,
+  type WithdrawState,
+} from "./withdrawSlice";
 import { PERSISTED_WALLET_FIELDS, walletSlice } from "./walletSlice";
-import { historySlice } from "./historySlice";
+import { historySlice, pastSwapsSlice } from "./historySlice";
 import { makerSlice } from "./makerSlice";
 import { type BrowserCaptchaChallenge, captchaSlice } from "./captchaSlice";
 import { bitcoinLockSlice } from "./bitcoinLockSlice";
@@ -74,6 +81,7 @@ export const PERSISTED_KEYS = [
   "persist:moksha-swap-cards-v1",
   "persist:moksha-dev-alerts-v1",
   "persist:moksha-release-v1",
+  "persist:moksha-withdraw-v1",
 ];
 
 export interface SettingsStorage {
@@ -156,6 +164,22 @@ const persistedReleaseReducer = persistReducer(
   releaseSlice.reducer,
 );
 
+const persistedWithdrawReducer = persistReducer(
+  {
+    key: "moksha-withdraw-v1",
+    storage: trackedStorage,
+    whitelist: [...PERSISTED_WITHDRAW_FIELDS],
+    transforms: [
+      createTransform<WithdrawState["shown"], WithdrawState["shown"]>(
+        null,
+        (shown) => shown && { ...shown, step: engineStopped(shown.step) },
+        { whitelist: ["shown"] },
+      ),
+    ],
+  },
+  withdrawSlice.reducer,
+);
+
 const combinedReducer = combineReducers({
   rpc: rpcReducer,
   p2p: p2pReducer,
@@ -168,13 +192,14 @@ const combinedReducer = combineReducers({
   browserSettings: persistedBrowserSettingsReducer,
   wallet: persistedWalletReducer,
   history: historySlice.reducer,
+  pastSwaps: pastSwapsSlice.reducer,
   swaps: swapsSlice.reducer,
   swapCards: persistedSwapCardsReducer,
   engineResources: engineResourcesSlice.reducer,
   walletSync: walletSyncSlice.reducer,
   devAlerts: persistedDevAlertsReducer,
   release: persistedReleaseReducer,
-  withdraw: withdrawSlice.reducer,
+  withdraw: persistedWithdrawReducer,
   engineQueries: engineQueriesReducer,
   websites: websitesSlice.reducer,
   widget: widgetSlice.reducer,
@@ -224,7 +249,10 @@ const walletUiForwarding: Middleware = () => (next) => (action) => {
     if (forwarding.type === "notConnected")
       throw new Error("This wallet tab is not connected to the extension");
     const { connection } = forwarding;
-    if (!connection.connectionLost()) connection.forward(action);
+    if (!connection.connectionLost()) {
+      connection.forward(action);
+      if (swapTerminalCardDismissed.match(action)) return action;
+    }
   }
   return next(action);
 };
@@ -257,7 +285,11 @@ function withoutOfferOfEndedDriver(
   state: CombinedState,
   { swap_id, transition }: SwapDriverTransition,
 ): CombinedState {
-  if (!["Completed", "Cancelled", "Failed"].includes(transition.type)) {
+  if (
+    !["Completed", "Cancelled", "StoppedBeforeLock", "Failed"].includes(
+      transition.type,
+    )
+  ) {
     return state;
   }
 
@@ -424,16 +456,31 @@ export async function saveSettings(): Promise<void> {
   if (persistor === null)
     throw new Error("Only the extension's background page saves settings");
   await persistor.flush();
-  await Promise.all([...latestWrites.keys()].map(saveCurrent));
+  for (;;) {
+    const writes = new Map(latestWrites);
+    await Promise.all(
+      Array.from(writes, ([key, write]) => saveCurrent(key, write)),
+    );
+    await persistor.flush();
+    if (
+      writes.size === latestWrites.size &&
+      Array.from(writes).every(([key, write]) => latestWrites.get(key) === write)
+    )
+      return;
+  }
 }
 
-async function saveCurrent(key: string): Promise<void> {
-  const write = latestWrites.get(key)!;
+async function saveCurrent(key: string, write: SettingsWrite): Promise<void> {
   try {
     await write.done;
   } catch {
-    if (latestWrites.get(key) !== write) return saveCurrent(key);
-    await trackedStorage.setItem(key, write.value);
+    if (latestWrites.get(key) !== write) return;
+    const done = trackedStorage.setItem(key, write.value);
+    try {
+      await done;
+    } catch (error) {
+      if (latestWrites.get(key)?.done === done) throw error;
+    }
   }
 }
 

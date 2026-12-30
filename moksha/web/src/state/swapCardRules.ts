@@ -24,10 +24,11 @@ export function cardActionOfSwaps(
   action: UnknownAction,
 ): UnknownAction | null {
   if (swapTerminalCardDismissed.match(action)) {
-    const swapId = action.payload;
-    return next.swaps.drivers[swapId]?.terminal == null
-      ? null
-      : swapCardHidden(swapId);
+    const { swapId, terminalId } = action.payload;
+    const driver = next.swaps.drivers[swapId];
+    return driver?.terminal != null && driver.terminalId === terminalId
+      ? swapCardHidden(swapId)
+      : null;
   }
   if (onEngine("SwapProgress")(action)) {
     const { swap_id, event } = action.payload.event;

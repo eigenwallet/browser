@@ -158,6 +158,7 @@ export function DetailsDialogFrame({
   testId,
   open,
   onClose,
+  onExited,
   actions,
   children,
 }: {
@@ -166,6 +167,7 @@ export function DetailsDialogFrame({
   testId: string;
   open: boolean;
   onClose: () => void;
+  onExited?: (node: HTMLElement) => void;
   actions?: ReactNode;
   children: ReactNode;
 }) {
@@ -173,6 +175,7 @@ export function DetailsDialogFrame({
     <Dialog
       open={open}
       onClose={onClose}
+      slotProps={{ transition: { onExited } }}
       fullWidth
       maxWidth="sm"
       aria-labelledby={titleId}

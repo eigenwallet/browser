@@ -4,65 +4,48 @@ import { useEffect, useRef, useState } from "react";
 import type { SeedChoiceError, WalletSetupResponse } from "gui-shared/models";
 import { WalletSetupRoute } from "gui-shared/models";
 import { buildChoice } from "./walletSetupAnswers";
+import { revealOnTab } from "@/shared/lib/revealOnTab";
 import { LIST_SX, StepHeading, WizardFrame } from "./walletWizardFrameViews";
 
 export function RestoreBackup({
   error,
   pending,
   submitError,
+  onRestore,
   onAnswer,
 }: {
   error?: SeedChoiceError;
   pending: boolean;
   submitError: string | null;
+  onRestore: (file: File) => void;
   onAnswer: (response: WalletSetupResponse) => void;
 }) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<File | null>(null);
-  const [reading, setReading] = useState(false);
-  const [readError, setReadError] = useState<string | null>(null);
-  const busy = pending || reading;
   const [fileChanged, setFileChanged] = useState(false);
   const engineError =
     error?.type === "InvalidBackup" && !fileChanged
       ? error.content.message
       : null;
 
-  async function restore() {
-    if (file == null) return;
-    setReading(true);
-    setReadError(null);
-    try {
-      const archive = Array.from(new Uint8Array(await file.arrayBuffer()));
-      onAnswer({
-        type: "Choice",
-        content: { type: "Backup", content: { archive } },
-      });
-    } catch (error) {
-      setReadError(error instanceof Error ? error.message : String(error));
-    } finally {
-      setReading(false);
-    }
-  }
-
   return (
     <WizardFrame
       screenTestId="setup-screen-backup"
       step={1}
       route={WalletSetupRoute.Backup}
-      error={engineError ?? readError ?? submitError}
+      error={engineError ?? submitError}
       errorTestId={
         engineError != null ? "setup-engine-error" : "setup-submit-error"
       }
-      onBack={busy ? undefined : () => onAnswer({ type: "Back" })}
+      onBack={pending ? undefined : () => onAnswer({ type: "Back" })}
       main={
         <Button
           variant="contained"
-          disabled={file == null || busy || engineError != null}
-          onClick={restore}
+          disabled={file == null || pending || engineError != null}
+          onClick={() => file != null && onRestore(file)}
           data-testid="setup-backup-restore"
         >
-          {busy ? "Restoring…" : "Restore wallet"}
+          {pending ? "Restoring…" : "Restore wallet"}
         </Button>
       }
     >
@@ -74,9 +57,10 @@ export function RestoreBackup({
       <Button
         variant="outlined"
         fullWidth
-        disabled={busy}
+        disabled={pending}
         onClick={() => fileInputRef.current?.click()}
         data-testid="setup-backup-picker"
+        onKeyUp={revealOnTab}
         sx={{
           p: 3,
           borderRadius: 3,
@@ -105,12 +89,11 @@ export function RestoreBackup({
         type="file"
         accept=".zip,application/zip"
         hidden
-        disabled={busy}
+        disabled={pending}
         data-testid="setup-backup-file"
         onChange={(event) => {
           setFile(event.target.files?.[0] ?? null);
           setFileChanged(true);
-          setReadError(null);
         }}
       />
     </WizardFrame>
@@ -216,7 +199,13 @@ export function RestoreFromPhrase({
               </Typography>
             ),
           },
-          htmlInput: { "data-testid": "setup-seed-input" },
+          htmlInput: {
+            "data-testid": "setup-seed-input",
+            spellCheck: false,
+            autoComplete: "off",
+            autoCorrect: "off",
+            autoCapitalize: "off",
+          },
         }}
       />
     </WizardFrame>

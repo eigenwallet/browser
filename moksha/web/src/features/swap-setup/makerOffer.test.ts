@@ -74,6 +74,7 @@ describe("swap start presentation", () => {
         channelName: "SwapDriverTransition",
         event: {
           swap_id: "swap-1",
+          run_id: "run",
           kind: SwapDriverKind.Start,
           flow_id: "flow-1",
           transition: { type: "Started" },
@@ -272,6 +273,7 @@ describe("swap card presentation", () => {
         channelName: "SwapDriverTransition",
         event: {
           swap_id: "failed-swap",
+          run_id: "run",
           kind: SwapDriverKind.Resume,
           transition: {
             type: "Failed",
@@ -290,6 +292,7 @@ describe("swap card presentation", () => {
         swap_id: "failed-swap",
         btc_amount: 100_000,
         xmr_amount: 2_000_000_000_000,
+        maker_peer_id: "maker",
         btc_lock_fee: 1_000,
         cancel_timelock: 20,
         punish_timelock: 40,

@@ -3,6 +3,7 @@ import {
   configuredMaker,
   makerPeerId,
   parseWidgetMaker,
+  storedSwapMakerAddress,
   WIDGET_MAKER_MAX_BYTES,
   WIDGET_MAKER_MAX_ROUTES,
 } from "@/makerConfig";
@@ -190,4 +191,13 @@ it("refuses a maker address that conflicts with the configured maker", () => {
   expect(() => configuredMaker("testnet", site, route("b.test"))).toThrow(
     "VITE_MAKER_ADDRESS conflicts with VITE_SITE_MAKER",
   );
+});
+
+it("shows the build's address only for a swap with the build's maker", () => {
+  const build = route("a.test");
+  expect(storedSwapMakerAddress(build, PEER)).toBe(build);
+  expect(storedSwapMakerAddress(build, "12D3KooWOther")).toBe(
+    "/p2p/12D3KooWOther",
+  );
+  expect(storedSwapMakerAddress(build, undefined)).toBeNull();
 });

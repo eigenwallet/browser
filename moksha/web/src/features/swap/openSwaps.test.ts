@@ -24,6 +24,7 @@ function ready(swap_id: string, state_name: string): ResumableSwap {
       state_name,
       btc_amount: 1,
       xmr_amount: 1,
+      maker_peer_id: "maker",
       btc_lock_fee: 1,
       cancel_timelock: 1,
       punish_timelock: 1,

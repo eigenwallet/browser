@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createLocalLogArchive,
   LOG_INDEX_KEY,
+  logChunkKey,
+  RETAINED_LINES,
   observeLocalLogs,
   type LogStorageArea,
   type LogStorageChange,
@@ -73,6 +75,88 @@ const lines = (from: number, count: number) =>
 
 describe("logArchive", () => {
   afterEach(() => vi.unstubAllGlobals());
+
+  it("reports an incomplete snapshot and recovers after the next flush", async () => {
+    const { area, onChanged } = createFakeLocalStorage();
+    const writer = createLocalLogArchive(area);
+    await writer.append(["first"]);
+    let missing = true;
+    const updates: LogUpdate[] = [];
+    const stop = observeLocalLogs(
+      (update) => updates.push(update),
+      {
+        ...area,
+        async get(keys) {
+          const result = await area.get(keys);
+          if (missing) delete result[logChunkKey(0)];
+          return result;
+        },
+      },
+      onChanged,
+    );
+    try {
+      await vi.waitFor(() => expect(updates[0]).toHaveProperty("failure"));
+      missing = false;
+      await writer.append(["second"]);
+      await vi.waitFor(() =>
+        expect(updates[1]).toEqual({ retained: ["first", "second"] }),
+      );
+    } finally {
+      stop();
+    }
+  });
+
+  it.each([
+    ["initial read", 1, 0],
+    ["incremental read", 1, 1],
+    ["chunk boundary", 499, 1],
+    ["full wrap", 3, 10_001],
+  ] as const)("aligns the cursor on a racing %s", async (_, count, batch) => {
+    const { area, onChanged } = createFakeLocalStorage();
+    const writer = createLocalLogArchive(area);
+    await writer.append(lines(0, count));
+    let race = batch === 0;
+    const reader = {
+      ...area,
+      async get(keys: string | string[]) {
+        if (race && Array.isArray(keys)) {
+          race = false;
+          await createLocalLogArchive(area).append(lines(count + batch, 1));
+        }
+        return area.get(keys);
+      },
+    };
+    let seen: string[] = [];
+    const failures: Error[] = [];
+    const stop = observeLocalLogs(
+      (update) => {
+        if ("failure" in update) {
+          failures.push(update.failure);
+          return;
+        }
+        seen =
+          "retained" in update
+            ? update.retained
+            : seen.concat(update.appended).slice(-RETAINED_LINES);
+      },
+      reader,
+      onChanged,
+    );
+    try {
+      if (batch) {
+        await vi.waitFor(() => expect(seen).toHaveLength(count));
+        race = true;
+        await writer.append(lines(count, batch));
+      }
+      await vi.waitFor(() => expect(race).toBe(false));
+      await writer.append(["sentinel"]);
+      await vi.waitFor(() => expect(seen.at(-1)).toBe("sentinel"));
+      expect(failures).toEqual([]);
+      expect(seen).toEqual(await writer.readAll());
+    } finally {
+      stop();
+    }
+  });
 
   it("keeps lines in order across chunk boundaries", async () => {
     const { area } = createFakeLocalStorage();

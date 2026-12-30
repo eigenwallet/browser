@@ -243,3 +243,27 @@ it("goes from the deposit back to the addresses, and starts with the new answer"
   expect(held.begin).toHaveBeenCalledTimes(1);
   expect(held.begin).toHaveBeenCalledWith("second");
 });
+
+it("stops checking funding when the user leaves the deposit step", async () => {
+  const funded = vi.fn(() => false);
+  const held = hold({ funded });
+  await settled();
+  const id = shown!.id;
+
+  for (let visit = 0; visit < 3; visit++) {
+    confirmWebsiteStart(id);
+    await settled();
+    expect(shown?.step).toBe("deposit");
+    funded.mockClear();
+    held.notify();
+    expect(funded).toHaveBeenCalledTimes(1);
+
+    backWebsiteStart(id);
+    await settled();
+    expect(shown?.step).toBe("details");
+    funded.mockClear();
+    held.notify();
+    expect(funded).not.toHaveBeenCalled();
+  }
+  expect(held.begin).not.toHaveBeenCalled();
+});

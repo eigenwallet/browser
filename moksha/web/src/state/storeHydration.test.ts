@@ -84,6 +84,21 @@ it("restores each persisted key from extension storage", async () => {
   });
 });
 
+it("ends a withdrawal that a restart interrupted, also with no wallet open", async () => {
+  const details = { txid: "aa", address: "tb1q", amount_sats: 1, fee_sats: 1 };
+  stubExtensionStorage({
+    "persist:moksha-withdraw-v1": {
+      shown: { flowId: "flow", step: { type: "Publishing", content: { details } } },
+      fingerprint: "wallet",
+    },
+  });
+  const { store } = await hydratedStore();
+  expect(store.getState().withdraw.shown).toMatchObject({
+    flowId: "flow",
+    step: { type: "Failed", content: { maybe_published: true } },
+  });
+});
+
 it("shows the light theme to a person who never picked one", async () => {
   stubExtensionStorage({});
   const { store } = await hydratedStore();
@@ -104,6 +119,7 @@ it("saves the card changes that the store derives from the swaps", async () => {
       event: [
         {
           swap_id: "live-swap",
+          run_id: "run",
           kind: SwapDriverKind.Resume,
           phase: SwapDriverPhase.Running,
         },
@@ -125,6 +141,7 @@ it("saves the card changes that the store derives from the swaps", async () => {
       channelName: "SwapDriverTransition",
       event: {
         swap_id: "empty-swap",
+        run_id: "run",
         kind: SwapDriverKind.Start,
         flow_id: "empty-flow",
         transition: { type: "Cancelled" },
@@ -136,12 +153,15 @@ it("saves the card changes that the store derives from the swaps", async () => {
       channelName: "SwapDriverTransition",
       event: {
         swap_id: "ended-swap",
+        run_id: "run",
         kind: SwapDriverKind.Resume,
         transition: { type: "Completed" },
       },
     }),
   );
-  first.store.dispatch(swapTerminalCardDismissed("ended-swap"));
+  const swapId = "ended-swap";
+  const { terminalId } = first.store.getState().swaps.drivers[swapId];
+  first.store.dispatch(swapTerminalCardDismissed({ swapId, terminalId }));
   const changed = {
     "empty-swap": { type: "hidden" },
     "ended-swap": { type: "hidden" },

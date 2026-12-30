@@ -32,6 +32,19 @@ export function makerDialAddresses(network: BitcoinNetwork): string[] {
   return maker.addresses ?? [maker.address];
 }
 
+export function captchaRetryAddresses(
+  network: BitcoinNetwork,
+  failedMaker: string | null,
+): string[] {
+  const peer = (address: string) => address.split("/p2p/").at(-1);
+  if (
+    failedMaker === null ||
+    peer(failedMaker) === peer(deploymentMaker(network).address)
+  )
+    return makerDialAddresses(network);
+  return [failedMaker];
+}
+
 const initialState: MakerState = {
   makerSubscription: null,
   nextRedialAttemptAtMs: {},

@@ -2,6 +2,7 @@ import {
   BitcoinNetwork,
   BitcoinLockEstimatePurpose,
   type CommandRequest,
+  type EngineEvent,
 } from "gui-shared/models";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -28,7 +29,8 @@ vi.mock("./engineCrashes", () => ({
 class FakeWorker {
   postMessage = vi.fn<(request: CommandRequest) => void>();
   terminate = vi.fn();
-  onmessage: ((event: MessageEvent<string>) => void) | null = null;
+  onmessage: ((event: MessageEvent<string | EngineEvent>) => void) | null =
+    null;
   onerror: ((event: { message: string }) => void) | null = null;
 }
 
@@ -107,6 +109,41 @@ async function settle(): Promise<void> {
   }
 }
 
+it("forwards the displayed driver run to the wallet owner", async () => {
+  vi.resetModules();
+  const engine = await import("./engine");
+  const call = vi.fn(async () => undefined);
+  engine.installEngineConnection({
+    kind: "delegate",
+    call,
+    restartOwner: vi.fn(),
+    reloadEngine: vi.fn(),
+  });
+  await engine.suspendSwap("swap", false, "displayed");
+  expect(call).toHaveBeenCalledWith("suspendSwap", [
+    "swap",
+    false,
+    "displayed",
+  ]);
+});
+
+it("sends one cancel for a swap start that two controls cancel", async () => {
+  const { engine, worker } = await loadEngine();
+  const first = engine.cancelSetup("swap");
+  const second = engine.cancelSetup("swap");
+  await settle();
+  expect(worker.postMessage).toHaveBeenCalledTimes(1);
+  completeCommand(worker, worker.postMessage.mock.calls[0][0], "busy");
+  await expect(first).rejects.toThrow("busy");
+  await expect(second).rejects.toThrow("busy");
+
+  const again = engine.cancelSetup("swap");
+  await settle();
+  expect(worker.postMessage).toHaveBeenCalledTimes(2);
+  completeCommand(worker, worker.postMessage.mock.calls[1][0], null);
+  await again;
+});
+
 it("keeps the restart settings that it sends with the wallet setup", async () => {
   const { engine, store } = await loadEngine();
   expect(store.getState().browserSettings.engineSetup).toBeNull();
@@ -129,7 +166,361 @@ it("keeps the restart settings that it sends with the wallet setup", async () =>
   });
 });
 
+it.each(["resolve_swap_start", "resolve_approval"] as const)(
+  "sends one answer per pending question for %s",
+  async (cmd) => {
+    const { engine, worker } = await loadEngine();
+    const decline = (id: string) =>
+      cmd === "resolve_swap_start"
+        ? engine.resolveSwapStart(id, { type: "Approval", content: false })
+        : engine.resolveApproval(id, false);
+
+    const offer = (request_id: string, answer: boolean | null) => {
+      const content = {
+        details: { swap_id: request_id },
+        expiration_ts: Math.floor(Date.now() / 1000) + 60,
+        answer,
+      };
+      const message =
+        cmd === "resolve_swap_start"
+          ? {
+              channelName: "SwapStart",
+              event: {
+                request_id,
+                flow_id: request_id,
+                step: { type: "Approve", content: { ...content, context: {} } },
+                answered: answer !== null,
+              },
+            }
+          : {
+              channelName: "LockBitcoinApproval",
+              event: { request_id, ...content },
+            };
+      worker.onmessage?.(
+        new MessageEvent("message", { data: JSON.stringify(message) }),
+      );
+    };
+    offer("offer", null);
+    offer("other", null);
+    const first = decline("offer");
+    const duplicate = decline("offer");
+    expect(worker.postMessage).toHaveBeenCalledTimes(1);
+    await expect(duplicate).rejects.toThrow("already being answered");
+    const other = decline("other");
+    expect(worker.postMessage).toHaveBeenCalledTimes(2);
+    completeCommand(worker, worker.postMessage.mock.calls[1][0], null);
+    await other;
+    expect(engine.answerSent("offer")).toBe(true);
+    completeCommand(worker, worker.postMessage.mock.calls[0][0], "busy");
+    await expect(first).rejects.toThrow("busy");
+
+    const retry = decline("offer");
+    expect(worker.postMessage).toHaveBeenCalledTimes(3);
+    completeCommand(worker, worker.postMessage.mock.calls[2][0], null);
+    await retry;
+    expect(engine.answerSent("offer")).toBe(true);
+    offer("offer", false);
+    expect(engine.answerSent("offer")).toBe(false);
+
+    const stale = decline("offer");
+    const missing = decline("missing");
+    expect(worker.postMessage).toHaveBeenCalledTimes(3);
+    await expect(stale).rejects.toThrow("no longer pending");
+    await expect(missing).rejects.toThrow("no longer pending");
+  },
+);
+
+it("sends the automatic setup answer that a cancelled restart had refused", async () => {
+  const { engine, store, worker } = await loadEngine();
+  engine.beginEngineRestart();
+  worker.onmessage?.({
+    data: JSON.stringify({
+      channelName: "WalletSetup",
+      event: {
+        request_id: "intro",
+        answered: false,
+        step: { type: "Introduction", content: {} },
+      },
+    }),
+  } as MessageEvent<string>);
+  await Promise.resolve();
+  expect(worker.postMessage).not.toHaveBeenCalled();
+  for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
+  expect(store.getState().wallet.walletSetupError).not.toBeNull();
+
+  engine.cancelEngineRestart();
+  expect(store.getState().wallet.walletSetupError).toBeNull();
+  expect(worker.postMessage).toHaveBeenCalledTimes(1);
+  expect(worker.postMessage.mock.calls[0][0]).toMatchObject({
+    command: {
+      cmd: "resolve_setup",
+      args: { request_id: "intro", response: { type: "Continue" } },
+    },
+  });
+  engine.cancelEngineRestart();
+  expect(worker.postMessage).toHaveBeenCalledTimes(1);
+});
+
+it("sends no setup answer to a dead engine when a restart is cancelled", async () => {
+  const { engine, store, worker } = await loadEngine();
+  engine.beginEngineRestart();
+  worker.onmessage?.({
+    data: JSON.stringify({
+      channelName: "WalletSetup",
+      event: {
+        request_id: "intro",
+        answered: false,
+        step: { type: "Introduction", content: {} },
+      },
+    }),
+  } as MessageEvent<string>);
+  await Promise.resolve();
+  worker.onmessage?.({
+    data: JSON.stringify({ engineDied: { reason: "stopped" } }),
+  } as MessageEvent<string>);
+  const before = store.getState().wallet.walletSetupError;
+
+  engine.cancelEngineRestart();
+  expect(worker.postMessage).not.toHaveBeenCalled();
+  expect(store.getState().engine.lifecycle.phase).toBe("dead");
+  for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
+  expect(store.getState().wallet.walletSetupError).toBe(before);
+});
+
+it("rejects a second or late answer to a withdrawal before forwarding it to the worker", async () => {
+  const { engine, store, worker } = await loadEngine();
+  const { withdrawRequested } = await import("@/state/withdrawSlice");
+  const { flowId } = store.dispatch(withdrawRequested("tb1q", 50_000)).payload;
+  const step = (type: string, request_id?: string) =>
+    worker.onmessage?.({
+      data: JSON.stringify({
+        channelName: "BitcoinWithdraw",
+        event: {
+          flow_id: flowId,
+          step: { type, content: { request_id, details: {} } },
+        },
+      }),
+    } as MessageEvent<string>);
+  const answer = (request_id: string) =>
+    engine.sendCommand({
+      cmd: "resolve_withdraw",
+      args: { request_id, accept: true },
+    });
+  step("Confirm", "ask");
+  const before = worker.postMessage.mock.calls.length;
+
+  void answer("ask").catch(() => undefined);
+  expect(worker.postMessage).toHaveBeenCalledTimes(before + 1);
+  await expect(answer("ask")).rejects.toThrow("already being answered");
+  await expect(answer("other")).rejects.toThrow("no longer pending");
+  step("Publishing");
+  await expect(answer("ask")).rejects.toThrow("no longer pending");
+  expect(worker.postMessage).toHaveBeenCalledTimes(before + 1);
+});
+
+it("rejects a late backup answer before forwarding it to the worker", async () => {
+  const { engine, worker } = await loadEngine();
+  const ask = (request_id: string) =>
+    worker.onmessage?.({
+      data: JSON.stringify({
+        channelName: "WalletSetup",
+        event: {
+          request_id,
+          answered: false,
+          step: {
+            type: "SeedDetails",
+            content: { route: "backup", wallets: [] },
+          },
+        },
+      }),
+    } as MessageEvent<string>);
+  const restore = (id: string) =>
+    engine.resolveSetup(id, {
+      type: "Choice",
+      content: { type: "Backup", content: { archive: new Uint8Array([1, 2]) } },
+    });
+
+  ask("previous");
+  ask("current");
+  const stale = restore("previous");
+  expect(worker.postMessage).not.toHaveBeenCalled();
+  await expect(stale).rejects.toThrow("no longer pending");
+  const current = restore("current");
+  expect(worker.postMessage).toHaveBeenCalledTimes(1);
+  completeCommand(worker, worker.postMessage.mock.calls[0][0], null);
+  await current;
+
+  ask("interrupted");
+  worker.onerror?.({ message: "stopped" });
+  await expect(restore("interrupted")).rejects.toThrow("engine has stopped");
+  await expect(restore("interrupted")).rejects.toThrow("engine has stopped");
+});
+
+it("answers the setup step with the bytes of the backup file", async () => {
+  const { engine, worker } = await loadEngine();
+  worker.onmessage?.({
+    data: JSON.stringify({
+      channelName: "WalletSetup",
+      event: {
+        request_id: "restore",
+        answered: false,
+        step: {
+          type: "SeedDetails",
+          content: { route: "backup", wallets: [] },
+        },
+      },
+    }),
+  } as MessageEvent<string>);
+  const archive = new Uint8Array([80, 75, 0, 255]);
+  void engine.restoreWalletBackup("restore", new File([archive], "backup.zip"));
+  await vi.waitFor(() => expect(worker.postMessage).toHaveBeenCalledOnce());
+  expect(worker.postMessage.mock.calls[0][0].command).toEqual({
+    cmd: "resolve_setup",
+    args: {
+      request_id: "restore",
+      response: {
+        type: "Choice",
+        content: { type: "Backup", content: { archive } },
+      },
+    },
+  });
+});
+
+it("keeps a newer setup answer pending when an older one fails", async () => {
+  const { engine, worker } = await loadEngine();
+  const ask = (request_id: string) =>
+    worker.onmessage?.({
+      data: JSON.stringify({
+        channelName: "WalletSetup",
+        event: {
+          request_id,
+          answered: false,
+          step: { type: "ChooseSeed", content: { wallets: [] } },
+        },
+      }),
+    } as MessageEvent<string>);
+  const back = (id: string) => engine.resolveSetup(id, { type: "Back" });
+
+  ask("first");
+  worker.postMessage.mockImplementationOnce(() => {
+    throw new Error("could not post");
+  });
+  await expect(back("first")).rejects.toThrow("could not post");
+  const first = back("first");
+  ask("second");
+  const second = back("second");
+  completeCommand(worker, worker.postMessage.mock.calls[1][0], "late failure");
+  await expect(first).rejects.toThrow("late failure");
+  await expect(back("second")).rejects.toThrow("already been submitted");
+  expect(worker.postMessage).toHaveBeenCalledTimes(3);
+  completeCommand(worker, worker.postMessage.mock.calls[2][0], null);
+  await second;
+});
+
+it("allows another setup answer only if the first command failed", async () => {
+  const { engine, worker } = await loadEngine();
+  worker.onmessage?.({
+    data: JSON.stringify({
+      channelName: "WalletSetup",
+      event: {
+        request_id: "choose",
+        answered: false,
+        step: { type: "ChooseSeed", content: { wallets: [] } },
+      },
+    }),
+  } as MessageEvent<string>);
+  const back = () => engine.resolveSetup("choose", { type: "Back" });
+  const first = back();
+  const duplicate = back();
+  expect(worker.postMessage).toHaveBeenCalledTimes(1);
+  await expect(duplicate).rejects.toThrow("already been submitted");
+  completeCommand(worker, worker.postMessage.mock.calls[0][0], "busy");
+  await expect(first).rejects.toThrow("busy");
+
+  const retry = back();
+  completeCommand(worker, worker.postMessage.mock.calls[1][0], null);
+  await retry;
+  await expect(back()).rejects.toThrow("already been submitted");
+  expect(worker.postMessage).toHaveBeenCalledTimes(2);
+});
+
+it("keeps the first setup settings when a second tab retries", async () => {
+  const { engine, store, worker } = await loadEngine();
+  const { setupWalletCommand } = await import("@/state/walletSlice");
+  const setup = (backup: boolean) =>
+    setupWalletCommand("", "", BitcoinNetwork.Testnet, 7, backup, null);
+  const first = engine.sendCommand(setup(false));
+  const retry = engine.sendCommand(setup(true));
+  expect(store.getState().browserSettings.setupSent?.onChainBackup).toBe(false);
+  await expect(retry).rejects.toThrow(
+    "Wallet setup was already in progress. This retry was skipped.",
+  );
+
+  worker.onmessage?.({
+    data: JSON.stringify({
+      channelName: "WalletOperationStarted",
+      event: { operation: "setup" },
+    }),
+  } as MessageEvent<string>);
+  completeCommand(worker, worker.postMessage.mock.calls[0][0], null);
+  await first;
+  await expect(engine.sendCommand(setup(true))).rejects.toThrow(
+    "Wallet setup was already in progress",
+  );
+  expect(worker.postMessage).toHaveBeenCalledTimes(1);
+  expect(store.getState().browserSettings.setupSent?.onChainBackup).toBe(false);
+});
+
+it("allows retry after setup fails but not after the wallet opens", async () => {
+  const { engine, store, worker } = await loadEngine();
+  const { setupWalletCommand, walletReady } = await import("@/state/walletSlice");
+  const setup = setupWalletCommand("", "", BitcoinNetwork.Testnet, 7, true, null);
+  const failed = engine.sendCommand(setup);
+  completeCommand(worker, worker.postMessage.mock.calls[0][0], "setup failed");
+  await expect(failed).rejects.toThrow("setup failed");
+
+  const retry = engine.sendCommand(setup);
+  completeCommand(worker, worker.postMessage.mock.calls[1][0], null);
+  await retry;
+  store.dispatch(
+    walletReady({
+      fingerprint: "wallet",
+      address: "address",
+      network: "testnet",
+      peer_id: "peer",
+    }),
+  );
+  await expect(engine.sendCommand(setup)).rejects.toThrow("Close the open wallet");
+  expect(worker.postMessage).toHaveBeenCalledTimes(2);
+});
+
 describe("CAPTCHA handshake", () => {
+  it("allows only one CAPTCHA request until settlement or a failed send", async () => {
+    const { engine, worker } = await loadEngine();
+    const solve = () => engine.solveCaptcha(["fixture-maker"]);
+    const first = solve();
+    const duplicate = solve();
+    expect(worker.postMessage).toHaveBeenCalledTimes(1);
+    await expect(duplicate).rejects.toThrow("already in progress");
+    completeCommand(worker, worker.postMessage.mock.calls[0][0], null);
+    await first;
+    await expect(solve()).rejects.toThrow("already in progress");
+    expect(worker.postMessage).toHaveBeenCalledTimes(1);
+
+    worker.onmessage?.({
+      data: JSON.stringify({
+        channelName: "CaptchaRequestSettled",
+        event: { maker_peer_id: "maker", error: "offline" },
+      }),
+    } as MessageEvent<string>);
+    const next = solve();
+    completeCommand(worker, worker.postMessage.mock.calls[1][0], "busy");
+    await expect(next).rejects.toThrow("busy");
+    const retry = solve();
+    completeCommand(worker, worker.postMessage.mock.calls[2][0], null);
+    await retry;
+  });
+
   it("keeps the owner's request pending until the CAPTCHA task settles", async () => {
     const { engine, store, worker } = await loadEngine();
     const command = engine.sendCommand({
@@ -139,23 +530,24 @@ describe("CAPTCHA handshake", () => {
     const request = worker.postMessage.mock.calls.at(-1)![0];
     expect(store.getState().captcha.captchaRequest).toEqual({
       type: "pending",
+      retryOf: null,
     });
 
     completeCommand(worker, request, null);
     await command;
     expect(store.getState().captcha.captchaRequest).toEqual({
       type: "pending",
+      retryOf: null,
     });
 
     worker.onmessage?.({
       data: JSON.stringify({
         channelName: "CaptchaRequestSettled",
-        event: { error: "The maker connection failed" },
+        event: { maker_peer_id: "maker", error: "The maker connection failed" },
       }),
     } as MessageEvent<string>);
     expect(store.getState().captcha.captchaRequest).toEqual({
-      type: "failed",
-      error: "The maker connection failed",
+      type: "idle",
     });
   });
 
@@ -230,18 +622,6 @@ describe("seed phrase and wallet backup queries", () => {
       event: { seed: "sensitive setup words" },
       expected: "sensitive setup words",
     },
-    {
-      cmd: "export_wallet_backup",
-      channelName: "WalletBackup",
-      event: {
-        filename: "eigenwallet-2026-09-22_12-00Z.zip",
-        archive: [1, 2, 3],
-      },
-      expected: {
-        filename: "eigenwallet-2026-09-22_12-00Z.zip",
-        archive: [1, 2, 3],
-      },
-    },
   ] as const)(
     "$cmd returns the correlated answer only after the command succeeds",
     async ({ cmd, channelName, event, expected }) => {
@@ -261,11 +641,38 @@ describe("seed phrase and wallet backup queries", () => {
 
       completeCommand(worker, request, null);
 
-      await expect(result).resolves.toEqual(
-        typeof expected === "string" ? expected : { query_id, ...expected },
-      );
+      await expect(result).resolves.toBe(expected);
     },
   );
+
+  it("returns the backup bytes as a file after the command succeeds", async () => {
+    const { engine, worker } = await loadEngine();
+    const result = queries.export_wallet_backup(engine);
+    const request = worker.postMessage.mock.calls.at(-1)![0];
+    if (request.command.cmd !== "export_wallet_backup")
+      throw new Error("export_wallet_backup was not posted");
+    const archive = new Uint8Array([80, 75, 0, 255]);
+    worker.onmessage?.({
+      data: {
+        channelName: "WalletBackup",
+        event: {
+          query_id: request.command.args.query_id,
+          filename: "backup.zip",
+          archive,
+        },
+      },
+    } as MessageEvent<EngineEvent>);
+    const completed = vi.fn();
+    void result.then(completed);
+    await settle();
+    expect(completed).not.toHaveBeenCalled();
+
+    completeCommand(worker, request, null);
+    const file = await result;
+    expect(file.name).toBe("backup.zip");
+    expect(file.type).toBe("application/zip");
+    expect(new Uint8Array(await file.arrayBuffer())).toEqual(archive);
+  });
 
   it.each([
     {
@@ -302,6 +709,38 @@ describe("seed phrase and wallet backup queries", () => {
     if (request?.command.cmd !== cmd) throw new Error(`${cmd} was not posted`);
     completeCommand(worker, request, error);
     await expect(result).rejects.toThrow(thrown);
+  });
+
+  it("keeps overlapping backup answers separate when one export fails", async () => {
+    const { engine, worker } = await loadEngine();
+    const first = engine.exportWalletBackup(BitcoinNetwork.Testnet, "first");
+    const second = engine.exportWalletBackup(BitcoinNetwork.Testnet, "second");
+    const [[a], [b]] = worker.postMessage.mock.calls.slice(-2);
+
+    for (const request of [b, a]) {
+      if (request.command.cmd !== "export_wallet_backup")
+        throw new Error("Expected a backup request");
+      const { query_id, fingerprint } = request.command.args;
+      worker.onmessage?.({
+        data: {
+          channelName: "WalletBackup",
+          event: {
+            query_id,
+            filename: fingerprint,
+            archive: new Uint8Array([request === a ? 1 : 2]),
+          },
+        },
+      } as MessageEvent<EngineEvent>);
+    }
+
+    completeCommand(worker, a, "Export failed");
+    await expect(first).rejects.toThrow("Export failed");
+    completeCommand(worker, b, null);
+    const file = await second;
+    expect(file.name).toBe("second");
+    expect(new Uint8Array(await file.arrayBuffer())).toEqual(
+      new Uint8Array([2]),
+    );
   });
 
   it("names the wallet and the setup step in the seed queries", async () => {

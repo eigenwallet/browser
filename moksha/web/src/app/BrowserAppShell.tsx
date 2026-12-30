@@ -260,7 +260,14 @@ export default function BrowserAppShell({
         {tabs}
       </TabRow>
 
-      <Box sx={PAGE_AREA_SX}>
+      <Box
+        sx={{
+          ...PAGE_AREA_SX,
+          "@media (max-height: 600px)": {
+            minHeight: setupShown ? "max-content" : 0,
+          },
+        }}
+      >
         {!setupShown && (
           <>
             {!fullWidth && <ContentFrameBackdrop maxWidth={PAGE_MAX_WIDTH} />}
@@ -331,6 +338,7 @@ export default function BrowserAppShell({
 
   return (
     <AppWindow
+      scrollable={setupShown}
       onHome={(event) => navigate(event, HOME)}
       headerEnd={
         <>

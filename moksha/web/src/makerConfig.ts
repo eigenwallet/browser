@@ -43,6 +43,16 @@ export function configuredMaker(
 
 const peerId = (address: string) => address.split("/p2p/").at(-1);
 
+export function storedSwapMakerAddress(
+  buildAddress: string,
+  swapPeerId: string | undefined,
+): string | null {
+  if (swapPeerId === undefined) return null;
+  return peerId(buildAddress) === swapPeerId
+    ? buildAddress
+    : `/p2p/${swapPeerId}`;
+}
+
 export function parseSiteMaker(json: string): SiteMaker {
   const maker = JSON.parse(json);
   if (maker === null || typeof maker !== "object" || Array.isArray(maker))

@@ -18,6 +18,11 @@ export interface ExtensionPort {
   onDisconnect: { addListener(listener: () => void): void };
 }
 
+type TabUpdateListener = (
+  tabId: number,
+  change: { url?: string; title?: string },
+) => void;
+
 export function extensionApi() {
   return (
     globalThis as unknown as {
@@ -68,6 +73,14 @@ export function extensionApi() {
             options: { url?: string; active?: boolean },
           ): Promise<unknown>;
           remove(tabId: number): Promise<void>;
+          onCreated: {
+            addListener(listener: () => void): void;
+            removeListener(listener: () => void): void;
+          };
+          onUpdated: {
+            addListener(listener: TabUpdateListener): void;
+            removeListener(listener: TabUpdateListener): void;
+          };
           onRemoved: {
             addListener(listener: (tabId: number) => void): void;
             removeListener(listener: (tabId: number) => void): void;

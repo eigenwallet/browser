@@ -37,6 +37,7 @@ it.each([
   "list_wallet_transactions",
   "future_command",
   "resume_swap",
+  "wake_retry",
   "list_resumable_swaps",
   "cancel_swap",
   "full_scan_wallet",
@@ -150,6 +151,15 @@ it.each([
   expect(() =>
     checkMakerAmount(["/dns4/maker/p2p/peer"], 1_500, quotes),
   ).not.toThrow();
+});
+
+it("reports an unavailable maker when the quote turns zero before start", () => {
+  const quotes = {
+    peer: { price: 0, min_quantity: 0, max_quantity: 0 },
+  } as unknown as Record<string, BidQuote>;
+  expect(() =>
+    checkMakerAmount(["/dns4/maker/p2p/peer"], 19_000, quotes),
+  ).toThrow(expect.objectContaining({ kind: SwapSetupErrorKind.MakerUnavailable }));
 });
 
 it("refuses an amount with no quote to check it against", () => {

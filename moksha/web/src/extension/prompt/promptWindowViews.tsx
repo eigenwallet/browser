@@ -82,7 +82,7 @@ export function PromptWindow({ engine }: { engine: EngineState }) {
       >
         {engine.lifecycle.phase === "dead" ? (
           <PromptEngineStopped
-            reason={engine.lifecycle.death.reason}
+            death={engine.lifecycle.death}
             step={shownStep}
           />
         ) : (

@@ -1,5 +1,9 @@
 import { approvalEventReceived } from "gui-shared/store";
-import { SwapDriverKind, type ApprovalRequest } from "gui-shared/models";
+import {
+  SwapDriverKind,
+  SwapSetupErrorKind,
+  type ApprovalRequest,
+} from "gui-shared/models";
 import { describe, expect, it } from "vitest";
 import { engineEvent } from "@/protocol/engineEvent";
 import { store } from "./store";
@@ -25,6 +29,7 @@ describe("the offer of a swap driver", () => {
         channelName: "SwapDriverTransition",
         event: {
           swap_id: "swap-a",
+          run_id: "run",
           kind: SwapDriverKind.Start,
           transition: { type: "Stopping" },
         },
@@ -40,6 +45,7 @@ describe("the offer of a swap driver", () => {
         channelName: "SwapDriverTransition",
         event: {
           swap_id: "swap-a",
+          run_id: "run",
           kind: SwapDriverKind.Start,
           transition: { type: "Cancelled" },
         },
@@ -48,5 +54,24 @@ describe("the offer of a swap driver", () => {
     expect(Object.keys(store.getState().rpc.state.approvalRequests)).toEqual([
       "open",
     ]);
+  });
+
+  it("removes a pending offer when its driver stops before lock", () => {
+    store.dispatch(approvalEventReceived(offer("expired", "swap-c")));
+    store.dispatch(
+      engineEvent({
+        channelName: "SwapDriverTransition",
+        event: {
+          swap_id: "swap-c",
+          run_id: "run",
+          kind: SwapDriverKind.Start,
+          transition: {
+            type: "StoppedBeforeLock",
+            content: { kind: SwapSetupErrorKind.OfferExpired },
+          },
+        },
+      }),
+    );
+    expect(store.getState().rpc.state.approvalRequests.expired).toBeUndefined();
   });
 });

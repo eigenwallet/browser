@@ -58,6 +58,7 @@ describe("swapsSlice", () => {
       state,
       transition({
         swap_id: "failed-swap",
+        run_id: "run",
         kind: SwapDriverKind.Start,
         flow_id: "failed-flow",
         transition: { type: "Started" },
@@ -71,6 +72,7 @@ describe("swapsSlice", () => {
       state,
       transition({
         swap_id: "failed-swap",
+        run_id: "run",
         kind: SwapDriverKind.Start,
         flow_id: "failed-flow",
         transition: {
@@ -124,6 +126,7 @@ describe("swapsSlice", () => {
               swap_id: "swap",
               btc_amount: 123_456,
               xmr_amount: 987_654_321_000,
+              maker_peer_id: "maker",
               btc_lock_fee: 1_000,
               cancel_timelock: 12,
               punish_timelock: 6,
@@ -151,6 +154,7 @@ describe("swapsSlice", () => {
       undefined,
       transition({
         swap_id: "old-swap",
+        run_id: "run",
         kind: SwapDriverKind.Resume,
         transition: { type: "Started" },
       }),
@@ -167,14 +171,18 @@ describe("swapsSlice", () => {
       undefined,
       transition({
         swap_id: "ended",
+        run_id: "run",
         kind: SwapDriverKind.Resume,
         transition: { type: "Cancelled" },
       }),
     );
+    const { terminalId } = state.drivers.ended;
+    expect(terminalId).toBeDefined();
     state = reduce(
       state,
       transition({
         swap_id: "live",
+        run_id: "run",
         kind: SwapDriverKind.Resume,
         transition: { type: "Started" },
       }),
@@ -186,6 +194,7 @@ describe("swapsSlice", () => {
         event: [
           {
             swap_id: "ended",
+            run_id: "run",
             kind: SwapDriverKind.Resume,
             phase: SwapDriverPhase.Running,
           },
@@ -198,6 +207,8 @@ describe("swapsSlice", () => {
       flow_id: undefined,
       phase: SwapDriverPhase.Running,
       terminal: { type: "Cancelled" },
+      terminalId,
+      runId: "run",
     });
     expect(state.drivers.live.phase).toBeNull();
   });
@@ -209,6 +220,7 @@ describe("swapsSlice", () => {
         undefined,
         transition({
           swap_id: "swap",
+          run_id: "run",
           kind: SwapDriverKind.Resume,
           transition: { type: "Started" },
         }),
@@ -244,6 +256,7 @@ describe("swapsSlice", () => {
       state,
       transition({
         swap_id: "retrying-swap",
+        run_id: "run",
         kind: SwapDriverKind.Resume,
         transition: { type: "WaitingRetry" },
       }),
@@ -263,6 +276,7 @@ describe("swapsSlice", () => {
       flow_id: undefined,
       phase: SwapDriverPhase.WaitingRetry,
       terminal: null,
+      runId: "run",
     });
   });
 
@@ -437,6 +451,7 @@ it("gives a widget the run data of each swap without its private details", () =>
   store.dispatch(
     transition({
       swap_id: "swap-2",
+      run_id: "run",
       kind: SwapDriverKind.Resume,
       transition: {
         type: "Failed",
@@ -476,6 +491,7 @@ it("gives a wallet tab the background page's swaps", () => {
     undefined,
     transition({
       swap_id: "tab-swap",
+      run_id: "run",
       kind: SwapDriverKind.Resume,
       transition: { type: "Started" },
     }),

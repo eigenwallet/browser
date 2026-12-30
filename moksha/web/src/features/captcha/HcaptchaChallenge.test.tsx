@@ -145,6 +145,7 @@ describe("hCaptcha", () => {
     const event = {
       request_id: "captcha-request",
       site_key: "site-key",
+      maker_address: "/dns4/maker.test/tcp/443/wss/p2p/12D3KooWMaker",
       timeout_secs: 3,
       required: true,
       other_methods_running: false,

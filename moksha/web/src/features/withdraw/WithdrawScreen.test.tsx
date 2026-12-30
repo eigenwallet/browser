@@ -136,6 +136,7 @@ it("says that a withdrawal stops a swap start until the user answered its offer,
           channelName: "SwapDriverTransition",
           event: {
             swap_id: "swap-1",
+            run_id: "run",
             kind: SwapDriverKind.Start,
             flow_id: "flow-1",
             transition,
@@ -282,6 +283,29 @@ it("shows the facts of the built transaction in place of the fields, and sends t
   });
 });
 
+it("keeps the address, amounts and transaction hash readable in a narrow window", async () => {
+  const store = newStore();
+  withdrawalAt(store, {
+    type: "Confirm",
+    content: {
+      request_id: "ask",
+      details: {
+        txid: "aa",
+        address: "tb1qtarget",
+        amount_sats: 50_000,
+        fee_sats: 300,
+      },
+    },
+  });
+  await render(store);
+
+  for (const name of ["to", "receives", "fee", "txid"]) {
+    const value = item(`withdraw-${name}`)!.closest("dd")!;
+    expect(getComputedStyle(value).textOverflow).not.toBe("ellipsis");
+    expect(getComputedStyle(value).whiteSpace).not.toBe("nowrap");
+  }
+});
+
 it("shows only a busy Publish while the wallet is publishing the transaction", async () => {
   const store = newStore();
   withdrawalAt(store, { type: "Publishing", content: { details } });
@@ -386,6 +410,71 @@ it("goes back to the fields when the Wasm engine refuses the command, and says w
   expect(greyed("address")).toBe(false);
 });
 
+it("keeps the warning of a possible publication when the Wasm engine stopped", async () => {
+  const store = newStore();
+  store.dispatch(
+    withdrawDraftChanged({ address: "tb1qtarget", amount: "0.0005" }),
+  );
+  withdrawalAt(store, {
+    type: "Failed",
+    content: { error: "The engine stopped.", maybe_published: true },
+  });
+  const run = vi.fn(async () => {
+    throw new Error("the engine has stopped");
+  });
+  await render(store, {
+    ...engineWith(run),
+    lifecycle: { phase: "dead" },
+  } as EngineState);
+
+  const warning = item("withdraw-publication-warning")!;
+  expect(warning.textContent).toContain(
+    "Check Transactions before withdrawing again.",
+  );
+  expect(item("withdraw-step")!.contains(warning)).toBe(false);
+  expect(run).not.toHaveBeenCalled();
+  expect(container.textContent).not.toContain("the engine has stopped");
+  expect(acts("construct")).toBe(false);
+});
+
+it.each([true, false])(
+  "keeps the form mounted when the withdrawal fails (maybe published: %s)",
+  async (maybe_published) => {
+    const store = newStore();
+    const flowId = withdrawalAt(store, { type: "Building" });
+    await render(store);
+    const address = field("address");
+    await act(async () => {
+      store.dispatch(
+        engineEvent({
+          channelName: "BitcoinWithdraw",
+          event: {
+            flow_id: flowId,
+            step: {
+              type: "Failed",
+              content: { error: "Storage refused", maybe_published },
+            },
+          },
+        }),
+      );
+    });
+    expect(field("address")).toBe(address);
+  },
+);
+
+it("shows a failure together with an error of the fields", async () => {
+  const store = newStore();
+  store.dispatch(withdrawDraftChanged({ address: "tb1qtarget", amount: "0" }));
+  withdrawalAt(store, {
+    type: "Failed",
+    content: { error: "Storage refused", maybe_published: true },
+  });
+  await render(store);
+
+  expect(container.textContent).toContain("Storage refused");
+  expect(container.textContent).toContain("Enter an amount in BTC");
+});
+
 it.each<[BitcoinWithdrawStep, string]>([
   [
     {
@@ -406,7 +495,7 @@ it.each<[BitcoinWithdrawStep, string]>([
       type: "Failed",
       content: { error: "Storage refused", maybe_published: true },
     },
-    "Storage refused The transaction can be published in spite of this error. Look at the Transactions screen before you withdraw again.",
+    "Storage refused",
   ],
 ])("goes back to the fields after %o and says why", async (step, notice) => {
   const store = newStore();
@@ -418,6 +507,9 @@ it.each<[BitcoinWithdrawStep, string]>([
 
   expect(phase()).toBe("details");
   expect(item("withdraw-notice")?.textContent).toBe(notice);
+  expect(item("withdraw-publication-warning") !== null).toBe(
+    step.type === "Failed" && step.content.maybe_published,
+  );
   expect(greyed("address")).toBe(false);
   expect(field("address").value).toBe("tb1qtarget");
   expect(field("amount").value).toBe("0.0005");

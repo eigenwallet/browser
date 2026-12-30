@@ -3,19 +3,26 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { WalletSetupRoute, type WalletSetupRequest } from "gui-shared/models";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import {
+import WalletSetupWizard, {
   shouldRetainExistingSeedDraft,
   WalletSetupStep,
 } from "./WalletSetupWizard";
 import { RestoreBackup } from "./walletWizardRestoreViews";
 import { WalletSetupProgress } from "./walletWizardProgressViews";
-import { getSetupSeed, resolveSetup } from "@/engine-client/engine";
+import {
+  getSetupSeed,
+  resolveSetup,
+  restoreWalletBackup,
+} from "@/engine-client/engine";
+import { useBrowserSelector } from "@/state/store";
+import { selectWalletSetupWait } from "@/state/walletSlice";
 
 const SEED =
   "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
 vi.mock("@/engine-client/engine", () => ({
   resolveSetup: vi.fn(),
+  restoreWalletBackup: vi.fn(),
   getSetupSeed: vi.fn(async () => SEED),
 }));
 vi.mock("@/state/store", () => ({ useBrowserSelector: vi.fn() }));
@@ -33,8 +40,26 @@ beforeEach(() => {
 });
 afterEach(async () => {
   await act(async () => root.unmount());
+  vi.mocked(useBrowserSelector).mockReset();
   container.remove();
   vi.unstubAllGlobals();
+});
+
+it.each([
+  ["preparing", "Details"],
+  ["generating", "Back up phrase"],
+])("keeps the wizard visible while %s the next step", async (wait, label) => {
+  vi.mocked(useBrowserSelector).mockImplementation((selector) =>
+    selector === selectWalletSetupWait ? wait : null,
+  );
+  await act(async () =>
+    root.render(<WalletSetupWizard shown idle="Retry wallet setup" />),
+  );
+  expect(byTestId("setup-screen-preparing").textContent).toContain(label);
+  expect(container.textContent).not.toContain("Retry wallet setup");
+  expect(
+    container.querySelector("[data-testid=setup-screen-progress]"),
+  ).toBeNull();
 });
 
 const backupStep = (requestId: string, firstWalletSetup: boolean) => (
@@ -124,12 +149,63 @@ const renderRestoreBackup = (
       <RestoreBackup
         pending={pending}
         submitError={submitError}
+        onRestore={vi.fn()}
         onAnswer={vi.fn()}
       />,
     ),
   );
 const byTestId = <T extends HTMLElement>(testId: string) =>
   container.querySelector<T>(`[data-testid=${testId}]`)!;
+
+it("keeps the browser from checking or completing the seed phrase", async () => {
+  await act(async () =>
+    root.render(
+      <WalletSetupStep
+        request={{
+          request_id: "restore-phrase",
+          answered: false,
+          step: {
+            type: "SeedDetails",
+            content: { route: WalletSetupRoute.Existing, wallets: [] },
+          },
+        }}
+        existingSeedDraft=""
+        onExistingSeedDraftChange={vi.fn()}
+      />,
+    ),
+  );
+
+  const input = container.querySelector<HTMLTextAreaElement>(
+    "[data-testid=setup-seed-input]",
+  )!;
+  expect(input.getAttribute("spellcheck")).toBe("false");
+  expect(input.getAttribute("autocomplete")).toBe("off");
+  expect(input.getAttribute("autocorrect")).toBe("off");
+  expect(input.getAttribute("autocapitalize")).toBe("off");
+});
+
+it("reveals the setup footer on Tab without moving it on focus", async () => {
+  await renderRestoreBackup(false);
+  const back = byTestId<HTMLButtonElement>("setup-route-back");
+  const footer = back.closest("footer")!;
+  footer.scrollIntoView = vi.fn();
+
+  await act(async () => back.focus());
+  expect(document.activeElement).toBe(back);
+  expect(footer.scrollIntoView).not.toHaveBeenCalled();
+  back.dispatchEvent(new KeyboardEvent("keyup", { key: "Tab", bubbles: true }));
+  expect(footer.scrollIntoView).toHaveBeenCalledWith({ block: "nearest" });
+});
+
+it("brings the entire file picker into view on Tab", async () => {
+  await renderRestoreBackup(false);
+  const picker = byTestId<HTMLButtonElement>("setup-backup-picker");
+  picker.scrollIntoView = vi.fn();
+  picker.dispatchEvent(
+    new KeyboardEvent("keyup", { key: "Tab", bubbles: true }),
+  );
+  expect(picker.scrollIntoView).toHaveBeenCalledWith({ block: "nearest" });
+});
 
 it("keeps restore unavailable until a ZIP is selected", async () => {
   await renderRestoreBackup(false);
@@ -321,6 +397,39 @@ it("disables the step while an answer runs, and shows its error until the next a
 const details = (route: WalletSetupRoute): WalletSetupRequest["step"] => ({
   type: "SeedDetails",
   content: { route, wallets: [] },
+});
+
+it("sends the selected ZIP again after a rejected setup answer", async () => {
+  const send = vi.mocked(restoreWalletBackup).mockReset();
+  send.mockRejectedValueOnce(new Error("Send failed")).mockResolvedValueOnce();
+  await act(async () =>
+    root.render(
+      <WalletSetupStep
+        request={{
+          request_id: "restore",
+          answered: false,
+          step: details(WalletSetupRoute.Backup),
+        }}
+        existingSeedDraft=""
+        onExistingSeedDraftChange={vi.fn()}
+      />,
+    ),
+  );
+  const input = byTestId<HTMLInputElement>("setup-backup-file");
+  const file = new File([], "backup.zip");
+  Object.defineProperty(input, "files", { value: [file] });
+  await act(async () =>
+    input.dispatchEvent(new Event("change", { bubbles: true })),
+  );
+  const restore = byTestId<HTMLButtonElement>("setup-backup-restore");
+  await act(async () => restore.click());
+  expect(byTestId("setup-submit-error").textContent).toBe("Send failed");
+  await act(async () => restore.click());
+  expect(send.mock.calls).toEqual([
+    ["restore", file],
+    ["restore", file],
+  ]);
+  expect(container.querySelector("[data-testid=setup-submit-error]")).toBeNull();
 });
 
 it.each<[string, WalletSetupRequest["step"], string[]]>([

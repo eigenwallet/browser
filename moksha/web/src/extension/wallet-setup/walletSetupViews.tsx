@@ -1,58 +1,45 @@
-import { Alert, AlertTitle, Box, Typography } from "@mui/material";
-import {
-  selectEndpoints,
-  selectSyncServers,
-  selectMoneroLockConfirmations,
-  selectOnChainBackup,
-} from "@/state/browserSettingsSlice";
+import { Alert, AlertTitle } from "@mui/material";
+import { retryWalletSetup, startAfterStoreLoss } from "@/engine-client/engine";
 import { useBrowserSelector } from "@/state/store";
 import { EngineState } from "@/engine-client/useEngine";
 import ExpandableErrorDetails from "@/shared/ui/ExpandableErrorDetails";
-import { EngineButton } from "@/shared/ui/takerCommonViews";
-import { selectWalletSetupError, setupWalletCommand } from "@/state/walletSlice";
-import { BUILD_NETWORK } from "@/shared/lib/buildNetwork";
+import RecoveryCard from "@/shared/ui/RecoveryCard";
+import ActionButton from "@/shared/ui/ActionButton";
+import {
+  selectWalletSetupError,
+  selectWalletStoreLost,
+} from "@/state/walletSlice";
 
 export function WalletSetupRetry({ engine }: { engine: EngineState }) {
-  const { esploraUrl } = useBrowserSelector(selectEndpoints);
-  const syncServers = useBrowserSelector(selectSyncServers);
-  const confirmations = useBrowserSelector(selectMoneroLockConfirmations);
-  const onChainBackup = useBrowserSelector(selectOnChainBackup);
+  const lost = useBrowserSelector(selectWalletStoreLost);
+  const error = useBrowserSelector(selectWalletSetupError);
   return (
-    <Box
-      sx={{
-        p: { xs: 2.5, sm: 3.5 },
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "space-between",
-        flexWrap: "wrap",
-        gap: 2,
-      }}
+    <RecoveryCard
+      kind="wallet"
+      testId="wallet-setup-error"
+      title={lost ? "Wallet data lost" : "Wallet setup failed"}
+      details={error}
+      action={
+        <ActionButton
+          variant="contained"
+          data-testid={lost ? "wallet-store-reset" : "wallet-setup-retry"}
+          disabled={!lost && engine.lifecycle.phase === "dead"}
+          onInvoke={lost ? startAfterStoreLoss : retryWalletSetup}
+        >
+          {lost ? "Set up again" : "Try again"}
+        </ActionButton>
+      }
     >
-      <Typography color="text.secondary">
-        Wallet setup did not finish.
-      </Typography>
-      <EngineButton
-        engine={engine}
-        testId="wallet-setup-retry"
-        command={() =>
-          setupWalletCommand(
-            esploraUrl,
-            syncServers,
-            BUILD_NETWORK,
-            confirmations,
-            onChainBackup,
-            null,
-          )
-        }
-      >
-        Try again
-      </EngineButton>
-    </Box>
+      {lost
+        ? "Chrome lost the wallet data for this profile. Restore your wallet with your seed phrase or a backup file."
+        : "Wallet setup did not finish."}
+    </RecoveryCard>
   );
 }
 
 export function WalletSetupFailurePane() {
   const error = useBrowserSelector(selectWalletSetupError);
+  const lost = useBrowserSelector(selectWalletStoreLost);
 
   if (error == null) {
     return null;
@@ -60,7 +47,7 @@ export function WalletSetupFailurePane() {
 
   return (
     <Alert severity="error" data-testid="wallet-setup-error">
-      <AlertTitle>Wallet setup failed</AlertTitle>
+      <AlertTitle>{lost ? "Wallet data lost" : "Wallet setup failed"}</AlertTitle>
       <ExpandableErrorDetails error={error} />
     </Alert>
   );

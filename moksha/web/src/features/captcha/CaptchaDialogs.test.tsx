@@ -4,11 +4,13 @@ import { createRoot, type Root } from "react-dom/client";
 import { Provider } from "react-redux";
 import { configureStore } from "@reduxjs/toolkit";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { engineSlice, extensionReconnected } from "@/state/engineSlice";
+import { engineDeathReceived, engineSlice, extensionReconnected } from "@/state/engineSlice";
 import { websitesSlice } from "@/state/websitesSlice";
 import {
   captchaFinished,
   captchaReopened,
+  captchaRequested,
+  captchaRequestSettled,
   captchaSlice,
   websiteCaptchaDelivered,
 } from "@/state/captchaSlice";
@@ -27,7 +29,7 @@ vi.mock("@/state/store", async () => ({
 
 const solveCaptcha = vi.fn();
 vi.mock("@/engine-client/engine", () => ({
-  solveCaptcha: () => solveCaptcha(),
+  solveCaptcha: (maker: string[]) => solveCaptcha(maker),
 }));
 
 const SITE = "https://site.test";
@@ -87,6 +89,7 @@ function deliver(
   engine: ReturnType<typeof store>,
   request_id: string,
   required: boolean,
+  maker?: string,
 ) {
   engine.dispatch(
     websiteCaptchaDelivered(
@@ -102,15 +105,20 @@ function deliver(
       ),
     ),
   );
-  engine.dispatch(challenge(request_id, required));
+  engine.dispatch(challenge(request_id, required, maker));
 }
 
-function challenge(request_id: string, required: boolean) {
+function challenge(
+  request_id: string,
+  required: boolean,
+  maker = "12D3KooWMaker",
+) {
   return engineEvent({
     channelName: "CaptchaChallenge",
     event: {
       request_id,
       site_key: "site-key",
+      maker_address: `/dns4/${request_id}.test/tcp/443/wss/p2p/${maker}`,
       timeout_secs: 120,
       required,
       other_methods_running: false,
@@ -346,6 +354,24 @@ it("opens the swap form's CAPTCHA when the page asks for it", async () => {
   expect(widget()).not.toBeNull();
 });
 
+it.each([true, false])(
+  "uses the failed CAPTCHA's own requirement after Not now (required: %s)",
+  async (required) => {
+    const engine = store();
+    await page(engine);
+    await act(async () => deliver(engine, "background", false));
+    await act(async () => button("captcha-not-now")!.click());
+    await settle();
+    await act(async () => {
+      engine.dispatch(expired("background"));
+      deliver(engine, "next", required);
+      engine.dispatch(expired("next"));
+    });
+    expect(failureDialog() !== null).toBe(required);
+    expect(button("captcha-auto-retry")).toBeNull();
+  },
+);
+
 it("opens the CAPTCHA that a retry asks for, after an earlier Not now", async () => {
   const engine = store();
   await page(engine);
@@ -361,11 +387,232 @@ it("opens the CAPTCHA that a retry asks for, after an earlier Not now", async ()
 
   solveCaptcha.mockResolvedValueOnce(undefined);
   await act(async () => button("captcha-retry")!.click());
+  expect(solveCaptcha).toHaveBeenCalledWith([
+    "/dns4/swap.test/tcp/443/wss/p2p/12D3KooWMaker",
+  ]);
   await act(async () => deliver(engine, "retry", false));
 
   expect(modal()).not.toBeNull();
   expect(widget()).not.toBeNull();
   expect(bar()).toBeNull();
+});
+
+it("waits for settlement even when a retry skips pending or repeats the same failure", async () => {
+  const engine = store();
+  await page(engine);
+  await act(async () => deliver(engine, "swap", true));
+  await act(async () => void engine.dispatch(expired("swap")));
+  for (const result of ["offline", "offline", null]) {
+    solveCaptcha.mockResolvedValueOnce(undefined);
+    await act(async () => button("captcha-retry")!.click());
+    expect(button("captcha-retry")!.disabled).toBe(true);
+    await act(async () => void engine.dispatch(captchaRequestSettled({
+      makerPeer: "12D3KooWMaker",
+      error: result,
+    })));
+    if (result !== null) {
+      expect(failureDialog()?.textContent).toContain(result);
+      expect(button("captcha-retry")!.disabled).toBe(false);
+      expect(button("captcha-auto-retry")).toBeNull();
+    }
+  }
+  await settle();
+  expect(failureDialog()).toBeNull();
+});
+
+it("closes after a successful retry even when pending and idle are coalesced", async () => {
+  const engine = store();
+  await page(engine);
+  await act(async () => deliver(engine, "swap", true));
+  await act(async () => void engine.dispatch(expired("swap")));
+  solveCaptcha.mockResolvedValueOnce(undefined);
+  await act(async () => button("captcha-retry")!.click());
+  await act(async () => {
+    engine.dispatch(captchaRequested("12D3KooWMaker"));
+    engine.dispatch(captchaRequestSettled({
+      makerPeer: "12D3KooWMaker",
+      error: null,
+    }));
+  });
+  await settle();
+  expect(failureDialog()).toBeNull();
+});
+
+it("does not leave a retry over the engine recovery screen", async () => {
+  const engine = store();
+  await page(engine);
+  await act(async () => deliver(engine, "swap", true));
+  await act(async () => void engine.dispatch(expired("swap")));
+  solveCaptcha.mockResolvedValueOnce(undefined);
+  await act(async () => button("captcha-retry")!.click());
+  await act(async () => void engine.dispatch(engineDeathReceived({ reason: "trap" })));
+  await settle();
+  expect(failureDialog()).toBeNull();
+});
+
+it("shows the retry failure when settlement races the command reply", async () => {
+  const engine = store();
+  await page(engine);
+  await act(async () => deliver(engine, "swap", true));
+  await act(async () => void engine.dispatch(expired("swap")));
+  let reply!: () => void;
+  solveCaptcha.mockImplementationOnce(
+    () =>
+      new Promise<void>((resolve) => {
+        reply = resolve;
+      }),
+  );
+  await act(async () => button("captcha-retry")!.click());
+  await act(async () => void engine.dispatch(captchaRequested("12D3KooWMaker")));
+  await act(async () => {
+    reply();
+    engine.dispatch(captchaRequestSettled({
+      makerPeer: "12D3KooWMaker",
+      error: "offline",
+    }));
+  });
+  expect(failureDialog()?.textContent).toContain("offline");
+});
+
+it("gives a fresh failure the full countdown and retries only once", async () => {
+  vi.useFakeTimers();
+  try {
+    const engine = store();
+    await page(engine);
+    await act(async () => deliver(engine, "first", true));
+    await act(async () => void engine.dispatch(expired("first")));
+    const countdown = () => button("captcha-auto-retry")?.textContent;
+    expect(countdown()).toBe("Retrying in 5 s.");
+    await act(async () => vi.advanceTimersByTimeAsync(4000));
+    expect(countdown()).toBe("Retrying in 1 s.");
+
+    await act(async () => deliver(engine, "next", true));
+    await act(async () => void engine.dispatch(expired("next")));
+    expect(countdown()).toBe("Retrying in 5 s.");
+    await act(async () => vi.advanceTimersByTimeAsync(4000));
+    expect(solveCaptcha).not.toHaveBeenCalled();
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expect(solveCaptcha).toHaveBeenCalledOnce();
+    await act(async () => deliver(engine, "retry", true));
+    await act(async () => void engine.dispatch(expired("retry")));
+    await act(async () => vi.advanceTimersByTimeAsync(6000));
+    expect(solveCaptcha).toHaveBeenCalledOnce();
+
+    await act(async () => deliver(engine, "other", true, "12D3KooWOther"));
+    await act(async () => void engine.dispatch(expired("other")));
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(solveCaptcha).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("does not restart the countdown after another view retries", async () => {
+  const engine = store();
+  await page(engine);
+  await act(async () => deliver(engine, "swap", true));
+  await act(async () => void engine.dispatch(expired("swap")));
+  const countdown = () => button("captcha-auto-retry");
+  expect(countdown()).not.toBeNull();
+
+  await act(async () => void engine.dispatch(captchaRequested("12D3KooWMaker")));
+  expect(countdown()).toBeNull();
+  expect(button("captcha-retry")!.disabled).toBe(true);
+  await act(async () => void engine.dispatch(captchaRequestSettled({
+    makerPeer: "12D3KooWMaker",
+    error: "offline",
+  })));
+  expect(failureDialog()?.textContent).toContain("offline");
+  expect(countdown()).toBeNull();
+  expect(button("captcha-retry")!.disabled).toBe(false);
+});
+
+it("keeps the countdown of a failure through a request for another maker", async () => {
+  const engine = store();
+  await page(engine);
+  await act(async () => deliver(engine, "swap", true));
+  await act(async () => void engine.dispatch(expired("swap")));
+  const countdown = () => button("captcha-auto-retry");
+  expect(countdown()).not.toBeNull();
+
+  await act(
+    async () => void engine.dispatch(captchaRequested("12D3KooWOther")),
+  );
+  expect(button("captcha-retry")!.textContent).toBe("Retry CAPTCHA");
+  await act(async () => void engine.dispatch(captchaRequestSettled({
+    makerPeer: "12D3KooWOther",
+    error: "offline",
+  })));
+  expect(failureDialog()?.textContent).not.toContain("offline");
+  expect(countdown()).not.toBeNull();
+  expect(button("captcha-retry")!.disabled).toBe(false);
+});
+
+it("keeps Not now on a second maker's challenge from opening the first failure", async () => {
+  const engine = store();
+  await page(engine);
+  await act(async () => deliver(engine, "first", true));
+  await act(async () => void engine.dispatch(expired("first")));
+  expect(failureDialog()).not.toBeNull();
+  await act(async () => deliver(engine, "second", true, "12D3KooWOther"));
+  await act(async () => button("captcha-not-now")!.click());
+  await settle();
+  expect(modal()).toBeNull();
+  expect(bar()).not.toBeNull();
+  expect(solveCaptcha).not.toHaveBeenCalled();
+});
+
+it("identifies the failed maker after a different maker verifies", async () => {
+  const engine = store();
+  await page(engine);
+  await act(async () => deliver(engine, "first", true));
+  await act(async () => void engine.dispatch(expired("first")));
+  await act(async () => deliver(engine, "second", true, "12D3KooWOther"));
+  await act(async () => {
+    engine.dispatch(
+      captchaFinished({
+        request_id: "second",
+        resolution: { type: "Verified" },
+      }),
+    );
+  });
+  expect(failureDialog()?.textContent).toContain("12D3KooWMaker");
+  expect(failureDialog()?.textContent).not.toContain("12D3KooWOther");
+  expect(button("captcha-auto-retry")).toBeNull();
+});
+
+it("keeps a failed retry dismissible while another maker is requested", async () => {
+  const engine = store();
+  await page(engine);
+  await act(async () => deliver(engine, "swap", true));
+  await act(async () => void engine.dispatch(expired("swap")));
+  await act(async () => {
+    engine.dispatch(captchaRequested("12D3KooWMaker"));
+    engine.dispatch(
+      captchaRequestSettled({
+        makerPeer: "12D3KooWMaker",
+        error: "first maker offline",
+      }),
+    );
+  });
+  const other = "12D3KooWOther";
+  await act(async () => void engine.dispatch(captchaRequested(other)));
+  expect(button("captcha-retry")!.disabled).toBe(true);
+  expect(button("captcha-retry")!.textContent).toBe("Retry CAPTCHA");
+  expect(failureDialog()?.textContent).toContain("first maker offline");
+  await escape();
+  await settle();
+  expect(modal()).toBeNull();
+  await act(
+    async () =>
+      void engine.dispatch(
+        captchaRequestSettled({
+          makerPeer: other,
+          error: "other maker offline",
+        }),
+      ),
+  );
+  expect(modal()).toBeNull();
 });
 
 it("keeps the failure dialog open on Escape while a retry runs", async () => {
@@ -501,4 +748,45 @@ it("puts the chip of a CAPTCHA set aside in the header that the page gives", asy
   expect(modal()).not.toBeNull();
   expect(header.textContent).toBe("");
   header.remove();
+});
+
+it("lets Escape dismiss a new failure while an older CAPTCHA request settles", async () => {
+  const engine = store();
+  await page(engine);
+  await act(async () => void engine.dispatch(captchaRequested("12D3KooWMaker")));
+  await act(async () => deliver(engine, "next", true));
+  await act(async () => void engine.dispatch(expired("next")));
+
+  expect(button("captcha-retry")!.disabled).toBe(true);
+  await escape();
+  await settle();
+  expect(modal()).toBeNull();
+  expect(engine.getState().captcha.captchaRequest.type).toBe("pending");
+
+  await act(async () => void engine.dispatch(captchaRequestSettled({
+    makerPeer: "12D3KooWMaker",
+    error: null,
+  })));
+  expect(modal()).toBeNull();
+  expect(engine.getState().captcha.captchaErrorRequest?.request_id).toBe(
+    "next",
+  );
+});
+
+it("shows an identical failure from a different CAPTCHA without retrying it", async () => {
+  const engine = store();
+  await page(engine);
+  await act(async () => deliver(engine, "first", true));
+  await act(async () => void engine.dispatch(expired("first")));
+  expect(failureDialog()).not.toBeNull();
+  await escape();
+  await settle();
+  expect(modal()).toBeNull();
+
+  await act(async () => {
+    deliver(engine, "second", true);
+    engine.dispatch(expired("second"));
+  });
+  expect(failureDialog()).not.toBeNull();
+  expect(button("captcha-auto-retry")).toBeNull();
 });

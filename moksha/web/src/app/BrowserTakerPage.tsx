@@ -22,12 +22,10 @@ import {
   moneroNodeSuggestionsLoaded,
   selectActiveWallet,
 } from "@/state/browserSettingsSlice";
-import { selectAnySwapDriverLive } from "@/state/swapsSlice";
 import { selectRecoveryMode } from "@/state/engineSlice";
 import { selectMakerOfferView, type MakerOfferView } from "@/features/swap-setup/makerOffer";
 import { useBrowserSelector } from "@/state/store";
 import { useEngine, useReloadEngine } from "@/engine-client/useEngine";
-import { useWalletSyncRecovery } from "@/features/wallet/useWalletAutoSync";
 import {
   selectWalletSyncErrors,
   walletIsSyncing,
@@ -82,12 +80,6 @@ export default function BrowserTakerPage() {
   const [captchaBarSlot, setCaptchaBarSlot] = useState<HTMLElement | null>(
     null,
   );
-  const anySwapRunning = useBrowserSelector(selectAnySwapDriverLive);
-  useWalletSyncRecovery({
-    engine,
-    failed: syncErrors.length > 0,
-    swapRunning: anySwapRunning,
-  });
   const reopeningWallet = useBrowserSelector(
     (state) =>
       selectActiveWallet(state) !== null &&
@@ -117,7 +109,10 @@ export default function BrowserTakerPage() {
     (lifecycle.phase === "dead" || lifecycle.phase === "ready")
   )
     return <PromptWindow engine={engine} />;
-  if (lifecycle.phase === "dead" && !lifecycle.wasReady)
+  if (
+    lifecycle.phase === "dead" &&
+    (!lifecycle.wasReady || lifecycle.death.connectionLost)
+  )
     return (
       <EngineLoadPage
         death={lifecycle.death}
@@ -172,8 +167,7 @@ export default function BrowserTakerPage() {
           >
             <DevAlerts />
             <ReleaseNotice />
-            <EngineDeathPane engine={engine} />
-            <WalletSetupFailurePane />
+            {!setupShown && <WalletSetupFailurePane />}
           </Box>
         }
         setup={
@@ -231,11 +225,14 @@ export default function BrowserTakerPage() {
           />
         )}
         statusBar={
-          <BrowserStatusBar
-            engine={engine}
-            walletScreensEnabled={walletScreensEnabled}
-            balance={balance}
-          />
+          <>
+            <EngineDeathPane engine={engine} />
+            <BrowserStatusBar
+              engine={engine}
+              walletScreensEnabled={walletScreensEnabled}
+              balance={balance}
+            />
+          </>
         }
       >
         <Box

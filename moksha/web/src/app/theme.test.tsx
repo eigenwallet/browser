@@ -16,6 +16,7 @@ import { Theme } from "gui-shared/components";
 import { setTheme, settingsReducer } from "gui-shared/store";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import AppearanceSettings from "@/features/settings/AppearanceSettings";
 import { Shell } from "./Shell";
 import { THEME_HINT_KEY } from "./themeHint";
 import { BOLD_LINE, INSET_FOCUS } from "@/shared/ui/lines";
@@ -270,6 +271,49 @@ describe("the providers", () => {
       );
       return () => container.querySelector('[data-testid="mode"]')!.textContent;
     }
+
+    it("publishes only the chosen theme when leaving System", async () => {
+      fakeSystem(false);
+      const store = configureStore({
+        reducer: {
+          settings: settingsReducer,
+          browserSettings: browserSettingsSlice.reducer,
+        },
+      });
+      store.dispatch(setTheme(Theme.Dark));
+      store.dispatch(setThemeFollowsSystem(true));
+      await act(async () =>
+        root.render(
+          <Provider store={store}>
+            <Shell>
+              <AppearanceSettings />
+            </Shell>
+          </Provider>,
+        ),
+      );
+
+      const published: string[] = [];
+      const unsubscribe = store.subscribe(() => {
+        const { settings, browserSettings } = store.getState();
+        published.push(
+          browserSettings.themeFollowsSystem ? "system" : settings.theme,
+        );
+      });
+      const choose = (choice: string) =>
+        act(async () =>
+          container
+            .querySelector<HTMLButtonElement>(
+              `[data-testid="settings-theme-${choice}"]`,
+            )!
+            .click(),
+        );
+      await choose("light");
+      await choose("system");
+      expect(store.getState().settings.theme).toBe(Theme.Light);
+      await choose("dark");
+      unsubscribe();
+      expect(published).toEqual(["light", "system", "dark"]);
+    });
 
     it.each([
       [Theme.Light, "light"],

@@ -23,7 +23,7 @@ import {
   Tooltip,
   Typography,
 } from "@mui/material";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useSnackbar } from "notistack";
 import {
   ClickToCopy,
@@ -32,10 +32,7 @@ import {
   SatsAmount,
   MoneroIcon,
 } from "gui-shared/components";
-import {
-  type BitcoinLockAmountEstimate,
-  BitcoinLockEstimatePurpose,
-} from "gui-shared/models";
+import { BitcoinLockEstimatePurpose } from "gui-shared/models";
 import { useAppDispatch } from "gui-shared/store";
 import {
   selectEndpoints,
@@ -60,10 +57,10 @@ import { shallowEqual } from "react-redux";
 import { EngineState } from "@/engine-client/useEngine";
 import { useWalletAutoSync } from "@/features/wallet/useWalletAutoSync";
 import {
-  bitcoinDepositSats,
   bitcoinDepositUri,
   formatSatsForBtcInput,
   websiteDepositSats,
+  websiteQuote,
   websiteSwapFunded,
 } from "@/features/swap-setup/swapAmount";
 import {
@@ -144,9 +141,8 @@ function WebsiteAddressesStep({
     bitcoinRefundAddress,
     BUILD_NETWORK,
   );
-  const [refundToAddress, setRefundToAddress] = useState(
-    bitcoinRefundAddress.trim() !== "",
-  );
+  const [refundOpen, setRefundOpen] = useState(false);
+  const refundToAddress = refundOpen || bitcoinRefundAddress.trim() !== "";
   const [refundChosen, setRefundChosen] = useState(false);
   const checking = request.step === "checking";
   const missing =
@@ -176,7 +172,7 @@ function WebsiteAddressesStep({
   }, [wasMissing]);
   const chooseRefund = (destination: string) => {
     const toAddress = destination === "address";
-    setRefundToAddress(toAddress);
+    setRefundOpen(toAddress);
     setRefundChosen(toAddress);
     if (!toAddress) dispatch(setBitcoinRefundAddress(""));
   };
@@ -340,6 +336,7 @@ function WebsiteAddressesStep({
             onKeyDown={continueOnEnter}
             onChange={(event) => {
               setAsked(null);
+              setRefundOpen(true);
               dispatch(setBitcoinRefundAddress(event.target.value));
             }}
             slotProps={{
@@ -403,7 +400,7 @@ function OpenWebsiteDeposit({
   const status = useBrowserSelector(selectBitcoinStatus);
   const { enteredSats } = request;
   const quote = useBrowserSelector(
-    (state) => state.maker.quotes[request.maker.peerId],
+    (state) => websiteQuote(state.maker.quotes[request.maker.peerId]),
   );
   const latest = useBrowserSelector(
     (state) =>
@@ -415,12 +412,10 @@ function OpenWebsiteDeposit({
   const swapRunning = useBrowserSelector(selectAnySwapDriverLive);
   useWalletAutoSync({ engine, depositOpen: true, swapRunning });
 
-  const [estimate, setEstimate] = useState<BitcoinLockAmountEstimate | null>(
-    null,
-  );
-  if (latest?.entered_sats === enteredSats && latest !== estimate) {
-    setEstimate(latest);
-  }
+  const estimate =
+    latest?.entered_sats === enteredSats && estimateStatus.type !== "failed"
+      ? latest
+      : null;
 
   const close = () => {
     closeWebsiteStart(request.id).catch((error: unknown) => {
@@ -433,54 +428,38 @@ function OpenWebsiteDeposit({
     });
   };
 
-  if (status == null || estimate === null) {
-    return (
-      <SwapStepFrame
-        step={2}
-        title="Send the deposit now"
-        status="Waiting for deposit"
-        onStep={back}
-        onClose={close}
-        logsSwapId={null}
-        footer={
-          <Button variant="outlined" color="inherit" onClick={back}>
-            Back
-          </Button>
-        }
-      >
-        {estimateStatus.type === "failed" ? (
-          <Alert severity="error" data-testid="swap-deposit-estimate-failed">
-            Could not estimate the network fee: {estimateStatus.error}
-          </Alert>
-        ) : (
-          <Waiting label="Estimating the network fee" />
-        )}
-      </SwapStepFrame>
-    );
+  let deposit: DepositView | PendingDeposit;
+  if (status == null || estimate === null || quote === undefined) {
+    deposit = {
+      waitingForMaker: quote === undefined,
+      error: estimateStatus.type === "failed" ? estimateStatus.error : null,
+    };
+  } else {
+    deposit = {
+      depositSats: websiteDepositSats(estimate, status, quote),
+      balanceSats: status.confirmed_sats + status.pending_sats,
+      pendingSats: status.pending_sats,
+      lockSats: estimate.lock_sats,
+      feeSats: estimate.fee_sats,
+      address: status.address,
+      canContinue: websiteSwapFunded(estimate, status, quote),
+    };
   }
-  const canContinue =
-    quote !== undefined && websiteSwapFunded(estimate, status, quote);
   return (
     <SwapDepositPane
       engine={engine}
       origin={request.origin}
       onBack={back}
       onClose={close}
-      deposit={{
-        depositSats:
-          quote === undefined
-            ? bitcoinDepositSats(enteredSats, status)
-            : websiteDepositSats(estimate, status, quote),
-        balanceSats: status.confirmed_sats + status.pending_sats,
-        pendingSats: status.pending_sats,
-        lockSats: estimate.lock_sats,
-        feeSats: estimate.fee_sats,
-        address: status.address,
-        canContinue,
-      }}
+      deposit={deposit}
     />
   );
 }
+
+type PendingDeposit = {
+  waitingForMaker: boolean;
+  error: string | null;
+};
 
 export function SwapDepositPane({
   engine,
@@ -493,10 +472,30 @@ export function SwapDepositPane({
   origin: string;
   onBack: () => void;
   onClose: () => void;
-  deposit: DepositView;
+  deposit: DepositView | PendingDeposit;
 }) {
   const [addressHintOpen, setAddressHintOpen] = useState(false);
-  const [qrOpen, setQrOpen] = useState(false);
+  const [openUri, setOpenUri] = useState<string | null>(null);
+  const qrButton = useRef<HTMLButtonElement>(null);
+  const wasOpen = useRef(false);
+  useEffect(() => {
+    if (wasOpen.current && openUri === null) qrButton.current?.focus();
+    wasOpen.current = openUri !== null;
+  }, [openUri]);
+  const qrSuspended = openUri !== null && "waitingForMaker" in deposit;
+  useLayoutEffect(() => {
+    if (!qrSuspended) return;
+    const dismiss = () => setOpenUri(null);
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") dismiss();
+    };
+    document.addEventListener("keydown", onKey);
+    document.addEventListener("focusin", dismiss);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("focusin", dismiss);
+    };
+  }, [qrSuspended]);
   const syncing = walletIsSyncing(
     engine.walletOpen,
     engine.activeWalletOperation,
@@ -571,6 +570,47 @@ export function SwapDepositPane({
     setScanHeld(false);
   };
 
+  const backButton = (
+    <Button
+      variant="outlined"
+      color="inherit"
+      data-testid="swap-deposit-back"
+      onClick={onBack}
+    >
+      Back
+    </Button>
+  );
+
+  if ("waitingForMaker" in deposit) {
+    if (addressHintOpen) setAddressHintOpen(false);
+    if (deposit.error !== null && openUri !== null) setOpenUri(null);
+    return (
+      <SwapStepFrame
+        testId="swap-deposit-pane"
+        step={2}
+        title="Checking the deposit"
+        status={deposit.waitingForMaker ? "Waiting for maker" : "Estimating fee"}
+        onStep={onBack}
+        onClose={onClose}
+        logsSwapId={null}
+        footer={backButton}
+      >
+        {deposit.error !== null ? (
+          <Alert severity="error" data-testid="swap-deposit-estimate-failed">
+            Could not estimate the network fee: {deposit.error}
+          </Alert>
+        ) : deposit.waitingForMaker ? (
+          <Waiting label="Waiting for a new quote from the maker" />
+        ) : (
+          <Waiting label="Estimating the network fee" />
+        )}
+      </SwapStepFrame>
+    );
+  }
+
+  const uri = bitcoinDepositUri(deposit.address, deposit.depositSats);
+  if (openUri !== null && openUri !== uri) setOpenUri(null);
+
   return (
     <SwapStepFrame
       testId="swap-deposit-pane"
@@ -583,14 +623,7 @@ export function SwapDepositPane({
       logsSwapId={null}
       footer={
         <>
-          <Button
-            variant="outlined"
-            color="inherit"
-            data-testid="swap-deposit-back"
-            onClick={onBack}
-          >
-            Back
-          </Button>
+          {backButton}
           <Button
             variant="contained"
             data-testid="swap-deposit-sent"
@@ -687,23 +720,26 @@ export function SwapDepositPane({
             display: "flex",
             alignItems: "center",
             justifyContent: "space-between",
+            flexWrap: "wrap",
             gap: 1.25,
             minWidth: 0,
           }}
         >
-          <ClickToCopy content={deposit.address}>
-            <Typography
-              variant="body2"
-              data-testid="swap-deposit-address"
-              sx={{
-                minWidth: 0,
-                fontFamily: "monospace",
-                overflowWrap: "anywhere",
-              }}
-            >
-              <GroupedAddress address={deposit.address} />
-            </Typography>
-          </ClickToCopy>
+          <Box sx={{ flex: "1 1 12rem", minWidth: 0 }}>
+            <ClickToCopy content={deposit.address}>
+              <Typography
+                variant="body2"
+                data-testid="swap-deposit-address"
+                sx={{
+                  minWidth: 0,
+                  fontFamily: "monospace",
+                  overflowWrap: "anywhere",
+                }}
+              >
+                <GroupedAddress address={deposit.address} />
+              </Typography>
+            </ClickToCopy>
+          </Box>
           <DepositCopyButton content={deposit.address} />
         </Box>
         <Box sx={{ my: 0.5, borderTop: 1, borderColor: "divider" }} />
@@ -715,6 +751,7 @@ export function SwapDepositPane({
             display: "flex",
             alignItems: "center",
             justifyContent: "space-between",
+            flexWrap: "wrap",
             gap: 1.25,
           }}
         >
@@ -738,17 +775,19 @@ export function SwapDepositPane({
           color="inherit"
           fullWidth
           startIcon={<QrCode2Icon />}
-          onClick={() => setQrOpen(true)}
+          ref={qrButton}
+          onClick={() => setOpenUri(uri)}
           data-testid="swap-deposit-qr-open"
           sx={{ bgcolor: "action.selected", textTransform: "none" }}
         >
           Show QR code
         </Button>
         <QrCodeDialog
-          open={qrOpen}
-          onClose={() => setQrOpen(false)}
+          key={uri}
+          open={openUri === uri}
+          onClose={() => setOpenUri(null)}
           title="Scan to deposit"
-          value={bitcoinDepositUri(deposit.address, deposit.depositSats)}
+          value={uri}
           label="Deposit QR code"
           testId="swap-deposit-qr"
           fullWidth
@@ -801,7 +840,8 @@ function DepositRow({
         display: "flex",
         alignItems: "baseline",
         justifyContent: "space-between",
-        gap: 2,
+        flexWrap: "wrap",
+        columnGap: 2,
       }}
     >
       <Typography
@@ -815,7 +855,7 @@ function DepositRow({
       <Box
         sx={{
           minWidth: { xs: 0, sm: "12rem" },
-          flexShrink: 0,
+          ml: "auto",
           display: "flex",
           alignItems: "center",
           justifyContent: "flex-end",

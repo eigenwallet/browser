@@ -1,6 +1,7 @@
 import type { BidQuote, Command, MakerMultiaddr } from "gui-shared/models";
 import { SwapSetupErrorKind } from "gui-shared/models";
 import { WebsiteRequestRefused } from "@/protocol/swapSetupErrors";
+import { websiteQuote } from "@/features/swap-setup/swapAmount";
 import type { SiteMaker } from "@/makerConfig";
 
 export const PRIVATE_ENGINE_ERROR =
@@ -41,7 +42,7 @@ export function checkMakerAmount(
   quotes: Record<string, BidQuote>,
 ) {
   const peer = maker[0].split("/p2p/").at(-1)!;
-  const quote = quotes[peer];
+  const quote = websiteQuote(quotes[peer]);
   if (quote === undefined)
     throw new WebsiteRequestRefused(
       "The maker has not sent a quote yet. Try again in a moment.",

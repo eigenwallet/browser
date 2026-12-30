@@ -1,4 +1,4 @@
-import { SwapSetupErrorKind } from "gui-shared/models";
+import { SwapDriverPhase, SwapSetupErrorKind } from "gui-shared/models";
 import {
   EngineCommandError,
   parseSwapSetupErrorKind,
@@ -34,6 +34,7 @@ import {
 import { selectWidgetBitcoin, selectWidgetWallet } from "@/state/widgetSlice";
 import {
   type ApprovalRequest,
+  isPendingLockBitcoinApprovalEvent,
   type BitcoinLockAmountInput,
   BitcoinLockEstimatePurpose,
   type Command,
@@ -41,12 +42,13 @@ import {
   type EngineEvent,
   type LockBitcoinApproval,
   type SwapStartResponse,
+  WalletOperationKind,
   type WalletSetupResponse,
   type BitcoinNetwork,
-  type WalletBackupExport,
 } from "gui-shared/models";
 import {
   approvalEventReceived,
+  approvalRequestsReplaced,
   connectionChangeReceived,
   peerStateCleared,
   quotesProgressReceived,
@@ -55,6 +57,7 @@ import {
   browserWalletChanged,
   swapDriverQueryStopped,
   selectStartFlows,
+  selectSwapDriver,
 } from "@/state/swapsSlice";
 import {
   engineDeathReceived,
@@ -66,7 +69,16 @@ import {
   selectRecoveryMode,
 } from "@/state/engineSlice";
 import { BUILD_NETWORK } from "@/shared/lib/buildNetwork";
-import { selectWallet } from "@/state/walletSlice";
+import {
+  selectActiveWalletOperation,
+  selectWallet,
+  selectWalletSetup,
+  selectWalletStoreLost,
+  automaticSetupAnswer,
+  walletSetupAnswerResent,
+  walletSetupFailed,
+} from "@/state/walletSlice";
+import { selectShownWithdrawStep } from "@/state/withdrawSlice";
 import {
   selectMoneroNodes,
   walletSetupSent,
@@ -97,7 +109,7 @@ export function installEngineConnection(next: EngineConnection): void {
   startEngineListeners({ sendCommand, isWidget }, (error) =>
     connectionFailed(`A listener of the engine failed: ${errorMessage(error)}`),
   );
-  const message = (data: string) => {
+  const message = (data: string | EngineEvent) => {
     try {
       handleEngineMessage(data);
     } catch (error: unknown) {
@@ -238,6 +250,10 @@ interface PendingCommand {
 
 const outstanding = new Map<string, PendingCommand>();
 
+let setupAnswerId: string | null = null;
+
+let withdrawAnswerId: string | null = null;
+
 let loadedWasmHash: string | null = null;
 
 function engineDied(death: EngineDeath): void {
@@ -283,8 +299,11 @@ const STORELESS_CHANNELS: ReadonlySet<EngineEvent["channelName"]> = new Set([
 ]);
 
 let extensionNeedsRefresh = true;
-function handleEngineMessage(data: string): void {
-  const parsed = parseEngineMessage(data);
+function handleEngineMessage(data: string | EngineEvent): void {
+  const parsed =
+    typeof data === "string"
+      ? parseEngineMessage(data)
+      : (data as unknown as Record<string, unknown>);
   if (isWidget && "widgetConnection" in parsed) {
     extensionNeedsRefresh = true;
     const pending = [...outstanding.values()];
@@ -411,16 +430,12 @@ function handleEngineMessage(data: string): void {
         message.event.step.type === "Approve" &&
         message.event.request_id != null
       ) {
-        store.dispatch(
-          approvalEventReceived(
-            toApprovalRequest({
-              request_id: message.event.request_id,
-              details: message.event.step.content.details,
-              expiration_ts: message.event.step.content.expiration_ts,
-              answer: message.event.step.content.answer,
-            }),
-          ),
-        );
+        receiveApproval({
+          request_id: message.event.request_id,
+          details: message.event.step.content.details,
+          expiration_ts: message.event.step.content.expiration_ts,
+          answer: message.event.step.content.answer,
+        });
       }
       break;
     case "MakerSubscribed":
@@ -452,7 +467,7 @@ function handleEngineMessage(data: string): void {
       break;
 
     case "LockBitcoinApproval":
-      store.dispatch(approvalEventReceived(toApprovalRequest(message.event)));
+      receiveApproval(message.event);
       break;
 
     case "MemoryUsage":
@@ -512,6 +527,16 @@ function handleEngineMessage(data: string): void {
             ),
           );
         } else {
+          if (
+            pending.answers !== null &&
+            (pending.command === "resolve_swap_start" ||
+              pending.command === "resolve_approval")
+          ) {
+            const offer =
+              store.getState().rpc.state.approvalRequests[pending.answers];
+            if (offer?.request_status.state === "Pending")
+              acknowledged.add(offer);
+          }
           pending.resolve();
         }
       }
@@ -526,33 +551,26 @@ function handleEngineMessage(data: string): void {
   }
 }
 
-function toApprovalRequest(approval: LockBitcoinApproval): ApprovalRequest {
-  const request = {
-    request_id: approval.request_id,
-    request: { type: "LockBitcoin", content: approval.details },
-  } as const;
-
-  if (approval.answer == null) {
-    return {
-      ...request,
-      request_status: {
-        state: "Pending",
-        content: { expiration_ts: approval.expiration_ts },
-      },
-    };
+function receiveApproval(approval: LockBitcoinApproval): void {
+  const { request_id, details, expiration_ts, answer } = approval;
+  if (answer != null) {
+    const requests = store.getState().rpc.state.approvalRequests;
+    if (requests[request_id]) {
+      store.dispatch(
+        approvalRequestsReplaced(
+          Object.values(requests).filter((r) => r.request_id !== request_id),
+        ),
+      );
+    }
+    return;
   }
-
-  if (!approval.answer) {
-    return { ...request, request_status: { state: "Rejected" } };
-  }
-
-  return {
-    ...request,
-    request_status: {
-      state: "Resolved",
-      content: { approve_input: true as unknown as object },
-    },
-  };
+  store.dispatch(
+    approvalEventReceived({
+      request_id,
+      request: { type: "LockBitcoin", content: details },
+      request_status: { state: "Pending", content: { expiration_ts } },
+    }),
+  );
 }
 
 export function resolveApproval(
@@ -586,16 +604,81 @@ export function resolveSetup(
   });
 }
 
+export async function restoreWalletBackup(
+  requestId: string,
+  file: File,
+): Promise<void> {
+  if (installed().kind === "delegate") {
+    await delegate("restoreWalletBackup", [requestId, file]);
+    return;
+  }
+  const archive = new Uint8Array(await file.arrayBuffer());
+  return resolveSetup(requestId, {
+    type: "Choice",
+    content: { type: "Backup", content: { archive } },
+  });
+}
+
 export function cancelSwap(
   swapId: string,
   disableAutoResume: boolean,
+  runId?: string,
 ): Promise<void> {
   return sendCommand({
     cmd: "cancel_swap",
     args: {
       swap_id: swapId,
       disable_auto_resume: disableAutoResume,
+      setup: false,
+      ...(runId != null && { run_id: runId }),
     },
+  });
+}
+
+const setupCancels = new Map<string, Promise<void>>();
+
+export function cancelSetup(swapId: string): Promise<void> {
+  let cancel = setupCancels.get(swapId);
+  if (cancel === undefined) {
+    cancel = sendCommand({
+      cmd: "cancel_swap",
+      args: { swap_id: swapId, disable_auto_resume: true, setup: true },
+    }).finally(() => setupCancels.delete(swapId));
+    setupCancels.set(swapId, cancel);
+  }
+  return cancel;
+}
+
+export async function suspendSwap(
+  swapId: string,
+  disableAutoResume: boolean,
+  runId: string | null,
+): Promise<void> {
+  if (installed().kind === "delegate") {
+    await delegate("suspendSwap", [swapId, disableAutoResume, runId]);
+    return;
+  }
+  const driver = selectSwapDriver(store.getState(), swapId);
+  if (
+    driver?.phase == null ||
+    driver.phase === SwapDriverPhase.Stopping ||
+    (driver.runId ?? null) !== runId
+  ) {
+    throw new Error(
+      "This swap is no longer running or has restarted. Check its status before trying again.",
+    );
+  }
+  return cancelSwap(swapId, disableAutoResume, runId ?? undefined);
+}
+
+export async function wakeRetry(
+  swapId: string,
+  retryId: string | undefined,
+): Promise<void> {
+  if (!retryId) throw new Error("The current retry wait is unavailable");
+  await sendCommand({
+    cmd: "wake_retry",
+    args: { swap_id: swapId, retry_id: retryId },
   });
 }
 
@@ -658,18 +741,70 @@ export async function sendCommand(
     throw new Error(
       "The wallet engine is in recovery mode. Reopen the selected wallet before opening a wallet or a swap.",
     );
-  if (command.cmd === "setup_wallet")
+  if (command.cmd === "resolve_setup") {
+    ensureEngineIsAlive();
+    const id = command.args.request_id;
+    if (selectWalletSetup(store.getState())?.request_id !== id)
+      throw new Error("This wallet setup step is no longer pending");
+    if (setupAnswerId === id)
+      throw new Error("An answer for this step has already been submitted");
+    setupAnswerId = id;
+    return postCommand(command).catch((error: unknown) => {
+      if (setupAnswerId === id) setupAnswerId = null;
+      throw error;
+    });
+  }
+  if (command.cmd === "resolve_swap_start" || command.cmd === "resolve_approval") {
+    const id = command.args.request_id;
+    const offer = store.getState().rpc.state.approvalRequests[id];
+    if (offer == null || !isPendingLockBitcoinApprovalEvent(offer))
+      throw new Error("This offer is no longer pending");
+    if (answerSent(id)) throw new Error("This offer is already being answered");
+  }
+  if (command.cmd === "resolve_withdraw") {
+    const id = command.args.request_id;
+    const step = selectShownWithdrawStep(store.getState());
+    if (step?.type !== "Confirm" || step.content.request_id !== id)
+      throw new Error("This transaction is no longer pending");
+    if (withdrawAnswerId === id)
+      throw new Error("This transaction is already being answered");
+    withdrawAnswerId = id;
+    return postCommand(command).catch((error: unknown) => {
+      if (withdrawAnswerId === id) withdrawAnswerId = null;
+      throw error;
+    });
+  }
+  if (command.cmd === "setup_wallet") {
+    const state = store.getState();
+    if (selectWalletStoreLost(state))
+      throw new Error("Cannot retry setup after wallet data loss");
+    if (selectWallet(state) !== null)
+      throw new Error("Close the open wallet before opening another");
+    if (
+      selectActiveWalletOperation(state) === WalletOperationKind.Setup ||
+      [...outstanding.values()].some(({ command }) => command === "setup_wallet")
+    )
+      throw new Error(
+        "Wallet setup was already in progress. This retry was skipped.",
+      );
     store.dispatch(walletSetupSent(command.args));
+  }
   if (command.cmd !== "solve_captcha" || isWidget) return postCommand(command);
 
-  store.dispatch(captchaRequested());
+  if (store.getState().captcha.captchaRequest.type === "pending")
+    throw new Error("A CAPTCHA request is already in progress");
+
+  const makerPeer = command.args.maker[0]?.split("/p2p/").at(-1);
+  if (!makerPeer) throw new Error("The CAPTCHA request names no maker");
+  store.dispatch(captchaRequested(makerPeer));
   try {
     await postCommand(command);
   } catch (error) {
     store.dispatch(
-      captchaRequestSettled(
-        error instanceof Error ? error.message : String(error),
-      ),
+      captchaRequestSettled({
+        makerPeer,
+        error: error instanceof Error ? error.message : String(error),
+      }),
     );
     throw error;
   }
@@ -680,6 +815,7 @@ const RECOVERY_BLOCKED: readonly CommandDiscriminant[] = [
   "resolve_setup",
   "start_swap",
   "resume_swap",
+  "wake_retry",
   "resume_all_swaps",
   "resolve_swap_start",
 ];
@@ -698,13 +834,19 @@ function answeredQuestion(
   }
 }
 
-export const answerSent = (id: string) =>
-  [...outstanding.values()].some(({ answers }) => answers === id);
+const acknowledged = new WeakSet<ApprovalRequest>();
+
+export function answerSent(id: string): boolean {
+  const offer = store.getState().rpc.state.approvalRequests[id];
+  return (
+    acknowledged.has(offer) ||
+    [...outstanding.values()].some(({ answers }) => answers === id)
+  );
+}
 
 function postCommand(command: Command | WebsiteStartCommand): Promise<void> {
-  ensureEngineIsAlive();
-
   return new Promise((resolve, reject) => {
+    ensureEngineIsAlive();
     const requestId = crypto.randomUUID();
     const request: CommandRequest = {
       request_id: requestId,
@@ -758,13 +900,13 @@ export async function getSetupSeed(requestId: string): Promise<string> {
 export async function exportWalletBackup(
   network: BitcoinNetwork,
   fingerprint: string,
-): Promise<WalletBackupExport> {
+): Promise<File> {
   if (installed().kind === "delegate")
     return (await delegate("exportWalletBackup", [
       network,
       fingerprint,
-    ])) as WalletBackupExport;
-  return secretQuery(
+    ])) as File;
+  const { filename, archive } = await secretQuery(
     "WalletBackup",
     (query_id) => ({
       cmd: "export_wallet_backup",
@@ -772,6 +914,7 @@ export async function exportWalletBackup(
     }),
     sendCommand,
   );
+  return new File([archive], filename, { type: "application/zip" });
 }
 
 export function refreshResumableSwaps(): void {
@@ -815,6 +958,17 @@ export async function closeWallet(): Promise<void> {
   await engine.restartOwner("closeWallet");
 }
 
+export async function startAfterStoreLoss(): Promise<void> {
+  const engine = installed();
+  if (engine.kind !== "delegate")
+    throw new Error("Only a wallet tab replaces a lost wallet store");
+  await engine.restartOwner("startAfterStoreLoss");
+}
+
+export async function retryWalletSetup(): Promise<void> {
+  await delegate("retryWalletSetup", []);
+}
+
 export async function confirmWebsiteStart(id: string): Promise<void> {
   await delegate("confirmWebsiteStart", [id]);
 }
@@ -844,4 +998,17 @@ export function beginEngineRestart(): void {
 
 export function cancelEngineRestart(): void {
   restarting = false;
+  const state = store.getState();
+  if (selectEngineLifecycle(state).phase === "dead") return;
+  const request = selectWalletSetup(state);
+  if (request == null || setupAnswerId === request.request_id) return;
+  const response = automaticSetupAnswer(request);
+  if (response === null) return;
+  store.dispatch(walletSetupAnswerResent());
+  sendCommand({
+    cmd: "resolve_setup",
+    args: { request_id: request.request_id, response },
+  }).catch((error: unknown) => {
+    store.dispatch(walletSetupFailed(errorMessage(error)));
+  });
 }

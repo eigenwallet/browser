@@ -9,7 +9,12 @@ export const engineEvent = createAction(
   "engine/event",
   (event: EngineEvent) => ({
     payload: event,
-    meta: { receivedAtMs: Date.now() },
+    meta: {
+      receivedAtMs: Date.now(),
+      ...(event.channelName === "SwapDriverTransition"
+        ? { transitionId: crypto.randomUUID() }
+        : {}),
+    },
   }),
 );
 
@@ -20,6 +25,6 @@ export const onEngine =
   ): action is PayloadAction<
     Extract<EngineEvent, { channelName: K }>,
     string,
-    { receivedAtMs: number }
+    { receivedAtMs: number; transitionId?: string }
   > =>
     engineEvent.match(action) && action.payload.channelName === name;

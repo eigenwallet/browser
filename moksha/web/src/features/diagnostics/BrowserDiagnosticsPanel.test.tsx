@@ -25,7 +25,7 @@ import BrowserDiagnosticsPanel from "./BrowserDiagnosticsPanel";
 import type { DiagnosticsSection } from "./diagnosticsCommonViews";
 import { deploymentMaker } from "@/shared/lib/siteMaker";
 import { browserSettingsSlice } from "@/state/browserSettingsSlice";
-import { historySlice } from "@/state/historySlice";
+import { historySlice, pastSwapsSlice } from "@/state/historySlice";
 
 vi.mock("@/state/store", async () => ({
   useBrowserSelector: (await import("react-redux")).useSelector,
@@ -68,6 +68,7 @@ async function render() {
       websites: websitesSlice.reducer,
       maker: makerSlice.reducer,
       history: historySlice.reducer,
+      pastSwaps: pastSwapsSlice.reducer,
       browserSettings: browserSettingsSlice.reducer,
       swaps: swapsSlice.reducer,
       swapCards: swapCardsSlice.reducer,
@@ -217,6 +218,7 @@ it("lists each on-chain backup with its state", async () => {
               swap_id: "11111111-1111-1111-1111-111111111111",
               btc_amount: 2_490_000,
               xmr_amount: 1_000_000_000_000,
+              maker_peer_id: "maker",
               btc_lock_fee: 10_000,
               cancel_timelock: 72,
               punish_timelock: 144,
@@ -464,6 +466,7 @@ it("shows a whitelist refusal before the first swap as normal, and every other r
               swap_id: "11111111-1111-1111-1111-111111111111",
               btc_amount: 2_490_000,
               xmr_amount: 1_000_000_000_000,
+              maker_peer_id: "maker",
               btc_lock_fee: 10_000,
               cancel_timelock: 72,
               punish_timelock: 144,

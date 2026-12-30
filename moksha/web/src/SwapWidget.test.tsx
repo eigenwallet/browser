@@ -48,6 +48,7 @@ vi.mock("@/state/store", async () => ({
 }));
 vi.mock("@/engine-client/engine", () => ({
   sendCommand: vi.fn(async () => {}),
+  cancelSetup: vi.fn(async () => {}),
   cancelSwap: vi.fn(async () => {}),
   resumeSwap: vi.fn(async () => {}),
   requestAutoResume: vi.fn(),
@@ -329,6 +330,7 @@ function expectNoResume() {
   expect(refreshResumableSwaps).not.toHaveBeenCalled();
   const commands = vi.mocked(sendCommand).mock.calls.map(([command]) => command.cmd);
   expect(commands).not.toContain("resume_swap");
+  expect(commands).not.toContain("wake_retry");
   expect(commands).not.toContain("list_resumable_swaps");
 }
 
@@ -490,6 +492,7 @@ it("is as tall as its content, also while a CAPTCHA can show", async () => {
         {
           request_id: "captcha-1",
           site_key: "site-key",
+          maker_address: "/dns4/maker.test/tcp/443/wss/p2p/12D3KooWMaker",
           timeout_secs: 300,
           required: false,
           received_at_ms: Date.now(),

@@ -155,12 +155,12 @@ describe("engineQueryWanted", () => {
     ]);
     expect(actions.slice(0, 3)).toEqual([
       "engineQueries/wanted",
-      "history/pastSwapsReloaded",
+      "pastSwaps/pastSwapsReloaded",
       "engineQueries/engineQueryRequested",
     ]);
   });
 
-  it("loads the next page of past swaps after a page that has one", async () => {
+  it("loads recent swaps first and follows the cursor in larger pages", async () => {
     const { store, listeners, commands, sent } = await loadListeners();
     const { engineEvent } = await import("@/protocol/engineEvent");
 
@@ -174,10 +174,48 @@ describe("engineQueryWanted", () => {
     sent[0].resolve();
     await settle();
 
+    store.dispatch(
+      engineEvent({
+        channelName: "PastSwaps",
+        event: { swaps: [], offset: 10, next_offset: 110 },
+      }),
+    );
+    sent[1].resolve();
+    await settle();
+
+    store.dispatch(
+      engineEvent({
+        channelName: "PastSwaps",
+        event: { swaps: [], offset: 110 },
+      }),
+    );
+    sent[2].resolve();
+    await settle();
+    expect(store.getState().engineQueries.pastSwaps.type).toBe("ready");
     expect(commands()).toEqual([
       { cmd: "list_past_swaps", args: { limit: 10, offset: 0 } },
-      { cmd: "list_past_swaps", args: { limit: 10, offset: 10 } },
+      { cmd: "list_past_swaps", args: { limit: 100, offset: 10 } },
+      { cmd: "list_past_swaps", args: { limit: 100, offset: 110 } },
     ]);
+  });
+
+  it("completes a transaction refresh even when the history is unchanged", async () => {
+    const { store, listeners, sent } = await loadListeners();
+    const { engineEvent } = await import("@/protocol/engineEvent");
+    const reply = () =>
+      store.dispatch(engineEvent({ channelName: "WalletTransactions", event: [] }));
+
+    reply();
+    const before = store.getState().history;
+    expect(before.walletTransactionsRead).toBe(true);
+
+    store.dispatch(listeners.engineQueryWanted("walletTransactions"));
+    reply();
+    sent[0].resolve();
+    await settle();
+
+    expect(store.getState().engineQueries.walletTransactions.type).toBe("ready");
+    expect(store.getState().history).toBe(before);
   });
 
   it("reads the wallet transactions again when a refresh came during a read", async () => {
@@ -217,6 +255,49 @@ describe("engineQueryWanted", () => {
     expect(store.getState().engineQueries.pastSwaps.type).toBe("pending");
   });
 
+  it("discards a shifted page while a fresh history is queued", async () => {
+    const { store, listeners, commands, sent } = await loadListeners();
+    const { engineEvent } = await import("@/protocol/engineEvent");
+    const page = (offset: number, ids: string[], next_offset?: number) =>
+      store.dispatch(
+        engineEvent({
+          channelName: "PastSwaps",
+          event: {
+            offset,
+            next_offset,
+            swaps: ids.map((swap_id) => ({
+              type: "Unreadable" as const,
+              content: { swap_id, finished_at_micros: 1, error: "missing data" },
+            })),
+          },
+        }),
+      );
+    const refresh = () => store.dispatch(listeners.engineQueryWanted("pastSwaps"));
+    page(0, ["a", "b"], 2);
+    store.dispatch(listeners.olderPastSwapsWanted());
+    const prefix = store.getState().pastSwaps.rows;
+    refresh();
+    refresh();
+    const before = store.getState().pastSwaps;
+    expect(before.rows).toBe(prefix);
+    page(2, ["b", "c"], 4);
+    expect(store.getState().pastSwaps).toBe(before);
+    expect(commands()).toHaveLength(1);
+    sent[0].resolve();
+    await settle();
+    expect(commands()).toEqual([
+      { cmd: "list_past_swaps", args: { limit: 100, offset: 2 } },
+      { cmd: "list_past_swaps", args: { limit: 10, offset: 0 } },
+    ]);
+    page(0, ["new", "a", "b", "c", "d"]);
+    sent[1].resolve();
+    await settle();
+    expect(
+      store.getState().pastSwaps.rows.map((row) => row.content.swap_id),
+    ).toEqual(["new", "a", "b", "c", "d"]);
+    expect(store.getState().engineQueries.pastSwaps.type).toBe("ready");
+  });
+
   it("reloads the past swaps after an older page when a reload came during it", async () => {
     const { store, listeners, commands, sent } = await loadListeners();
     const { engineEvent } = await import("@/protocol/engineEvent");
@@ -233,7 +314,7 @@ describe("engineQueryWanted", () => {
     await settle();
 
     expect(commands()).toEqual([
-      { cmd: "list_past_swaps", args: { limit: 10, offset: 10 } },
+      { cmd: "list_past_swaps", args: { limit: 100, offset: 10 } },
       { cmd: "list_past_swaps", args: { limit: 10, offset: 0 } },
     ]);
   });
@@ -251,6 +332,39 @@ describe("engineQueryWanted", () => {
 });
 
 describe("olderPastSwapsWanted", () => {
+  it("retains a failed page's offset and only sends one retry", async () => {
+    const { store, listeners, commands, sent } = await loadListeners();
+    const { engineEvent } = await import("@/protocol/engineEvent");
+    store.dispatch(
+      engineEvent({
+        channelName: "PastSwaps",
+        event: { swaps: [], offset: 0, next_offset: 10 },
+      }),
+    );
+    const first = store.getState().pastSwaps;
+    const load = () => store.dispatch(listeners.olderPastSwapsWanted());
+    load();
+    sent[0].reject(new Error("page unavailable"));
+    await settle();
+    expect(store.getState().engineQueries.pastSwaps.type).toBe("failed");
+    expect(store.getState().pastSwaps).toBe(first);
+
+    load();
+    load();
+    const page = { cmd: "list_past_swaps", args: { limit: 100, offset: 10 } };
+    expect(commands()).toEqual([page, page]);
+    store.dispatch(
+      engineEvent({
+        channelName: "PastSwaps",
+        event: { swaps: [], offset: 10 },
+      }),
+    );
+    sent[1].resolve();
+    await settle();
+    expect(store.getState().engineQueries.pastSwaps.type).toBe("ready");
+    expect(store.getState().pastSwaps.nextOffset).toBeUndefined();
+  });
+
   it("loads the page at the next offset and nothing after the oldest page", async () => {
     const { store, listeners, commands, sent } = await loadListeners();
     const { engineEvent } = await import("@/protocol/engineEvent");
@@ -263,7 +377,7 @@ describe("olderPastSwapsWanted", () => {
 
     store.dispatch(listeners.olderPastSwapsWanted());
     expect(commands()).toEqual([
-      { cmd: "list_past_swaps", args: { limit: 10, offset: 20 } },
+      { cmd: "list_past_swaps", args: { limit: 100, offset: 20 } },
     ]);
 
     store.dispatch(
@@ -566,7 +680,7 @@ describe("the follow-up work of engine events", () => {
       "engineQueries/wanted",
       "engineQueries/wanted",
       "engineQueries/wanted",
-      "history/pastSwapsReloaded",
+      "pastSwaps/pastSwapsReloaded",
       "engineQueries/wanted",
       "engineQueries/wanted",
     ]);
@@ -612,6 +726,13 @@ describe("the follow-up work of engine events", () => {
         max_giveable_fee_sats: 0,
         chain_height: 7,
         address: "tb1qexample",
+      },
+    },
+    {
+      channelName: "BitcoinWithdraw",
+      event: {
+        flow_id: "flow",
+        step: { type: "Published", content: { details: {} } },
       },
     },
   ])(
@@ -872,6 +993,15 @@ describe("withdrawRequested", () => {
       },
     ]);
     expect(store.getState().withdraw.shown?.step.type).toBe("Building");
+  });
+
+  it("sends nothing for a request while another withdrawal runs", async () => {
+    const { store, commands } = await loadListeners();
+
+    store.dispatch(withdrawRequested("tb1qtarget", 50_000));
+    store.dispatch(withdrawRequested("tb1qtarget", 50_000));
+
+    expect(commands()).toHaveLength(1);
   });
 
   it("sends no amount for the whole balance", async () => {

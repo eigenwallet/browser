@@ -15,6 +15,7 @@ import {
 import { runsStartFlow, selectPreRunStartFlows } from "@/state/swapsSlice";
 import MakerRedialCountdown from "./MakerRedialCountdown";
 import { selectMakerOfferView } from "@/features/swap-setup/makerOffer";
+import { setupFormAnchor } from "@/features/swap-setup/setupFormFocus";
 import { useBrowserSelector } from "@/state/store";
 import { EngineState } from "@/engine-client/useEngine";
 import SwapFlowCard from "@/shared/ui/SwapFlowCard";
@@ -149,6 +150,7 @@ export function SwapPage({
         <Button
           variant="contained"
           data-testid="captcha-solve"
+          {...setupFormAnchor("start")}
           onClick={() => dispatch(captchaReopened())}
         >
           Solve CAPTCHA
@@ -183,6 +185,7 @@ export function SwapPage({
                   <Button
                     color="inherit"
                     size="small"
+                    {...setupFormAnchor("start")}
                     onClick={() => dispatch(makerSubscriptionRetryRequested())}
                   >
                     Retry
@@ -199,7 +202,7 @@ export function SwapPage({
                 Subscribed; waiting for the maker connection status.
               </Alert>
             ) : offerView.type === "disconnected" ? (
-              <Box data-testid="maker-disconnected">
+              <Box data-testid="maker-disconnected" {...setupFormAnchor("start")}>
                 <MakerRedialCountdown
                   deadlineMs={offerView.nextAttemptAtMs}
                   onRetry={() => dispatch(makerSubscriptionRetryRequested())}

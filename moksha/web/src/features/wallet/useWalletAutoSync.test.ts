@@ -11,11 +11,7 @@ import {
   DEPOSIT_AUTO_SYNC_INTERVAL_MS as DEPOSIT,
   FORM_AUTO_SYNC_INTERVAL_MS as FORM,
   nextAutoSyncDelay,
-  SYNC_RECOVERY_FIRST_DELAY_MS as FIRST,
-  SYNC_RECOVERY_MAX_DELAY_MS as MAX,
-  syncRecoveryDelay,
   type AutoSyncInput,
-  type SyncRecoveryInput,
   useWalletAutoSync,
 } from "./useWalletAutoSync";
 
@@ -88,34 +84,6 @@ describe("nextAutoSyncDelay", () => {
   });
 });
 
-const failedIdle: SyncRecoveryInput = {
-  failed: true,
-  walletReady: true,
-  engineDied: false,
-  operationInFlight: false,
-  swapRunning: false,
-  attempts: 0,
-};
-
-describe("syncRecoveryDelay", () => {
-  it.each<[string, SyncRecoveryInput, number | null]>([
-    ["first attempt after a failure", failedIdle, FIRST],
-    [
-      "second attempt waits twice as long",
-      { ...failedIdle, attempts: 1 },
-      2 * FIRST,
-    ],
-    ["the wait stops at the maximum", { ...failedIdle, attempts: 20 }, MAX],
-    ["no failure, no recovery", { ...failedIdle, failed: false }, null],
-    ["no wallet", { ...failedIdle, walletReady: false }, null],
-    ["dead engine", { ...failedIdle, engineDied: true }, null],
-    ["a sync is running", { ...failedIdle, operationInFlight: true }, null],
-    ["a swap is running", { ...failedIdle, swapRunning: true }, null],
-  ])("%s", (_name, input, expected) => {
-    expect(syncRecoveryDelay(input)).toBe(expected);
-  });
-});
-
 describe("useWalletAutoSync", () => {
   afterEach(() => {
     vi.useRealTimers();
@@ -161,6 +129,44 @@ describe("useWalletAutoSync", () => {
     await act(async () => vi.advanceTimersByTime(FORM - 1_000));
     expect(run).toHaveBeenCalledOnce();
     expect(run).toHaveBeenCalledWith({ cmd: "sync_wallet" });
+    act(() => root.unmount());
+  });
+
+  it("keeps the timer when a scan ends before any state update shows it", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const store = configureStore({
+      reducer: { wallet: walletSlice.reducer, widget: widgetSlice.reducer },
+    });
+    store.dispatch(
+      walletReady({
+        fingerprint: "a",
+        address: "address",
+        network: "testnet",
+        peer_id: "peer",
+      }),
+    );
+    const run = vi.fn(async () => {});
+    const engine = {
+      activeWalletOperation: null,
+      lifecycle: { phase: "ready" },
+      run,
+    } as unknown as EngineState;
+    function Form() {
+      useWalletAutoSync({ engine, depositOpen: false, swapRunning: false });
+      return null;
+    }
+    const root = createRoot(document.createElement("div"));
+    await act(async () =>
+      root.render(
+        createElement(Provider, { store, children: createElement(Form) }),
+      ),
+    );
+
+    await act(async () => vi.advanceTimersByTime(FORM));
+    expect(run).toHaveBeenCalledOnce();
+    await act(async () => vi.advanceTimersByTime(FORM));
+    expect(run).toHaveBeenCalledTimes(2);
     act(() => root.unmount());
   });
 });

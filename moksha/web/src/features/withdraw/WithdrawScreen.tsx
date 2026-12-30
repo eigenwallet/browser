@@ -13,10 +13,7 @@ import {
 } from "@mui/material";
 import type { ReactNode } from "react";
 import { GroupedAddress } from "gui-shared/components";
-import type {
-  BitcoinWithdrawDetails,
-  BitcoinWithdrawStep,
-} from "gui-shared/models";
+import type { BitcoinWithdrawDetails } from "gui-shared/models";
 import { useAppDispatch } from "gui-shared/store";
 import { getBitcoinTxExplorerUrl } from "gui-shared/utils";
 import type { EngineState } from "@/engine-client/useEngine";
@@ -37,7 +34,7 @@ import { EngineButton } from "@/shared/ui/takerCommonViews";
 import { useBrowserSelector } from "@/state/store";
 import { selectAnySwapDriverInitiating } from "@/state/swapsSlice";
 import {
-  selectShownWithdrawStep,
+  selectShownWithdrawal,
   selectWithdrawDraft,
   withdrawDraftChanged,
   withdrawFinished,
@@ -55,27 +52,33 @@ const STEP_CONTENT_HEIGHT = 166;
 const NOTICE_LINES = 3;
 
 export function WithdrawScreen({ engine }: { engine: EngineState }) {
-  const step = useBrowserSelector(selectShownWithdrawStep);
   const swapStarting = useBrowserSelector(selectAnySwapDriverInitiating);
+  const dispatch = useAppDispatch();
+  const shown = useBrowserSelector(selectShownWithdrawal);
 
   return (
     <Box sx={{ width: "100%", display: "grid", gap: 2 }}>
       {swapStarting && <SwapStartNotice />}
-      <WithdrawStep engine={engine} step={step} />
+      {shown?.step.type === "Failed" && shown.step.content.maybe_published && (
+        <Alert
+          severity="warning"
+          data-testid="withdraw-publication-warning"
+          onClose={() => dispatch(withdrawFinished(shown.flowId))}
+        >
+          The transaction may have been published. Check Transactions before
+          withdrawing again.
+        </Alert>
+      )}
+      <WithdrawStep engine={engine} />
     </Box>
   );
 }
 
-function WithdrawStep({
-  engine,
-  step,
-}: {
-  engine: EngineState;
-  step: BitcoinWithdrawStep | null;
-}) {
-  switch (step?.type) {
-    case undefined:
-      return <EnterStep engine={engine} />;
+function WithdrawStep({ engine }: { engine: EngineState }) {
+  const shown = useBrowserSelector(selectShownWithdrawal);
+  if (!shown) return <EnterStep engine={engine} />;
+  const { step, flowId } = shown;
+  switch (step.type) {
     case "Building":
       return <EnterStep engine={engine} constructing />;
     case "Confirm":
@@ -95,7 +98,7 @@ function WithdrawStep({
         />
       );
     case "Published":
-      return <PublishedStep details={step.content.details} />;
+      return <PublishedStep flowId={flowId} details={step.content.details} />;
     case "Discarded":
       return (
         <EnterStep
@@ -112,13 +115,7 @@ function WithdrawStep({
       return (
         <EnterStep
           engine={engine}
-          failure={
-            <Notice severity="error">
-              {step.content.error}
-              {step.content.maybe_published &&
-                " The transaction can be published in spite of this error. Look at the Transactions screen before you withdraw again."}
-            </Notice>
-          }
+          failure={<Notice severity="error">{step.content.error}</Notice>}
         />
       );
   }
@@ -137,7 +134,7 @@ function EnterStep({
   const draft = useBrowserSelector(selectWithdrawDraft);
 
   const address = useAddressValidation(
-    engine.run,
+    engine.lifecycle.phase === "dead" ? undefined : engine.run,
     "validate_bitcoin_address",
     draft.address,
     BUILD_NETWORK,
@@ -159,11 +156,14 @@ function EnterStep({
       phase={constructing ? "constructing" : "details"}
       notice={
         inputErrors.length > 0 ? (
-          <Notice severity="error">
-            {inputErrors.map((error) => (
-              <Box key={error}>{error}</Box>
-            ))}
-          </Notice>
+          <>
+            {failure}
+            <Notice severity="error">
+              {inputErrors.map((error) => (
+                <Box key={error}>{error}</Box>
+              ))}
+            </Notice>
+          </>
         ) : constructing ? (
           <Notice severity="info">
             The wallet is constructing the transaction. Nothing is sent yet.
@@ -295,7 +295,13 @@ function ConfirmStep({
   );
 }
 
-function PublishedStep({ details }: { details: BitcoinWithdrawDetails }) {
+function PublishedStep({
+  flowId,
+  details,
+}: {
+  flowId: string;
+  details: BitcoinWithdrawDetails;
+}) {
   const dispatch = useAppDispatch();
 
   return (
@@ -306,7 +312,7 @@ function PublishedStep({ details }: { details: BitcoinWithdrawDetails }) {
         <ActionButton
           variant="contained"
           onInvoke={async () => {
-            dispatch(withdrawFinished());
+            dispatch(withdrawFinished(flowId));
           }}
           data-testid="withdraw-done"
         >
@@ -481,8 +487,8 @@ function TransactionFact({
       sx={{
         display: "flex",
         alignItems: "baseline",
-        justifyContent: "space-between",
-        gap: 2,
+        flexWrap: "wrap",
+        columnGap: 2,
       }}
     >
       <Typography
@@ -498,11 +504,9 @@ function TransactionFact({
         variant={monospace ? "body2" : "body1"}
         sx={{
           m: 0,
+          ml: "auto",
           minWidth: 0,
-          textAlign: "right",
-          whiteSpace: "nowrap",
-          overflow: "hidden",
-          textOverflow: "ellipsis",
+          overflowWrap: "anywhere",
           fontVariantNumeric: "tabular-nums",
           fontFamily: monospace ? "monospace" : undefined,
         }}
