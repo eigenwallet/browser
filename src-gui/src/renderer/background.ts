@@ -66,7 +66,7 @@ function setIntervalImmediate(callback: () => void, interval: number): void {
   setInterval(callback, interval);
 }
 
-export async function setupBackgroundTasks(): Promise<void> {
+export function setupBackgroundTasks(): void {
   // Apply default nodes on startup (removes broken nodes, adds new ones)
   store.dispatch(
     applyDefaultNodes({
@@ -87,6 +87,10 @@ export async function setupBackgroundTasks(): Promise<void> {
   // Validate donation tip setting
   store.dispatch(validateDonateToDevelopmentTip());
 
+  let checked = false;
+  const poll = setInterval(pollContext, CHECK_CONTEXT_STATUS_INTERVAL);
+  pollContext();
+
   // Setup periodic fetch tasks
   setIntervalImmediate(updateAllNodeStatuses, STATUS_UPDATE_INTERVAL);
   setIntervalImmediate(updateRates, UPDATE_RATE_INTERVAL);
@@ -96,23 +100,15 @@ export async function setupBackgroundTasks(): Promise<void> {
   // Fetch all alerts
   updateAlerts();
 
-  // Setup Tauri event listeners
-  // Check if the context is already available. This is to prevent unnecessary re-initialization
-  setIntervalImmediate(async () => {
-    const contextStatus = await checkContextStatus();
-    store.dispatch(contextStatusEventReceived(contextStatus));
-  }, CHECK_CONTEXT_STATUS_INTERVAL);
-
-  const contextStatus = await checkContextStatus();
-
-  // If all components are unavailable, we need to initialize the context
-  if (
-    !contextStatus.bitcoin_wallet_available &&
-    !contextStatus.monero_wallet_available &&
-    !contextStatus.database_available &&
-    !contextStatus.tor_available
-  )
-    // Warning: If we reload the page while the Context is being initialized, this function will throw an error
+  async function pollContext() {
+    const status = await refreshContextStatus();
+    if (!status) return;
+    if (status.monero_wallet_available && status.bitcoin_wallet_available) {
+      clearInterval(poll);
+      return;
+    }
+    if (checked) return;
+    checked = true;
     initializeContext()
       .then(() => {
         const settings = store.getState().settings;
@@ -127,12 +123,25 @@ export async function setupBackgroundTasks(): Promise<void> {
         }
       })
       .catch((e) => {
-        logger.error(
-          e,
-          "Failed to initialize context on page load. This might be because we reloaded the page while the context was being initialized",
-        );
+        logger.error(e, "Failed to initialize context on page load");
         store.dispatch(contextInitializationFailed(String(e)));
       });
+  }
+}
+
+let statusRequest = 0;
+let appliedStatus = 0;
+async function refreshContextStatus() {
+  const request = ++statusRequest;
+  try {
+    const status = await checkContextStatus();
+    if (request <= appliedStatus) return;
+    appliedStatus = request;
+    store.dispatch(contextStatusEventReceived(status));
+    return status;
+  } catch (error) {
+    logger.error(error, "Failed to refresh context status");
+  }
 }
 
 // Listen for the unified event
@@ -194,6 +203,10 @@ listen<TauriEvent>(TAURI_UNIFIED_EVENT_CHANNEL_NAME, (event) => {
 
     case "BackgroundProgress":
       store.dispatch(backgroundProgressEventReceived(eventData));
+      break;
+
+    case "ContextStatusChanged":
+      refreshContextStatus();
       break;
 
     case "PoolStatusUpdate":

@@ -1,4 +1,3 @@
-use crate::deadline::within;
 use crate::{operations, Attempt, Balancer, Classify, Client, Error, EsploraError};
 use bdk_wallet::bitcoin::{Transaction, Txid};
 use std::future::Future;
@@ -19,21 +18,29 @@ impl Balancer {
     {
         let want = want.clamp(1, self.backends.len());
 
-        let mut running = self
-            .backends
-            .iter()
-            .map(|backend| {
-                let url = backend.url.as_str();
-                let running = work(backend.client.clone());
-
-                async move { (url, within(operation, deadline, running).await) }
-            })
-            .collect::<futures::stream::FuturesUnordered<_>>();
-
+        let start = || {
+            self.backends
+                .iter()
+                .map(|backend| {
+                    let running = self.attempt(backend, operation, deadline, &work);
+                    async move { (backend.url.as_str(), running.await) }
+                })
+                .collect::<futures::stream::FuturesUnordered<_>>()
+        };
+        let mut expected = self.expected_genesis.get();
+        let mut running = start();
         let mut answers = Vec::new();
         let mut attempts = Vec::new();
 
         while let Some((url, outcome)) = futures::StreamExt::next(&mut running).await {
+            if expected != self.expected_genesis.get() {
+                expected = self.expected_genesis.get();
+                answers.clear();
+                attempts.clear();
+                running = start();
+                continue;
+            }
+
             match outcome {
                 Ok(answer) => answers.push(answer),
                 Err(error) => attempts.push(Attempt {

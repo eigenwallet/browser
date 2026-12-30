@@ -13,9 +13,16 @@ engine:
 	cd moksha/engine && env -u CC -u CXX cargo build --release --target wasm32-unknown-unknown
 	cd moksha/engine && wasm-bindgen --keep-debug --target web --no-typescript --out-dir www \
 		../../target/wasm32-unknown-unknown/release/moksha_engine.wasm
-	VITE_MAINNET_SYNC_SERVER_URLS="$MOKSHA_MAINNET_SYNC_SERVER_URLS" \
-		VITE_TESTNET_SYNC_SERVER_URLS="$MOKSHA_TESTNET_SYNC_SERVER_URLS" \
+	VITE_TESTNET_SYNC_SERVER_URLS="$MOKSHA_TESTNET_SYNC_SERVER_URLS" \
 		VITE_GIT_COMMIT="$(git rev-parse HEAD)" moksha/web/build-release.sh
+
+[doc("Build the testnet website, engine and the Chrome extension package")]
+chrome:
+	MOKSHA_CHROME=1 {{ just_executable() }} --justfile "{{ root }}/justfile" moksha engine
+
+[doc("Build the mainnet website, engine and the Chrome extension package")]
+chrome-mainnet:
+	MOKSHA_CHROME=1 {{ just_executable() }} --justfile "{{ root }}/justfile" moksha mainnet
 
 [doc("Type-check the browser-only crates for wasm32")]
 check:
@@ -45,7 +52,6 @@ mainnet:
 		../../target/wasm32-unknown-unknown/release/moksha_engine.wasm
 	VITE_NETWORK=mainnet \
 		VITE_MAINNET_SYNC_SERVER_URLS="$MOKSHA_MAINNET_SYNC_SERVER_URLS" \
-		VITE_TESTNET_SYNC_SERVER_URLS="$MOKSHA_TESTNET_SYNC_SERVER_URLS" \
 		VITE_GIT_COMMIT="$(git rev-parse HEAD)" moksha/web/build-release.sh
 
 [doc("Build and serve the mainnet website on :8093")]

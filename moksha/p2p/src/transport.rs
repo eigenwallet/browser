@@ -189,6 +189,7 @@ type LeaseResult = Result<Option<String>, CaptchaCancelled>;
 struct PeerProof {
     keys: AdmissionKeys,
     maker: PeerId,
+    address: Multiaddr,
 }
 
 #[derive(Debug, Deserialize)]
@@ -737,12 +738,14 @@ where
             connection,
         } => {
             let outcome = CaptchaOutcome::Authorized { lease, connection };
-            return finish_captcha_answer(solve, outcome).await;
+            return finish_without_challenge(solve, outcome).await;
         }
         ServerControl::Rejected {
             request_id: _,
             reason,
-        } => return finish_captcha_answer(solve, CaptchaOutcome::Rejected { reason }).await,
+        } => {
+            return finish_without_challenge(solve, CaptchaOutcome::Rejected { reason }).await;
+        }
         ServerControl::MethodDeclined { .. } => {
             bail!("The CAPTCHA guard did not start with a challenge")
         }
@@ -777,7 +780,7 @@ where
         .await
         .context(verification_timed_out())??
     {
-        return finish_captcha_answer(solve, outcome).await;
+        return finish_without_challenge(solve, outcome).await;
     }
     running.push(VerificationMethod::Captcha);
     let timeout_secs = timeout_secs.saturating_sub(started.elapsed().as_secs());
@@ -787,13 +790,23 @@ where
         other_methods_running = running.len() > 1,
         "The CAPTCHA guard sent a challenge, and the page asks the person",
     );
+    let maker_address = proof.address.clone();
     let prompt = ChallengePrompt {
         request_id,
         site_key: captcha.site_key,
         timeout_secs,
         funds: pending_offer.map(|offer| (offer, proof)),
     };
-    solve_captcha(connection, emitter, solve, prompt, running, required).await
+    solve_captcha(
+        connection,
+        emitter,
+        solve,
+        &maker_address,
+        prompt,
+        running,
+        required,
+    )
+    .await
 }
 
 async fn submit_proofs<C>(
@@ -868,6 +881,7 @@ async fn solve_captcha<C, E>(
     connection: &mut C,
     emitter: &E,
     solve: CaptchaSolve,
+    maker_address: &Multiaddr,
     prompt: ChallengePrompt,
     running: Vec<VerificationMethod>,
     required: bool,
@@ -878,31 +892,44 @@ where
 {
     let page_request_id = Uuid::new_v4().to_string();
     let completion = CaptchaCompletion::new(emitter, &page_request_id);
-    let result = swap_p2p::timer::timeout(Duration::from_secs(prompt.timeout_secs), async {
-        let answer = answer_captcha(
+    let answer = swap_p2p::timer::timeout(
+        Duration::from_secs(prompt.timeout_secs),
+        answer_captcha(
             connection,
             emitter,
             &page_request_id,
+            maker_address,
             prompt,
             running,
             required,
-        )
-        .await?;
-        finish_captcha_answer(solve, answer).await
-    })
+        ),
+    )
     .await
     .context(verification_timed_out())
     .and_then(|result| result);
+    let mut persistence = None;
+    let result = answer
+        .and_then(|answer| finish_captcha_answer(solve, answer))
+        .and_then(|(connection, write)| {
+            persistence = Some(write);
+            connection.into_result()
+        });
     let resolution = match &result {
         Err(error) if error.is::<CaptchaCancelled>() => CaptchaResolution::Cancelled,
         Err(error) => CaptchaResolution::Failed(format!("{error:#}")),
         Ok(()) => CaptchaResolution::Verified,
     };
     completion.finish(resolution);
+    if let Some(persistence) = persistence {
+        persistence.await;
+    }
     result
 }
 
-async fn finish_captcha_answer(solve: CaptchaSolve, answer: CaptchaOutcome) -> Result<()> {
+fn finish_captcha_answer(
+    solve: CaptchaSolve,
+    answer: CaptchaOutcome,
+) -> Result<(ConnectionOutcome, impl std::future::Future<Output = ()>)> {
     match answer {
         CaptchaOutcome::Cancelled
         | CaptchaOutcome::Rejected {
@@ -912,14 +939,16 @@ async fn finish_captcha_answer(solve: CaptchaSolve, answer: CaptchaOutcome) -> R
             Err(CaptchaCancelled.into())
         }
         CaptchaOutcome::Authorized { lease, connection } => {
-            solve.finish(Some(lease)).await?;
-            connection.into_result()
+            Ok((connection, solve.authorize(lease)?))
         }
-        CaptchaOutcome::Rejected { reason } => {
-            solve.finish(None).await?;
-            Err(reason.into_error())
-        }
+        CaptchaOutcome::Rejected { reason } => Err(reason.into_error()),
     }
+}
+
+async fn finish_without_challenge(solve: CaptchaSolve, answer: CaptchaOutcome) -> Result<()> {
+    let (connection, persistence) = finish_captcha_answer(solve, answer)?;
+    persistence.await;
+    connection.into_result()
 }
 
 fn captcha_lease_action(remote_address: &Multiaddr) -> CaptchaLeaseAction {
@@ -1147,19 +1176,12 @@ impl CaptchaSolve {
         }
     }
 
-    async fn finish(mut self, lease: Option<String>) -> Result<()> {
-        if let Some(lease) = lease.as_ref() {
-            validate_captcha_lease(lease)?;
-        }
-        let persistence = lease
-            .as_ref()
-            .map(|lease| spawn_captcha_lease_put(self.remote_address.clone(), lease.clone()));
-        finish_captcha_solve(&self.remote_address, Ok(lease));
+    fn authorize(mut self, lease: String) -> Result<impl std::future::Future<Output = ()>> {
+        validate_captcha_lease(&lease)?;
+        let persistence = spawn_captcha_lease_put(self.remote_address.clone(), lease.clone());
+        finish_captcha_solve(&self.remote_address, Ok(Some(lease)));
         self.finished = true;
-        if let Some(persistence) = persistence {
-            await_captcha_lease_cache(persistence, "store").await;
-        }
-        Ok(())
+        Ok(await_captcha_lease_cache(persistence, "store"))
     }
 
     fn cancel(mut self) {
@@ -1208,6 +1230,7 @@ async fn answer_captcha<C, E>(
     connection: &mut C,
     emitter: &E,
     page_request_id: &str,
+    maker_address: &Multiaddr,
     prompt: ChallengePrompt,
     mut running: Vec<VerificationMethod>,
     required: bool,
@@ -1225,6 +1248,7 @@ where
     let mut messages = std::pin::pin!(messages);
     let challenge = CaptchaChallenge {
         request_id: page_request_id.to_owned(),
+        maker_address: maker_address.to_string(),
         site_key: prompt.site_key.clone(),
         timeout_secs: prompt.timeout_secs,
         required,
@@ -1357,6 +1381,7 @@ fn peer_proof(taker: &AdmissionKeys, remote_address: &Multiaddr) -> Result<PeerP
     Ok(PeerProof {
         keys: taker.clone(),
         maker,
+        address: remote_address.clone(),
     })
 }
 

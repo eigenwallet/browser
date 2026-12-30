@@ -13,6 +13,7 @@ pub enum ResumableSwap {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ReadyResumableSwap {
     pub swap_id: String,
+    pub maker_peer_id: String,
     #[typeshare(serialized_as = "number")]
     pub btc_amount: u64,
     #[typeshare(serialized_as = "number")]

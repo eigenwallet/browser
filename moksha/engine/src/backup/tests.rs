@@ -1,5 +1,6 @@
 use super::*;
 use automerge::{transaction::Transactable, ActorId, ReadDoc, ROOT};
+use wasm_bindgen::JsCast;
 use wasm_bindgen_test::wasm_bindgen_test;
 
 #[wasm_bindgen_test]
@@ -206,6 +207,30 @@ fn a_change_without_its_dependency_stays_out_of_the_applied_history() {
     let (changes, heads) = applied_history(&received);
     assert_eq!(changes.len(), 2);
     assert_eq!(heads, source.metadata.heads);
+}
+
+#[wasm_bindgen_test]
+fn archives_cross_the_worker_boundary_as_bytes() {
+    let event = moksha_protocol::EngineEvent::WalletBackup(moksha_protocol::WalletBackupExport {
+        query_id: "query".into(),
+        filename: "backup.zip".into(),
+        archive: vec![80, 75],
+    });
+    let event = serde_wasm_bindgen::to_value(&event).unwrap();
+    let event = js_sys::Reflect::get(&event, &"event".into()).unwrap();
+    let archive = js_sys::Reflect::get(&event, &"archive".into()).unwrap();
+    assert!(archive.is_instance_of::<js_sys::Uint8Array>());
+
+    let content = js_sys::Object::new();
+    js_sys::Reflect::set(&content, &"archive".into(), &archive).unwrap();
+    let choice = js_sys::Object::new();
+    js_sys::Reflect::set(&choice, &"type".into(), &"Backup".into()).unwrap();
+    js_sys::Reflect::set(&choice, &"content".into(), &content).unwrap();
+    let choice = serde_wasm_bindgen::from_value(choice.into()).unwrap();
+    assert!(matches!(
+        choice,
+        moksha_protocol::WalletSetupChoice::Backup { archive } if archive == [80, 75]
+    ));
 }
 
 mod browser_tests {

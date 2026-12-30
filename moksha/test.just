@@ -14,21 +14,57 @@ e2e-engine:
 	cd moksha/engine && wasm-bindgen --keep-debug --target web --no-typescript --out-dir www-e2e \
 		../../target/moksha-e2e-wasm/wasm32-unknown-unknown/release/moksha_engine.wasm
 
-[doc("Swap through the real site and extension in Firefox; without a test, list them")]
+[doc("Run unit, backends, e2e or e2e-headless in Firefox and Chrome")]
+[positional-arguments]
+both suite *args:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	just=("{{ just_executable() }}" --justfile "{{ root }}/justfile" moksha test)
+	status=0
+	trap 'exit 130' INT
+	trap 'exit 143' TERM
+	for browser in firefox chrome; do
+		echo "Running $1 in $browser"
+		case "$1" in
+			unit) "${just[@]}" "$browser" || status=$? ;;
+			backends|e2e|e2e-headless)
+				MOKSHA_TEST_BROWSER="$browser" "${just[@]}" "$@" || status=$? ;;
+			*) echo "Expected unit, backends, e2e or e2e-headless" >&2; exit 2 ;;
+		esac
+	done
+	exit "$status"
+
+[private]
+_ui-tests:
+	@for f in moksha/e2e/tests/*.rs; do basename "$f" .rs; done
+
+[doc("Swap through the real site and extension; without a test, list them")]
 e2e test_name="":
 	#!/usr/bin/env bash
 	set -euo pipefail
 	cd "{{ root }}"
 	if [[ -z "{{ test_name }}" ]]; then
 		echo "just moksha test e2e <test>, where <test> is one of:"
-		for f in moksha/e2e/tests/*.rs; do printf '  %s\n' "$(basename "$f" .rs)"; done
+		"{{ just_executable() }}" --justfile "{{ root }}/justfile" moksha test _ui-tests | sed 's/^/  /'
 		exit 0
 	fi
 	[[ -f "moksha/e2e/tests/{{ test_name }}.rs" ]] || { echo "unknown test {{ test_name }}" >&2; exit 2; }
+	if [[ "{{ test_name }}" == engine_process_crash_mid_swap && "${MOKSHA_TEST_BROWSER:-firefox}" == firefox ]]; then
+		echo "Skipping {{ test_name }} in Firefox (Chrome only)"
+		exit 0
+	fi
 	just=("{{ just_executable() }}" --justfile "{{ root }}/justfile" --working-directory "{{ root }}")
 	"${just[@]}" bindings
 	"${just[@]}" moksha test e2e-engine
 	RUST_BACKTRACE=1 cargo test --package moksha-e2e --test "{{ test_name }}" -- --nocapture
+
+[doc("Swap through the real site and extension in Chrome; without a test, list them")]
+e2e-chrome test_name="":
+	MOKSHA_TEST_BROWSER=chrome {{ just_executable() }} --justfile "{{ root }}/justfile" moksha test e2e "{{ test_name }}"
+
+[doc("Check the package of `just moksha chrome` in the Chrome of MOKSHA_CHROME_BINARY")]
+chrome-smoke:
+	yarn workspace moksha-web chrome-smoke
 
 [private]
 backends-wasm:
@@ -45,38 +81,45 @@ backends-wasm:
 		../../../target/moksha-e2e-backends-wasm/wasm32-unknown-unknown/release/moksha_e2e_wasm.wasm
 	cd "{{ root }}" && yarn workspace moksha-web e2e-storage-host "{{ root }}/moksha/e2e/wasm/pkg"
 
-[doc("Run all backend balancer and storage E2E tests in Firefox (optional filter)")]
+[doc("Run all backend balancer and storage E2E tests (optional filter)")]
 backends filter="": backends-wasm
-	RUST_BACKTRACE=1 cargo test --package moksha-e2e --test backends {{ filter }} -- --nocapture
+	RUST_BACKTRACE=1 cargo test --package moksha-e2e --test backends {{ filter }} -- --test-threads=1 --nocapture
 
-[doc("Run every test of the browser-only crates in Firefox")]
-firefox:
+[doc("Run the Wasm unit tests in Firefox")]
+firefox: (_unit "firefox")
+
+[doc("Run the Wasm unit tests in Chrome")]
+chrome: (_unit "chrome")
+
+[private]
+_unit browser:
 	#!/usr/bin/env bash
 	set -euo pipefail
 	cd "{{ root }}"
-	moksha/engine/dev/test-preflight.sh
+	moksha/engine/dev/test-preflight.sh {{ wasm_crates }}
 	for crate in {{ wasm_crates }}; do
 		(cd "{{ root }}/moksha/$crate" && env -u CC -u CXX cargo test --locked --release --lib --no-run --target wasm32-unknown-unknown)
 	done
-	firefox=""
-	trap '[[ -n "$firefox" ]] && docker rm -f "$firefox" >/dev/null 2>&1 || true' EXIT INT TERM
-	read -r firefox driver_url <<<"$(moksha/e2e/firefox/start moksha-test-firefox)"
-	logs="{{ root }}/target/moksha-test"
+	logs="{{ root }}/target/moksha-test/{{ browser }}"
 	mkdir -p "$logs"
+	started="$(moksha/e2e/browser/start {{ browser }} moksha-test)"
+	read -r container driver_url <<<"$started"
+	cleanup() {
+		docker logs "$container" >"$logs/driver.log" 2>&1 || true
+		docker rm -f "$container" >/dev/null
+	}
+	trap cleanup EXIT
 	reports=()
+	status=0
 	SECONDS=0
 	for crate in {{ wasm_crates }}; do
 		(cd "{{ root }}/moksha/$crate" && \
-			env -u CC -u CXX -u GECKODRIVER -u CHROMEDRIVER -u CHROMEDRIVER_REMOTE \
-				GECKODRIVER_REMOTE="$driver_url" \
-				WASM_BINDGEN_TEST_NO_ORIGIN_ISOLATION=1 \
-				cargo test --locked --release --lib --target wasm32-unknown-unknown \
-				>"$logs/$crate.log" 2>"$logs/$crate.cargo.log" || true)
+			"{{ root }}/moksha/e2e/browser/wasm-test" {{ browser }} "$driver_url" \
+			>"$logs/$crate.log" 2>"$logs/$crate.cargo.log") || status=$?
 		reports+=("$crate=$logs/$crate.log")
 	done
 	elapsed=$SECONDS
-	status=0
-	"{{ root }}/moksha/engine/dev/test-report" "${reports[@]}" || status=$?
+	"{{ root }}/moksha/engine/dev/test-report" {{ browser }} "${reports[@]}" || status=$?
 	echo "Test execution: ${elapsed}s"
 	exit "$status"
 

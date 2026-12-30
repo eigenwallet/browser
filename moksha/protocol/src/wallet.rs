@@ -40,6 +40,7 @@ pub enum WalletTransactionConfirmation {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct WalletTransactionSwap {
     pub swap_id: String,
+    pub maker_peer_id: String,
     pub kind: SwapTransactionKind,
     #[typeshare(serialized_as = "number")]
     pub btc_amount: u64,
@@ -95,6 +96,8 @@ pub struct SeedPhrase {
 pub struct WalletBackupExport {
     pub query_id: String,
     pub filename: String,
+    #[serde(with = "serde_bytes")]
+    #[typeshare(typescript(type = "Uint8Array<ArrayBuffer>"))]
     pub archive: Vec<u8>,
 }
 

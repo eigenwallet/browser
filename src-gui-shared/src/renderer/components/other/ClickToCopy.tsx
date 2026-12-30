@@ -1,6 +1,6 @@
 import ContentCopyIcon from "@mui/icons-material/ContentCopy";
 import { Box, Tooltip } from "@mui/material";
-import { ReactNode, useState } from "react";
+import { ReactNode, useRef, useState } from "react";
 import { copyToClipboard } from "#host/host.ts";
 import { useSnackbar } from "notistack";
 
@@ -17,19 +17,28 @@ export default function ClickToCopy({
   showTooltip = true,
   showIcon = false,
 }: Props) {
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<string | null>(null);
   const { enqueueSnackbar } = useSnackbar();
+
+  const latest = useRef(0);
+  if (copied !== null && copied !== content) setCopied(null);
 
   const handleCopy = async () => {
     if (content == null) {
       return;
     }
 
+    const attempt = ++latest.current;
+    setCopied(null);
     try {
       await copyToClipboard(content);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+      if (attempt !== latest.current) return;
+      setCopied(content);
+      setTimeout(() => {
+        if (attempt === latest.current) setCopied(null);
+      }, 2000);
     } catch (error: unknown) {
+      if (attempt !== latest.current) return;
       enqueueSnackbar(
         `Could not copy to the clipboard: ${error instanceof Error ? error.message : String(error)}`,
         { variant: "error" },
@@ -57,7 +66,7 @@ export default function ClickToCopy({
   }
 
   return (
-    <Tooltip title={copied ? "Copied!" : "Click to copy"} arrow>
+    <Tooltip title={copied === content ? "Copied!" : "Click to copy"} arrow>
       {wrapper}
     </Tooltip>
   );

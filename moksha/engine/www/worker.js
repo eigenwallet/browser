@@ -1,7 +1,10 @@
-const buildVersion = new URL(import.meta.url).searchParams.get("v");
+const engineHost = globalThis.mokshaEngineHost;
+const base = engineHost?.url ?? import.meta.url;
+
+const buildVersion = new URL(base).searchParams.get("v");
 
 function versionedAssetUrl(asset) {
-  const url = new URL(asset, import.meta.url);
+  const url = new URL(asset, base);
   if (buildVersion !== null) url.searchParams.set("v", buildVersion);
   return url;
 }
@@ -188,7 +191,8 @@ function noHttpCache() {
 let send;
 try {
   console.info?.("Engine worker loading WebAssembly module");
-  const engine = await import(versionedAssetUrl("moksha_engine.js").href);
+  const glue = versionedAssetUrl("moksha_engine.js").href;
+  const engine = await (engineHost?.load(glue) ?? import(glue));
   send = engine.send;
   const { default: init, start } = engine;
   const { bytes, compilationResponse } = await fetchEngineWasm();

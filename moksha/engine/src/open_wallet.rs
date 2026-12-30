@@ -27,6 +27,7 @@ pub struct WalletSettings {
 
 pub(crate) struct OpenWallet {
     pub(crate) bitcoin: BitcoinWallet,
+    first_scan: RefCell<FirstScan>,
     identity: identity::Keypair,
     pub(crate) fingerprint: String,
     monero_double_spend_safe_confirmations: u64,
@@ -242,6 +243,7 @@ where
 
     let previous = install(OpenWallet {
         bitcoin: bitcoin.clone(),
+        first_scan: RefCell::new(FirstScan::Preparing),
         identity,
         fingerprint: fingerprint.clone(),
         monero_double_spend_safe_confirmations,
@@ -278,6 +280,12 @@ where
     crate::apollo::start_publisher(apollo_wallet.clone(), apollo_db.clone(), emitter.clone())
         .await?;
 
+    let wallet = open()?;
+    let recovery_emitter = emitter.clone();
+    *wallet.first_scan.borrow_mut() = FirstScan::Validate(Box::new(move || {
+        crate::apollo::start_recovery(apollo_wallet, apollo_db, recovery_emitter);
+    }));
+
     emitter.emit(EngineEvent::WalletReady(WalletReady {
         fingerprint,
         address: address.to_string(),
@@ -287,13 +295,46 @@ where
 
     drop(replacement);
 
-    bitcoin.ensure_same_chain().await?;
+    wallet.scan(false, emitter).await
+}
 
-    let scan = bitcoin.initial_scan(enable_apollo, emitter).await;
+enum FirstScan {
+    Preparing,
+    Validate(Box<dyn FnOnce()>),
+    Started,
+}
 
-    crate::apollo::start_recovery(apollo_wallet, apollo_db, emitter.clone());
+impl FirstScan {
+    async fn validate(
+        first: &RefCell<Self>,
+        check: impl std::future::Future<Output = Result<()>>,
+    ) -> Result<()> {
+        match &*first.borrow() {
+            Self::Preparing => anyhow::bail!("Wallet setup did not finish"),
+            Self::Started => return Ok(()),
+            Self::Validate(_) => {}
+        }
+        check.await
+    }
 
-    scan
+    fn finish(first: &RefCell<Self>) {
+        if let Self::Validate(recover) = first.replace(Self::Started) {
+            recover();
+        }
+    }
+}
+
+impl OpenWallet {
+    pub(crate) async fn scan(self: &Rc<Self>, full: bool, emitter: &impl Emitter) -> Result<()> {
+        FirstScan::validate(&self.first_scan, self.bitcoin.ensure_same_chain()).await?;
+        let result = if full {
+            self.bitcoin.full_scan(self.enable_apollo, emitter).await
+        } else {
+            self.bitcoin.resync(self.enable_apollo, emitter).await
+        };
+        self.if_still_open(|wallet| FirstScan::finish(&wallet.first_scan))?;
+        result
+    }
 }
 
 pub(crate) fn transactions() -> Result<Vec<WalletTransaction>> {
@@ -303,4 +344,37 @@ pub(crate) fn transactions() -> Result<Vec<WalletTransaction>> {
         .context("Failed to match the wallet transactions to swaps")?;
 
     bitcoin()?.transactions(swaps)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FirstScan;
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    #[wasm_bindgen_test::wasm_bindgen_test]
+    async fn a_failed_chain_check_keeps_validation_and_recovery_pending() {
+        let first = RefCell::new(FirstScan::Preparing);
+        assert!(FirstScan::validate(&first, async { Ok(()) }).await.is_err());
+        let started = Rc::new(Cell::new(false));
+        let recovery = started.clone();
+        first.replace(FirstScan::Validate(Box::new(move || recovery.set(true))));
+
+        for _ in 0..2 {
+            let error = FirstScan::validate(&first, async { anyhow::bail!("offline") })
+                .await
+                .unwrap_err();
+            assert_eq!(error.to_string(), "offline");
+            assert!(!started.get());
+        }
+        FirstScan::validate(&first, async { Ok(()) }).await.unwrap();
+        assert!(!started.get());
+        FirstScan::finish(&first);
+        assert!(started.replace(false));
+        FirstScan::validate(&first, async { panic!("already validated") })
+            .await
+            .unwrap();
+        FirstScan::finish(&first);
+        assert!(!started.get());
+    }
 }

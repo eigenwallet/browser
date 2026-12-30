@@ -40,7 +40,7 @@ use swap_core::bitcoin::Txid;
 use swap_core::monero::{LabeledMoneroAddress, MoneroAddressPool, TransferProof};
 use swap_db::Swap;
 use swap_machine::alice::AliceState;
-use swap_machine::bob::ApolloProgress;
+use swap_machine::bob::{ApolloProgress, BobState};
 use swap_machine::common::{Database, PendingApollo, RecoveredSwap, State};
 use uuid::Uuid;
 use wasm_bindgen::JsValue;
@@ -83,6 +83,19 @@ pub fn validate_backup_document(document: &AutoCommit) -> Result<(), SwapDbError
         return Err(SwapDbError::InvalidBackupData(format!("{issues:?}")));
     }
     Ok(())
+}
+
+pub fn auto_resume_enabled(document: &Document, swap_id: Uuid) -> Result<bool, SwapDbError> {
+    let scan = document.with_document(|doc| auto_resume_scan(doc, swap_id))??;
+    resolve_auto_resume(scan, swap_id)
+}
+
+pub fn is_resumable(document: &Document, swap_id: Uuid) -> Result<bool, SwapDbError> {
+    let scan = document.with_document(|doc| state_records_in(doc, swap_id))??;
+    fail_blocked_swap(&scan.issues, swap_id)?;
+    report_issues(&scan.issues);
+    let (_, state) = current_state(swap_id, &scan.values)?;
+    Ok(matches!(state, State::Bob(state) if swap_machine::bob::is_resumable(&state)))
 }
 
 pub fn storage_issues(document: &Document) -> Result<Vec<SwapStorageIssue>, SwapDbError> {
@@ -230,8 +243,7 @@ impl AutomergeDatabase {
 
     #[cfg(test)]
     fn auto_resume(&self, swap_id: Uuid) -> Result<bool, SwapDbError> {
-        let scan = self.read(|document| auto_resume_scan(document, swap_id))?;
-        resolve_auto_resume(scan, swap_id)
+        auto_resume_enabled(&self.document, swap_id)
     }
 
     pub async fn set_auto_resume(
@@ -284,10 +296,8 @@ impl AutomergeDatabase {
         report_issues(&scan.issues);
         let mut swaps = Vec::new();
         for (peer_id, swap_id, states) in scan.values {
-            let latest = states.last().ok_or_else(|| {
-                SwapDbError::InvalidData(format!("No state in database for swap: {swap_id}"))
-            })?;
-            swaps.push((peer_id, swap_id, parse_state(&latest.blob)?));
+            let (_, current) = current_state(swap_id, &states)?;
+            swaps.push((peer_id, swap_id, current));
         }
         Ok(swaps)
     }
@@ -296,21 +306,16 @@ impl AutomergeDatabase {
         let scan = self.swap_scan()?;
         report_issues(&scan.issues);
         let mut swaps = Vec::new();
-        for (peer_id, swap_id, states) in scan.values {
-            let first = states.first().ok_or_else(|| {
-                SwapDbError::InvalidData(format!("No state in database for swap: {swap_id}"))
-            })?;
-            let last = states.last().ok_or_else(|| {
-                SwapDbError::InvalidData(format!("No state in database for swap: {swap_id}"))
-            })?;
-            let first_state = parse_state(&first.blob)?;
-            let last_state = parse_state(&last.blob)?;
+        for (peer_id, swap_id, mut states) in scan.values {
+            let (last, last_state) = current_state(swap_id, &states)?;
+            states.truncate(last + 1);
+            let first_state = parse_state(&states[0].blob)?;
             if safely_aborted(&first_state) && safely_aborted(&last_state) {
                 continue;
             }
             swaps.push(SwapRecord {
-                order: first.order.clone(),
-                last_order: last.order.clone(),
+                order: states[0].order.clone(),
+                last_order: states[last].order.clone(),
                 peer_id,
                 swap_id,
                 states,
@@ -591,10 +596,21 @@ impl Database for AutomergeDatabase {
 
     async fn get_state(&self, swap_id: Uuid) -> anyhow::Result<State> {
         let records = self.state_records(swap_id)?;
-        let latest = records
-            .last()
-            .with_context(|| format!("No state in database for swap: {swap_id}"))?;
-        Ok(parse_state(&latest.blob)?)
+        Ok(current_state(swap_id, &records)?.1)
+    }
+
+    async fn get_current_and_starting_state(
+        &self,
+        swap_id: Uuid,
+    ) -> anyhow::Result<(State, State)> {
+        let records = self.state_records(swap_id)?;
+        let (_, current) = current_state(swap_id, &records)?;
+        let starting = parse_state(&records[0].blob)?;
+        anyhow::ensure!(
+            std::mem::discriminant(&current) == std::mem::discriminant(&starting),
+            "Current and starting states have mismatched roles"
+        );
+        Ok((current, starting))
     }
 
     async fn get_states(&self, swap_id: Uuid) -> anyhow::Result<Vec<State>> {
@@ -970,6 +986,63 @@ fn parse_monero_address(address: &str, swap_id: Uuid) -> Result<MoneroAddress, S
             "Invalid Monero address stored for swap {swap_id}: {error}"
         ))
     })
+}
+
+fn current_state(swap_id: Uuid, records: &[StateRecord]) -> Result<(usize, State), SwapDbError> {
+    let (last, earlier) = records.split_last().ok_or_else(|| {
+        SwapDbError::InvalidData(format!("No state in database for swap: {swap_id}"))
+    })?;
+    let mut later = vec![parse_state(&last.blob)?];
+    for (index, record) in earlier.iter().enumerate().rev() {
+        if !later.last().is_some_and(can_be_replayed) {
+            break;
+        }
+        let state = parse_state(&record.blob)?;
+        if later.iter().all(|replay| completes(&state, replay)) {
+            return Ok((index, state));
+        }
+        later.push(state);
+    }
+    Ok((earlier.len(), later.swap_remove(0)))
+}
+
+fn can_be_replayed(state: &State) -> bool {
+    matches!(
+        state,
+        State::Bob(
+            BobState::BtcLocked { .. }
+                | BobState::BtcRefundPublished(_)
+                | BobState::BtcEarlyRefundPublished(_)
+                | BobState::BtcReclaimPublished(_)
+                | BobState::BtcMercyPublished(_)
+                | BobState::XmrRedeemPublished { .. }
+        )
+    )
+}
+
+fn completes(state: &State, replay: &State) -> bool {
+    use BobState::*;
+
+    let (State::Bob(state), State::Bob(replay)) = (state, replay) else {
+        return false;
+    };
+    match (replay, state) {
+        (BtcLocked { state3, .. }, XmrRedeemed { tx_lock_id }) => {
+            state3.tx_lock.txid() == *tx_lock_id
+        }
+        (XmrRedeemPublished { state, .. }, XmrRedeemed { tx_lock_id }) => {
+            state.tx_lock_id() == *tx_lock_id
+        }
+        (
+            BtcLocked { state3, .. },
+            BtcRefunded(s) | BtcEarlyRefunded(s) | BtcReclaimConfirmed(s) | BtcMercyConfirmed(s),
+        ) => state3.tx_lock.txid() == s.tx_lock.txid(),
+        (BtcRefundPublished(a), BtcRefunded(b))
+        | (BtcEarlyRefundPublished(a), BtcEarlyRefunded(b))
+        | (BtcReclaimPublished(a), BtcReclaimConfirmed(b))
+        | (BtcMercyPublished(a), BtcMercyConfirmed(b)) => a == b,
+        _ => false,
+    }
 }
 
 fn parse_state(state: &str) -> Result<State, SwapDbError> {

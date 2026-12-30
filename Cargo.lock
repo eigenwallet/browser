@@ -6361,6 +6361,7 @@ dependencies = [
  "swap-env",
  "swap-test-harness",
  "tokio",
+ "tokio-tungstenite 0.28.0",
  "tracing",
  "tracing-subscriber",
  "uuid",

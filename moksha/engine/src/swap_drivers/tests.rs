@@ -2,8 +2,8 @@ use super::{build, DriverCancellation, DriverExit, DriverIdentity, SwapDrivers};
 use anyhow::{Context, Result};
 use futures::{channel::oneshot, executor::LocalPool, task::LocalSpawnExt, Future};
 use moksha_protocol::{
-    Emitter, EngineEvent, SwapDriverPhase, SwapDriverTransition, SwapDriverTransitionKind,
-    SwapStartStep,
+    Emitter, EngineEvent, SwapDriverPhase, SwapDriverSnapshot, SwapDriverTransition,
+    SwapDriverTransitionKind, SwapStartStep,
 };
 use std::{cell::RefCell, future::pending};
 use std::{rc::Rc, time::Duration};
@@ -13,12 +13,19 @@ use uuid::Uuid;
 struct RecordingEmitter {
     transitions: Rc<RefCell<Vec<SwapDriverTransition>>>,
     starts: Rc<RefCell<Vec<(String, String)>>>,
+    snapshots: Rc<RefCell<Vec<(usize, Vec<SwapDriverSnapshot>)>>>,
 }
 
 impl Emitter for RecordingEmitter {
     fn emit(&self, event: EngineEvent) {
         if let EngineEvent::SwapDriverTransition(transition) = event {
             self.transitions.borrow_mut().push(transition);
+            return;
+        }
+
+        if let EngineEvent::SwapDrivers(snapshot) = event {
+            let before = self.transitions.borrow().len();
+            self.snapshots.borrow_mut().push((before, snapshot));
             return;
         }
 
@@ -163,7 +170,7 @@ fn cancelling_one_driver_leaves_the_other_running() {
             .expect("the second driver should register");
 
         handle
-            .cancel(first.swap_id)
+            .cancel(first.swap_id, None, false)
             .await
             .expect("the first driver should accept cancellation");
         let snapshot = handle.snapshot().await.expect("the snapshot should arrive");
@@ -255,7 +262,7 @@ fn wallet_replacement_and_driver_registration_exclude_each_other() {
             .expect("registration should resume after replacement");
         assert!(handle.begin_wallet_replacement().await.is_err());
         handle
-            .cancel(driver.swap_id)
+            .cancel(driver.swap_id, None, false)
             .await
             .expect("the driver should accept cancellation");
     });
@@ -287,38 +294,81 @@ fn start_installs_and_announces_the_entry_before_replying() {
 }
 
 #[wasm_bindgen_test::wasm_bindgen_test]
-fn resume_wakes_retry_backoff_without_building_a_second_driver() {
+fn an_announced_snapshot_comes_before_the_transitions_that_follow_it() {
+    run_actor_test(|drivers, emitter| async move {
+        let handle = drivers.handle();
+        let driver = handle
+            .resume(Uuid::new_v4(), cancellation_driver)
+            .await
+            .expect("the driver should register");
+        let before = emitter.transitions.borrow().len();
+
+        let (announced, cancelled) = futures::join!(
+            handle.announce(),
+            handle.cancel(driver.swap_id, None, false)
+        );
+        announced.expect("the snapshot should be emitted");
+        cancelled.expect("the driver should accept cancellation");
+
+        let snapshots = emitter.snapshots.borrow();
+        assert_eq!(snapshots.len(), 1);
+        assert_eq!(snapshots[0].0, before);
+        assert_eq!(snapshots[0].1[0].phase, SwapDriverPhase::Running);
+        assert!(emitter.transitions.borrow().len() > before);
+    });
+}
+
+#[wasm_bindgen_test::wasm_bindgen_test]
+fn only_the_matching_wake_resumes_backoff_without_building_a_second_driver() {
     run_actor_test(|drivers, _emitter| async move {
         let handle = drivers.handle();
         let swap_id = Uuid::new_v4();
         let builds = Rc::new(RefCell::new(0_u8));
         let first_builds = builds.clone();
         let (waiting, wait_started) = oneshot::channel();
-        handle
+        let (running, woke) = oneshot::channel();
+        let first = handle
             .resume(swap_id, move |_, cancellation| {
                 *first_builds.borrow_mut() += 1;
                 let (_, mut retry) = cancellation.into_parts();
                 async move {
                     retry
-                        .wait(Duration::from_secs(60), || {
-                            waiting.send(()).expect("announce retry wait");
+                        .wait(Duration::from_secs(60), |id| {
+                            waiting.send(id).expect("announce retry wait");
                         })
                         .await?;
-                    Ok(DriverExit::Completed)
+                    running.send(()).unwrap();
+                    pending().await
                 }
             })
             .await
             .expect("the driver should register");
-        wait_started.await.expect("the retry wait should start");
+        let retry_id = wait_started.await.expect("the retry wait should start");
 
+        assert_eq!(
+            handle.snapshot().await.unwrap(),
+            vec![first.snapshot(SwapDriverPhase::WaitingRetry)]
+        );
         let second_builds = builds.clone();
-        handle
+        let error = handle
             .resume(swap_id, move |_, _| {
                 *second_builds.borrow_mut() += 1;
                 pending()
             })
             .await
-            .expect("resume should wake the pending retry");
+            .expect_err("a delayed Play must leave the retry wait alone");
+        assert!(error.to_string().contains("already has a driver"));
+        assert_eq!(
+            handle.snapshot().await.unwrap(),
+            vec![first.snapshot(SwapDriverPhase::WaitingRetry)]
+        );
+
+        handle.wake_retry(swap_id, retry_id).await.unwrap();
+        woke.await.unwrap();
+        assert_eq!(
+            handle.snapshot().await.unwrap(),
+            vec![first.snapshot(SwapDriverPhase::Running)]
+        );
 
         assert_eq!(*builds.borrow(), 1);
     });
@@ -341,11 +391,11 @@ fn a_cancel_after_the_driver_dropped_its_receiver_leaves_the_entry_live() {
             .expect("the driver should register");
 
         let first = handle
-            .cancel(identity.swap_id)
+            .cancel(identity.swap_id, None, false)
             .await
             .expect_err("a driver without a receiver cannot accept a cancel");
         let second = handle
-            .cancel(identity.swap_id)
+            .cancel(identity.swap_id, None, false)
             .await
             .expect_err("the entry should still hold its cancel sender");
 
@@ -360,5 +410,47 @@ fn a_cancel_after_the_driver_dropped_its_receiver_leaves_the_entry_live() {
         );
 
         finish.send(()).expect("the driver should be released");
+    });
+}
+
+#[wasm_bindgen_test::wasm_bindgen_test]
+fn a_delayed_cancel_cannot_stop_a_replacement_driver() {
+    run_actor_test(|drivers, emitter| async move {
+        let handle = drivers.handle();
+        let swap_id = Uuid::new_v4();
+        let (finish, finished) = oneshot::channel();
+        let first = handle
+            .resume(swap_id, move |_, _| async move {
+                finished.await?;
+                Ok(DriverExit::Completed)
+            })
+            .await
+            .unwrap();
+        finish.send(()).unwrap();
+        while !handle.snapshot().await.unwrap().is_empty() {}
+
+        let next = handle.resume(swap_id, cancellation_driver).await.unwrap();
+        assert_ne!(first.run_id, next.run_id);
+        let error = handle
+            .cancel(swap_id, Some(first.run_id), false)
+            .await
+            .unwrap_err();
+        assert!(error.is::<super::StaleDriver>());
+        assert_eq!(
+            handle.snapshot().await.unwrap(),
+            vec![next.snapshot(SwapDriverPhase::Running)]
+        );
+        assert_eq!(
+            *emitter.transitions.borrow(),
+            vec![
+                first.transition(SwapDriverTransitionKind::Started),
+                first.transition(SwapDriverTransitionKind::Completed),
+                next.transition(SwapDriverTransitionKind::Started),
+            ]
+        );
+        handle
+            .cancel(swap_id, Some(next.run_id), false)
+            .await
+            .unwrap();
     });
 }

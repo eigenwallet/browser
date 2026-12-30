@@ -58,6 +58,7 @@ const getThrottledSwapInfoUpdater = (swapId: string) => {
 
 export function createMainListeners() {
   const listener = createListenerMiddleware();
+  let initialSwapInfos: Promise<void> | undefined;
 
   // Listener for when the Context status state changes
   // When the context becomes available, we check the bitcoin balance, fetch all swap infos and connect to the rendezvous point
@@ -128,16 +129,15 @@ export function createMainListeners() {
         );
       }
 
-      // If the database or the Bitcoin wallet just came available fetch swaps
-      if (databaseJustBecameAvailable || bitcoinWalletJustBecameAvailable) {
-        initTasks.push(
-          (async () => {
-            logger.info(
-              "Database or Bitcoin wallet just became available, fetching swaps...",
-            );
-            await Promise.all([getAllSwapInfos(), getAllSwapTimelocks()]);
-          })(),
-        );
+      if (databaseJustBecameAvailable && !status.bitcoin_wallet_available) {
+        initialSwapInfos = getAllSwapInfos();
+        initTasks.push(initialSwapInfos);
+      }
+      if (bitcoinWalletJustBecameAvailable) {
+        const loaded = initialSwapInfos
+          ? initialSwapInfos.catch(() => getAllSwapInfos())
+          : getAllSwapInfos();
+        initTasks.push(loaded.then(getAllSwapTimelocks));
       }
 
       await Promise.all(initTasks);

@@ -7,7 +7,7 @@ use bdk_wallet::{Balance, KeychainKind};
 use bitcoin_wallet::primitives::{ScriptStatus, Subscription, Watchable};
 use bitcoin_wallet::{
     bitcoin_address, dummy_drain, max_giveable_from, weight_of_send_to, ApolloOutputShape,
-    BitcoinWallet, SubscriptionBackend,
+    BitcoinWallet,
 };
 use fee::{estimate_fee_for_target, fee_rate};
 use moksha_protocol::Emitter;
@@ -18,7 +18,6 @@ use std::collections::HashSet;
 use std::future::Future;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
 use subscriptions::EsploraSubscriptions;
 use tokio::sync::watch;
 use tracing::Instrument;
@@ -27,8 +26,6 @@ pub(super) mod fee;
 pub(super) mod lock_fee;
 mod script_status;
 mod subscriptions;
-
-const SUBSCRIPTION_IDLE_TIMEOUT: Duration = Duration::from_secs(4 * 60);
 
 const FEE_TARGET_BLOCK: u32 = 1;
 
@@ -353,7 +350,16 @@ impl BitcoinWallet for BrowserWallet {
             let status = status_of_script(&client, &transaction).await?;
 
             if matches!(status, ScriptStatus::InMempool | ScriptStatus::Confirmed(_)) {
+                let recorded = self.wallet.with_wallet(|wallet| {
+                    wallet::record_published(wallet, transaction.clone(), moksha_time::now_secs())
+                })?;
                 let subscription = self.subscribe_to(Box::new(transaction)).await;
+                if recorded {
+                    if let Err(error) = self.wallet.persist_staged().await {
+                        tracing::warn!(%kind, ?error, "Could not record the published transaction");
+                    }
+                    self.report_balance_after_broadcast(&kind).await;
+                }
                 return Ok((txid, subscription));
             }
 
@@ -455,50 +461,25 @@ impl BitcoinWallet for BrowserWallet {
     }
 
     async fn subscribe_to(&self, tx: Box<dyn Watchable>) -> Subscription {
-        let finality_confirmations = self.finality_confirmations;
-
-        fenced(async move {
-            let txid = tx.id();
-            let script = tx.script();
-
-            if let Some(receiver) = self.wallet.with_subscriptions(|subscriptions| {
-                subscriptions
-                    .get(&(txid, script.clone()))
-                    .map(|sender| sender.subscribe())
-            }) {
-                return Subscription::new(receiver, finality_confirmations, txid);
-            }
-
-            let backend = EsploraSubscriptions {
-                wallet: (*self.wallet).clone(),
-            };
-            let initial_status = match backend.status_of(&*tx).await {
-                Ok(status) => Some(status),
-                Err(_) => {
-                    tracing::debug!("Initial Bitcoin transaction status unavailable, retrying");
-                    None
-                }
-            };
-
-            let (sender, receiver) = watch::channel(ScriptStatus::Unseen);
-            self.wallet.with_subscriptions(|subscriptions| {
-                subscriptions.insert((txid, script), sender.clone())
-            });
-
-            wasm_bindgen_futures::spawn_local(
-                bitcoin_wallet::poll_subscription(
-                    backend,
-                    tx,
-                    sender,
-                    initial_status,
-                    SUBSCRIPTION_IDLE_TIMEOUT,
-                )
-                .instrument(tracing::debug_span!("BitcoinWalletSubscription")),
-            );
-
-            Subscription::new(receiver, finality_confirmations, txid)
-        })
-        .await
+        let txid = tx.id();
+        let receiver = self.wallet.with_subscriptions(|subscriptions| {
+            subscriptions
+                .entry((txid, tx.script()))
+                .or_insert_with(|| {
+                    let (sender, _) = watch::channel(ScriptStatus::Unseen);
+                    let backend = EsploraSubscriptions {
+                        wallet: (*self.wallet).clone(),
+                    };
+                    wasm_bindgen_futures::spawn_local(
+                        backend
+                            .poll(tx, sender.clone())
+                            .instrument(tracing::debug_span!("BitcoinWalletSubscription")),
+                    );
+                    sender
+                })
+                .subscribe()
+        });
+        Subscription::new(receiver, self.finality_confirmations, txid)
     }
 
     async fn status_of_script(&self, tx: &dyn Watchable) -> Result<ScriptStatus> {
@@ -556,8 +537,7 @@ impl BitcoinWallet for BrowserWallet {
 
     async fn swap_fee_rate(&self) -> Result<FeeRate> {
         fenced(async move {
-            let client = self.wallet.client();
-            Ok(fee_rate(&client, self.target_block)
+            Ok(fee_rate(&self.wallet, self.target_block)
                 .await?
                 .max(FeeRate::BROADCAST_MIN))
         })

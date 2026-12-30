@@ -34,12 +34,18 @@ pub struct WorkerEmitter;
 
 impl WorkerEmitter {
     pub(crate) fn try_emit(event: &EngineEvent) -> Result<()> {
-        let json = serde_json::to_string(event).context("Could not serialize an engine event")?;
+        let message = match event {
+            EngineEvent::WalletBackup(_) => serde_wasm_bindgen::to_value(event)
+                .map_err(|error| anyhow!("Could not serialize a wallet backup: {error}"))?,
+            _ => serde_json::to_string(event)
+                .context("Could not serialize an engine event")?
+                .into(),
+        };
         let scope = js_sys::global()
             .dyn_into::<DedicatedWorkerGlobalScope>()
             .map_err(|_| anyhow!("The engine is not running in a dedicated Worker"))?;
         scope
-            .post_message(&JsValue::from_str(&json))
+            .post_message(&message)
             .map_err(|error| anyhow!("Could not post an engine event to the page: {error:?}"))
     }
 }

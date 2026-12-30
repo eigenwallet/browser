@@ -246,6 +246,7 @@ pub async fn solve_captcha(
     let (mut session, maker) = connect(maker_addrs, Default::default(), emitter).await?;
     let emitter = emitter.clone();
     let taker = admission::admission_keys()?;
+    let maker_peer_id = maker.peer_id.to_base58();
     wasm_bindgen_futures::spawn_local(async move {
         let result = transport::ensure_lease(&maker, &taker, false, &emitter).await;
         let result = match result {
@@ -257,6 +258,7 @@ pub async fn solve_captcha(
             Err(error) => Err(error),
         };
         emitter.emit(EngineEvent::CaptchaRequestSettled {
+            maker_peer_id,
             error: result.err().map(|error| format!("{error:#}")),
         });
     });

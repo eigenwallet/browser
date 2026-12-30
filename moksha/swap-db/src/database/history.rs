@@ -192,6 +192,7 @@ pub(super) fn wallet_transaction_swaps(
         for transaction in transactions.iter().filter(|tx| tx.kind.is_bitcoin()) {
             let swap = WalletTransactionSwap {
                 swap_id: record.swap_id.to_string(),
+                maker_peer_id: record.peer_id.to_base58(),
                 kind: transaction.kind,
                 btc_amount,
                 xmr_amount,

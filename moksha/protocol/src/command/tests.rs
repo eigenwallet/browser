@@ -113,3 +113,16 @@ fn setup_wallet_canonicalizes_and_validates_sync_server_urls() {
         );
     }
 }
+
+#[wasm_bindgen_test::wasm_bindgen_test]
+fn a_retry_wake_requires_the_displayed_wait() {
+    let mut wake = serde_json::json!({
+        "cmd": "wake_retry",
+        "args": { "swap_id": "swap" },
+    });
+    assert!(serde_json::from_value::<Command>(wake.clone()).is_err());
+    wake["args"]["retry_id"] = serde_json::json!("wait");
+    let command = serde_json::from_value::<Command>(wake).unwrap();
+    assert_eq!(command.swap_id(), Some("swap"));
+    assert_eq!(command.name().to_string(), "wake_retry");
+}

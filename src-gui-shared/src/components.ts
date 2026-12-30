@@ -11,7 +11,8 @@ export { SWAP_CONTENT_MAX_WIDTH } from "./renderer/components/pages/swap/swap/Sw
 
 export { default as ErrorBoundary } from "./renderer/components/other/ErrorBoundary";
 export { default as GlobalSnackbarProvider } from "./renderer/components/snackbar/GlobalSnackbarProvider";
-export { Theme, themes } from "./renderer/components/theme";
+export { Theme } from "./store/types";
+export { themes } from "./renderer/components/theme";
 
 export { default as PromiseInvokeButton } from "./renderer/components/PromiseInvokeButton";
 export { default as ActionableMonospaceTextBox } from "./renderer/components/other/ActionableMonospaceTextBox";

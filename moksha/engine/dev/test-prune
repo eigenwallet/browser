@@ -8,13 +8,13 @@ networks. A killed one cannot. This removes, by the names and images the tests
 use and nothing else:
 
 - the swap harness' containers (`<prefix>_bitcoind`, `<prefix>_electrs`,
-  `<prefix>_monerod`) and every container of the moksha/e2e/firefox image.
+  `<prefix>_monerod`) and every container of the moksha/e2e/browser images.
   A running one younger than two hours may belong to a test that still runs,
   so it is kept and reported;
 - the harness' networks (`<prefix>`, `<prefix>_monero_network`) that no
   container uses;
 - the harness' bitcoind volumes that no container uses;
-- old, untagged builds of the moksha/e2e/firefox image;
+- old, untagged builds of the moksha/e2e/browser images;
 - the e2e site builds in target/moksha-e2e-build.
 
 Docker's build cache is shared with every other project, so it is left alone.
@@ -28,8 +28,8 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-FIREFOX_IMAGE = "moksha-e2e-firefox"
-IMAGE_LABEL = "org.eigenwallet.moksha-test=firefox"
+BROWSER_IMAGES = ("moksha-e2e-firefox", "moksha-e2e-chrome")
+IMAGE_LABEL = "org.eigenwallet.moksha-test"
 HARNESS_IMAGES = ("bitcoin/bitcoin", "vulpemventures/electrs", "ghcr.io/sethforprivacy/simple-monerod")
 HARNESS_CONTAINER = re.compile(
     r"^(?:[A-Za-z0-9]{4}(?:[A-Za-z0-9]{4})?_(?:bitcoind|electrs|monerod)|e2e-(?:bitcoind|electrs|monerod)-[0-9a-f]{12})$"
@@ -62,8 +62,8 @@ def containers():
         name = c["Name"].lstrip("/")
         image = c["Config"]["Image"]
         harness = HARNESS_CONTAINER.match(name) and random_name(name) and image.startswith(HARNESS_IMAGES)
-        firefox = image.split(":", 1)[0] == FIREFOX_IMAGE
-        if not (harness or firefox):
+        browser = image.split(":", 1)[0] in BROWSER_IMAGES
+        if not (harness or browser):
             continue
         created = datetime.fromisoformat(c["Created"][:26].rstrip("Z") + "+00:00")
         found.append((c["Id"], name, c["State"]["Running"], datetime.now(timezone.utc) - created))

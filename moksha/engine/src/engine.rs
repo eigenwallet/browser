@@ -181,9 +181,9 @@ async fn execute<E: Emitter + EventLoopEmitter + SwapProgressEmitter + Clone + '
             let operation_emitter = emitter.clone();
             wallet_operations
                 .start(WalletOperationKind::Sync, move || async move {
-                    let bitcoin = crate::open_wallet::bitcoin()?;
-                    let enable_apollo = crate::open_wallet::apollo_enabled()?;
-                    bitcoin.resync(enable_apollo, &operation_emitter).await
+                    crate::open_wallet::open()?
+                        .scan(false, &operation_emitter)
+                        .await
                 })
                 .await
                 .context("Failed to start the wallet sync")
@@ -192,9 +192,9 @@ async fn execute<E: Emitter + EventLoopEmitter + SwapProgressEmitter + Clone + '
             let operation_emitter = emitter.clone();
             wallet_operations
                 .start(WalletOperationKind::Sync, move || async move {
-                    let bitcoin = crate::open_wallet::bitcoin()?;
-                    let enable_apollo = crate::open_wallet::apollo_enabled()?;
-                    bitcoin.full_scan(enable_apollo, &operation_emitter).await
+                    crate::open_wallet::open()?
+                        .scan(true, &operation_emitter)
+                        .await
                 })
                 .await
                 .context("Failed to start the full wallet scan")
@@ -298,10 +298,31 @@ async fn execute<E: Emitter + EventLoopEmitter + SwapProgressEmitter + Clone + '
             async {
                 let parsed = Uuid::parse_str(&swap_id)
                     .with_context(|| format!("{swap_id} is not a swap id"))?;
-                set_auto_resume(parsed, true)
-                    .await
-                    .with_context(|| format!("Failed to enable auto-resume for swap {parsed}"))?;
-                resume_swap_driver(&swap_drivers, parsed, monero_nodes, emitter.clone()).await
+                resume_explicitly(
+                    parsed,
+                    resume_swap_driver(
+                        &swap_drivers,
+                        parsed,
+                        monero_nodes,
+                        emitter.clone(),
+                        ResumeSource::Manual,
+                    ),
+                    set_auto_resume,
+                )
+                .await
+            }
+            .await
+        }
+        Command::WakeRetry { swap_id, retry_id } => {
+            async {
+                let swap_id = Uuid::parse_str(&swap_id).context("Invalid swap ID")?;
+                let retry_id = Uuid::parse_str(&retry_id).context("Invalid retry ID")?;
+                resume_explicitly(
+                    swap_id,
+                    swap_drivers.wake_retry(swap_id, retry_id),
+                    set_auto_resume,
+                )
+                .await
             }
             .await
         }
@@ -326,15 +347,14 @@ async fn execute<E: Emitter + EventLoopEmitter + SwapProgressEmitter + Clone + '
                         swap_id,
                         monero_nodes.clone(),
                         emitter.clone(),
+                        ResumeSource::Startup(swap_drivers.pending_opt_outs.clone()),
                     )
                 })
                 .await
             }
             .await
         }
-        Command::ListSwapDrivers => swap_drivers.snapshot().await.map(|snapshot| {
-            emitter.emit(EngineEvent::SwapDrivers(snapshot));
-        }),
+        Command::ListSwapDrivers => swap_drivers.announce().await,
         Command::ResolveApproval { request_id, accept } => {
             crate::channel::pending::resolve_approval(&request_id, accept)
         }
@@ -368,12 +388,16 @@ async fn execute<E: Emitter + EventLoopEmitter + SwapProgressEmitter + Clone + '
         }
         Command::CancelSwap {
             swap_id,
+            run_id,
             disable_auto_resume,
+            setup,
         } => {
             cancel_swap(
                 &swap_drivers,
                 &swap_id,
+                run_id.as_deref(),
                 disable_auto_resume,
+                setup,
                 set_auto_resume,
             )
             .await
@@ -453,6 +477,9 @@ where
             continue;
         }
         if let Err(error) = resume(swap_id).await {
+            if error.is::<StartupDisabled>() {
+                continue;
+            }
             failures.push(format!(
                 "{swap_id}: {}",
                 crate::channel::error_chain(&error)
@@ -479,7 +506,9 @@ async fn set_auto_resume(swap_id: Uuid, auto_resume: bool) -> Result<()> {
 async fn cancel_swap<F, Fut>(
     swap_drivers: &SwapDriverHandle,
     swap_id: &str,
+    run_id: Option<&str>,
     disable_auto_resume: bool,
+    setup: bool,
     set_auto_resume: F,
 ) -> Result<()>
 where
@@ -488,12 +517,21 @@ where
 {
     let swap_id =
         Uuid::parse_str(swap_id).with_context(|| format!("{swap_id} is not a swap id"))?;
+    let run_id = run_id
+        .map(Uuid::parse_str)
+        .transpose()
+        .context("Invalid swap driver registration")?;
+    let _pending = disable_auto_resume.then(|| swap_drivers.pending_opt_outs.begin(swap_id));
     let stopped = swap_drivers
-        .cancel(swap_id)
+        .cancel(swap_id, run_id, setup)
         .await
         .with_context(|| format!("Cannot cancel swap {swap_id}"));
 
-    if !disable_auto_resume {
+    if !disable_auto_resume
+        || stopped
+            .as_ref()
+            .is_err_and(|error| setup || error.is::<crate::swap_drivers::StaleDriver>())
+    {
         return stopped;
     }
 
@@ -515,25 +553,75 @@ where
     ))
 }
 
+async fn resume_explicitly<F, Fut>(
+    swap_id: Uuid,
+    resume: impl Future<Output = Result<()>>,
+    set_auto_resume: F,
+) -> Result<()>
+where
+    F: FnOnce(Uuid, bool) -> Fut,
+    Fut: Future<Output = Result<()>>,
+{
+    resume.await?;
+    set_auto_resume(swap_id, true)
+        .await
+        .context("Resume was accepted, but the wallet could not enable auto-resume on startup")
+}
+
+enum ResumeSource {
+    Manual,
+    Startup(crate::swap_drivers::PendingOptOuts),
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("The user disabled startup resume for this swap")]
+struct StartupDisabled;
+
+impl ResumeSource {
+    fn check_preference(
+        self,
+        document: &moksha_store::document::Document,
+        swap_id: Uuid,
+    ) -> Result<()> {
+        let Self::Startup(pending) = self else {
+            return Ok(());
+        };
+        anyhow::ensure!(!pending.contains(swap_id), "Suspend is still in progress");
+        if !moksha_swap_db::auto_resume_enabled(document, swap_id)? {
+            bail!(StartupDisabled);
+        }
+        Ok(())
+    }
+}
+
 async fn resume_swap_driver<E>(
     swap_drivers: &SwapDriverHandle,
     swap_id: Uuid,
     monero_nodes: Vec<String>,
     emitter: E,
+    source: ResumeSource,
 ) -> Result<()>
 where
     E: Emitter + EventLoopEmitter + SwapProgressEmitter + Clone + 'static,
 {
     swap_drivers
-        .resume(swap_id, move |swap_id, cancellation| async move {
-            crate::swap::resume(
-                swap_id,
-                cancellation,
-                &monero_nodes,
-                Default::default(),
-                &emitter,
-            )
-            .await
+        .try_resume(swap_id, move |swap_id, cancellation| {
+            let document = crate::storage::active_wallet()?;
+            source.check_preference(&document, swap_id)?;
+            anyhow::ensure!(
+                moksha_swap_db::is_resumable(&document, swap_id)?,
+                "This swap can no longer be resumed."
+            );
+            Ok(async move {
+                crate::swap::resume(
+                    swap_id,
+                    cancellation,
+                    &monero_nodes,
+                    Default::default(),
+                    &emitter,
+                )
+                .await
+            })
         })
         .await
         .map(|_| ())

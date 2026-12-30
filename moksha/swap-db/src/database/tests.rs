@@ -502,3 +502,243 @@ mod browser_tests {
         assert_aggregate_reads_quarantine_only_affected_swaps().await;
     }
 }
+
+#[wasm_bindgen_test::wasm_bindgen_test]
+async fn a_recovered_lock_does_not_reopen_a_completed_swap() {
+    use swap_machine::bob::{apollo_test_support, BobState};
+    moksha_test_storage::install();
+    let swap_id = Uuid::from_u128(42);
+    let state3 = apollo_test_support::state3();
+    let tx_lock_id = state3.tx_lock.txid();
+    let locked = State::Bob(BobState::BtcLocked {
+        state3,
+        monero_wallet_restore_blockheight: swap_core::monero::BlockHeight { height: 1 },
+    });
+    let db = AutomergeDatabase::for_contract_test().await.unwrap();
+    assert!(is_resumable(&db.document, swap_id).is_err());
+    db.insert_state_at(swap_id, locked.clone(), 1)
+        .await
+        .unwrap();
+    assert!(auto_resume_enabled(&db.document, swap_id).unwrap());
+    db.set_auto_resume(swap_id, false).await.unwrap();
+    assert!(is_resumable(&db.document, swap_id).unwrap());
+    assert!(!db.auto_resume(swap_id).unwrap());
+
+    let completed = State::Bob(BobState::XmrRedeemed { tx_lock_id });
+    let original = raw_change(1, |doc| {
+        for (field, value) in [
+            (SwapField::MakerPeer, test_peer(34).to_string()),
+            (SwapField::MoneroAddress, ADDRESS_A.to_owned()),
+        ] {
+            put_stamped_raw(
+                doc,
+                &SwapDocumentKey::SwapField { swap_id, field },
+                1,
+                1,
+                &value,
+            );
+        }
+        for (micros, state) in [(2, locked.clone()), (3, completed.clone())] {
+            let entry_id = StateEntryId::new(micros, ActorId::from([1_u8; 16])).unwrap();
+            put_string_raw(
+                doc,
+                &SwapDocumentKey::StateEntry { swap_id, entry_id },
+                &state_blob(state),
+            );
+        }
+    });
+    let recovery = raw_state_change(swap_id, 4, 2, &state_blob(locked.clone()));
+    for (first, second) in [(&original, &recovery), (&recovery, &original)] {
+        let db = database_from_changes(first, second).await;
+        assert_eq!(db.get_states(swap_id).await.unwrap().len(), 3);
+        assert!(db.auto_resumable_swap_ids().await.unwrap().is_empty());
+        assert!(db.resumable_swaps().unwrap().is_empty());
+        assert_eq!(db.get_state(swap_id).await.unwrap(), completed);
+        assert!(!is_resumable(&db.document, swap_id).unwrap());
+        assert_eq!(
+            db.get_current_and_starting_state(swap_id).await.unwrap(),
+            (completed.clone(), locked.clone())
+        );
+        let page = db.past_swaps(1, 0).unwrap();
+        let [moksha_protocol::PastSwapRow::Readable(row)] = page.swaps.as_slice() else {
+            panic!("missing completed swap")
+        };
+        assert_eq!(row.finished_at_micros, 3);
+        assert_eq!(row.states.len(), 2);
+        let transactions = db.swaps_by_bitcoin_txid().unwrap();
+        let swap = &transactions[&tx_lock_id.to_string()];
+        assert_eq!(swap.swap_id, row.swap_id);
+        assert_eq!(swap.finished_at_micros, Some(3));
+        assert_eq!(swap.states, row.states);
+    }
+}
+
+#[wasm_bindgen_test::wasm_bindgen_test]
+fn a_lock_replay_only_yields_to_completion_of_the_same_lock() {
+    use swap_machine::bob::{apollo_test_support, BobState};
+    let height = swap_core::monero::BlockHeight { height: 1 };
+    let state3 = apollo_test_support::state3();
+    let refund = state3.cancel(height);
+    let lock = BobState::BtcLocked {
+        state3,
+        monero_wallet_restore_blockheight: height,
+    };
+    let record = |micros, state| StateRecord {
+        order: StateOrder::new(micros, ActorId::from([1_u8; 16])).unwrap(),
+        blob: state_blob(State::Bob(state)),
+    };
+    let current = |state| {
+        let records = [
+            record(1, state),
+            record(2, lock.clone()),
+            record(3, lock.clone()),
+        ];
+        current_state(Uuid::from_u128(42), &records).unwrap().0
+    };
+    for terminal in [
+        BobState::BtcRefunded(refund.clone()),
+        BobState::BtcEarlyRefunded(refund.clone()),
+        BobState::BtcReclaimConfirmed(refund.clone()),
+        BobState::BtcMercyConfirmed(refund.clone()),
+    ] {
+        assert_eq!(current(terminal), 0);
+    }
+    assert_eq!(
+        current(BobState::XmrRedeemed {
+            tx_lock_id: "11".repeat(32).parse().unwrap()
+        }),
+        2
+    );
+    assert_eq!(current(BobState::SafelyAborted), 2);
+    assert_eq!(current(BobState::BtcRefundPublished(refund)), 2);
+}
+
+#[wasm_bindgen_test::wasm_bindgen_test]
+fn a_late_publication_cannot_reopen_the_same_confirmed_transaction() {
+    use swap_machine::bob::{apollo_test_support, BobState::*};
+
+    let state = apollo_test_support::state3().cancel(swap_core::monero::BlockHeight { height: 1 });
+    let mut different = state.clone();
+    different.tx_refund_fee += bitcoin::Amount::from_sat(1);
+    let current = |states: Vec<_>| {
+        let records = states
+            .into_iter()
+            .enumerate()
+            .map(|(index, state)| StateRecord {
+                order: StateOrder::new(index as i64, ActorId::from([1_u8; 16])).unwrap(),
+                blob: state_blob(State::Bob(state)),
+            })
+            .collect::<Vec<_>>();
+        current_state(Uuid::from_u128(42), &records).unwrap().0
+    };
+    for (published, confirmed) in [
+        (
+            BtcRefundPublished(state.clone()),
+            BtcRefunded(state.clone()),
+        ),
+        (
+            BtcEarlyRefundPublished(state.clone()),
+            BtcEarlyRefunded(state.clone()),
+        ),
+        (
+            BtcReclaimPublished(state.clone()),
+            BtcReclaimConfirmed(state.clone()),
+        ),
+        (
+            BtcMercyPublished(state.clone()),
+            BtcMercyConfirmed(state.clone()),
+        ),
+    ] {
+        assert_eq!(
+            current(vec![
+                published.clone(),
+                confirmed,
+                published.clone(),
+                published
+            ]),
+            1
+        );
+    }
+    let lock = || BtcLocked {
+        state3: apollo_test_support::state3(),
+        monero_wallet_restore_blockheight: swap_core::monero::BlockHeight { height: 1 },
+    };
+    for replays in [
+        vec![BtcRefundPublished(state.clone()), lock()],
+        vec![lock(), BtcRefundPublished(state.clone()), lock()],
+        vec![lock(), BtcRefundPublished(state.clone())],
+    ] {
+        let mut states = vec![BtcRefunded(state.clone())];
+        states.extend(replays);
+        assert_eq!(current(states), 0);
+    }
+    assert_eq!(
+        current(vec![
+            BtcRefunded(state.clone()),
+            BtcEarlyRefundPublished(state.clone()),
+            lock()
+        ]),
+        2
+    );
+    assert_eq!(
+        current(vec![
+            BtcRefunded(state.clone()),
+            BtcRefundPublished(different)
+        ]),
+        1
+    );
+    assert_eq!(
+        current(vec![
+            BtcRefunded(state.clone()),
+            BtcEarlyRefundPublished(state.clone())
+        ]),
+        1
+    );
+    assert_eq!(
+        current(vec![
+            BtcRefunded(state.clone()),
+            BtcCancelled(state.clone()),
+            BtcRefundPublished(state)
+        ]),
+        2
+    );
+}
+
+#[wasm_bindgen_test::wasm_bindgen_test]
+fn a_late_monero_publication_cannot_reopen_a_redeemed_swap() {
+    use monero_oxide_wallet::transaction::{Input, Timelock, Transaction, TransactionPrefix};
+    use swap_core::monero::{BlockHeight, Scalar, TransferProofMaybeWithTxKey, TxHash};
+    use swap_machine::bob::{apollo_test_support, BobState};
+
+    let mut maker_key = [0; 32];
+    maker_key[0] = 4;
+    let state = apollo_test_support::state3()
+        .cancel(BlockHeight { height: 1 })
+        .attempt_cooperative_redeem(
+            Scalar::read(&mut maker_key.as_slice()).unwrap(),
+            TransferProofMaybeWithTxKey::new_without_tx_key(TxHash("11".repeat(32))),
+        )
+        .unwrap();
+    let published = BobState::XmrRedeemPublished {
+        state: state.clone(),
+        xmr_redeem_tx: Transaction::V2 {
+            prefix: TransactionPrefix {
+                additional_timelock: Timelock::None,
+                inputs: vec![Input::Gen(1)],
+                outputs: vec![],
+                extra: vec![],
+            },
+            proofs: None,
+        },
+    };
+    let current = |tx_lock_id| {
+        let records =
+            [BobState::XmrRedeemed { tx_lock_id }, published.clone()].map(|state| StateRecord {
+                order: StateOrder::new(1, ActorId::from([1_u8; 16])).unwrap(),
+                blob: state_blob(State::Bob(state)),
+            });
+        current_state(Uuid::from_u128(42), &records).unwrap().0
+    };
+    assert_eq!(current(state.tx_lock_id()), 0);
+    assert_eq!(current("11".repeat(32).parse().unwrap()), 1);
+}

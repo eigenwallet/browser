@@ -24,6 +24,7 @@ pub enum SwapDriverPhase {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct SwapDriverSnapshot {
     pub swap_id: String,
+    pub run_id: String,
     pub kind: SwapDriverKind,
     pub flow_id: Option<String>,
     pub phase: SwapDriverPhase,
@@ -33,6 +34,7 @@ pub struct SwapDriverSnapshot {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct SwapDriverTransition {
     pub swap_id: String,
+    pub run_id: String,
     pub kind: SwapDriverKind,
     pub flow_id: Option<String>,
     pub transition: SwapDriverTransitionKind,

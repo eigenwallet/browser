@@ -761,8 +761,7 @@ mod builder {
                 log_dir: log_dir.clone(),
             });
 
-            // Initialize Monero wallet manager
-            async {
+            let open_monero_manager = async {
                 let manager = Arc::new(
                     monero::Wallets::new_with_existing_wallet(
                         eigenwallet_data_dir.to_path_buf(),
@@ -779,13 +778,12 @@ mod builder {
                 );
 
                 *context.monero_manager.write().await = Some(manager);
+                self.tauri_handle.emit_context_status_changed();
 
                 Ok::<_, Error>(())
-            }
-            .await?;
+            };
 
-            // Initialize swap database
-            let db = async {
+            let open_swap_database = async {
                 let database_progress_handle = self
                     .tauri_handle
                     .new_background_process_with_initial_progress(
@@ -803,15 +801,13 @@ mod builder {
                 database_progress_handle.finish();
 
                 *context.db.write().await = Some(db.clone());
-
+                self.tauri_handle.emit_context_status_changed();
                 Ok::<_, Error>(db)
-            }
-            .await?;
+            };
 
-            let tauri_handle = &self.tauri_handle.clone();
+            let tauri_handle = &self.tauri_handle;
 
-            // Initialize Bitcoin wallet
-            let bitcoin_wallet = async {
+            let open_bitcoin_wallet = async {
                 let wallet = match self.bitcoin {
                     Some(bitcoin) => {
                         let (urls, target_block) = bitcoin.apply_defaults(self.is_testnet)?;
@@ -834,36 +830,33 @@ mod builder {
 
                         bitcoin_progress_handle.finish();
 
-                        // Withdrawals and other swaps must not spend the outputs that unconfirmed
-                        // Apollo transactions need. Reserve them before anyone else uses the wallet.
-                        // An Apollo error must not stop the startup. Log invalid progress rows only.
-                        match crate::protocol::bob::apollo::reserve_pending_apollo_outpoints(
-                            db.as_ref(),
-                            |outpoints| wallet.reserve_outpoints(outpoints),
-                        )
-                        .await
-                        {
-                            Ok(invalid) if invalid.is_empty() => {}
-                            Ok(invalid) => tracing::error!(
-                                ?invalid,
-                                "Some Apollo progress rows are invalid, their outputs are not reserved"
-                            ),
-                            Err(error) => tracing::error!(
-                                error = format!("{error:#}"),
-                                "Failed to load the Apollo progress, no outputs are reserved"
-                            ),
-                        }
-
                         Some(Arc::new(wallet))
                     }
                     None => None,
                 };
-
-                *context.bitcoin_wallet.write().await = wallet.clone();
-
                 Ok::<_, Error>(wallet)
+            };
+
+            let ((), db, bitcoin_wallet) =
+                tokio::try_join!(open_monero_manager, open_swap_database, open_bitcoin_wallet)?;
+            if let Some(wallet) = &bitcoin_wallet {
+                match crate::protocol::bob::apollo::reserve_pending_apollo_outpoints(
+                    db.as_ref(),
+                    |outpoints| wallet.reserve_outpoints(outpoints),
+                )
+                .await
+                {
+                    Ok(invalid) if invalid.is_empty() => {}
+                    Ok(invalid) => tracing::error!(
+                        ?invalid,
+                        "Some Apollo progress rows are invalid, their outputs are not reserved"
+                    ),
+                    Err(error) => tracing::error!(
+                        error = format!("{error:#}"),
+                        "Failed to load the Apollo progress, no outputs are reserved"
+                    ),
+                }
             }
-            .await?;
 
             // The Apollo manager and recovery run only in the GUI.
             // Recovery runs detached, so its errors never block startup or other swaps.
@@ -978,6 +971,9 @@ mod builder {
                 *context.event_loop_state.write().await =
                     Some(EventLoopState::new(event_loop_handle, event_loop_task));
             }
+
+            *context.bitcoin_wallet.write().await = bitcoin_wallet;
+            self.tauri_handle.emit_context_status_changed();
 
             // Wait for Tor client to fully bootstrap
             bootstrap_tor_client_task.await?;

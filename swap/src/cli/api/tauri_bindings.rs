@@ -43,6 +43,7 @@ pub enum TauriEvent {
     TimelockChange(TauriTimelockChangeEvent),
     Approval(ApprovalRequest),
     BackgroundProgress(TauriBackgroundProgressWrapper),
+    ContextStatusChanged(()),
     PoolStatusUpdate(PoolStatus),
     ApolloStatusUpdate(ApolloStatus),
     MoneroWalletUpdate(MoneroWalletUpdate),
@@ -633,6 +634,10 @@ pub trait TauriEmitter {
         self.emit_unified_event(TauriEvent::BackgroundProgress(
             TauriBackgroundProgressWrapper { id, event },
         ));
+    }
+
+    fn emit_context_status_changed(&self) {
+        self.emit_unified_event(TauriEvent::ContextStatusChanged(()));
     }
 
     fn emit_pool_status_update(&self, status: PoolStatus) {

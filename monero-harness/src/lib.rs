@@ -391,7 +391,8 @@ impl<'c> Monerod {
         let image = image::Monerod;
         let image: RunnableImage<image::Monerod> = RunnableImage::from(image)
             .with_container_name(name.clone())
-            .with_network(network.clone());
+            .with_network(network.clone())
+            .with_shm_size(2 << 30);
 
         let container = cli.run(image);
         let monerod_rpc_port = container.get_host_port_ipv4(RPC_PORT);
@@ -425,9 +426,7 @@ impl<'c> Monerod {
         let mut miner_task = self.miner_task.0.lock().await;
         anyhow::ensure!(miner_task.is_none(), "Miner already started");
         let handle = tokio::spawn(async move {
-            if let Err(error) = mine(monerod, address).await {
-                tracing::error!(?error, "Miner task failed");
-            }
+            mine(monerod, address).await;
         });
         *miner_task = Some(handle);
         Ok(())
@@ -638,9 +637,11 @@ impl MoneroWallet {
 async fn mine(
     monerod: MoneroDaemon<SimpleRequestTransport>,
     reward_address: monero_address::MoneroAddress,
-) -> Result<()> {
+) {
     loop {
         time::sleep(Duration::from_secs(BLOCK_TIME_SECS)).await;
-        monerod.generate_blocks(&reward_address, 1).await?;
+        if let Err(error) = monerod.generate_blocks(&reward_address, 1).await {
+            tracing::warn!(%error, "Could not mine a Monero block");
+        }
     }
 }

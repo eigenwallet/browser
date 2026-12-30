@@ -1,4 +1,4 @@
-use crate::firefox::FirefoxContainer;
+use crate::browser::{Browser, BrowserContainer};
 use anyhow::{Context, Result, bail};
 use futures::{SinkExt, StreamExt};
 use serde::Serialize;
@@ -146,7 +146,7 @@ struct Connection {
     pending: Pending,
     outgoing: mpsc::UnboundedSender<String>,
     _engine: tokio::process::Child,
-    _firefox: FirefoxContainer,
+    _container: BrowserContainer,
 }
 
 impl Connection {
@@ -157,9 +157,8 @@ impl Connection {
                 format!("Could not bind port {HARNESS_PORT}; is another moksha test running?")
             })?;
 
-        let firefox = FirefoxContainer::start("swap-moksha-bob-firefox", &[]).await?;
-        let mut engine =
-            spawn_engine_test(ENGINE_TEST, firefox.webdriver_url(), ENGINE_TEST_TIMEOUT)?;
+        let container = Browser::from_env()?.start("swap-moksha-bob", &[]).await?;
+        let mut engine = spawn_engine_test(ENGINE_TEST, &container, ENGINE_TEST_TIMEOUT)?;
 
         let stream = tokio::select! {
             accepted = tokio::time::timeout(ENGINE_STARTUP_TIMEOUT, listener.accept()) => {
@@ -215,7 +214,7 @@ impl Connection {
             pending,
             outgoing,
             _engine: engine,
-            _firefox: firefox,
+            _container: container,
         })
     }
 
@@ -612,33 +611,19 @@ impl swap::protocol::Database for EngineDatabase {
         not_readable("insert_new_swap")
     }
 }
-pub(crate) fn spawn_engine_test(
+
+fn spawn_engine_test(
     test: &str,
-    webdriver_url: &str,
+    container: &BrowserContainer,
     timeout: Duration,
 ) -> Result<tokio::process::Child> {
-    tokio::process::Command::new("cargo")
-        .current_dir(crate::firefox::repository().join("moksha").join("engine"))
-        .args([
-            "test",
-            "--release",
-            "--target",
-            "wasm32-unknown-unknown",
-            "--lib",
-            "--",
-            test,
-            "--include-ignored",
-            "--exact",
-            "--nocapture",
-        ])
-        .env("GECKODRIVER_REMOTE", webdriver_url)
-        .env_remove("GECKODRIVER")
-        .env_remove("CHROMEDRIVER")
-        .env_remove("CHROMEDRIVER_REMOTE")
+    let moksha = crate::browser::repository().join("moksha");
+    tokio::process::Command::new(moksha.join("e2e/browser/wasm-test"))
+        .current_dir(moksha.join("engine"))
+        .arg(container.browser.name())
+        .arg(container.webdriver_url())
+        .args(["--", test, "--include-ignored", "--exact", "--nocapture"])
         .env("WASM_BINDGEN_TEST_TIMEOUT", timeout.as_secs().to_string())
-        .env("WASM_BINDGEN_TEST_NO_ORIGIN_ISOLATION", "1")
-        .env_remove("CC")
-        .env_remove("CXX")
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())
         .kill_on_drop(true)

@@ -709,6 +709,7 @@ dependencies = [
  "futures-timer",
  "getrandom",
  "tracing",
+ "wasm-bindgen",
  "wasm-bindgen-test",
  "web-time",
 ]

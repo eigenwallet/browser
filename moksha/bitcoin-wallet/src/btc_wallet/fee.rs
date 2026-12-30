@@ -1,14 +1,14 @@
 use super::FEE_TARGET_BLOCK;
-use crate::esplora;
 use crate::wallet;
 use anyhow::{bail, Context, Result};
 use bdk_esplora::esplora_client;
 use bdk_wallet::bitcoin::{Amount, FeeRate, Weight};
 use bitcoin_wallet::{estimate_fee, max_giveable_from};
 
-pub(super) async fn fee_rate(client: &esplora::Client, target_block: u32) -> Result<FeeRate> {
-    let estimates = client
-        .fee_estimates()
+pub(super) async fn fee_rate(wallet: &wallet::BitcoinWallet, target_block: u32) -> Result<FeeRate> {
+    let estimates = wallet
+        .client()
+        .fee_estimates(wallet::genesis_hash(wallet.network()?))
         .await
         .context("Failed to fetch fee estimates from esplora")?;
 
@@ -32,15 +32,13 @@ pub(super) async fn estimate_fee_for_target(
     weight: Weight,
     transfer_amount: Option<Amount>,
 ) -> Result<Amount> {
-    let client = wallet.client();
-    let fee_rate = fee_rate(&client, target_block).await?;
+    let fee_rate = fee_rate(wallet, target_block).await?;
 
     estimate_fee(weight, transfer_amount, fee_rate, FeeRate::BROADCAST_MIN)
 }
 
 pub(crate) async fn status_fee_rate(wallet: &wallet::BitcoinWallet) -> Result<FeeRate> {
-    let client = wallet.client();
-    fee_rate(&client, FEE_TARGET_BLOCK).await
+    fee_rate(wallet, FEE_TARGET_BLOCK).await
 }
 
 pub(crate) fn max_giveable_from_snapshot(

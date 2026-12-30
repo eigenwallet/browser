@@ -13,7 +13,8 @@ use futures::{
     FutureExt, StreamExt,
 };
 use moksha_protocol::{
-    Emitter, EngineEvent, SwapDriverPhase, SwapDriverTransitionKind, SwapStartStep,
+    Emitter, EngineEvent, SwapDriverPhase, SwapDriverSnapshot, SwapDriverTransitionKind,
+    SwapStartStep,
 };
 use std::{
     collections::HashMap,
@@ -40,13 +41,14 @@ impl NewDriver {
             Self::Resume { swap_id, .. } => DriverIdentity {
                 swap_id: *swap_id,
                 kind: DriverKind::Resume,
+                run_id: Uuid::new_v4(),
             },
         }
     }
 
-    fn build(self, cancellation: DriverCancellation) -> DriverFuture {
+    fn build(self, cancellation: DriverCancellation) -> Result<DriverFuture> {
         match self {
-            Self::Start { identity, factory } => factory(identity, cancellation),
+            Self::Start { identity, factory } => Ok(factory(identity, cancellation)),
             Self::Resume { swap_id, factory } => factory(swap_id, cancellation),
         }
     }
@@ -78,7 +80,7 @@ enum EntryState {
 enum LivePhase {
     Initiating,
     Running,
-    WaitingRetry,
+    WaitingRetry(Uuid),
     WakingFromRetry,
 }
 
@@ -88,7 +90,7 @@ impl EntryState {
             Self::Live { phase, .. } => match phase {
                 LivePhase::Initiating => SwapDriverPhase::Initiating,
                 LivePhase::Running => SwapDriverPhase::Running,
-                LivePhase::WaitingRetry | LivePhase::WakingFromRetry => {
+                LivePhase::WaitingRetry(_) | LivePhase::WakingFromRetry => {
                     SwapDriverPhase::WaitingRetry
                 }
             },
@@ -122,7 +124,10 @@ where
         wallet_replacement: false,
     };
     let drivers = SwapDrivers {
-        handle: SwapDriverHandle { sender },
+        handle: SwapDriverHandle {
+            sender,
+            pending_opt_outs: Default::default(),
+        },
         shutdown,
     };
 
@@ -187,17 +192,13 @@ where
             reply,
         } = message
         {
-            let outcome = if self.entries.contains_key(&swap_id) {
-                self.wake_retry(swap_id)
-            } else {
-                self.register(
-                    NewDriver::Resume {
-                        swap_id,
-                        factory: driver,
-                    },
-                    drivers,
-                )
-            };
+            let outcome = self.register(
+                NewDriver::Resume {
+                    swap_id,
+                    factory: driver,
+                },
+                drivers,
+            );
             let _ = reply.send(outcome);
             return Ok(());
         }
@@ -208,8 +209,24 @@ where
             return Ok(());
         }
 
-        if let Message::BeginRetry { swap_id, reply } = message {
-            let outcome = self.begin_retry(swap_id);
+        if let Message::WakeRetry {
+            swap_id,
+            retry_id,
+            reply,
+        } = message
+        {
+            let outcome = self.wake_retry(swap_id, retry_id);
+            let _ = reply.send(outcome);
+            return Ok(());
+        }
+
+        if let Message::BeginRetry {
+            swap_id,
+            retry_id,
+            reply,
+        } = message
+        {
+            let outcome = self.begin_retry(swap_id, retry_id);
             let _ = reply.send(outcome);
             return Ok(());
         }
@@ -220,20 +237,26 @@ where
             return Ok(());
         }
 
-        if let Message::Cancel { swap_id, reply } = message {
-            let outcome = self.cancel(swap_id);
+        if let Message::Cancel {
+            swap_id,
+            run_id,
+            setup,
+            reply,
+        } = message
+        {
+            let outcome = self.cancel(swap_id, run_id, setup);
             let _ = reply.send(outcome);
             return Ok(());
         }
 
         if let Message::Snapshot { reply } = message {
-            let mut snapshot = self
-                .entries
-                .values()
-                .map(|entry| entry.identity.snapshot(entry.state.wire()))
-                .collect::<Vec<_>>();
-            snapshot.sort_unstable_by(|left, right| left.swap_id.cmp(&right.swap_id));
-            let _ = reply.send(snapshot);
+            let _ = reply.send(self.snapshot());
+            return Ok(());
+        }
+
+        if let Message::Announce { reply } = message {
+            self.emitter.emit(EngineEvent::SwapDrivers(self.snapshot()));
+            let _ = reply.send(());
             return Ok(());
         }
 
@@ -302,7 +325,7 @@ where
                 sender: self.sender.clone(),
                 wakes,
             },
-        });
+        })?;
         let phase = if matches!(identity.kind, DriverKind::Start { .. }) {
             LivePhase::Initiating
         } else {
@@ -377,7 +400,7 @@ where
         Ok(())
     }
 
-    fn begin_retry(&mut self, swap_id: Uuid) -> Result<()> {
+    fn begin_retry(&mut self, swap_id: Uuid, retry_id: Uuid) -> Result<()> {
         let entry = self
             .entries
             .get_mut(&swap_id)
@@ -392,7 +415,7 @@ where
                 entry.state.wire()
             );
         };
-        *phase = LivePhase::WaitingRetry;
+        *phase = LivePhase::WaitingRetry(retry_id);
         self.emitter.emit(EngineEvent::SwapDriverTransition(
             entry
                 .identity
@@ -401,7 +424,7 @@ where
         Ok(())
     }
 
-    fn wake_retry(&mut self, swap_id: Uuid) -> Result<DriverIdentity> {
+    fn wake_retry(&mut self, swap_id: Uuid, expected: Uuid) -> Result<()> {
         let entry = self
             .entries
             .get_mut(&swap_id)
@@ -412,16 +435,18 @@ where
         if *phase == LivePhase::WakingFromRetry {
             bail!("Swap {swap_id} is already resuming from retry backoff");
         }
-        anyhow::ensure!(
-            *phase == LivePhase::WaitingRetry,
-            "Swap {swap_id} already has a driver and is not waiting to retry"
-        );
+        let LivePhase::WaitingRetry(retry_id) = *phase else {
+            bail!("Swap {swap_id} already has a driver and is not waiting to retry");
+        };
+        if expected != retry_id {
+            bail!("This retry wait has ended. Check the current swap before retrying.");
+        }
         entry
             .retry_wake
             .unbounded_send(())
             .map_err(|_| anyhow::anyhow!("Swap {swap_id}'s retry task has already stopped"))?;
         *phase = LivePhase::WakingFromRetry;
-        Ok(entry.identity)
+        Ok(())
     }
 
     fn finish_retry(&mut self, swap_id: Uuid) -> Result<()> {
@@ -430,7 +455,7 @@ where
             .get_mut(&swap_id)
             .with_context(|| format!("Swap {swap_id} has no retrying driver"))?;
         let EntryState::Live {
-            phase: phase @ (LivePhase::WaitingRetry | LivePhase::WakingFromRetry),
+            phase: phase @ (LivePhase::WaitingRetry(_) | LivePhase::WakingFromRetry),
             ..
         } = &mut entry.state
         else {
@@ -443,11 +468,27 @@ where
         Ok(())
     }
 
-    fn cancel(&mut self, swap_id: Uuid) -> Result<()> {
-        let entry = self
+    fn snapshot(&self) -> Vec<SwapDriverSnapshot> {
+        let mut snapshot = self
             .entries
-            .get_mut(&swap_id)
-            .with_context(|| format!("Swap {swap_id} has no running driver"))?;
+            .values()
+            .map(|entry| entry.identity.snapshot(entry.state.wire()))
+            .collect::<Vec<_>>();
+        snapshot.sort_unstable_by(|left, right| left.swap_id.cmp(&right.swap_id));
+        snapshot
+    }
+
+    fn cancel(&mut self, swap_id: Uuid, run_id: Option<Uuid>, setup: bool) -> Result<()> {
+        let entry = self.entries.get_mut(&swap_id);
+        if run_id.is_some() && entry.as_ref().map(|driver| driver.identity.run_id) != run_id {
+            bail!(super::StaleDriver);
+        }
+        let entry = entry.with_context(|| format!("Swap {swap_id} has no running driver"))?;
+        if setup
+            && matches!(&entry.state, EntryState::Live { phase, .. } if *phase != LivePhase::Initiating)
+        {
+            bail!(super::SwapStarted);
+        }
         let cancel = match std::mem::replace(&mut entry.state, EntryState::Stopping) {
             EntryState::Live { cancel, .. } if !cancel.is_canceled() => cancel,
             live @ EntryState::Live { .. } => {

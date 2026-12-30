@@ -159,17 +159,10 @@ pub async fn initialize_context(
     testnet: bool,
     state: tauri::State<'_, State>,
 ) -> Result<(), String> {
-    // We want to prevent multiple initializations at the same time
-    let _context_lock = state
-        .context_lock
-        .try_lock()
-        .map_err(|_| "Context is already being initialized".to_string())?;
-
-    // Fail if the context is already initialized
-    // TODO: Maybe skip the stuff below if one of the context fields is already initialized?
-    // if context_lock.is_some() {
-    //     return Err("Context is already initialized".to_string());
-    // }
+    let mut initialization = state.context_lock.lock().await;
+    if let Some(result) = &*initialization {
+        return result.clone();
+    }
 
     // Get tauri handle from the state
     let tauri_handle = state.handle.clone();
@@ -192,7 +185,7 @@ pub async fn initialize_context(
         .build(state.context())
         .await;
 
-    match context_result {
+    let result = match context_result {
         Ok(()) => {
             tracing::info!("Context initialized");
             Ok(())
@@ -201,7 +194,9 @@ pub async fn initialize_context(
             tracing::error!(error = ?e, "Failed to initialize context");
             Err(e.to_string())
         }
-    }
+    };
+    *initialization = Some(result.clone());
+    result
 }
 
 #[tauri::command]
