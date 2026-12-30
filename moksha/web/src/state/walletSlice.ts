@@ -30,8 +30,9 @@ export interface WalletState {
   bitcoin: BitcoinWalletStatus | null;
   lastKnownBalance: { address: string; sats: number } | null;
   walletSetup: WalletSetupRequest | null;
-  walletSetupInProgress: boolean;
+  walletSetupWait: "preparing" | "generating" | "opening" | null;
   walletSetupError: string | null;
+  storeLost: boolean;
   walletOperations: Partial<
     Record<WalletOperationKind, WalletOperationOutcome>
   >;
@@ -43,8 +44,9 @@ const initialState: WalletState = {
   bitcoin: null,
   lastKnownBalance: null,
   walletSetup: null,
-  walletSetupInProgress: false,
+  walletSetupWait: null,
   walletSetupError: null,
+  storeLost: false,
   walletOperations: {},
   activeWalletOperation: null,
 };
@@ -84,13 +86,19 @@ export const walletSlice = createSlice({
       slice.wallet = action.payload;
       slice.bitcoin = null;
       slice.walletSetup = null;
-      slice.walletSetupInProgress = false;
+      slice.walletSetupWait = null;
       slice.walletSetupError = null;
       slice.walletOperations = {};
     },
+    walletStoreLost(slice) {
+      slice.storeLost = true;
+    },
     walletSetupFailed(slice, action: PayloadAction<string>) {
-      slice.walletSetupInProgress = false;
+      slice.walletSetupWait = null;
       slice.walletSetupError = action.payload;
+    },
+    walletSetupAnswerResent(slice) {
+      slice.walletSetupError = null;
     },
   },
   extraReducers: (builder) =>
@@ -99,7 +107,8 @@ export const walletSlice = createSlice({
         slice.walletSetupError = action.payload;
       })
       .addCase(engineDeathReceived, (slice) => {
-        slice.walletSetupInProgress = false;
+        slice.walletSetup = null;
+        slice.walletSetupWait = null;
         slice.activeWalletOperation = null;
       })
       .addMatcher(onEngine("WalletSetup"), (slice, action) => {
@@ -107,17 +116,27 @@ export const walletSlice = createSlice({
 
         if (!request.answered) {
           slice.walletSetup = request;
-          slice.walletSetupInProgress = false;
+          slice.walletSetupWait = null;
           slice.walletSetupError = null;
           return;
         }
 
-        if (slice.walletSetup?.request_id === request.request_id) {
-          slice.walletSetup = null;
-          slice.walletSetupInProgress =
-            request.step.type === "BackupSeed" ||
-            (request.step.type === "SeedDetails" &&
-              request.step.content.route !== WalletSetupRoute.New);
+        if (slice.walletSetup?.request_id !== request.request_id) return;
+        slice.walletSetup = null;
+        switch (request.step.type) {
+          case "Introduction":
+          case "ChooseSeed":
+            slice.walletSetupWait = "preparing";
+            break;
+          case "SeedDetails":
+            slice.walletSetupWait =
+              request.step.content.route === WalletSetupRoute.New
+                ? "generating"
+                : "opening";
+            break;
+          case "BackupSeed":
+            slice.walletSetupWait = "opening";
+            break;
         }
       })
       .addMatcher(onEngine("BitcoinWalletStatus"), (slice, action) => {
@@ -134,6 +153,14 @@ export const walletSlice = createSlice({
         const { operation } = action.payload.event;
         slice.activeWalletOperation = operation;
         delete slice.walletOperations[operation];
+        if (
+          operation === WalletOperationKind.Setup &&
+          slice.wallet === null &&
+          slice.walletSetupError !== null
+        ) {
+          slice.walletSetupError = null;
+          slice.walletSetupWait = "preparing";
+        }
         if (operation === WalletOperationKind.Sync) {
           delete slice.walletOperations[WalletOperationKind.Setup];
         }
@@ -156,7 +183,7 @@ export const walletSlice = createSlice({
         }
 
         slice.walletSetup = null;
-        slice.walletSetupInProgress = false;
+        slice.walletSetupWait = null;
         if (outcome.type === "Failed") {
           if (slice.wallet != null) {
             slice.walletSetupError = null;
@@ -172,22 +199,29 @@ export const walletSlice = createSlice({
     selectBitcoinStatus: (slice) => slice.bitcoin,
     selectLastKnownBalance: (slice) => slice.lastKnownBalance,
     selectWalletSetup: (slice) => slice.walletSetup,
-    selectWalletSetupInProgress: (slice) => slice.walletSetupInProgress,
+    selectWalletSetupWait: (slice) => slice.walletSetupWait,
+    selectWalletSetupInProgress: (slice) => slice.walletSetupWait !== null,
     selectWalletScreensEnabled: (slice) =>
       slice.wallet !== null &&
       slice.walletSetup === null &&
-      !slice.walletSetupInProgress,
+      slice.walletSetupWait === null,
+    selectWalletStoreLost: (slice) => slice.storeLost,
     selectWalletSetupError: (slice) => slice.walletSetupError,
     selectWalletSetupShown: (slice) =>
       slice.walletSetup !== null ||
-      slice.walletSetupInProgress ||
+      slice.walletSetupWait !== null ||
       (slice.wallet === null && slice.walletSetupError !== null),
     selectWalletOperations: (slice) => slice.walletOperations,
     selectActiveWalletOperation: (slice) => slice.activeWalletOperation,
   },
 });
 
-export const { walletReady, walletSetupFailed } = walletSlice.actions;
+export const {
+  walletReady,
+  walletSetupAnswerResent,
+  walletSetupFailed,
+  walletStoreLost,
+} = walletSlice.actions;
 
 export function automaticSetupAnswer(
   request: WalletSetupRequest,
@@ -206,9 +240,11 @@ export const {
   selectBitcoinStatus,
   selectLastKnownBalance,
   selectWalletSetup,
+  selectWalletSetupWait,
   selectWalletSetupInProgress,
   selectWalletScreensEnabled,
   selectWalletSetupError,
+  selectWalletStoreLost,
   selectWalletSetupShown,
   selectWalletOperations,
   selectActiveWalletOperation,

@@ -24,9 +24,9 @@ import { swapsSlice } from "@/state/swapsSlice";
 import engineQueriesReducer from "@/state/engineQueriesSlice";
 import { engineResourcesSlice } from "@/features/diagnostics/engineResourcesSlice";
 import { browserSettingsSlice } from "@/state/browserSettingsSlice";
-import { walletReady, walletSlice } from "@/state/walletSlice";
+import { walletReady, walletSetupFailed, walletSlice, walletStoreLost } from "@/state/walletSlice";
 import { widgetSlice } from "@/state/widgetSlice";
-import { historySlice } from "@/state/historySlice";
+import { historySlice, pastSwapsSlice } from "@/state/historySlice";
 import { walletSyncSlice } from "@/state/walletSyncSlice";
 import { devAlertsSlice } from "@/state/devAlertsSlice";
 import { releaseSlice } from "@/state/releaseSlice";
@@ -35,6 +35,7 @@ import {
   WalletSetupRoute,
   type WalletSetupStep,
 } from "gui-shared/models";
+import { retryWalletSetup, startAfterStoreLoss } from "@/engine-client/engine";
 import BrowserTakerPage from "./BrowserTakerPage";
 import { SETTINGS_TABS, settingsHash } from "./routes";
 
@@ -48,6 +49,8 @@ vi.mock("@/state/store", async () => ({
   useBrowserSelector: (await import("react-redux")).useSelector,
 }));
 vi.mock("@/engine-client/engine", () => ({
+  retryWalletSetup: vi.fn(async () => {}),
+  startAfterStoreLoss: vi.fn(async () => {}),
   sendCommand: vi.fn(async () => {}),
   reloadEngine: vi.fn(async () => {}),
   closeWallet: vi.fn(async () => {}),
@@ -69,6 +72,7 @@ function makeStore() {
       captcha: captchaSlice.reducer,
       maker: makerSlice.reducer,
       history: historySlice.reducer,
+      pastSwaps: pastSwapsSlice.reducer,
       wallet: walletSlice.reducer,
       walletSync: walletSyncSlice.reducer,
       devAlerts: devAlertsSlice.reducer,
@@ -92,7 +96,7 @@ let unmount = () => {};
 async function render(
   hash: string,
   load: Parameters<typeof engineLoadChanged>[0] = { phase: "ready" },
-  setup?: WalletSetupStep,
+  setup?: WalletSetupStep | null,
 ) {
   window.history.replaceState(null, "", `/${hash}`);
   const store = makeStore();
@@ -106,7 +110,7 @@ async function render(
         peer_id: "peer",
       }),
     );
-  else
+  else if (setup !== null)
     store.dispatch(
       engineEvent({
         channelName: "WalletSetup",
@@ -306,6 +310,7 @@ it("shows the open swaps in the status bar and not in the header", async () => {
               swap_id: "saved-swap",
               btc_amount: 100_000,
               xmr_amount: 2_000_000_000_000,
+              maker_peer_id: "maker",
               btc_lock_fee: 1_000,
               cancel_timelock: 72,
               punish_timelock: 144,
@@ -346,6 +351,34 @@ describe("the wallet setup", () => {
       )!.set!.call(input, text);
       input.dispatchEvent(new Event("input", { bubbles: true }));
     });
+
+  it("offers a retry only until the owner confirms wallet data loss", async () => {
+    const store = await render("", { phase: "ready" }, null);
+    await act(async () => {
+      store.dispatch(walletSetupFailed("The wallet store was lost"));
+    });
+    expect(item("wallet-setup-retry")).not.toBeNull();
+    await click("wallet-setup-retry");
+    expect(retryWalletSetup).toHaveBeenCalledWith();
+    await act(async () => {
+      store.dispatch(walletStoreLost());
+      store.dispatch(walletSetupFailed("Storage read failed"));
+    });
+    expect(item("wallet-setup-retry")).toBeNull();
+    expect(item("wallet-setup-error")?.textContent).toContain("Wallet data lost");
+    expect(item("wallet-setup-error")?.querySelector("details")?.open).toBe(false);
+    expect(item("wallet-setup-widget")).toBeNull();
+    expect(item("wallet-setup-error")?.textContent).toContain("backup");
+    expect(item("wallet-setup-error")?.contains(item("wallet-store-reset"))).toBe(true);
+    expect(item("wallet-setup-error")?.querySelector("details")?.textContent).toContain("Storage read failed");
+    await click("app-settings-open");
+    expect(item("app-setup-layer")?.hidden).toBe(true);
+    await click("app-page-back");
+    expect(item("app-setup-layer")?.hidden).toBe(false);
+    expect(item("wallet-setup-retry")).toBeNull();
+    await click("wallet-store-reset");
+    expect(startAfterStoreLoss).toHaveBeenCalledOnce();
+  });
 
   it("takes the content area under the tab row, with Settings and the status bar usable", async () => {
     await render("", { phase: "ready" }, {
@@ -411,3 +444,42 @@ describe("the wallet setup", () => {
     expect(item("seed-words")?.textContent).toContain("absurd");
   });
 });
+
+it.each(["#settings/wallet", "#history", "#wallet"])(
+  "shows the reload action on %s if the background stops",
+  async (hash) => {
+    const store = await render(hash);
+    await act(async () =>
+      store.dispatch(
+        engineDeathReceived({ reason: "The engine failed" }),
+      ),
+    );
+    expect(
+      document.querySelectorAll('[data-testid="engine-died-reload"]'),
+    ).toHaveLength(1);
+    expect(
+      document.querySelector('[data-testid="engine-died-dialog"]')?.textContent,
+    ).toContain("The engine failed");
+  },
+);
+
+it.each(["starting", "ready"] as const)(
+  "offers a tab reload when the wallet connection is lost while %s",
+  async (phase) => {
+    const store = await render("#settings/wallet", { phase });
+    await act(async () =>
+      store.dispatch(
+        engineDeathReceived({ reason: "Port closed", connectionLost: true }),
+      ),
+    );
+    expect(main().textContent).toContain("Connection lost");
+    expect(main().textContent).toContain("Port closed");
+    expect(main().querySelector("img")).toBeNull();
+    expect(main().querySelector('[data-testid="engine-died-reload"]')?.textContent).toContain("Reload tab");
+    expect(main().textContent).not.toContain("The engine stopped");
+    expect(main().textContent).not.toContain("Engine crashes");
+    expect(inMain("engine-died-reload")).toBe(true);
+    for (const id of ["engine-died-recovery", "engine-died-ignore", "bitcoin-balance"])
+      expect(document.querySelector(`[data-testid="${id}"]`)).toBeNull();
+  },
+);

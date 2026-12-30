@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { configureStore, type UnknownAction } from "@reduxjs/toolkit";
+import { combineReducers, configureStore, type UnknownAction } from "@reduxjs/toolkit";
 import {
   type PastSwapRow,
   type ResumableSwap,
@@ -16,6 +16,7 @@ import { widgetSnapshot } from "./widgetSnapshot";
 import {
   historySlice,
   pastSwapsReloaded,
+  pastSwapsSlice,
   selectNoSwapStarted,
 } from "./historySlice";
 import engineQueriesReducer, {
@@ -49,11 +50,48 @@ const transactions: WalletTransaction[] = [
 ];
 
 describe("historySlice", () => {
+  it("does not republish transactions when a past swap page arrives", () => {
+    const before = reduce(
+      undefined,
+      engineEvent({ channelName: "WalletTransactions", event: transactions }),
+    );
+    const after = reduce(
+      before,
+      engineEvent({
+        channelName: "PastSwaps",
+        event: { swaps: [pastSwap("newest", 3)], offset: 0 },
+      }),
+    );
+    expect(after).toBe(before);
+  });
+
+  it("requests a fresh history when pages overlap before the driver reports completion", () => {
+    const first = pastSwap("first", 3);
+    const second = pastSwap("second", 2);
+    const prefix = pastSwapsSlice.reducer(
+      undefined,
+      engineEvent({
+        channelName: "PastSwaps",
+        event: { swaps: [first, second], offset: 0, next_offset: 2 },
+      }),
+    );
+    const shifted = pastSwapsSlice.reducer(
+      prefix,
+      engineEvent({
+        channelName: "PastSwaps",
+        event: { swaps: [pastSwap("older", 1), pastSwap("first", 0)], offset: 2 },
+      }),
+    );
+    expect(shifted.rows).toBe(prefix.rows);
+    expect(shifted.nextOffset).toBe(2);
+    expect(shifted.reloadPending).toBe(true);
+  });
+
   it("appends paginated history through the oldest entry", () => {
     const newest = pastSwap("newest", 3);
     const middle = pastSwap("middle", 2);
     const oldest = pastSwap("oldest", 1);
-    let state = reduce(
+    let state = pastSwapsSlice.reducer(
       undefined,
       engineEvent({
         channelName: "PastSwaps",
@@ -64,7 +102,7 @@ describe("historySlice", () => {
         },
       }),
     );
-    state = reduce(
+    state = pastSwapsSlice.reducer(
       state,
       engineEvent({
         channelName: "PastSwaps",
@@ -75,12 +113,12 @@ describe("historySlice", () => {
       }),
     );
 
-    expect(state.pastSwaps.map((row) => row.content.swap_id)).toEqual([
+    expect(state.rows.map((row) => row.content.swap_id)).toEqual([
       "newest",
       "middle",
       "oldest",
     ]);
-    expect(state.pastSwapsNextOffset).toBeUndefined();
+    expect(state.nextOffset).toBeUndefined();
   });
 
   it("takes the unfinished swaps and the transactions from their channels", () => {
@@ -97,12 +135,51 @@ describe("historySlice", () => {
     expect(state.walletTransactions).toEqual(transactions);
   });
 
+  it("keeps unchanged resumable lists out of wallet tab updates", () => {
+    const refresh = (event: ResumableSwap[]) =>
+      engineEvent({ channelName: "ResumableSwaps", event });
+    const empty = reduce(undefined, refresh([]));
+    expect(empty.resumableSwapsRead).toBe(true);
+    expect(reduce(empty, refresh([]))).toBe(empty);
+
+    const first = reduce(empty, refresh(resumable));
+    expect(first.resumableSwaps).toEqual(resumable);
+    expect(reduce(first, refresh(structuredClone(resumable)))).toBe(first);
+    const changed = structuredClone(resumable);
+    changed[0].content.swap_id = "another";
+    const updated = reduce(first, refresh(changed));
+    expect(updated.resumableSwaps).toEqual(changed);
+    expect(reduce(updated, refresh([])).resumableSwaps).toEqual([]);
+  });
+
+  it("keeps unchanged transaction refreshes out of wallet tab updates", () => {
+    const refresh = (event: WalletTransaction[]) =>
+      engineEvent({ channelName: "WalletTransactions", event });
+    const first = reduce(undefined, refresh(transactions));
+    const repeated = reduce(first, refresh(structuredClone(transactions)));
+    expect(repeated).toBe(first);
+
+    const updated = structuredClone(transactions);
+    updated[0].confirmation = {
+      type: "Confirmed",
+      content: { height: 2, time: 1 },
+    };
+    const changed = reduce(repeated, refresh(updated));
+    expect(changed.walletTransactions).toEqual(updated);
+    expect(changed).not.toBe(first);
+    expect(reduce(changed, refresh([])).walletTransactions).toEqual([]);
+  });
+
   it("forgets the history of the previous wallet, and the pages on a reload", () => {
-    let state = reduce(
+    const reduceHistory = combineReducers({
+      history: historySlice.reducer,
+      pastSwaps: pastSwapsSlice.reducer,
+    });
+    let state = reduceHistory(
       undefined,
       engineEvent({ channelName: "ResumableSwaps", event: resumable }),
     );
-    state = reduce(
+    state = reduceHistory(
       state,
       engineEvent({
         channelName: "PastSwaps",
@@ -110,13 +187,13 @@ describe("historySlice", () => {
       }),
     );
 
-    const reloaded = reduce(state, pastSwapsReloaded());
-    expect(reloaded.pastSwaps).toEqual([]);
-    expect(reloaded.pastSwapsNextOffset).toBe(0);
-    expect(reloaded.resumableSwaps).toEqual(resumable);
+    const reloaded = reduceHistory(state, pastSwapsReloaded());
+    expect(reloaded.pastSwaps.rows).toEqual([]);
+    expect(reloaded.pastSwaps.nextOffset).toBe(0);
+    expect(reloaded.history.resumableSwaps).toEqual(resumable);
 
     expect(
-      reduce(
+      reduceHistory(
         state,
         walletReady({
           fingerprint: "new-wallet",
@@ -125,7 +202,7 @@ describe("historySlice", () => {
           peer_id: "new-peer",
         }),
       ),
-    ).toEqual(reduce(undefined, { type: "init" }));
+    ).toEqual(reduceHistory(undefined, { type: "init" }));
   });
 });
 
@@ -210,6 +287,7 @@ describe("selectNoSwapStarted", () => {
         event: [
           {
             swap_id: "running",
+            run_id: "run",
             kind: SwapDriverKind.Resume,
             phase: SwapDriverPhase.Running,
           },
@@ -264,6 +342,7 @@ function transactionSwap(
 ): NonNullable<WalletTransaction["swap"]> {
   return {
     swap_id: swapId,
+    maker_peer_id: "maker",
     kind: SwapTransactionKind.BitcoinLock,
     btc_amount: 100_000,
     xmr_amount: 2_000_000_000_000,

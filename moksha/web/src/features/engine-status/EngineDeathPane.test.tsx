@@ -26,7 +26,7 @@ import BrowserTakerPage from "@/app/BrowserTakerPage";
 import { browserSettingsSlice } from "@/state/browserSettingsSlice";
 import { walletSlice } from "@/state/walletSlice";
 import { widgetSlice } from "@/state/widgetSlice";
-import { historySlice } from "@/state/historySlice";
+import { historySlice, pastSwapsSlice } from "@/state/historySlice";
 import { walletSyncSlice } from "@/state/walletSyncSlice";
 import { devAlertsSlice } from "@/state/devAlertsSlice";
 import { releaseSlice } from "@/state/releaseSlice";
@@ -54,6 +54,7 @@ function makeStore() {
       captcha: captchaSlice.reducer,
       maker: makerSlice.reducer,
       history: historySlice.reducer,
+      pastSwaps: pastSwapsSlice.reducer,
       wallet: walletSlice.reducer,
       walletSync: walletSyncSlice.reducer,
       devAlerts: devAlertsSlice.reducer,

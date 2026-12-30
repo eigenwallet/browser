@@ -8,6 +8,7 @@ import { configDefaults } from "vitest/config";
 import topLevelAwait from "vite-plugin-top-level-await";
 import tsconfigPaths from "vite-tsconfig-paths";
 import { firefoxExtension } from "./firefox-extension";
+import { chromeExtension } from "./chrome-extension";
 import { configuredMaker } from "./src/makerConfig";
 
 const BUILD_SUFFIX =
@@ -25,7 +26,16 @@ if (
   unsignedSetting !== "1"
 )
   throw new Error("MOKSHA_ALLOW_UNSIGNED_EXTENSION must be 0 or 1");
-const isFirefox = process.env.MOKSHA_BUILD_TARGET === "firefox";
+const buildTarget = process.env.MOKSHA_BUILD_TARGET;
+if (
+  buildTarget !== undefined &&
+  !["firefox", "chrome", "website"].includes(buildTarget)
+)
+  throw new Error("MOKSHA_BUILD_TARGET must be firefox, chrome or website");
+const isFirefox = buildTarget === "firefox";
+const isChrome = buildTarget === "chrome";
+const isExtension = isFirefox || isChrome;
+const extensionBrowser = isFirefox ? "firefox" : isChrome ? "chrome" : "";
 const walletSettings = extensionSettings();
 const walletDefines = {
   "import.meta.env.VITE_SITE_URL": JSON.stringify(walletSettings.siteUrl),
@@ -49,7 +59,7 @@ const OUT_ROOT =
     : path.resolve(__dirname, "../../target");
 const OUT_DIR = path.join(
   OUT_ROOT,
-  `moksha-${isFirefox ? "firefox" : "site"}${BUILD_SUFFIX}`,
+  `moksha-${isFirefox ? "firefox" : isChrome ? "chrome" : "site"}${BUILD_SUFFIX}`,
 );
 
 function e2eBuildDir(): string {
@@ -59,7 +69,7 @@ function e2eBuildDir(): string {
 }
 const ASSETS_DIR = "assets";
 const SITE_ROOT = path.resolve(__dirname, "site");
-const ROOT = isFirefox || process.env.VITEST ? __dirname : SITE_ROOT;
+const ROOT = isExtension || process.env.VITEST ? __dirname : SITE_ROOT;
 
 const MOKSHA_VERSION: string = JSON.parse(
   fs.readFileSync(path.resolve(__dirname, "package.json"), "utf8"),
@@ -146,17 +156,17 @@ function pruneExpiredAssets(): Plugin {
 }
 
 export default defineConfig({
-  appType: isFirefox ? "spa" : "mpa",
+  appType: isExtension ? "spa" : "mpa",
   root: ROOT,
   publicDir: path.resolve(__dirname, "public"),
-  base: isFirefox ? "./" : (process.env.VITE_BASE ?? "./"),
+  base: isExtension ? "./" : (process.env.VITE_BASE ?? "./"),
   define: {
-    ...(isFirefox ? walletDefines : {}),
+    ...(isExtension ? walletDefines : {}),
     "import.meta.env.VITE_ALLOW_UNSIGNED_EXTENSION": JSON.stringify(
-      !isFirefox && unsignedSetting === "1" ? "1" : "0",
+      !isExtension && unsignedSetting === "1" ? "1" : "0",
     ),
     "import.meta.env.VITE_GIT_COMMIT": JSON.stringify(BUILD_COMMIT),
-    "import.meta.env.VITE_FIREFOX_EXTENSION": JSON.stringify(isFirefox),
+    "import.meta.env.VITE_EXTENSION_BROWSER": JSON.stringify(extensionBrowser),
     "import.meta.env.VITE_EXTENSION_DEVELOPMENT": JSON.stringify(
       process.env.MOKSHA_EXTENSION_DEV === "1",
     ),
@@ -170,7 +180,7 @@ export default defineConfig({
         order: "pre",
         handler(html) {
           const script = '<script src="./canonical-url.js"></script>';
-          if (isFirefox)
+          if (isExtension)
             return html
               .replace(script, "")
               .replace(
@@ -205,9 +215,9 @@ export default defineConfig({
     }),
     tsconfigPaths({ root: __dirname }),
     topLevelAwait(),
-    ...(isFirefox
-      ? [firefoxExtension(ENGINE_DIR)]
-      : [swapSitePage(), pruneExpiredAssets()]),
+    ...(isFirefox ? [firefoxExtension(ENGINE_DIR)] : []),
+    ...(isChrome ? [chromeExtension(ENGINE_DIR)] : []),
+    ...(isExtension ? [] : [swapSitePage(), pruneExpiredAssets()]),
   ],
   test: {
     exclude: [...configDefaults.exclude, "**/.*"],
@@ -223,10 +233,12 @@ export default defineConfig({
   },
   build: {
     rollupOptions: {
-      input: isFirefox
+      input: isExtension
         ? {
             index: path.resolve(__dirname, "index.html"),
-            background: path.resolve(__dirname, "background.html"),
+            ...(isFirefox
+              ? { background: path.resolve(__dirname, "background.html") }
+              : { offscreen: path.resolve(__dirname, "offscreen.html") }),
             widget: path.resolve(__dirname, "widget.html"),
           }
         : {
@@ -235,7 +247,7 @@ export default defineConfig({
           },
     },
     outDir: OUT_DIR,
-    emptyOutDir: isFirefox,
+    emptyOutDir: isExtension,
     assetsDir: ASSETS_DIR,
   },
 });

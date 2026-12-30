@@ -122,7 +122,8 @@ function shortAddress(address: string): string {
 }
 
 function signedBitcoin(sats: number): string {
-  return `${sats < 0 ? "−" : "+"}${exactAmount(Math.abs(sats), 8)} BTC`;
+  const sign = sats < 0 ? "−" : sats > 0 ? "+" : "";
+  return `${sign}${exactAmount(Math.abs(sats), 8)} BTC`;
 }
 
 type ActivityEntry = {
@@ -141,16 +142,20 @@ type ActivityEntry = {
   explorerUrl: string;
 };
 
+function netSats(transaction: WalletTransaction): number {
+  return transaction.received_sats - transaction.sent_sats;
+}
+
 function bitcoinEntry(transaction: WalletTransaction): ActivityEntry {
   const { swap, txid } = transaction;
-  const spends = transaction.sent_sats > 0;
+  const net = netSats(transaction);
+  const spends = net <= 0;
   const address =
     transaction.address === undefined
       ? null
       : spends
         ? `to ${shortAddress(transaction.address)}`
         : shortAddress(transaction.address);
-  const net = transaction.received_sats - transaction.sent_sats;
   return {
     txid,
     ...(swap === undefined
@@ -205,6 +210,7 @@ function moneroRedeemEntry(
 
 function activityEntries(transactions: WalletTransaction[]): ActivityEntry[] {
   const entries = transactions.map(bitcoinEntry);
+  let pendingRedeems = 0;
   for (const { swap } of transactions) {
     const redeem = swap?.transactions.find(
       ({ kind }) => kind === SwapTransactionKind.MoneroRedeem,
@@ -218,15 +224,17 @@ function activityEntries(transactions: WalletTransaction[]): ActivityEntry[] {
     }
     const entry = moneroRedeemEntry(swap, redeem.txid);
     const { seconds } = entry;
-    const older =
-      seconds === undefined
-        ? 0
-        : entries.findIndex(
-            (other) =>
-              !other.pending &&
-              other.seconds !== undefined &&
-              other.seconds <= seconds,
-          );
+    if (seconds === undefined) {
+      entries.splice(pendingRedeems, 0, entry);
+      pendingRedeems++;
+      continue;
+    }
+    const older = entries.findIndex(
+      (other) =>
+        !other.pending &&
+        other.seconds !== undefined &&
+        other.seconds <= seconds,
+    );
     entries.splice(older === -1 ? entries.length : older, 0, entry);
   }
   return entries;
@@ -366,7 +374,7 @@ function TransactionDetailsDialog({
   onClose: () => void;
 }) {
   const { address, fee_sats: fee, txid } = transaction;
-  const spends = transaction.sent_sats > 0;
+  const spends = netSats(transaction) <= 0;
   return (
     <DetailsDialogFrame
       title="Transaction details"
@@ -446,6 +454,8 @@ function EntryDetailsDialog({
   );
 }
 
+const STACK_AMOUNT = "@container (max-width: 459px)";
+
 function activityColumns(
   now: Date,
   onOpen: (entry: ActivityEntry) => void,
@@ -456,7 +466,11 @@ function activityColumns(
       key: "transaction",
       title: "Transaction",
       render: (entry) => <EntryCell entry={entry} />,
-      narrow: { gridColumn: 1, gridRow: 1 },
+      narrow: {
+        gridColumn: 1,
+        gridRow: 1,
+        [STACK_AMOUNT]: { gridColumn: "1 / 3" },
+      },
     },
     {
       key: "amount",
@@ -476,7 +490,12 @@ function activityColumns(
           {amount}
         </Typography>
       ),
-      narrow: { gridColumn: 2, gridRow: 1, textAlign: "right" },
+      narrow: {
+        gridColumn: 2,
+        gridRow: 1,
+        textAlign: "right",
+        [STACK_AMOUNT]: { gridColumn: "1 / -1", gridRow: 3, textAlign: "left" },
+      },
     },
     {
       key: "actions",

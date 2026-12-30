@@ -2,6 +2,7 @@
 import { configureStore } from "@reduxjs/toolkit";
 import {
   WalletOperationKind,
+  WalletSetupRoute,
   type WalletSetupRequest,
 } from "gui-shared/models";
 import { persistReducer, persistStore } from "redux-persist";
@@ -15,6 +16,7 @@ import {
   PERSISTED_WALLET_FIELDS,
   walletReady,
   walletSetupFailed,
+  walletStoreLost,
   walletSlice,
   type WalletState,
 } from "./walletSlice";
@@ -98,7 +100,7 @@ describe("walletSlice", () => {
     );
 
     expect(state.walletSetup).toBeNull();
-    expect(state.walletSetupInProgress).toBe(true);
+    expect(state.walletSetupWait).toBe("opening");
     state = reduce(
       state,
       engineEvent({
@@ -117,7 +119,7 @@ describe("walletSlice", () => {
       }),
     );
 
-    expect(state.walletSetupInProgress).toBe(false);
+    expect(state.walletSetupWait).toBeNull();
     expect(state.activeWalletOperation).toBe(WalletOperationKind.Setup);
 
     state = reduce(
@@ -131,8 +133,51 @@ describe("walletSlice", () => {
       }),
     );
 
-    expect(state.walletSetupInProgress).toBe(false);
+    expect(state.walletSetupWait).toBeNull();
     expect(state.activeWalletOperation).toBeNull();
+  });
+
+  it("replaces a failed setup with a wait until the retry asks or fails", () => {
+    const operation = WalletOperationKind.Setup;
+    const start = engineEvent({
+      channelName: "WalletOperationStarted",
+      event: { operation },
+    });
+    const retry = reduce(reduce(undefined, walletSetupFailed("First")), start);
+    expect(retry.walletSetupError).toBeNull();
+    expect(retry.walletSetupWait).toBe("preparing");
+    expect(
+      walletSlice.selectors.selectWalletSetupShown({ wallet: retry }),
+    ).toBe(true);
+
+    const stopped = reduce(retry, engineDeathReceived({ reason: "crashed" }));
+    expect(stopped.walletSetupWait).toBeNull();
+    expect(stopped.activeWalletOperation).toBeNull();
+
+    const failed = reduce(
+      retry,
+      engineEvent({
+        channelName: "WalletOperationFinished",
+        event: {
+          operation,
+          outcome: { type: "Failed", content: { error: "Second" } },
+        },
+      }),
+    );
+    expect(failed.walletSetupWait).toBeNull();
+    expect(failed.walletSetupError).toBe("Second");
+    const request = {
+      request_id: "retry",
+      answered: false,
+      step: { type: "ChooseSeed", content: { wallets: [] } },
+    } satisfies WalletSetupRequest;
+    const asked = reduce(
+      reduce(failed, start),
+      engineEvent({ channelName: "WalletSetup", event: request }),
+    );
+    expect(asked.walletSetupWait).toBeNull();
+    expect(asked.walletSetup).toEqual(request);
+    expect(asked.walletSetupError).toBeNull();
   });
 
   it("treats a post-open setup failure as a retryable synchronization failure", () => {
@@ -206,9 +251,9 @@ describe("walletSlice", () => {
     state = reduce(state, walletSetupFailed("The storage refused the wallet"));
     expect(state.walletSetupError).toBe("The storage refused the wallet");
 
-    state = { ...state, walletSetupInProgress: true };
+    state = { ...state, walletSetupWait: "opening" };
     state = reduce(state, engineDeathReceived({ reason: "crashed" }));
-    expect(state.walletSetupInProgress).toBe(false);
+    expect(state.walletSetupWait).toBeNull();
     expect(state.activeWalletOperation).toBeNull();
   });
 });
@@ -227,7 +272,7 @@ describe("wallet tabs", () => {
     expect(tabs(reduce(undefined, { type: "none" }))).toBe(false);
     expect(tabs(open)).toBe(true);
     expect(tabs({ ...open, walletSetup: setup })).toBe(false);
-    expect(tabs({ ...open, walletSetupInProgress: true })).toBe(false);
+    expect(tabs({ ...open, walletSetupWait: "opening" })).toBe(false);
     expect(
       tabs(reduce(open, engineDeathReceived({ reason: "crashed" }))),
     ).toBe(true);
@@ -241,11 +286,54 @@ describe("wallet tabs", () => {
     expect(shown(none)).toBe(false);
     expect(shown(open)).toBe(false);
     expect(shown({ ...none, walletSetup: setup })).toBe(true);
-    expect(shown({ ...none, walletSetupInProgress: true })).toBe(true);
+    expect(shown({ ...none, walletSetupWait: "opening" })).toBe(true);
     const failed = reduce(none, walletSetupFailed("The storage refused it"));
     expect(shown(failed)).toBe(true);
     expect(shown({ ...failed, wallet: open.wallet })).toBe(false);
   });
+
+  it("reopens the wallet tabs when the engine dies during a setup question", () => {
+    const open = reduce(undefined, walletReady(wallet));
+    const asking = reduce(
+      open,
+      engineEvent({ channelName: "WalletSetup", event: setup }),
+    );
+    expect(tabs(asking)).toBe(false);
+    const stopped = reduce(asking, engineDeathReceived({ reason: "crashed" }));
+    expect(stopped.walletSetup).toBeNull();
+    expect(tabs(stopped)).toBe(true);
+  });
+
+  it.each<WalletSetupRequest["step"]>([
+    { type: "Introduction" },
+    { type: "ChooseSeed", content: { wallets: [] } },
+    {
+      type: "SeedDetails",
+      content: { route: WalletSetupRoute.New, wallets: [] },
+    },
+  ])(
+    "keeps the setup wizard visible after $type until the next question",
+    (step) => {
+      const open = reduce(undefined, walletReady(wallet));
+      const question = (answered: boolean) =>
+        engineEvent({
+          channelName: "WalletSetup",
+          event: { request_id: "one", step, answered },
+        });
+      const waiting = reduce(reduce(open, question(false)), question(true));
+      expect(waiting.walletSetup).toBeNull();
+      expect(tabs(waiting)).toBe(false);
+      expect(
+        walletSlice.selectors.selectWalletSetupShown({ wallet: waiting }),
+      ).toBe(true);
+      const next = reduce(
+        waiting,
+        engineEvent({ channelName: "WalletSetup", event: setup }),
+      );
+      expect(next.walletSetupWait).toBeNull();
+      expect(next.walletSetup).toEqual(setup);
+    },
+  );
 });
 
 describe("saved wallet state", () => {
@@ -284,6 +372,7 @@ describe("saved wallet state", () => {
     first.store.dispatch(
       engineEvent({ channelName: "BitcoinWalletStatus", event: status }),
     );
+    first.store.dispatch(walletStoreLost());
     await first.persistor.flush();
 
     const reloaded = create();
@@ -295,6 +384,7 @@ describe("saved wallet state", () => {
     });
     expect(state.wallet).toBeNull();
     expect(state.bitcoin).toBeNull();
+    expect(state.storeLost).toBe(false);
     expect(PERSISTED_WALLET_FIELDS).toEqual(["lastKnownBalance"]);
   });
 });
@@ -312,6 +402,7 @@ it("gives a widget a token of the wallet, without its setup, its seed or its sav
     }),
   );
   store.dispatch(walletSetupFailed("secret setup failure"));
+  store.dispatch(walletStoreLost());
   const snapshot = widgetSnapshot(store.getState(), {
     makerPeer: "maker-peer",
     ownsSwap: () => true,

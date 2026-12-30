@@ -2,11 +2,13 @@
 import { configureStore } from "@reduxjs/toolkit";
 import {
   BitcoinLockEstimatePurpose,
+  ConnectionStatus,
   SwapDriverKind,
   SwapDriverPhase,
   SwapSetupErrorKind,
 } from "gui-shared/models";
 import {
+  connectionChangeReceived,
   p2pReducer,
   ratesReducer,
   rpcReducer,
@@ -21,6 +23,7 @@ import { SwapPage } from "@/features/swap/swapPageViews";
 import { WebsiteStartSync } from "./WebsiteStartSync";
 import {
   swapCardsSlice,
+  swapStartErrorChanged,
   websiteStartHeld,
 } from "@/state/swapCardsSlice";
 import { swapsSlice } from "@/state/swapsSlice";
@@ -36,6 +39,7 @@ import { captchaSetAside, captchaSlice } from "@/state/captchaSlice";
 import { walletSlice } from "@/state/walletSlice";
 import { widgetSlice } from "@/state/widgetSlice";
 import { browserSettingsSlice } from "@/state/browserSettingsSlice";
+import { openWallet } from "@/widgetTransport";
 import { sendCommand } from "@/engine-client/engine";
 import { EngineCommandError } from "@/protocol/swapSetupErrors";
 import { useEngine } from "@/engine-client/useEngine";
@@ -47,6 +51,7 @@ vi.mock("@/state/store", async () => ({
 }));
 vi.mock("@/engine-client/engine", () => ({
   sendCommand: vi.fn(),
+  cancelSetup: vi.fn(async () => {}),
   cancelSwap: vi.fn(async () => {}),
   resumeSwap: vi.fn(async () => {}),
   requestAutoResume: vi.fn(),
@@ -75,7 +80,7 @@ const estimate = {
   fee_sats: 1_000,
 };
 
-function shop() {
+function shop(withQuote = true) {
   const store = configureStore({
     reducer: {
       engine: engineSlice.reducer,
@@ -113,6 +118,7 @@ function shop() {
       event: { maker: MAKER, peer_id: PEER },
     }),
   );
+  if (!withQuote) return store;
   store.dispatch(
     engineEvent({
       channelName: "MakerQuote",
@@ -218,6 +224,7 @@ it("keeps a held start through a page change and shows how it ended", async () =
           event: [
             {
               swap_id: "resumed",
+              run_id: "run",
               kind: SwapDriverKind.Resume,
               phase: SwapDriverPhase.Running,
             },
@@ -241,6 +248,42 @@ it("keeps a held start through a page change and shows how it ended", async () =
     expect(
       document.body.querySelector('[data-testid="swap-setup-failure-dialog"]'),
     ).toBeNull();
+  } finally {
+    await view.stop();
+  }
+});
+
+it.each([
+  [SwapSetupErrorKind.SetupInterrupted, "Try again"],
+  [SwapSetupErrorKind.ExtensionDisconnected, "Open extension"],
+] as const)("handles %s without submitting another swap", async (kind, label) => {
+  vi.mocked(openWallet).mockClear();
+  vi.mocked(sendCommand).mockImplementation((command) =>
+    command.cmd === "start_swap"
+      ? Promise.reject(new EngineCommandError("Stopped", kind))
+      : Promise.resolve(),
+  );
+  const view = await page(shop(), <Page />);
+  try {
+    await act(async () => startButton(view.element)!.click());
+    const action = document.querySelector<HTMLButtonElement>(
+      '[data-testid="swap-setup-failure-action"]',
+    )!;
+    expect(action.textContent).toBe(label);
+    await act(async () => {
+      action.click();
+      await new Promise(requestAnimationFrame);
+    });
+    if (kind === SwapSetupErrorKind.SetupInterrupted) {
+      expect(document.activeElement).toBe(startButton(view.element));
+      expect(openWallet).not.toHaveBeenCalled();
+    } else {
+      expect(openWallet).toHaveBeenCalledOnce();
+    }
+    const starts = vi.mocked(sendCommand).mock.calls.filter(
+      ([command]) => command.cmd === "start_swap",
+    );
+    expect(starts).toHaveLength(1);
   } finally {
     await view.stop();
   }
@@ -302,14 +345,14 @@ it("keeps the wallet syncing for a held start on every page", async () => {
   }
 });
 
-it("opens a set-aside CAPTCHA from the swap form", async () => {
-  const store = shop();
+function setAsideCaptcha(store: ReturnType<typeof shop>) {
   store.dispatch(
     engineEvent({
       channelName: "CaptchaChallenge",
       event: {
         request_id: "swap",
         site_key: "site-key",
+        maker_address: "/dns4/maker.test/tcp/443/wss/p2p/12D3KooWMaker",
         timeout_secs: 120,
         required: true,
         other_methods_running: false,
@@ -317,6 +360,62 @@ it("opens a set-aside CAPTCHA from the swap form", async () => {
     }),
   );
   store.dispatch(captchaSetAside({ request_id: "swap", starts: [] }));
+}
+
+it.each([
+  "maker-subscription-error",
+  "maker-disconnected",
+  "captcha-solve",
+])("returns focus to %s without activating it", async (target) => {
+  const store = shop(target === "captcha-solve");
+  if (target === "captcha-solve") {
+    setAsideCaptcha(store);
+  } else if (target === "maker-disconnected") {
+    store.dispatch(
+      connectionChangeReceived({
+        peer_id: PEER,
+        change: { type: "Connection", content: ConnectionStatus.Disconnected },
+      }),
+    );
+  } else {
+    const request = { maker: MAKER, request_id: "retry" };
+    store.dispatch(makerSlice.actions.makerSubscriptionRequested(request));
+    store.dispatch(
+      makerSlice.actions.makerSubscriptionFailed({ ...request, error: "Offline" }),
+    );
+  }
+  store.dispatch(
+    swapStartErrorChanged({ kind: SwapSetupErrorKind.SetupInterrupted, details: null }),
+  );
+  const view = await page(store, <Page />);
+  try {
+    const before = store.getState();
+    const panel = view.element.querySelector<HTMLElement>(
+      `[data-testid="${target}"]`,
+    )!;
+    const button = panel.matches("button") ? panel : panel.querySelector("button");
+    const retry = document.querySelector<HTMLButtonElement>(
+      '[data-testid="swap-setup-failure-action"]',
+    )!;
+    expect(retry.textContent).toBe("Try again");
+    await act(async () => {
+      retry.click();
+      await new Promise(requestAnimationFrame);
+    });
+    expect(document.activeElement).toBe(button);
+    expect(store.getState().maker.makerSubscription).toBe(
+      before.maker.makerSubscription,
+    );
+    expect(store.getState().captcha.captchaAside).toBe(before.captcha.captchaAside);
+    expect(sendCommand).not.toHaveBeenCalled();
+  } finally {
+    await view.stop();
+  }
+});
+
+it("opens a set-aside CAPTCHA from the swap form", async () => {
+  const store = shop();
+  setAsideCaptcha(store);
   const view = await page(store, <Page />);
   try {
     const solve = view.element.querySelector<HTMLButtonElement>(

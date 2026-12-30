@@ -41,27 +41,21 @@ vi.mock("@/state/store", () => ({
     selector(stored.state),
 }));
 
+let root: Root;
+
 beforeEach(() => {
+  const element = document.createElement("div");
+  document.body.append(element);
+  root = createRoot(element);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   stored.state.history = { resumableSwaps: [], walletTransactions: [] };
   stored.state.swaps = { drivers: {} };
 });
-const roots: Root[] = [];
 afterEach(async () => {
-  await act(async () => {
-    for (const root of roots.splice(0)) root.unmount();
-  });
+  await act(async () => root.unmount());
+  document.body.replaceChildren();
   vi.unstubAllGlobals();
 });
-
-function mount() {
-  document.body.innerHTML = "";
-  const element = document.createElement("div");
-  document.body.append(element);
-  const root = createRoot(element);
-  roots.push(root);
-  return root;
-}
 
 const finished: PastSwap = {
   swap_id: "finished-swap",
@@ -98,13 +92,19 @@ const unreadable = {
   error: "Completed swap has no state containing its agreed amounts",
 };
 
-async function history(swaps: Parameters<typeof PastSwapHistory>[0]["swaps"]) {
-  const root = mount();
+type HistoryProps = Parameters<typeof PastSwapHistory>[0];
+
+async function history(
+  swaps: HistoryProps["swaps"],
+  status: HistoryProps["status"] = { type: "ready" },
+  hasMore = false,
+) {
   await act(async () =>
     root.render(
       <PastSwapHistory
         swaps={swaps}
-        status={{ type: "ready" }}
+        status={status}
+        hasMore={hasMore}
         onRetry={() => {}}
       />,
     ),
@@ -118,7 +118,6 @@ async function click(selector: string) {
 async function details(
   swap: Parameters<typeof SwapRecordDetailsDialog>[0]["swap"],
 ) {
-  const root = mount();
   await act(async () =>
     root.render(
       <SwapRecordDetailsDialog swap={swap} open onClose={() => {}} />,
@@ -359,8 +358,88 @@ describe("PastSwapHistory", () => {
     ).toEqual(["Copy swap ID"]);
   });
 
+  const pending = {
+    type: "pending",
+    request_id: "older",
+    response_received: false,
+  } as const;
+  const other = { type: "Readable", content: refunded } as const;
+  const selected = { type: "Readable", content: finished } as const;
+  const dialog = () => document.querySelector('[role="dialog"]');
+
+  async function openBeforeReload() {
+    await history([other, selected]);
+    await click('[data-testid="past-swap-details-open-finished-swap"]');
+    expect(dialog()?.textContent).toContain("4receive-address");
+  }
+
+  it("keeps the dialog but no old fields while loading the selected swap", async () => {
+    await openBeforeReload();
+    const frame = dialog();
+    await history([], pending);
+    expect(dialog()).toBe(frame);
+    expect(frame?.textContent).toContain("Loading swap details");
+    expect(frame?.textContent).not.toContain("4receive-address");
+    await history([other], { type: "ready" }, true);
+    expect(dialog()).toBe(frame);
+    expect(frame?.contains(document.activeElement)).toBe(true);
+    await history([
+      other,
+      {
+        type: "Readable",
+        content: { ...finished, monero_receive_address: "4new-address" },
+      },
+    ]);
+    expect(dialog()).toBe(frame);
+    expect(frame?.textContent).toContain("4new-address");
+    expect(frame?.textContent).not.toContain("4receive-address");
+
+    await act(async () =>
+      [...frame!.querySelectorAll("button")]
+        .find((button) => button.textContent === "Done")!
+        .click(),
+    );
+    await untilDialogGone();
+    expect(document.activeElement).toBe(
+      document.querySelector('[data-testid="past-swap-details-open-finished-swap"]'),
+    );
+  });
+
+  it.each(["removed", "unreadable", "failed", "closed"])(
+    "forgets the selection when the swap is %s during refresh",
+    async (outcome) => {
+      await openBeforeReload();
+      await history([other], pending);
+      expect(dialog()).not.toBeNull();
+      if (outcome === "closed") {
+        await act(async () =>
+          [...dialog()!.querySelectorAll("button")]
+            .find((button) => button.textContent === "Done")!
+            .click(),
+        );
+      } else if (outcome === "unreadable") {
+        await history(
+          [
+            other,
+            {
+              type: "Unreadable",
+              content: { ...unreadable, swap_id: finished.swap_id },
+            },
+          ],
+          pending,
+        );
+      } else if (outcome === "failed") {
+        await history([other], { type: "failed", error: "read failed" }, true);
+      } else {
+        await history([other]);
+      }
+      await untilDialogGone();
+      await history([other, selected]);
+      expect(dialog()).toBeNull();
+    },
+  );
+
   it("shows the swap of the open details as the list has it now", async () => {
-    const root = mount();
     const render = (swap: PastSwap) =>
       act(async () =>
         root.render(
@@ -389,6 +468,7 @@ const ready = (swap_id: string, updatedAt: string): ResumableSwap => ({
     swap_id,
     btc_amount: 50_000,
     xmr_amount: 1_000_000_000_000,
+    maker_peer_id: "maker",
     btc_lock_fee: 1_000,
     cancel_timelock: 20,
     punish_timelock: 40,
@@ -408,6 +488,7 @@ const lock = (
   confirmation: { type: "Unconfirmed", content: {} },
   swap: {
     swap_id,
+    maker_peer_id: "maker",
     kind: SwapTransactionKind.BitcoinLock,
     btc_amount: 50_000,
     xmr_amount: 1_000_000_000_000,
@@ -502,6 +583,35 @@ describe("PastSwapHistory with unfinished swaps", () => {
     );
     expect(dialog?.textContent).toContain("4running-address");
     expect(dialog?.textContent).toContain("0.00050000 BTC→ 1.000000000000 XMR");
+  });
+
+  it("shows no Monero for an unfinished swap that published its refund", async () => {
+    const refunding = ready("refunding-swap", "2026-08-12 10:00:00.000");
+    if (refunding.type !== "Ready") throw new Error("not a ready swap");
+    refunding.content.state_name = BobStateName.BtcPartiallyRefunded;
+    stored.state.history.resumableSwaps = [refunding];
+    stored.state.history.walletTransactions = [
+      lock("refunding-swap", {
+        state_name: BobStateName.BtcPartiallyRefunded,
+      }),
+    ];
+    stored.state.swaps.drivers = { "refunding-swap": running() };
+    await history([]);
+
+    expect(cells("past-swap-in-progress-refunding-swap").slice(1, 5)).toEqual([
+      "In progress",
+      "50000 sats",
+      "",
+      "",
+    ]);
+    await click(
+      '[data-testid="past-swap-in-progress-details-open-refunding-swap"]',
+    );
+    const dialog = document.querySelector(
+      '[data-testid="past-swap-details-dialog-refunding-swap"]',
+    );
+    expect(dialog?.textContent).toContain("0.00050000 BTClocked");
+    expect(dialog?.textContent).not.toContain("→");
   });
 
   it("lists a swap that started after the list was read, from its wallet record", async () => {

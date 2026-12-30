@@ -1,4 +1,5 @@
 import ActionButton from "@/shared/ui/ActionButton";
+import { BROWSER_NAME } from "@/shared/lib/browserName";
 import { parseOfferExpiration, refundShares } from "gui-shared/utils";
 import useFocusedApproval, { approvalIsFocused } from "@/shared/lib/useFocusedApproval";
 import CheckIcon from "@mui/icons-material/Check";
@@ -9,7 +10,6 @@ import {
   Alert,
   AlertTitle,
   Box,
-  Button,
   Divider,
   Link,
   Typography,
@@ -17,7 +17,6 @@ import {
 import {
   GroupedAddress,
   lockBitcoinApprovalTerms,
-  MoneroIcon,
   PiconeroAmount,
   resolveLockBitcoinApproval,
   SatsAmount,
@@ -33,6 +32,8 @@ import { selectAdviseAgainstStartingSwaps } from "@/state/devAlertsSlice";
 import WebsiteOrigin from "@/extension/website-control/WebsiteOrigin";
 import { useCountdown } from "@/shared/lib/useNow";
 
+const poolPercent = (share: number) => Number((share * 100).toFixed(2));
+
 export default function LockBitcoinApprovalReceipt({
   request,
   context,
@@ -44,6 +45,8 @@ export default function LockBitcoinApprovalReceipt({
     request.request_status.state === "Pending"
       ? parseOfferExpiration(request.request_status.content.expiration_ts)
       : null;
+  const deadlineMs = expiration?.type === "valid" ? expiration.seconds * 1_000 : 0;
+  const secondsLeft = useCountdown(deadlineMs);
   const reviewed = useFocusedApproval(request.request_id);
   const details = request.request.content;
   const { hasDeposit } = lockBitcoinApprovalTerms(details, null);
@@ -66,11 +69,8 @@ export default function LockBitcoinApprovalReceipt({
       title="Swap offer"
       logsSwapId={details.swap_id}
       status={
-        expiration?.type === "invalid" ? undefined : expiration?.type ===
-          "valid" ? (
-          <OfferCountdown deadlineMs={expiration.seconds * 1_000} />
-        ) : (
-          <OfferEndsIn secondsLeft={0} />
+        expiration?.type === "invalid" ? undefined : (
+          <OfferEndsIn secondsLeft={secondsLeft} />
         )
       }
       onClose={() => {
@@ -80,6 +80,34 @@ export default function LockBitcoinApprovalReceipt({
           },
         );
       }}
+      summary={
+        <Box
+          component="dl"
+          sx={{
+            m: 0,
+            "@container (max-width: 300px)": {
+              "& dt, & dd": { fontSize: "0.8125rem", lineHeight: 1.25 },
+            },
+          }}
+        >
+          <ReceiptRow label="You send" strong>
+            <span data-testid="lock-bitcoin-total">
+              <SatsAmount
+                amount={
+                  details.btc_lock_amount +
+                  details.btc_network_fee +
+                  (details.btc_apollo_fee ?? 0)
+                }
+              />
+            </span>
+          </ReceiptRow>
+          <ReceiptRow label="You receive" strong>
+            <span data-testid="lock-bitcoin-receive">
+              <PiconeroAmount amount={(mainPool?.percentage ?? 1) * receive} />
+            </span>
+          </ReceiptRow>
+        </Box>
+      }
       footer={
         <>
           <ActionButton
@@ -97,13 +125,14 @@ export default function LockBitcoinApprovalReceipt({
             data-testid="lock-bitcoin-confirm"
             variant={adviseAgainst ? "outlined" : "contained"}
             color={adviseAgainst ? "inherit" : undefined}
-            disabled={!reviewed}
+            disabled={!reviewed || secondsLeft === 0}
             onInvoke={() => {
               if (!reviewed || !approvalIsFocused()) {
                 throw new Error(
                   "Review the offer in the focused wallet tab before approving.",
                 );
               }
+              if (Date.now() >= deadlineMs) throw new Error("The offer expired");
               return resolveLockBitcoinApproval(request.request_id, true);
             }}
             displayErrorSnackbar
@@ -146,121 +175,82 @@ export default function LockBitcoinApprovalReceipt({
               </span>
             </ReceiptRow>
           )}
-          <Divider />
-          <ReceiptRow label="You send" strong>
-            <span data-testid="lock-bitcoin-total">
-              <SatsAmount
-                amount={
-                  details.btc_lock_amount +
-                  details.btc_network_fee +
-                  (details.btc_apollo_fee ?? 0)
-                }
-              />
-            </span>
-          </ReceiptRow>
         </Box>
       </SwapStepBox>
 
-      <SwapStepBox action>
-        {pools.length > 0 && (
-          <Box sx={{ overflowWrap: "anywhere" }}>
-            <Typography variant="body2" fontWeight={700} sx={{ mb: 0.5 }}>
-              Monero receiving addresses
-            </Typography>
-            {pools.map((pool) => (
-              <Typography
-                key={pool.address}
-                variant="body2"
-                sx={{ fontFamily: "monospace" }}
-              >
-                <GroupedAddress address={pool.address} />
-                {pools.length > 1 && ` (${pool.percentage * 100}%)`}
+      {(pools.length > 0 || context?.bitcoin_refund_address !== undefined) && (
+        <SwapStepBox action>
+          {pools.length > 0 && (
+            <Box sx={{ overflowWrap: "anywhere" }}>
+              <Typography variant="body2" fontWeight={700} sx={{ mb: 0.5 }}>
+                Monero receiving addresses
               </Typography>
-            ))}
-          </Box>
-        )}
-
-        {context?.bitcoin_refund_address !== undefined && (
-          <Box sx={{ overflowWrap: "anywhere" }}>
-            <Typography variant="body2" fontWeight={700} sx={{ mb: 0.5 }}>
-              Bitcoin refund address
-            </Typography>
-            <Typography
-              variant="body2"
-              data-testid="lock-bitcoin-refund-address"
-              sx={{ fontFamily: "monospace" }}
-            >
-              <GroupedAddress address={context.bitcoin_refund_address} />
-            </Typography>
-          </Box>
-        )}
-
-        {pools.length > 0 && <Divider />}
-
-        <Box>
-          <Typography variant="body2" fontWeight={700}>
-            You receive
-          </Typography>
-          <Box
-            sx={{
-              mt: 0.5,
-              display: "flex",
-              alignItems: "center",
-              gap: 1,
-              fontSize: "1.5rem",
-              fontWeight: 700,
-              letterSpacing: "-0.02em",
-              lineHeight: 1.3,
-              overflowWrap: "anywhere",
-            }}
-          >
-            <MoneroIcon sx={{ fontSize: "0.9em", color: "primary.main" }} />
-            <span data-testid="lock-bitcoin-receive">
-              <PiconeroAmount amount={(mainPool?.percentage ?? 1) * receive} />
-            </span>
-          </Box>
-          {otherPools.length > 0 && (
-            <Box
-              component="ul"
-              sx={{ listStyle: "none", m: 0, mt: 1, p: 0, pl: 4 }}
-            >
-              {otherPools.map((pool) => (
-                <Box
-                  component="li"
+              {pools.map((pool) => (
+                <Typography
                   key={pool.address}
-                  sx={{
-                    display: "flex",
-                    justifyContent: "space-between",
-                    flexWrap: "wrap",
-                    columnGap: 2,
-                    py: 0.5,
-                    color: "text.secondary",
-                  }}
+                  variant="body2"
+                  sx={{ fontFamily: "monospace" }}
                 >
-                  <Typography variant="body2" color="inherit">
-                    {pool.label === "user address" ? "Your wallet" : pool.label}
-                  </Typography>
-                  <Typography
-                    component="div"
-                    variant="body2"
-                    color="inherit"
-                    sx={{
-                      ml: "auto",
-                      textAlign: "right",
-                      whiteSpace: "nowrap",
-                    }}
-                  >
-                    {pool.percentage >= 0.05 && (
-                      <PiconeroAmount amount={pool.percentage * receive} />
-                    )}{" "}
-                    ({pool.percentage * 100}%)
-                  </Typography>
-                </Box>
+                  <GroupedAddress address={pool.address} />
+                  {pools.length > 1 && ` (${poolPercent(pool.percentage)}%)`}
+                </Typography>
               ))}
             </Box>
           )}
-        </Box>
-      </SwapStepBox>
+
+          {context?.bitcoin_refund_address !== undefined && (
+            <Box sx={{ overflowWrap: "anywhere" }}>
+              <Typography variant="body2" fontWeight={700} sx={{ mb: 0.5 }}>
+                Bitcoin refund address
+              </Typography>
+              <Typography
+                variant="body2"
+                data-testid="lock-bitcoin-refund-address"
+                sx={{ fontFamily: "monospace" }}
+              >
+                <GroupedAddress address={context.bitcoin_refund_address} />
+              </Typography>
+            </Box>
+          )}
+
+          {otherPools.length > 0 && (
+            <>
+              <Divider />
+              <Box component="ul" sx={{ listStyle: "none", m: 0, p: 0 }}>
+                {otherPools.map((pool) => (
+                  <Box
+                    component="li"
+                    key={pool.address}
+                    sx={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      flexWrap: "wrap",
+                      columnGap: 2,
+                      py: 0.5,
+                      color: "text.secondary",
+                    }}
+                  >
+                    <Typography variant="body2" color="inherit">
+                      {pool.label === "user address" ? "Your wallet" : pool.label}
+                    </Typography>
+                    <Typography
+                      component="div"
+                      variant="body2"
+                      color="inherit"
+                      sx={{ ml: "auto", textAlign: "right" }}
+                    >
+                      {pool.percentage >= 0.05 && (
+                        <PiconeroAmount amount={pool.percentage * receive} />
+                      )}{" "}
+                      ({poolPercent(pool.percentage)}%)
+                    </Typography>
+                  </Box>
+                ))}
+              </Box>
+            </>
+          )}
+        </SwapStepBox>
+      )}
 
       <Box
         data-testid="lock-bitcoin-notes"
@@ -315,8 +305,8 @@ export default function LockBitcoinApprovalReceipt({
           icon={<ScheduleOutlined fontSize="small" />}
           title="The swap takes 30 to 60 minutes"
         >
-          Keep Firefox running until the swap is complete. You can close the
-          wallet tab and the website.
+          Keep {BROWSER_NAME} running until the swap is complete. You can close
+          the wallet tab and the website.
         </NoteRow>
       </Box>
     </SwapStepFrame>
@@ -338,7 +328,8 @@ function ReceiptRow({
         display: "flex",
         alignItems: "baseline",
         justifyContent: "space-between",
-        gap: 2,
+        flexWrap: "wrap",
+        columnGap: 2,
         fontWeight: strong ? 700 : 400,
       }}
     >
@@ -357,7 +348,7 @@ function ReceiptRow({
         sx={{
           m: 0,
           textAlign: "right",
-          whiteSpace: "nowrap",
+          ml: "auto",
           fontVariantNumeric: "tabular-nums",
         }}
       >
@@ -397,10 +388,6 @@ function NoteRow({
       </Box>
     </Box>
   );
-}
-
-function OfferCountdown({ deadlineMs }: { deadlineMs: number }) {
-  return <OfferEndsIn secondsLeft={useCountdown(deadlineMs)} />;
 }
 
 function OfferEndsIn({ secondsLeft }: { secondsLeft: number }) {

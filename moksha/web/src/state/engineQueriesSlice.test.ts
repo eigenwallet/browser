@@ -236,6 +236,7 @@ it("does not leave a stale driver phase live after the registry rejects", () => 
       channelName: "SwapDriverTransition",
       event: {
         swap_id: "swap",
+        run_id: "run",
         kind: SwapDriverKind.Resume,
         transition: { type: "Started" },
       },
@@ -267,6 +268,7 @@ function runningDriverWithPendingQuery(swapId: string, requestId: string) {
       channelName: "SwapDriverTransition",
       event: {
         swap_id: swapId,
+        run_id: "run",
         kind: SwapDriverKind.Resume,
         transition: { type: "Started" },
       },

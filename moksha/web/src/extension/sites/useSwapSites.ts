@@ -35,24 +35,20 @@ export function useSwapSites(): {
       const request = ++generation;
       const current = () => active && port !== null && request === generation;
       try {
-        const next = (await api.runtime.sendMessage({
+        const next = await api.runtime.sendMessage({
           type: "moksha-list-sites",
-        })) as SwapSite[];
+        });
+        if (!Array.isArray(next)) throw new Error("Could not load swap sites.");
         if (current()) {
           setSites(next);
           setError(null);
         }
       } catch (failure) {
-        if (current()) setError(String(failure));
+        if (current()) {
+          setSites(null);
+          setError(String(failure));
+        }
       }
-    };
-    const changed = (changes: unknown, area: string) => {
-      if (
-        area === "session" ||
-        (area === "local" &&
-          Object.hasOwn(changes as object, DISABLED_SITES_KEY))
-      )
-        void refresh();
     };
     const open = () => {
       const opened = api.runtime.connect({ name: SITES_PORT });
@@ -77,14 +73,28 @@ export function useSwapSites(): {
         );
       });
     };
-    api.storage.onChanged.addListener(changed);
+    const stopWatching = watchSiteChanges(() => void refresh());
     open();
     return () => {
       active = false;
       clearTimeout(retry);
-      api.storage.onChanged.removeListener(changed);
+      stopWatching();
       port?.disconnect();
     };
   }, []);
   return { sites, error };
+}
+
+export function watchSiteChanges(refresh: () => void) {
+  const { storage } = extensionApi();
+  const changed = (changes: unknown, area: string) => {
+    if (
+      area === "session" ||
+      (area === "local" &&
+        Object.hasOwn(changes as object, DISABLED_SITES_KEY))
+    )
+      refresh();
+  };
+  storage.onChanged.addListener(changed);
+  return () => storage.onChanged.removeListener(changed);
 }

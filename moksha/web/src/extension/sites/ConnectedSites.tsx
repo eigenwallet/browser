@@ -12,7 +12,7 @@ import { useRef, useState } from "react";
 import { DataTable, type DataColumn } from "@/shared/ui/DataTable";
 import { SettingRow } from "@/features/settings/SettingRow";
 import AddWebsiteDialog from "./AddWebsiteDialog";
-import { setWebsiteAccess } from "./websiteAccess";
+import { setWebsiteAccess, WebsiteAccessDenied } from "./websiteAccess";
 import { openExtensionSite } from "./extensionSite";
 import { reloadTabsText, useSwapSites, type SwapSite } from "./useSwapSites";
 
@@ -24,30 +24,27 @@ export default function ConnectedSites({
   onDefault: (origin: string) => void;
 }) {
   const { sites, error: listError } = useSwapSites();
-  const [failure, setFailure] = useState<string | null>(null);
+  const [failure, setFailure] = useState<
+    string | WebsiteAccessDenied | null
+  >(null);
   const [pending, setPending] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const opening = useRef(false);
-  const error = failure ?? listError;
+  if (
+    failure instanceof WebsiteAccessDenied &&
+    sites?.some((site) => site.origin === failure.origin && site.enabled)
+  )
+    setFailure(null);
+  const error = sites === null ? listError : failure?.toString();
   const setEnabled = (site: SwapSite, enabled: boolean) => {
     setPending(site.origin);
     setFailure(null);
     setWebsiteAccess(site, enabled)
-      .catch((reason: unknown) => setFailure(String(reason)))
+      .catch((reason: unknown) =>
+        setFailure(reason instanceof WebsiteAccessDenied ? reason : String(reason)),
+      )
       .finally(() => setPending(null));
   };
-  const intro = "These sites have permission to offer you swaps.";
-  if (sites === null)
-    return (
-      <SettingRow title="Swap sites" help={intro}>
-        <Typography
-          role={error ? "alert" : "status"}
-          color={error ? "error.main" : "text.secondary"}
-        >
-          {error ?? "Loading swap sites…"}
-        </Typography>
-      </SettingRow>
-    );
   const columns: DataColumn<SwapSite>[] = [
     {
       key: "allowed",
@@ -155,13 +152,13 @@ export default function ConnectedSites({
   return (
     <SettingRow
       title="Swap sites"
-      help={intro}
+      help="These sites have permission to offer you swaps."
       control={
         <Button
           variant="contained"
           startIcon={<AddOutlined />}
           data-testid="add-swap-site"
-          disabled={pending !== null}
+          disabled={sites === null || pending !== null}
           onClick={() => setAdding(true)}
         >
           Add a website from an open tab
@@ -174,7 +171,13 @@ export default function ConnectedSites({
             {error}
           </Typography>
         )}
-        {sites.length === 0 ? (
+        {sites === null ? (
+          !error && (
+            <Typography role="status" color="text.secondary">
+              Loading swap sites…
+            </Typography>
+          )
+        ) : sites.length === 0 ? (
           <Typography color="text.secondary">
             No swap sites are known yet.
           </Typography>

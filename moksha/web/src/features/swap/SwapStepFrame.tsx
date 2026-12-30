@@ -2,6 +2,7 @@ import CloseIcon from "@mui/icons-material/Close";
 import { Box, ButtonBase, IconButton, Typography } from "@mui/material";
 import { alpha } from "@mui/material/styles";
 import { type ReactNode, useState } from "react";
+import { revealOnTab } from "@/shared/lib/revealOnTab";
 import { PROMPT_WINDOW } from "@/extension/prompt/promptWindow";
 import { SWAP_BOX_HEIGHT, SWAP_FLOW_MAX_WIDTH } from "@/shared/ui/SwapFlowCard";
 import SwapLogsDialog from "./SwapLogsDialog";
@@ -31,6 +32,7 @@ export default function SwapStepFrame({
   statusTone = "neutral",
   onClose,
   logsSwapId,
+  summary,
   footer,
   testId,
   children,
@@ -42,6 +44,7 @@ export default function SwapStepFrame({
   statusTone?: keyof typeof statusSx;
   onClose?: () => void;
   logsSwapId?: string | null;
+  summary?: ReactNode;
   footer?: ReactNode;
   testId?: string;
   children: ReactNode;
@@ -52,11 +55,20 @@ export default function SwapStepFrame({
       sx={{
         width: "100%",
         display: "grid",
-        gridTemplateRows: "44px 3px 52px minmax(0, 1fr) auto",
+        containerType: "inline-size",
+        gridTemplateColumns: "minmax(0, 1fr)",
+        gridTemplateRows: "44px 3px auto minmax(0, 1fr) auto",
         bgcolor: "background.paper",
         overflow: "hidden",
         ...(PROMPT_WINDOW
-          ? { height: "100%" }
+          ? {
+              height: "100%",
+              "@media (max-height: 300px)": {
+                gridTemplateRows: "44px 3px repeat(3, max-content)",
+                overflowY: "auto",
+                alignContent: "start",
+              },
+            }
           : {
               height: SWAP_BOX_HEIGHT,
               maxWidth: SWAP_FLOW_MAX_WIDTH,
@@ -134,9 +146,13 @@ export default function SwapStepFrame({
         sx={{
           display: "flex",
           alignItems: "center",
+          flexWrap: "wrap",
+          justifyContent: "flex-end",
+          minHeight: 52,
           gap: 1,
           px: 2,
-          minWidth: 0,
+          py: 0.5,
+          "@container (max-width: 400px)": { gap: 0.5, px: 1 },
           borderBottom: 1,
           borderColor: "divider",
         }}
@@ -144,8 +160,12 @@ export default function SwapStepFrame({
         <Typography
           component={PROMPT_WINDOW ? "h1" : "h2"}
           fontWeight={700}
-          noWrap
-          sx={{ flex: 1, minWidth: 0, fontSize: "1rem" }}
+          sx={{
+            flex: 1,
+            minWidth: 0,
+            fontSize: "1rem",
+            "@container (max-width: 400px)": { flexBasis: "100%" },
+          }}
         >
           {title}
         </Typography>
@@ -153,7 +173,7 @@ export default function SwapStepFrame({
           <Box
             component="span"
             sx={{
-              flex: "none",
+              mr: "auto",
               px: 1.125,
               py: 0.375,
               borderRadius: 99,
@@ -184,6 +204,7 @@ export default function SwapStepFrame({
         sx={{
           minHeight: 0,
           overflow: "auto",
+          "@container (max-width: 300px)": { px: 1 },
           scrollbarGutter: "stable",
           display: "flex",
           flexDirection: "column",
@@ -195,33 +216,47 @@ export default function SwapStepFrame({
         {PROMPT_WINDOW && <DevAlerts />}
         {children}
       </Box>
-      {footer != null && (
+      {(summary != null || footer != null) && (
         <Box
+          onKeyUp={PROMPT_WINDOW ? revealOnTab : undefined}
           sx={{
             display: "grid",
-            gridTemplateColumns: "minmax(0, 1fr) minmax(0, 2fr)",
+            gridTemplateColumns: "minmax(0, 1fr)",
             gap: 1,
             px: 2,
             py: 1.5,
+            "@container (max-width: 300px)": { px: 1 },
             borderTop: 1,
             borderColor: "divider",
-            "& .MuiButton-root": {
-              minWidth: 0,
-              minHeight: 52,
-              width: "100%",
-              borderRadius: 2,
-              fontSize: "1rem",
-              whiteSpace: "nowrap",
-            },
-            "& .MuiButton-outlined": {
-              bgcolor: "action.hover",
-              borderColor: "transparent",
-            },
-            "& > span": { display: "flex", minWidth: 0 },
-            "& > :only-child": { gridColumn: "1 / -1" },
           }}
         >
-          {footer}
+          {summary}
+          {footer != null && (
+            <Box
+              sx={{
+                display: "grid",
+                gridTemplateColumns: "minmax(0, 1fr) minmax(0, 2fr)",
+                gap: 1,
+                "& .MuiButton-root": {
+                  minWidth: 0,
+                  minHeight: 52,
+                  width: "100%",
+                  borderRadius: 2,
+                  fontSize: "1rem",
+                  whiteSpace: "normal",
+                  "@container (max-width: 300px)": { px: 0.5 },
+                },
+                "& .MuiButton-outlined": {
+                  bgcolor: "action.hover",
+                  borderColor: "transparent",
+                },
+                "& > span": { display: "flex", minWidth: 0 },
+                "& > :only-child": { gridColumn: "1 / -1" },
+              }}
+            >
+              {footer}
+            </Box>
+          )}
         </Box>
       )}
     </Box>

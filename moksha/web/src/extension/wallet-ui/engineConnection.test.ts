@@ -49,11 +49,10 @@ it("does not forward or throw an intent after the connection to the background p
   const { engineDeathReceived } = await import("@/state/engineSlice");
   const { WALLET_UI_LOCAL } = await import("@/protocol/walletUiProtocol");
   client.forward.mockClear();
-  const reason =
-    "The extension's background page stopped. Reload this tab to reconnect.";
+  const reason = "This window lost its connection to the wallet.";
   client.failed = reason;
   client.dispatch!({
-    ...engineDeathReceived({ reason }),
+    ...engineDeathReceived({ reason, connectionLost: true }),
     meta: { [WALLET_UI_LOCAL]: true },
   });
 
@@ -66,7 +65,7 @@ it("does not forward or throw an intent after the connection to the background p
   });
   expect(store.getState().engine.lifecycle).toMatchObject({
     phase: "dead",
-    death: { reason },
+    death: { reason, connectionLost: true },
   });
   vi.unstubAllGlobals();
 });

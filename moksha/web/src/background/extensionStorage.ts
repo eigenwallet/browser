@@ -1,7 +1,6 @@
-import {
-  STORAGE_RETRY_BUDGET_MS,
-  WORKER_STORAGE_TIMEOUT_MS,
-} from "./storageTimeouts";
+import type { EngineWorker } from "@/background/engineConnection";
+import { STORAGE_RETRY_BUDGET_MS } from "./storageTimeouts";
+import { WalletStoreLostError } from "./walletStore";
 
 interface StorageArea {
   get(key: string): Promise<Record<string, unknown>>;
@@ -15,8 +14,10 @@ interface StorageRequest {
   value?: unknown;
 }
 interface StorageTimeout {
+  id: number;
   operation: string;
   key: string;
+  waitMs: number;
 }
 type StorageResponse =
   { ok: true; value: unknown } | { ok: false; error: string };
@@ -116,7 +117,8 @@ export function extensionStorageBridge(
   area: StorageArea = (
     globalThis as unknown as { browser: { storage: { local: StorageArea } } }
   ).browser.storage.local,
-): (worker: Worker) => StorageBridge {
+  onWalletStoreLost?: () => void,
+): (worker: EngineWorker) => StorageBridge {
   const lanes = new Map<string, Promise<void>>();
   let connection: Promise<unknown> | undefined;
   const classes = { file: classTelemetry(), cache: classTelemetry() };
@@ -176,6 +178,10 @@ export function extensionStorageBridge(
       try {
         return await call(request);
       } catch (error) {
+        if (error instanceof WalletStoreLostError) {
+          onWalletStoreLost?.();
+          throw error;
+        }
         if (Date.now() + backoff >= deadline) throw error;
         await sleep(backoff);
         telemetry.retries++;
@@ -196,7 +202,10 @@ export function extensionStorageBridge(
     return response;
   };
 
-  const handle = async (request: StorageRequest): Promise<StorageResponse> => {
+  const handle = async (
+    request: StorageRequest,
+    pendingWrites: Set<number>,
+  ): Promise<StorageResponse> => {
     const received = Date.now();
     const valid = validate(request);
     if (valid instanceof Error) {
@@ -209,6 +218,7 @@ export function extensionStorageBridge(
       return { ok: false, error: String(valid) };
     }
     const telemetry = classes[valid.storageClass];
+    if (valid.operation !== "get") pendingWrites.add(request.id);
     telemetry.queueDepth++;
     try {
       const value = await enqueue(valid.key, async () => {
@@ -223,11 +233,11 @@ export function extensionStorageBridge(
       else
         recordSize(valid.key, valid.operation === "set" ? valid.value : value);
       telemetry.completed++;
-      if (valid.operation !== "get") telemetry.lastWrite = "succeeded";
+      if (pendingWrites.delete(request.id)) telemetry.lastWrite = "succeeded";
       return { ok: true, value };
     } catch (error) {
       telemetry.failed++;
-      if (valid.operation !== "get") telemetry.lastWrite = "failed";
+      if (pendingWrites.delete(request.id)) telemetry.lastWrite = "failed";
       recordError("browser", valid.operation, valid.key, String(error));
       return { ok: false, error: String(error) };
     } finally {
@@ -240,12 +250,12 @@ export function extensionStorageBridge(
     }
   };
 
-  const recordTimeout = ({ operation, key }: StorageTimeout) => {
+  const recordTimeout = ({ operation, key, waitMs }: StorageTimeout) => {
     recordError(
       "timeout",
       operation,
       key,
-      `The worker stopped waiting after ${WORKER_STORAGE_TIMEOUT_MS / 1000} s`,
+      `The worker stopped waiting after ${Math.round(waitMs / 1000)} s`,
     );
     const storageClass = storageClassOf(key);
     if (storageClass === undefined) return;
@@ -265,6 +275,7 @@ export function extensionStorageBridge(
   });
 
   return (worker) => {
+    const pendingWrites = new Set<number>();
     worker.addEventListener("message", (event) => {
       const data = event.data as {
         storageRequest?: StorageRequest;
@@ -272,13 +283,14 @@ export function extensionStorageBridge(
       } | null;
       if (data?.storageTimeout) {
         event.stopImmediatePropagation();
+        pendingWrites.delete(data.storageTimeout.id);
         recordTimeout(data.storageTimeout);
         return;
       }
       const request = data?.storageRequest;
       if (!request) return;
       event.stopImmediatePropagation();
-      void handle(request).then((response) => {
+      void handle(request, pendingWrites).then((response) => {
         worker.postMessage({ storageResponse: { id: request.id, response } });
       });
     });

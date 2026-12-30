@@ -1,4 +1,5 @@
-import { createSelector, createSlice } from "@reduxjs/toolkit";
+import { createSelector, createSlice, original } from "@reduxjs/toolkit";
+import equal from "fast-deep-equal";
 import type {
   PastSwap,
   ResumableSwap,
@@ -18,10 +19,58 @@ export type PagePastSwapRow =
   | { type: "Readable"; content: PagePastSwap }
   | { type: "Unreadable"; content: UnreadablePastSwap };
 
+interface PastSwapsState {
+  rows: PagePastSwapRow[];
+  reloadPending: boolean;
+  nextOffset: number | undefined;
+}
+
+const firstPage: PastSwapsState = {
+  rows: [],
+  nextOffset: 0,
+  reloadPending: false,
+};
+
+export const pastSwapsSlice = createSlice({
+  name: "pastSwaps",
+  initialState: firstPage,
+  reducers: {
+    pastSwapsInvalidated(slice) {
+      slice.reloadPending = true;
+    },
+    pastSwapsReloaded: () => firstPage,
+  },
+  extraReducers: (builder) =>
+    builder
+      .addCase(walletReady, () => firstPage)
+      .addMatcher(onEngine("PastSwaps"), (slice, action) => {
+        if (slice.reloadPending) return;
+        const page = action.payload.event;
+        if (page.offset === 0) {
+          slice.rows = page.swaps;
+        } else {
+          const incoming = new Set(page.swaps.map((row) => row.content.swap_id));
+          const prefix = original(slice)?.rows ?? slice.rows;
+          if (prefix.some((row) => incoming.has(row.content.swap_id))) {
+            slice.reloadPending = true;
+            return;
+          }
+          slice.rows.push(...page.swaps);
+        }
+        slice.nextOffset = page.next_offset;
+      }),
+  selectors: {
+    selectPastSwaps: (slice) => slice.rows,
+    selectPastSwapsNextOffset: (slice) => slice.nextOffset,
+  },
+});
+
+export const { pastSwapsInvalidated, pastSwapsReloaded } = pastSwapsSlice.actions;
+export const { selectPastSwaps, selectPastSwapsNextOffset } =
+  pastSwapsSlice.selectors;
+
 export interface HistoryState {
   resumableSwaps: ResumableSwap[];
-  pastSwaps: PagePastSwapRow[];
-  pastSwapsNextOffset: number | undefined;
   walletTransactions: WalletTransaction[];
   resumableSwapsRead: boolean;
   walletTransactionsRead: boolean;
@@ -29,8 +78,6 @@ export interface HistoryState {
 
 const initialState: HistoryState = {
   resumableSwaps: [],
-  pastSwaps: [],
-  pastSwapsNextOffset: 0,
   walletTransactions: [],
   resumableSwapsRead: false,
   walletTransactionsRead: false,
@@ -39,50 +86,34 @@ const initialState: HistoryState = {
 export const historySlice = createSlice({
   name: "history",
   initialState,
-  reducers: {
-    pastSwapsReloaded(slice) {
-      slice.pastSwaps = [];
-      slice.pastSwapsNextOffset = 0;
-    },
-  },
+  reducers: {},
   extraReducers: (builder) =>
     builder
       .addCase(walletReady, () => initialState)
       .addMatcher(onEngine("ResumableSwaps"), (slice, action) => {
-        slice.resumableSwaps = action.payload.event;
+        const swaps = action.payload.event;
+        if (!equal(original(slice)?.resumableSwaps, swaps)) {
+          slice.resumableSwaps = swaps;
+        }
         slice.resumableSwapsRead = true;
       })
-      .addMatcher(onEngine("PastSwaps"), (slice, action) => {
-        const page = action.payload.event;
-        if (page.offset === 0) {
-          slice.pastSwaps = page.swaps;
-        } else {
-          slice.pastSwaps.push(...page.swaps);
-        }
-        slice.pastSwapsNextOffset = page.next_offset;
-      })
       .addMatcher(onEngine("WalletTransactions"), (slice, action) => {
-        slice.walletTransactions = action.payload.event;
+        const transactions = action.payload.event;
+        if (!equal(original(slice)?.walletTransactions, transactions)) {
+          slice.walletTransactions = transactions;
+        }
         slice.walletTransactionsRead = true;
       }),
   selectors: {
     selectResumableSwaps: (slice) => slice.resumableSwaps,
-    selectPastSwaps: (slice) => slice.pastSwaps,
-    selectPastSwapsNextOffset: (slice) => slice.pastSwapsNextOffset,
     selectWalletTransactions: (slice) => slice.walletTransactions,
     selectSwapListsRead: (slice) =>
       slice.resumableSwapsRead && slice.walletTransactionsRead,
   },
 });
 
-export const { pastSwapsReloaded } = historySlice.actions;
-
-export const {
-  selectResumableSwaps,
-  selectPastSwaps,
-  selectPastSwapsNextOffset,
-  selectWalletTransactions,
-} = historySlice.selectors;
+export const { selectResumableSwaps, selectWalletTransactions } =
+  historySlice.selectors;
 const { selectSwapListsRead } = historySlice.selectors;
 
 interface NoSwapSource {

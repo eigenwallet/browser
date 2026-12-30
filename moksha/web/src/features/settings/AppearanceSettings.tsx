@@ -21,8 +21,8 @@ export default function AppearanceSettings() {
   const picked = useSettings((settings) => settings.theme);
   const followsSystem = useBrowserSelector(selectThemeFollowsSystem);
   const choose = (choice: ThemeChoice) => {
-    dispatch(setThemeFollowsSystem(choice === "system"));
-    if (choice !== "system") dispatch(setTheme(choice));
+    if (choice === "system") dispatch(setThemeFollowsSystem(true));
+    else dispatch(setTheme(choice));
   };
   return (
     <SettingsList>

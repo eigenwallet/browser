@@ -1,5 +1,7 @@
 import { extensionApi, type ExtensionPort } from "@/shared/lib/extensionApi";
 
+export const WALLET_UI_PORT = "moksha-wallet-ui";
+
 export const PROMPT_PAGE = "index.html?prompt";
 export const PROMPT_IDLE = "moksha-prompt-idle";
 export const PROMPT_SHOWN = "moksha-prompt-shown";

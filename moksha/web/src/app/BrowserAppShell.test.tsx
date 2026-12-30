@@ -143,6 +143,8 @@ describe("browser app shell", () => {
     ));
     const layer = item("app-setup-layer")!;
     expect(main()).toBe(layer);
+    const frame = item("browser-app")!;
+    expect(getComputedStyle(frame).overflowY).toBe("auto");
     expect(item("app-tab-wallet")?.getAttribute("aria-selected")).toBe("true");
     expect(item("app-tab-wallet")?.className).not.toContain("Mui-disabled");
     for (const tab of ["swap", "history", "transactions", "withdraw"])

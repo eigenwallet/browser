@@ -51,6 +51,40 @@ describe("withdrawSlice", () => {
     expect(state.draft).toEqual({ address: "tb1q", amount: "0.5", all: true });
   });
 
+  it("keeps the draft of a withdrawal that still runs", () => {
+    const typed = reduce(undefined, withdrawDraftChanged({ address: "tb1qa" }));
+    const [running, flowId] = requested(typed);
+    const edited = reduce(running, withdrawDraftChanged({ address: "tb1qb" }));
+    expect(edited.draft.address).toBe("tb1qa");
+
+    const ended = reduce(
+      running,
+      step(flowId, {
+        type: "Failed",
+        content: { error: "no", maybe_published: false },
+      }),
+    );
+    expect(
+      reduce(ended, withdrawDraftChanged({ address: "tb1qb" })).draft.address,
+    ).toBe("tb1qb");
+  });
+
+  it("keeps a withdrawal that still runs when a second one is asked for", () => {
+    const [state, flowId] = requested();
+    const [second] = requested(state);
+    expect(second.shown?.flowId).toBe(flowId);
+
+    const ended = reduce(
+      state,
+      step(flowId, {
+        type: "Failed",
+        content: { error: "no", maybe_published: false },
+      }),
+    );
+    const [next, nextId] = requested(ended);
+    expect(next.shown).toEqual({ flowId: nextId, step: { type: "Building" } });
+  });
+
   it("shows a withdrawal as being built from the moment the user asks", () => {
     const [state, flowId] = requested();
 
@@ -64,10 +98,10 @@ describe("withdrawSlice", () => {
     const [one, first] = requested();
     const [two, second] = requested(one);
 
-    expect(reduce(two, step(first, confirm))).toBe(two);
+    expect(reduce(two, step(second, confirm))).toBe(two);
     expect(reduce(two, step("of-a-closed-wallet", confirm))).toBe(two);
-    expect(reduce(two, step(second, confirm)).shown).toEqual({
-      flowId: second,
+    expect(reduce(two, step(first, confirm)).shown).toEqual({
+      flowId: first,
       step: confirm,
     });
   });
@@ -94,15 +128,66 @@ describe("withdrawSlice", () => {
     const [asked, flowId] = requested(
       reduce(undefined, withdrawDraftChanged({ address: "tb1qtarget" })),
     );
-    expect(reduce(asked, withdrawFinished())).toBe(asked);
+    expect(reduce(asked, withdrawFinished(flowId))).toBe(asked);
 
     const ended = reduce(
       asked,
       step(flowId, { type: "Published", content: { details } }),
     );
-    const state = reduce(ended, withdrawFinished());
+    const state = reduce(ended, withdrawFinished(flowId));
 
     expect(state).toEqual(reduce(undefined, { type: "init" }));
+  });
+
+  it("ignores Done from a tab still showing the previous withdrawal", () => {
+    const [asked, flowId] = requested();
+    const published = reduce(
+      asked,
+      step(flowId, { type: "Published", content: { details } }),
+    );
+    const done = withdrawFinished(flowId);
+    const [next, nextId] = requested(reduce(published, done));
+    const receipt = reduce(
+      next,
+      step(nextId, { type: "Published", content: { details } }),
+    );
+    expect(reduce(receipt, done)).toBe(receipt);
+    const failed = reduce(
+      next,
+      step(nextId, {
+        type: "Failed",
+        content: { error: "lost connection", maybe_published: true },
+      }),
+    );
+    expect(reduce(failed, done)).toBe(failed);
+  });
+
+  it("keeps the published transaction until Done even when another tab submits", () => {
+    const [asked, flowId] = requested();
+    const published = reduce(
+      asked,
+      step(flowId, { type: "Published", content: { details } }),
+    );
+    expect(reduce(published, withdrawDraftChanged({ all: true }))).toBe(
+      published,
+    );
+    expect(requested(published)[0]).toBe(published);
+    const finished = reduce(published, withdrawFinished(flowId));
+    expect(requested(finished)[0].shown?.step.type).toBe("Building");
+  });
+
+  it("keeps the publication warning when the command rejects after engine death", () => {
+    const [asked, flowId] = requested();
+    const publishing = reduce(
+      asked,
+      step(flowId, { type: "Publishing", content: { details } }),
+    );
+    const stopped = reduce(
+      publishing,
+      engineDeathReceived({ reason: "panicked" }),
+    );
+    const refused = withdrawRefused({ flowId, error: "engine stopped" });
+    expect(reduce(stopped, refused)).toBe(stopped);
   });
 
   it("finishes the withdrawal when the user rejects the transaction, and keeps it after a timeout", () => {
@@ -136,7 +221,30 @@ describe("withdrawSlice", () => {
       }),
     );
 
-    expect(state).toEqual(reduce(undefined, { type: "init" }));
+    expect(state).toEqual({
+      ...reduce(undefined, { type: "init" }),
+      fingerprint: "new-wallet",
+    });
+  });
+
+  it("keeps the publication warning when the same wallet opens again", () => {
+    const opened = (fingerprint: string) =>
+      walletReady({ fingerprint, address: "a", network: "testnet", peer_id: "p" });
+    const [asked, flowId] = requested(reduce(undefined, opened("wallet-a")));
+    const publishing = reduce(
+      asked,
+      step(flowId, { type: "Publishing", content: { details } }),
+    );
+    for (const last of [publishing, reduce(publishing, engineDeathReceived({ reason: "x" }))]) {
+      const again = reduce(last, opened("wallet-a"));
+      expect(again.shown).toMatchObject({
+        flowId,
+        step: { type: "Failed", content: { maybe_published: true } },
+      });
+      expect(reduce(again, withdrawFinished(flowId)).shown).toBeNull();
+      expect(reduce(last, opened("wallet-b")).shown).toBeNull();
+    }
+    expect(reduce(asked, opened("wallet-a")).shown).toBeNull();
   });
 
   it.each<[BitcoinWithdrawStep, boolean]>([

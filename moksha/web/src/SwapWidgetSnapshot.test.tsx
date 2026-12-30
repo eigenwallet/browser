@@ -63,6 +63,7 @@ function snapshot(wallet: string | null): WidgetSnapshot {
       captchaChallenges: [],
       captchaError: null,
       captchaErrorRequest: null,
+      captchaRetryFailures: 0,
       captchaRequest: { type: "idle" },
     },
     maker: { quotes: {}, nextRedialAttemptAtMs: {} },

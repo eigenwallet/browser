@@ -83,7 +83,11 @@ export async function awaitWebsiteStart<Addresses>({
   const showStep = (step: WebsiteStartStep) =>
     show({ id, origin, privateWindow, maker, enteredSats, step });
 
-  const stops = new Set<() => void>();
+  let unsubscribe: (() => void) | undefined;
+  const stopWaiting = () => {
+    unsubscribe?.();
+    unsubscribe = undefined;
+  };
   const until = (ready: () => boolean) =>
     new Promise<void>((resolve, reject) => {
       const settled = () => {
@@ -96,18 +100,16 @@ export async function awaitWebsiteStart<Addresses>({
         return true;
       };
       if (settled()) return;
-      const stop = subscribe(() => {
-        if (!settled()) return;
-        stop();
-        stops.delete(stop);
+      unsubscribe = subscribe(() => {
+        if (settled()) stopWaiting();
       });
-      stops.add(stop);
     });
 
+  let removeAbort: (() => void) | undefined;
   const ended = new Promise<never>((_, reject) => {
     const abort = () => reject(new Error("The website disconnected"));
     signal.addEventListener("abort", abort, { once: true });
-    stops.add(() => signal.removeEventListener("abort", abort));
+    removeAbort = () => signal.removeEventListener("abort", abort);
     answers.close = () =>
       reject(
         refused(
@@ -130,6 +132,7 @@ export async function awaitWebsiteStart<Addresses>({
     new Promise<true>((resolve) => {
       answers.back = () => {
         answers.back = null;
+        stopWaiting();
         resolve(true);
       };
     });
@@ -171,7 +174,8 @@ export async function awaitWebsiteStart<Addresses>({
       return;
     }
   } finally {
-    for (const stop of stops) stop();
+    stopWaiting();
+    removeAbort?.();
     held = null;
     show(null);
   }

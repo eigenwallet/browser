@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   vi.resetModules();
 });
 
@@ -16,6 +17,7 @@ function stubBrowser(tabs: { id: number; windowId: number }[]) {
     runtime: {
       id: "moksha",
       getURL: (path: string) => `moz-extension://test/${path}`,
+      sendMessage: vi.fn<(message: Record<string, unknown>) => Promise<unknown>>(),
       getManifest: () => ({ permissions: [] }),
       onMessage: { addListener: vi.fn() },
       onConnect: { addListener: vi.fn() },
@@ -29,6 +31,7 @@ function stubBrowser(tabs: { id: number; windowId: number }[]) {
       sendMessage: vi.fn(async () => {
         throw new Error("Receiving end does not exist");
       }),
+      remove: vi.fn(async (_id: number) => {}),
       create: vi.fn(async () => ({ id: 8, windowId: 2 })),
       update: vi.fn(async () => ({})),
       onUpdated: { addListener: vi.fn() },
@@ -63,6 +66,50 @@ function stubBrowser(tabs: { id: number; windowId: number }[]) {
   vi.stubGlobal("browser", browser);
   return browser;
 }
+
+it("leaves Chrome's fitted popup in place at the requested width", async () => {
+  vi.stubEnv("VITE_EXTENSION_BROWSER", "chrome");
+  const browser = stubBrowser([]);
+  browser.windows.getLastFocused.mockResolvedValue({
+    left: 400,
+    top: 100,
+    width: 1050,
+  });
+  const fitted = { focused: true, width: 420, left: 945, top: 20 };
+  browser.windows.get.mockResolvedValue(fitted);
+  const { openPrompt } = await import("./background");
+  await openPrompt();
+  expect(browser.windows.create).toHaveBeenCalledWith(
+    expect.objectContaining({ left: 1030, top: 100 }),
+  );
+  expect(browser.windows.update).not.toHaveBeenCalled();
+});
+
+it("keeps Chrome's vertical adjustment when aligning a resized popup", async () => {
+  vi.stubEnv("VITE_EXTENSION_BROWSER", "chrome");
+  const browser = stubBrowser([]);
+  browser.windows.getLastFocused.mockResolvedValue({
+    left: 50,
+    top: 200,
+    width: 1050,
+  });
+  const resized = { focused: true, width: 800, top: 20 };
+  browser.windows.get.mockResolvedValue(resized);
+  browser.windows.update.mockRejectedValueOnce(
+    new Error(
+      "Invalid value for bounds. Bounds must be at least 50% within visible screen space.",
+    ),
+  );
+  const { openPrompt } = await import("./background");
+  await openPrompt();
+  expect(browser.windows.create).toHaveBeenCalledWith(
+    expect.objectContaining({ left: 680, top: 200 }),
+  );
+  expect(browser.windows.update.mock.calls).toEqual([
+    [9, { left: 300 }],
+    [9, { left: 50 }],
+  ]);
+});
 
 it("leaves an open popup alone when it is already in front", async () => {
   const browser = stubBrowser([]);
@@ -150,11 +197,17 @@ async function promptOpen(pending = false) {
     expect(answers).toHaveLength(1);
     return answers[0];
   };
-  const askToClose = (sender: ExtensionSender = promptSender) =>
-    send({ type: "moksha-prompt-idle" }, sender);
+  vi.stubGlobal("location", { search: "?prompt" });
+  const { closeIdlePrompt } = await import("../src/extension/prompt/promptWindow");
+  const askToClose = (sender: ExtensionSender = promptSender) => {
+    browser.runtime.sendMessage.mockImplementationOnce((message) =>
+      send(message, sender),
+    );
+    return closeIdlePrompt();
+  };
   const show = (ids: unknown, sender: ExtensionSender = promptSender) =>
     send({ type: "moksha-prompt-shown", ids }, sender);
-  return { background, windows, questions, close, askToClose, show };
+  return { background, windows, tabs: browser.tabs, questions, close, askToClose, show };
 }
 
 it("cancels the steps it showed, once, when the person closes the prompt window", async () => {
@@ -238,11 +291,12 @@ it("accepts step reports only from the tracked prompt window", async () => {
 });
 
 it("closes an idle prompt window itself, and that close cancels nothing", async () => {
-  const { background, windows, questions, close, askToClose } =
+  const { background, windows, tabs, questions, close, askToClose } =
     await promptOpen(false);
 
   expect(await askToClose()).toEqual({ closed: true });
-  expect(windows.remove).toHaveBeenCalledWith(9);
+  expect(tabs.remove).toHaveBeenCalledWith(3);
+  expect(windows.remove).not.toHaveBeenCalled();
   await close(9);
   expect(questions.cancel).not.toHaveBeenCalled();
 
@@ -251,17 +305,32 @@ it("closes an idle prompt window itself, and that close cancels nothing", async 
 });
 
 it("keeps an idle prompt window open for a question that arrived meanwhile", async () => {
-  const { windows, questions, close, askToClose } = await promptOpen(true);
+  const { windows, tabs, questions, close, askToClose } = await promptOpen(true);
 
   expect(await askToClose()).toEqual({ closed: false });
+  expect(tabs.remove).not.toHaveBeenCalled();
   expect(windows.remove).not.toHaveBeenCalled();
 
   await close(9);
   expect(questions.cancel).toHaveBeenCalledOnce();
 });
 
+it("keeps a question that joins an idle window's pending raise", async () => {
+  const { background, windows, tabs, questions, askToClose } = await promptOpen();
+  const raising = background.openPrompt();
+  const closing = askToClose();
+  questions.pending.mockReturnValue(true);
+  const incoming = background.openPrompt();
+
+  await Promise.all([raising, incoming]);
+  expect(await closing).toEqual({ closed: false });
+  expect(tabs.remove).not.toHaveBeenCalled();
+  expect(windows.remove).not.toHaveBeenCalled();
+  expect(windows.create).toHaveBeenCalledOnce();
+});
+
 it("lets only the prompt window ask to close itself", async () => {
-  const { windows, askToClose } = await promptOpen(false);
+  const { windows, tabs, askToClose } = await promptOpen(false);
 
   await expect(
     askToClose({
@@ -271,7 +340,23 @@ it("lets only the prompt window ask to close itself", async () => {
       tab: { id: 3, windowId: 9, incognito: false },
     }),
   ).rejects.toThrow("Only the prompt window");
+  expect(tabs.remove).not.toHaveBeenCalled();
   expect(windows.remove).not.toHaveBeenCalled();
+});
+
+it("closes only the idle tab outside the tracked prompt window", async () => {
+  const { tabs, windows, askToClose, show, close, questions } = await promptOpen();
+  await show(["review-1"]);
+  await askToClose({
+    id: "moksha",
+    url: "moz-extension://test/index.html?prompt",
+    frameId: 0,
+    tab: { id: 4, windowId: 12, incognito: false },
+  });
+  expect(tabs.remove.mock.calls).toEqual([[4]]);
+  expect(windows.remove).not.toHaveBeenCalled();
+  await close(9);
+  expect(questions.cancel).toHaveBeenCalledWith(new Set(["review-1"]));
 });
 
 it("does not count raising the prompt window as a close", async () => {
@@ -307,7 +392,9 @@ it("cancels once, and reports no failure, when the person closes the window whil
   expect(questions.cancel).toHaveBeenCalledOnce();
 });
 
-it("opens a new window for the step that was being raised when the window closed", async () => {
+it.each([["Invalid window ID: 9"], ["No window with id: 9."]])(
+  "opens a new window for the step that was being raised when the window closed (%s)",
+  async (gone: string) => {
   const { background, windows, questions, close, show } =
     await promptOpen(true);
   await show(["review-1"]);
@@ -316,8 +403,8 @@ it("opens a new window for the step that was being raised when the window closed
     if ("state" in options && options.state === "normal") {
       void close(9);
       await new Promise((resolve) => setTimeout(resolve));
-      windows.get.mockRejectedValueOnce(new Error("Invalid window ID: 9"));
-      throw new Error("Invalid window ID: 9");
+      windows.get.mockRejectedValueOnce(new Error(gone));
+      throw new Error(gone);
     }
     return {};
   });
@@ -325,6 +412,96 @@ it("opens a new window for the step that was being raised when the window closed
   await background.openPrompt();
   await vi.waitFor(() => expect(windows.create).toHaveBeenCalledTimes(2));
   expect(questions.cancel).toHaveBeenCalledWith(new Set(["review-1"]));
+  },
+);
+
+it.each([true, false])(
+  "checks for unshown steps after a raise finishes (new step waiting: %s)",
+  async (waiting) => {
+    const { background, windows, questions, close, show } = await promptOpen(true);
+    await show(["review-1"]);
+    questions.waiting.mockReturnValue(waiting ? [] : ["review-2"]);
+    windows.get.mockImplementationOnce(async () => {
+      await close(9);
+      questions.waiting.mockReturnValue(waiting ? ["review-2"] : []);
+      if (waiting) void background.openPrompt();
+      return { focused: true };
+    });
+
+    await background.openPrompt();
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(windows.create).toHaveBeenCalledTimes(waiting ? 2 : 1);
+    expect(questions.cancel).toHaveBeenCalledOnce();
+    expect(questions.cancel).toHaveBeenCalledWith(new Set(["review-1"]));
+  },
+);
+
+it("opens a replacement before the closed window finishes restoring", async () => {
+  const { background, windows, questions, close, show } = await promptOpen(true);
+  await show(["review-1"]);
+  let finishRestore!: () => void;
+  let finishCreate!: () => void;
+  windows.update.mockImplementation(async (_id, options) => {
+    if ("state" in options && options.state === "normal")
+      await new Promise<void>((resolve) => (finishRestore = resolve));
+    return {};
+  });
+  const old = background.openPrompt();
+  await vi.waitFor(() => expect(finishRestore).toBeDefined());
+  await close(9);
+  questions.waiting.mockReturnValue(["review-2"]);
+  windows.create.mockImplementationOnce(async () => {
+    await new Promise<void>((resolve) => (finishCreate = resolve));
+    return { id: 10, width: 420 };
+  });
+  const replacement = background.openPrompt();
+  expect(replacement).not.toBe(old);
+  await vi.waitFor(() => expect(finishCreate).toBeDefined());
+
+  finishRestore();
+  await old;
+  expect(background.openPrompt()).toBe(replacement);
+  finishCreate();
+  await replacement;
+  expect(windows.create).toHaveBeenCalledTimes(2);
+  expect(questions.cancel).toHaveBeenCalledOnce();
+  expect(questions.cancel).toHaveBeenCalledWith(new Set(["review-1"]));
+});
+
+it("does not reopen a later dismissed offer when an old raise finishes", async () => {
+  const { background, windows, questions, close, show } = await promptOpen(true);
+  await show(["offer-a"]);
+  let finish!: () => void;
+  windows.get.mockImplementationOnce(async () => {
+    await new Promise<void>((resolve) => (finish = resolve));
+    return { focused: true };
+  });
+  const raising = background.openPrompt();
+  await vi.waitFor(() => expect(finish).toBeDefined());
+  await close(9);
+
+  windows.create.mockResolvedValueOnce({ id: 10, width: 420 });
+  await background.openPrompt();
+  await show(["offer-b"], {
+    id: "moksha",
+    url: "moz-extension://test/index.html?prompt",
+    frameId: 0,
+    tab: { id: 4, windowId: 10, incognito: false },
+  });
+  questions.cancel.mockRejectedValueOnce(new Error("Busy"));
+  questions.waiting.mockReturnValue(["offer-b"]);
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+  await close(10);
+  expect(logged).toHaveBeenCalledOnce();
+  expect(questions.cancel.mock.calls).toEqual([
+    [new Set(["offer-a"])],
+    [new Set(["offer-b"])],
+  ]);
+
+  finish();
+  await raising;
+  await new Promise((resolve) => setTimeout(resolve));
+  expect(windows.create).toHaveBeenCalledTimes(2);
 });
 
 it("reports a raise that fails while the prompt window stays open", async () => {

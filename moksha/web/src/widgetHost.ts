@@ -1,3 +1,4 @@
+import type { EngineWorker } from "@/background/engineConnection";
 import { extensionCaptchas } from "@/extension/captcha/connectedCaptcha";
 import {
   BitcoinLockEstimatePurpose,
@@ -18,7 +19,7 @@ import {
   widgetSnapshot,
   type WidgetSource,
 } from "@/state/widgetSnapshot";
-import { websiteSwapFunded } from "@/features/swap-setup/swapAmount";
+import { websiteQuote, websiteSwapFunded } from "@/features/swap-setup/swapAmount";
 import {
   bitcoinLockEstimateWanted,
   sameEstimateInput,
@@ -35,7 +36,8 @@ import {
   type WebsiteMaker,
   type WebsitesState,
 } from "@/state/websitesSlice";
-import { selectPreRunStartFlow } from "@/state/swapsSlice";
+import { selectPreRunStartFlow, type TerminalSwapDriverTransition } from "@/state/swapsSlice";
+import { swapSetupError, type SwapCardsState } from "@/state/swapCardsSlice";
 import { makerPeerId, type SiteMaker } from "@/makerConfig";
 import type { SwapOrigins } from "@/swapOrigins";
 import {
@@ -99,9 +101,10 @@ export function createWidgetHost({
   swapAddresses,
   origins,
 }: {
-  worker: Worker;
+  worker: EngineWorker;
   state: () => WidgetSource & {
     websites: WebsitesState;
+    swapCards: SwapCardsState;
     bitcoinLock: BitcoinLockState;
   };
   subscribe: (listener: () => void) => () => void;
@@ -177,14 +180,24 @@ export function createWidgetHost({
     const estimates = new Set<string>();
 
     let queued = false;
+    const oldStops = new WeakSet<TerminalSwapDriverTransition>();
     let previous: string | null = null;
     const publish = () => {
       if (!listening) return;
+      const current = state();
       const data = JSON.stringify({
-        widgetSnapshot: widgetSnapshot(state(), {
+        widgetSnapshot: widgetSnapshot(current, {
           makerPeer,
-          ownsSwap: (swapId) =>
-            origins.startedOn(swapId, origin, privateWindow),
+          ownsSwap: (swapId) => {
+            if (!origins.startedOn(swapId, origin, privateWindow)) return false;
+            const { drivers, progress } = current.swaps;
+            const stop = drivers[swapId]?.terminal;
+            if (!stop || !swapSetupError(drivers[swapId], progress[swapId]))
+              return true;
+            if (previous === null && current.swapCards.dismissedCards[swapId])
+              oldStops.add(stop);
+            return !oldStops.has(stop);
+          },
           walletToken,
           bitcoinRevision,
         }),
@@ -336,7 +349,7 @@ export function createWidgetHost({
             return false;
           const answer = estimate();
           if (answer === null) return null;
-          const quote = current.maker.quotes[makerPeer];
+          const quote = websiteQuote(current.maker.quotes[makerPeer]);
           if (quote === undefined) return null;
           return websiteSwapFunded(answer, status, quote);
         },
@@ -346,7 +359,7 @@ export function createWidgetHost({
             throw new Error("The network fee of the swap is not estimated");
           const { wallet, maker } = state();
           const status = wallet.bitcoin;
-          const quote = maker.quotes[makerPeer];
+          const quote = websiteQuote(maker.quotes[makerPeer]);
           const lock =
             status !== null &&
             quote !== undefined &&

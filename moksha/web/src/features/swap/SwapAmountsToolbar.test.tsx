@@ -18,6 +18,7 @@ const ready: ReadyResumableSwap = {
   swap_id: "running-swap",
   btc_amount: 100_000,
   xmr_amount: 2_000_000_000_000,
+  maker_peer_id: "maker",
   btc_lock_fee: 1_000,
   cancel_timelock: 20,
   punish_timelock: 40,

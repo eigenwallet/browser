@@ -41,11 +41,13 @@ import { Empty, EngineButton } from "@/shared/ui/takerCommonViews";
 import {
   selectBitcoinStatus,
   selectLastKnownBalance,
+  selectOpenWalletId,
   selectWallet,
   selectWalletOperations,
 } from "@/state/walletSlice";
 import {
   selectPastSwaps,
+  selectPastSwapsNextOffset,
   selectWalletTransactions,
 } from "@/state/historySlice";
 import { BUILD_NETWORK } from "@/shared/lib/buildNetwork";
@@ -214,7 +216,9 @@ const BACKUP_FILE_DETAIL =
   "Unencrypted .zip file with your seed phrase and swap data. Keep it as safe as the phrase itself.";
 
 export function PastSwaps({ engine }: { engine: EngineState }) {
+  const walletId = useBrowserSelector(selectOpenWalletId);
   const swaps = useBrowserSelector(selectPastSwaps);
+  const nextOffset = useBrowserSelector(selectPastSwapsNextOffset);
   const status = useBrowserSelector((state) =>
     selectEngineQuery(state, "pastSwaps"),
   );
@@ -228,6 +232,8 @@ export function PastSwaps({ engine }: { engine: EngineState }) {
 
   return (
     <PastSwapHistory
+      key={walletId}
+      hasMore={nextOffset !== undefined}
       swaps={swaps}
       status={status}
       onRetry={loadOlderPastSwaps}
@@ -331,13 +337,14 @@ export function BitcoinBalance({
   const bitcoin = useBrowserSelector(selectBitcoinStatus);
   const lastKnown = useBrowserSelector(selectLastKnownBalance);
   const address = useBrowserSelector(selectWallet)?.address;
-  const reloading =
-    bitcoin == null ||
-    walletIsSyncing(engine.walletOpen, engine.activeWalletOperation);
+  const reloading = walletIsSyncing(
+    engine.walletOpen,
+    engine.activeWalletOperation,
+  );
   const sats =
     bitcoin != null
       ? bitcoin.confirmed_sats + bitcoin.pending_sats
-      : lastKnown != null && lastKnown.address === address
+      : reloading && lastKnown != null && lastKnown.address === address
         ? lastKnown.sats
         : null;
 

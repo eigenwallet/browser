@@ -2,7 +2,10 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import CaptchaFrame, { PAGE_DEADLINE_MS } from "@/CaptchaFrame";
+import CaptchaFrame, {
+  PAGE_DEADLINE_MS,
+  RENDER_DEADLINE_MS,
+} from "@/CaptchaFrame";
 import { CAPTCHA_TOKEN_LIMIT } from "@/widgetProtocol";
 
 const SITE = "https://site.test";
@@ -140,6 +143,56 @@ it("says the website's CAPTCHA page did not load when it never says ready, and o
     "The swap website's CAPTCHA page did not load.",
   );
   expect(retryButton()).toBeDefined();
+});
+
+it("says the website's CAPTCHA page showed no CAPTCHA when it says ready and then nothing", async () => {
+  await request();
+  await elapse(RENDER_DEADLINE_MS - 1);
+  expect(container.textContent).not.toContain("did not show a CAPTCHA");
+
+  await elapse(1);
+  expect(container.textContent).toContain(
+    "The swap website's CAPTCHA page did not show a CAPTCHA.",
+  );
+  expect(retryButton()).toBeDefined();
+});
+
+it("keeps hCaptcha's own failure rather than replacing it with a deadline", async () => {
+  const { nonce } = await request();
+  await message({ type: "error", nonce, error: "rate-limited" });
+  expect(container.textContent).toContain("(rate-limited)");
+  await elapse(RENDER_DEADLINE_MS * 2);
+  expect(container.textContent).toContain("(rate-limited)");
+  expect(container.textContent).not.toContain("did not show a CAPTCHA");
+});
+
+it("takes the deadline's error back when the CAPTCHA renders late", async () => {
+  const { nonce } = await request();
+  await elapse(RENDER_DEADLINE_MS);
+  expect(container.textContent).toContain("did not show a CAPTCHA");
+
+  await message({ type: "rendered", nonce });
+  expect(container.textContent).not.toContain("did not show a CAPTCHA");
+  expect(retryButton()).toBeUndefined();
+});
+
+it("arms the deadline again when the CAPTCHA page says ready a second time", async () => {
+  await request();
+  await elapse(RENDER_DEADLINE_MS);
+  expect(container.textContent).toContain("did not show a CAPTCHA");
+
+  await message({ type: "ready" });
+  expect(container.textContent).not.toContain("did not show a CAPTCHA");
+  await elapse(RENDER_DEADLINE_MS);
+  expect(container.textContent).toContain("did not show a CAPTCHA");
+});
+
+it("shows no error when the website's CAPTCHA page renders in time", async () => {
+  const { nonce } = await request();
+  await message({ type: "rendered", nonce });
+  await elapse(RENDER_DEADLINE_MS * 2);
+  expect(container.textContent).not.toContain("did not show a CAPTCHA");
+  expect(container.textContent).not.toContain("did not load");
 });
 
 it("shows no error when the website's CAPTCHA page says ready in time", async () => {

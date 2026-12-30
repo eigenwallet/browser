@@ -7,15 +7,20 @@ import {
   type CaptchaFrameAnswer,
 } from "../src/captchaFrameProtocol";
 
+const EXTENSION_SCHEMES = ["moz-extension://", "chrome-extension://"];
+
+function fromExtensionFrame(event: MessageEvent): boolean {
+  return (
+    event.source === window.parent &&
+    window.parent !== window &&
+    EXTENSION_SCHEMES.some((scheme) => event.origin.startsWith(scheme))
+  );
+}
+
 let started = false;
 
 window.addEventListener("message", (event: MessageEvent) => {
-  if (
-    event.source !== window.parent ||
-    window.parent === window ||
-    !event.origin.startsWith("moz-extension://")
-  )
-    return;
+  if (!fromExtensionFrame(event)) return;
   const request = captchaRequest(event.data);
   if (request === null || started) return;
   started = true;

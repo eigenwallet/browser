@@ -39,6 +39,7 @@
     state: State;
     nonce: string | null;
     frame: HTMLIFrameElement | null;
+    host: HTMLDivElement | null;
     session: string | null;
     attempts: number;
     closes: number[];
@@ -52,10 +53,23 @@
   const placed = new Set<Mount>();
   const owned = new Map<string, Mount>();
 
+  const HOST_STYLE = ":host{display:block}";
+
   function show(mount: Mount, node: Node): void {
     const style = document.createElement("style");
-    style.textContent = ":host{display:block}";
+    style.textContent = HOST_STYLE;
     mount.root.replaceChildren(style, node);
+  }
+
+  function showFrame(mount: Mount, frame: Node): void {
+    const host = document.createElement("div");
+    const inner = host.attachShadow({ mode: "closed" });
+    const style = document.createElement("style");
+    style.textContent = HOST_STYLE;
+    inner.replaceChildren(style, frame);
+    retire(mount);
+    mount.host = host;
+    show(mount, host);
   }
 
   function release(mount: Mount): void {
@@ -66,8 +80,18 @@
     mount.nonce = null;
   }
 
+  function retire(mount: Mount): void {
+    mount.host?.remove();
+    mount.host = null;
+  }
+
+  function intact(mount: Mount): boolean {
+    return mount.host !== null && mount.host.parentNode === mount.root;
+  }
+
   function stop(mount: Mount, reason: unknown): void {
     release(mount);
+    retire(mount);
     mount.state = "stopped";
     mount.frame = null;
     show(mount, document.createElement("slot"));
@@ -130,7 +154,7 @@
         mount.nonce = nonce;
         mount.frame = frame;
         owned.set(nonce, mount);
-        show(mount, frame);
+        showFrame(mount, frame);
         mount.timer = setTimeout(() => overdue(mount), READY_DEADLINE_MS);
       })
       .catch((error: unknown) => {
@@ -170,15 +194,45 @@
   }
 
   function inheritedRoot(tag: Element): ShadowRoot | null {
-    const root = tag.openOrClosedShadowRoot;
+    const root = shadowRootOf(tag);
     if (root === null || root.mode !== "closed") return null;
-    const address = root.querySelector("iframe")?.getAttribute("src");
-    if (address?.startsWith(`${WIDGET_URL}#`) !== true) return null;
+    const host = root.querySelector("div");
+    const inner = host === null ? null : shadowRootOf(host);
+    const address = inner?.querySelector("iframe")?.getAttribute("src");
+    if (/^(chrome|moz)-extension:\/\/[^/]+\/widget\.html#/.test(address ?? ""))
+      return root;
+    const [style, slot, extra] = root.children;
+    if (style?.tagName !== "STYLE" || style.textContent !== HOST_STYLE || extra)
+      return null;
+    if (slot && (slot.tagName !== "SLOT" || slot.hasAttribute("name")))
+      return null;
     return root;
   }
 
+  function shadowRootOf(tag: Element): ShadowRoot | null {
+    const dom = (
+      globalThis as {
+        chrome?: {
+          dom?: { openOrClosedShadowRoot?: (element: Element) => ShadowRoot | null };
+        };
+      }
+    ).chrome?.dom;
+    if (dom?.openOrClosedShadowRoot !== undefined)
+      return dom.openOrClosedShadowRoot(tag);
+    return tag.openOrClosedShadowRoot;
+  }
+
+  function attachRoot(tag: Element): ShadowRoot | null {
+    try {
+      return tag.attachShadow({ mode: "closed" });
+    } catch {
+      return null;
+    }
+  }
+
   function upgrade(tag: Element): void {
-    const root = inheritedRoot(tag) ?? tag.attachShadow({ mode: "closed" });
+    const root = inheritedRoot(tag) ?? attachRoot(tag);
+    if (root === null) return;
     const created: Mount = {
       tag,
       root,
@@ -188,6 +242,7 @@
       theme: tag.getAttribute("theme"),
       state: "registering",
       nonce: null,
+      host: null,
       frame: null,
       session: null,
       attempts: 0,
@@ -216,8 +271,12 @@
 
   function detach(mount: Mount): void {
     placed.delete(mount);
-    if (mount.state === "stopped") return;
+    if (mount.state === "stopped") {
+      if (!intact(mount)) retire(mount);
+      return;
+    }
     release(mount);
+    if (!intact(mount)) retire(mount);
     mount.state = "lost";
   }
 
@@ -251,7 +310,8 @@
     for (const mount of placed) {
       if (
         (mount.state === "live" || mount.state === "loading") &&
-        mount.session === session
+        mount.session === session &&
+        intact(mount)
       )
         continue;
       restart(mount);
@@ -264,6 +324,7 @@
 
   browser.runtime.onMessage.addListener((message, sender) => {
     if (message === undefined || !fromBackground(sender)) return undefined;
+    if (message.type === "moksha-content-present") return Promise.resolve(true);
     if (
       message.type === "moksha-widget-retry" &&
       typeof message.session === "string"
@@ -314,11 +375,21 @@
     return undefined;
   });
 
+  function restore(mount: Mount): void {
+    if (mount.state === "live") {
+      mount.attempts = 0;
+      mount.waited = 0;
+    }
+    remount(mount, "The page came back from the back-forward cache.");
+  }
+
   window.addEventListener("pageshow", (event) => {
     if (!event.isTrusted || !event.persisted) return;
-    for (const mount of placed)
-      if (mount.state === "live" || mount.state === "loading")
-        remount(mount, "The page came back from the back-forward cache.");
+    for (const mount of placed) {
+      if (mount.state === "registering") mountFrame(mount);
+      else if (mount.state === "stopped") restart(mount);
+      else if (mount.state === "live" || mount.state === "loading") restore(mount);
+    }
   });
 
   new MutationObserver(pageChanged).observe(document, {

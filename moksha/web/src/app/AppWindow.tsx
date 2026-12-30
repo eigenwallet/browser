@@ -22,10 +22,12 @@ export const WINDOW_BAR_SX = {
 export default function AppWindow({
   onHome,
   headerEnd = null,
+  scrollable = false,
   children = null,
 }: {
   onHome?: (event: MouseEvent) => void;
   headerEnd?: ReactNode;
+  scrollable?: boolean;
   children?: ReactNode;
 }) {
   const version = import.meta.env.VITE_MOKSHA_VERSION;
@@ -52,7 +54,8 @@ export default function AppWindow({
             maxWidth: { sm: WINDOW_WIDTH },
             maxHeight: { sm: WINDOW_HEIGHT },
             minWidth: 0,
-            overflow: "hidden",
+            overflowX: "hidden",
+            overflowY: scrollable ? "auto" : "hidden",
             display: "flex",
             flexDirection: "column",
             bgcolor: "background.default",

@@ -1,6 +1,6 @@
 import { createSelector, createSlice, type PayloadAction } from "@reduxjs/toolkit";
 import { BitcoinNetwork, type Command } from "gui-shared/models";
-import { settingsReducer, Theme } from "gui-shared/store";
+import { settingsReducer, setTheme, Theme } from "gui-shared/store";
 import defaultMoneroNodes from "../../../default-monero-nodes.json";
 import defaultEsploraUrls from "../../../default-esplora-urls.json";
 import { BUILD_NETWORK } from "@/shared/lib/buildNetwork";
@@ -54,6 +54,7 @@ export interface BrowserSettingsState {
   preferredSwapSite: string | null;
   themeFollowsSystem: boolean;
   activeWallet: string | null;
+  closingWallet: boolean;
   moneroNodeSuggestions: Record<BitcoinNetwork, string[]>;
   setupSent: RestartValues | null;
   engineSetup: RestartValues | null;
@@ -86,6 +87,7 @@ const initialState: BrowserSettingsState = {
   preferredSwapSite: null,
   themeFollowsSystem: false,
   activeWallet: null,
+  closingWallet: false,
   moneroNodeSuggestions: {
     [BitcoinNetwork.Mainnet]: [],
     [BitcoinNetwork.Testnet]: [],
@@ -221,6 +223,7 @@ export const browserSettingsSlice = createSlice({
     },
     walletSetupSent(slice, action: PayloadAction<SetupWalletArgs>) {
       const args = action.payload;
+      slice.closingWallet = false;
       slice.setupSent = {
         esploraUrl: args.esplora_urls.join("\n"),
         syncServers: args.sync_servers.join("\n"),
@@ -230,9 +233,11 @@ export const browserSettingsSlice = createSlice({
     },
     activeWalletCleared(slice) {
       slice.activeWallet = null;
+      slice.closingWallet = true;
     },
-    activeWalletKept(slice, action: PayloadAction<string>) {
+    activeWalletKept(slice, action: PayloadAction<string | null>) {
       slice.activeWallet = action.payload;
+      slice.closingWallet = false;
     },
     activeWalletMissing(slice, _action: PayloadAction<string>) {
       slice.activeWallet = null;
@@ -240,8 +245,12 @@ export const browserSettingsSlice = createSlice({
   },
   extraReducers: (builder) =>
     builder
+      .addCase(setTheme, (slice) => {
+        slice.themeFollowsSystem = false;
+      })
       .addCase(walletReady, (slice, action) => {
-        slice.activeWallet = action.payload.fingerprint;
+        if (!slice.closingWallet)
+          slice.activeWallet = action.payload.fingerprint;
         slice.engineSetup = slice.setupSent;
       })
       .addCase(engineDeathReceived, (slice) => {

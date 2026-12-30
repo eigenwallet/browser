@@ -21,20 +21,24 @@ import { createPortal } from "react-dom";
 import { shallowEqual } from "react-redux";
 import { useAppDispatch } from "gui-shared/store";
 import { useBrowserSelector } from "@/state/store";
+import { selectEngineLifecycle } from "@/state/engineSlice";
 import { keptAside, selectStarts } from "./captchaAside";
 import {
   captchaFinished,
   captchaReopened,
   captchaSetAside,
+  failedMakerPeer,
   selectCaptchaAside,
   selectCaptchaChallenges,
   selectCaptchaError,
   selectCaptchaErrorRequest,
+  selectCaptchaErrorMaker,
   selectCaptchaOtherMethodsRunning,
   selectCaptchaRequest,
+  selectCaptchaRetryFailures,
   type BrowserCaptchaChallenge,
 } from "@/state/captchaSlice";
-import { makerDialAddresses } from "@/state/makerSlice";
+import { captchaRetryAddresses } from "@/state/makerSlice";
 import HcaptchaChallenge, {
   startCaptchaExpiryBackstop,
   CAPTCHA_EXPIRED_ERROR,
@@ -72,58 +76,60 @@ export default function CaptchaDialogs({
     : challenges[0];
   const aside = useBrowserSelector(selectCaptchaAside);
   const error = useBrowserSelector(selectCaptchaError);
-  const errorRequest = useBrowserSelector(selectCaptchaErrorRequest);
+  const failed = useBrowserSelector(selectCaptchaErrorRequest);
+  const errorRequest = failed?.request_id ?? null;
+  const errorMaker = useBrowserSelector(selectCaptchaErrorMaker);
+  const errorPeer = useBrowserSelector((state) =>
+    failedMakerPeer(state.captcha),
+  );
   const captchaRequest = useBrowserSelector(selectCaptchaRequest);
+  const failures = useBrowserSelector(selectCaptchaRetryFailures);
+  const engineDead = useBrowserSelector(
+    (state) => selectEngineLifecycle(state).phase === "dead",
+  );
   const dispatch = useAppDispatch();
-  const [dismissed, setDismissed] = useState<string | null>(null);
-  const [requestError, setRequestError] = useState<string | null>(null);
-  const [awaitingRequest, setAwaitingRequest] = useState(false);
-  const [sawPending, setSawPending] = useState(false);
+  const [dismissedRequest, setDismissedRequest] = useState<string | null>(
+    null,
+  );
   const [shown, setShown] = useState<BrowserCaptchaChallenge | undefined>(
     undefined,
   );
-  const [sendFailure, retry, sending] = useActionState(async () => {
+  const [attempt, retry, sending] = useActionState(async () => {
     if (isWidget) dispatch(captchaReopened());
-    setRequestError(null);
+    const before = { id: errorRequest, failures };
     try {
-      await solveCaptcha(makerDialAddresses(BUILD_NETWORK));
-      setAwaitingRequest(true);
-      return null;
+      await solveCaptcha(captchaRetryAddresses(BUILD_NETWORK, errorMaker));
+      return { ...before, error: null };
     } catch (failure) {
       return {
-        shownId: shown?.request_id,
+        ...before,
         error: failure instanceof Error ? failure.message : String(failure),
       };
     }
   }, null);
-  const retrying = sending || awaitingRequest;
-  const retryError = sending
-    ? null
-    : (requestError ??
-      (sendFailure !== null && sendFailure.shownId === shown?.request_id
-        ? sendFailure.error
-        : null));
-  const [retryIn, setRetryIn] = useState<number | null>(null);
-  const [autoRetried, setAutoRetried] = useState(false);
+  const current =
+    attempt?.id === errorRequest && attempt.failures === failures
+      ? attempt
+      : null;
+  const requestPending = captchaRequest.type === "pending";
+  const retrying = sending || requestPending || current?.error === null;
+  const retryingThisFailure = requestPending
+    ? captchaRequest.retryOf === errorRequest
+    : retrying;
+  const message = retrying ? error : (current?.error ?? error);
+  const [retryIn, setRetryIn] = useState(AUTO_RETRY_SECONDS);
+  const [autoRetriedMakers, setAutoRetriedMakers] = useState<
+    (string | undefined)[]
+  >([]);
+  const autoRetried = autoRetriedMakers.includes(errorPeer);
   const reopenButton = useRef<HTMLButtonElement>(null);
   const focusBar = useRef(false);
 
-  if (challenge !== undefined && challenge !== shown) {
-    setShown(challenge);
-    setDismissed(null);
-    setRequestError(null);
-  }
-  if (awaitingRequest && captchaRequest.type === "pending" && !sawPending)
-    setSawPending(true);
-  if (awaitingRequest && captchaRequest.type !== "pending") {
-    setAwaitingRequest(false);
-    setSawPending(false);
-    if (captchaRequest.type === "failed") setRequestError(captchaRequest.error);
-    else {
-      setDismissed(error);
-      if (sawPending) setAutoRetried(false);
-    }
-  }
+  if (challenge !== undefined && challenge !== shown) setShown(challenge);
+  const ownFailure =
+    errorRequest !== null && shown?.request_id === errorRequest;
+  if (ownFailure && requestPending && retryingThisFailure && !autoRetried)
+    setAutoRetriedMakers([...autoRetriedMakers, errorPeer]);
   useEffect(() => {
     if (!challenge || isWidget) return;
     return startCaptchaExpiryBackstop(challenge, () =>
@@ -144,47 +150,44 @@ export default function CaptchaDialogs({
       : opened !== challenge.request_id);
   const pending = barOpen ? undefined : challenge;
   const failureOpen =
-    pending === undefined &&
+    !engineDead &&
     error !== null &&
-    error !== dismissed &&
+    errorRequest !== dismissedRequest &&
     (!onlyRequired || starts.length > 0) &&
+    failed !== null &&
     (isWidget
-      ? !(shown !== undefined && keptAside(aside, starts, shown))
-      : opened !== null && opened === errorRequest);
-  const lastShown = useRef<string | null>(null);
-  useEffect(() => {
-    const before = lastShown.current;
-    lastShown.current = challenge?.request_id ?? null;
-    if (before !== null && before !== lastShown.current && error === null)
-      setAutoRetried(false);
-  }, [challenge, error]);
-  const ownFailure =
-    errorRequest !== null && shown?.request_id === errorRequest;
+      ? challenge === undefined && !keptAside(aside, starts, failed)
+      : opened === errorRequest);
+  if (
+    autoRetriedMakers.length > 0 &&
+    challenge === undefined &&
+    error === null
+  )
+    setAutoRetriedMakers([]);
   const autoRetry =
     failureOpen &&
     !retrying &&
-    retryError === null &&
+    current === null &&
+    failures === 0 &&
     !autoRetried &&
-    ownFailure &&
-    captchaRequest.type !== "pending";
+    ownFailure;
   useEffect(() => {
     if (!autoRetry) return;
     let seconds = AUTO_RETRY_SECONDS;
-    setRetryIn(seconds);
     const timer = setInterval(() => {
       seconds -= 1;
-      if (seconds > 0) return setRetryIn(seconds);
+      setRetryIn(seconds);
+      if (seconds > 0) return;
       clearInterval(timer);
-      setRetryIn(null);
       if (document.hidden) return;
-      setAutoRetried(true);
+      setAutoRetriedMakers((makers) => [...makers, errorPeer]);
       startTransition(retry);
     }, 1000);
     return () => {
       clearInterval(timer);
-      setRetryIn(null);
+      setRetryIn(AUTO_RETRY_SECONDS);
     };
-  }, [autoRetry, error, retry]);
+  }, [autoRetry, errorRequest, errorPeer, retry]);
 
   useEffect(() => {
     if (!barOpen || !focusBar.current || barSlot === null) return;
@@ -203,7 +206,7 @@ export default function CaptchaDialogs({
   };
   const close = () => {
     if (pending !== undefined) return setAside(pending);
-    if (!retrying) setDismissed(error);
+    if (!retryingThisFailure) setDismissedRequest(errorRequest);
   };
 
   const chip = (
@@ -332,8 +335,16 @@ export default function CaptchaDialogs({
                 The maker hasn’t accepted the CAPTCHA. Retry to get a new
                 CAPTCHA.
               </Typography>
-              <Alert severity="error">{retryError ?? error}</Alert>
-              {autoRetry && retryIn !== null && (
+              {!ownFailure && errorMaker && (
+                <Typography
+                  variant="body2"
+                  sx={{ fontFamily: "monospace", overflowWrap: "anywhere" }}
+                >
+                  {errorMaker}
+                </Typography>
+              )}
+              <Alert severity="error">{message}</Alert>
+              {autoRetry && retryIn > 0 && (
                 <Typography
                   variant="body2"
                   color="text.secondary"
@@ -350,7 +361,7 @@ export default function CaptchaDialogs({
                   mt: "auto",
                 }}
               >
-                <Button disabled={retrying} onClick={() => setDismissed(error)}>
+                <Button disabled={retryingThisFailure} onClick={close}>
                   Close
                 </Button>
                 <Button
@@ -359,7 +370,7 @@ export default function CaptchaDialogs({
                   disabled={retrying}
                   onClick={() => startTransition(retry)}
                 >
-                  {retrying ? "Opening CAPTCHA…" : "Retry CAPTCHA"}
+                  {retryingThisFailure ? "Opening CAPTCHA…" : "Retry CAPTCHA"}
                 </Button>
               </Box>
             </Box>

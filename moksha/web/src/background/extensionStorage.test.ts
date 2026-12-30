@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { WalletStoreLostError } from "./walletStore";
 import { extensionStorageBridge } from "./extensionStorage";
 
-function fixture() {
+function fixture(onLoss?: () => void) {
   const data: Record<string, unknown> = {};
   const area = {
     get: vi.fn(async (key: string) =>
@@ -20,7 +21,7 @@ function fixture() {
     storageResponse: { id: number; response: Record<string, unknown> };
   }) =>
     responses.set(message.storageResponse.id, message.storageResponse.response);
-  const { settled, telemetry } = extensionStorageBridge(area)(worker);
+  const { settled, telemetry } = extensionStorageBridge(area, onLoss)(worker);
   let nextId = 0;
   const dispatch = (operation: string, extra: Record<string, unknown> = {}) => {
     const id = ++nextId;
@@ -178,7 +179,7 @@ it("records a request that the worker stopped waiting for", async () => {
   worker.dispatchEvent(
     new MessageEvent("message", {
       data: {
-        storageTimeout: { operation: "set", key: "cache:rates" },
+        storageTimeout: { id: 1, operation: "set", key: "cache:rates", waitMs: 30_000 },
       },
     }),
   );
@@ -197,12 +198,95 @@ it("records a request that the worker stopped waiting for", async () => {
   ]);
 });
 
+it("keeps a timed-out write failed until another write succeeds", async () => {
+  const { area, worker, dispatch, send, settled, telemetry, data } = fixture();
+  const key = "cache:rates";
+  let release!: () => void;
+  area.set.mockImplementationOnce(
+    (values) =>
+      new Promise<void>((resolve) => {
+        release = () => {
+          Object.assign(data, values);
+          resolve();
+        };
+      }),
+  );
+  const id = dispatch("set", { key, value: "old" });
+  await vi.waitFor(() => expect(area.set).toHaveBeenCalledOnce());
+  worker.dispatchEvent(
+    new MessageEvent("message", {
+      data: { storageTimeout: { id, operation: "set", key, waitMs: 30_000 } },
+    }),
+  );
+  expect(telemetry().cache.lastWrite).toBe("failed");
+  release();
+  await settled();
+  expect(await send("get", { key })).toEqual({ ok: true, value: "old" });
+  expect(telemetry().cache).toMatchObject({
+    lastWrite: "failed",
+    timeouts: 1,
+    completed: 2,
+    queueDepth: 0,
+  });
+  expect(await send("set", { key, value: "new" })).toEqual(ok);
+  expect(telemetry().cache.lastWrite).toBe("succeeded");
+});
+
 describe("with fake timers", () => {
   beforeEach(() => {
     vi.useFakeTimers();
   });
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it("does not undo a later successful write when a timed-out removal fails", async () => {
+    const { area, worker, dispatch, telemetry } = fixture();
+    let fail!: (error: Error) => void;
+    area.remove.mockImplementationOnce(
+      () => new Promise<void>((_, reject) => (fail = reject)),
+    );
+    const id = dispatch("remove");
+    await vi.advanceTimersByTimeAsync(30_000);
+    worker.dispatchEvent(
+      new MessageEvent("message", {
+        data: { storageTimeout: { id, operation: "remove", key: "file:wallet", waitMs: 30_000 } },
+      }),
+    );
+    expect(telemetry().file.lastWrite).toBe("failed");
+    dispatch("set", { key: "file:other", value: [1] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(telemetry().file.lastWrite).toBe("succeeded");
+    fail(new Error("storage unavailable"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(telemetry().file).toMatchObject({
+      lastWrite: "succeeded",
+      failed: 1,
+      completed: 1,
+      timeouts: 1,
+    });
+  });
+
+  it("reports a lost wallet without retrying the same marker", async () => {
+    const onLoss = vi.fn();
+    const { area, responses, dispatch, telemetry } = fixture(onLoss);
+    const error = new WalletStoreLostError();
+    area.get.mockRejectedValue(error);
+    const id = dispatch("get");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onLoss).toHaveBeenCalledOnce();
+    expect(responses.get(id)).toEqual({ ok: false, error: String(error) });
+    expect(telemetry().file).toMatchObject({ failed: 1, retries: 0 });
+  });
+
+  it("does not diagnose loss from a transient error with the same text", async () => {
+    const onLoss = vi.fn();
+    const { area, responses, dispatch } = fixture(onLoss);
+    area.get.mockRejectedValueOnce(new Error(new WalletStoreLostError().message));
+    const id = dispatch("get");
+    await vi.advanceTimersByTimeAsync(100);
+    expect(responses.get(id)).toEqual(ok);
+    expect(onLoss).not.toHaveBeenCalled();
   });
 
   it("retries a failed write within the budget", async () => {

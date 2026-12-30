@@ -51,6 +51,7 @@ function snapshot(): WidgetSnapshot {
       captchaChallenges: [],
       captchaError: null,
       captchaErrorRequest: null,
+      captchaRetryFailures: 0,
       captchaRequest: { type: "idle" },
     },
     maker: { quotes: {}, nextRedialAttemptAtMs: {} },

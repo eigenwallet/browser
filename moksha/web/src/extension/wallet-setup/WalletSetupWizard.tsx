@@ -11,8 +11,9 @@ import type {
   WalletSetupResponse,
 } from "gui-shared/models";
 import { WalletSetupRoute } from "gui-shared/models";
-import { resolveSetup } from "@/engine-client/engine";
+import { resolveSetup, restoreWalletBackup } from "@/engine-client/engine";
 import { useBrowserSelector } from "@/state/store";
+import { WalletSetupFailurePane } from "./walletSetupViews";
 import { BackupSeed } from "./walletWizardBackupViews";
 import { ChooseSeed, OpenSavedWallet } from "./walletWizardChoiceViews";
 import {
@@ -21,7 +22,7 @@ import {
 } from "./walletWizardProgressViews";
 import { RestoreBackup, RestoreFromPhrase } from "./walletWizardRestoreViews";
 import {
-  selectWalletSetupInProgress,
+  selectWalletSetupWait,
   selectWalletSetup,
 } from "@/state/walletSlice";
 
@@ -33,7 +34,8 @@ export default function WalletSetupWizard({
   idle: ReactNode;
 }) {
   const request = useBrowserSelector(selectWalletSetup);
-  const inProgress = useBrowserSelector(selectWalletSetupInProgress);
+  const wait = useBrowserSelector(selectWalletSetupWait);
+  const inProgress = wait === "opening";
   const [existingSeedDraft, setExistingSeedDraft] = useState("");
   const [lastRoute, setLastRoute] = useState(() => requestRoute(request));
   const [seenRequest, setSeenRequest] = useState(request);
@@ -58,44 +60,53 @@ export default function WalletSetupWizard({
         existingSeedDraft={existingSeedDraft}
         onExistingSeedDraftChange={setExistingSeedDraft}
       />
+    ) : wait === "preparing" ? (
+      <SetupPreparing step={0} route={null} />
+    ) : wait === "generating" ? (
+      <SetupPreparing step={1} route={WalletSetupRoute.New} />
     ) : inProgress ? (
       <WalletSetupProgress route={lastRoute ?? WalletSetupRoute.Open} />
     ) : null;
 
+  if (step === null) return idle;
+
   return (
-    <Paper
-      variant="outlined"
-      component="section"
-      aria-label="Wallet setup"
-      data-testid="wallet-setup-widget"
-      sx={{
-        flex: step === null ? "none" : "1 1 auto",
-        minHeight: 0,
-        display: "flex",
-        flexDirection: "column",
-        overflow: "hidden",
-        borderRadius: 4,
-      }}
-    >
-      <Box
+    <>
+      <WalletSetupFailurePane />
+      <Paper
+        variant="outlined"
+        component="section"
+        aria-label="Wallet setup"
+        data-testid="wallet-setup-widget"
         sx={{
-          flexShrink: 0,
-          px: { xs: 2.5, sm: 3.5 },
-          py: 1,
-          borderBottom: "1px solid",
-          borderColor: "divider",
+          flex: "1 1 auto",
+          minHeight: 0,
           display: "flex",
-          alignItems: "center",
-          gap: 1,
+          flexDirection: "column",
+          overflow: "hidden",
+          borderRadius: 4,
         }}
       >
-        <AccountBalanceWalletOutlined fontSize="small" color="primary" />
-        <Typography variant="body2" fontWeight={700}>
-          Wallet setup
-        </Typography>
-      </Box>
-      {step ?? idle}
-    </Paper>
+        <Box
+          sx={{
+            flexShrink: 0,
+            px: { xs: 2.5, sm: 3.5 },
+            py: 1,
+            borderBottom: "1px solid",
+            borderColor: "divider",
+            display: "flex",
+            alignItems: "center",
+            gap: 1,
+          }}
+        >
+          <AccountBalanceWalletOutlined fontSize="small" color="primary" />
+          <Typography variant="body2" fontWeight={700}>
+            Wallet setup
+          </Typography>
+        </Box>
+        {step}
+      </Paper>
+    </>
   );
 }
 
@@ -131,9 +142,9 @@ export function WalletSetupStep({
   onExistingSeedDraftChange: (seed: string) => void;
 }) {
   const [lastError, submit, pending] = useActionState(
-    async (_previous: string | null, response: WalletSetupResponse) => {
+    async (_previous: string | null, send: () => Promise<void>) => {
       try {
-        await resolveSetup(request.request_id, response);
+        await send();
         return null;
       } catch (error) {
         return error instanceof Error ? error.message : String(error);
@@ -143,7 +154,9 @@ export function WalletSetupStep({
   );
   const submitError = pending ? null : lastError;
   const answer = (response: WalletSetupResponse) =>
-    startTransition(() => submit(response));
+    startTransition(() =>
+      submit(() => resolveSetup(request.request_id, response)),
+    );
 
   const unavailable = pending || request.answered;
   if (request.step.type === "Introduction") {
@@ -175,6 +188,11 @@ export function WalletSetupStep({
           error={request.step.content.error}
           pending={unavailable}
           submitError={submitError}
+          onRestore={(file) =>
+            startTransition(() =>
+              submit(() => restoreWalletBackup(request.request_id, file)),
+            )
+          }
           onAnswer={answer}
         />
       );

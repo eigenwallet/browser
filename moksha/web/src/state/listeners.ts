@@ -21,7 +21,11 @@ import {
   type EngineQueryKey,
   selectEngineQuery,
 } from "./engineQueriesSlice";
-import { pastSwapsReloaded, selectPastSwapsNextOffset } from "./historySlice";
+import {
+  pastSwapsInvalidated,
+  pastSwapsReloaded,
+  selectPastSwapsNextOffset,
+} from "./historySlice";
 import { selectEngineLifecycle, selectRecoveryMode } from "./engineSlice";
 import { selectMoneroNodes } from "./browserSettingsSlice";
 import { browserWalletChanged } from "./swapsSlice";
@@ -82,7 +86,8 @@ type ListenerApi = Pick<
   "getState" | "dispatch"
 >;
 
-const PAST_SWAPS_PAGE_SIZE = 10;
+const RECENT_SWAPS = 10;
+const OLDER_SWAPS_PAGE_SIZE = 100;
 
 const BOUNDED_QUERIES: Record<
   Exclude<RefreshedQuery, "pastSwaps" | "walletTransactions">,
@@ -166,15 +171,12 @@ function startQueryListeners(engine: ListenerEngine): void {
     }
   }
 
-  let pastSwapsStale = false;
-
   async function reloadPastSwaps(api: ListenerApi): Promise<void> {
     if (selectEngineQuery(api.getState(), "pastSwaps").type === "pending") {
-      pastSwapsStale = true;
+      api.dispatch(pastSwapsInvalidated());
       return;
     }
 
-    pastSwapsStale = false;
     api.dispatch(pastSwapsReloaded());
     await loadPastSwapsPage(api, 0);
   }
@@ -192,14 +194,15 @@ function startQueryListeners(engine: ListenerEngine): void {
     api: ListenerApi,
     offset: number,
   ): Promise<void> {
+    const limit = offset === 0 ? RECENT_SWAPS : OLDER_SWAPS_PAGE_SIZE;
     await runEngineQuery(
       engine,
       api,
       "pastSwaps",
-      { cmd: "list_past_swaps", args: { limit: PAST_SWAPS_PAGE_SIZE, offset } },
+      { cmd: "list_past_swaps", args: { limit, offset } },
       "The engine completed the past-swap query without returning a page",
     );
-    if (pastSwapsStale) return reloadPastSwaps(api);
+    if (api.getState().pastSwaps.reloadPending) return reloadPastSwaps(api);
     if (selectEngineQuery(api.getState(), "pastSwaps").type === "ready") {
       await loadOlderPastSwaps(api);
     }
@@ -226,6 +229,7 @@ const isSyncSummary = onEngine("SyncSummary");
 const isSwapDriverTransition = onEngine("SwapDriverTransition");
 const isSwapProgress = onEngine("SwapProgress");
 const isBitcoinWalletStatus = onEngine("BitcoinWalletStatus");
+const isBitcoinWithdraw = onEngine("BitcoinWithdraw");
 const isWalletSetup = onEngine("WalletSetup");
 
 function endsDriver({ transition }: SwapDriverTransition): boolean {
@@ -269,6 +273,15 @@ function startFollowUpListeners(engine: ListenerEngine): void {
 
   startAppListening({
     matcher: isAnyOf(isSwapProgress, isBitcoinWalletStatus),
+    effect: (_action, { dispatch }) => {
+      dispatch(engineQueryWanted("walletTransactions"));
+    },
+  });
+
+  startAppListening({
+    predicate: (action) =>
+      isBitcoinWithdraw(action) &&
+      action.payload.event.step.type === "Published",
     effect: (_action, { dispatch }) => {
       dispatch(engineQueryWanted("walletTransactions"));
     },
@@ -499,8 +512,9 @@ function startWithdrawListener(engine: ListenerEngine): void {
     actionCreator: withdrawRequested,
     effect: async (
       { payload: { flowId, address, amountSats } },
-      { dispatch },
+      { dispatch, getState },
     ) => {
+      if (getState().withdraw.shown?.flowId !== flowId) return;
       try {
         await engine.sendCommand({
           cmd: "withdraw_bitcoin",

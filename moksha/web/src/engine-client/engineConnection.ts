@@ -1,7 +1,7 @@
-import type { CommandRequest } from "gui-shared/models";
+import type { CommandRequest, EngineEvent } from "gui-shared/models";
 
 export interface EngineMessageHandler {
-  message(data: string): void;
+  message(data: string | EngineEvent): void;
   failure(reason: string): void;
 }
 
@@ -22,7 +22,7 @@ export interface WidgetChannel {
 export interface EngineDelegate {
   kind: "delegate";
   call(name: string, args: unknown[]): Promise<unknown>;
-  restartOwner(name: "closeWallet" | "restartInRecovery"): Promise<void>;
+  restartOwner(name: "closeWallet" | "restartInRecovery" | "startAfterStoreLoss"): Promise<void>;
   reloadEngine(): Promise<void>;
 }
 

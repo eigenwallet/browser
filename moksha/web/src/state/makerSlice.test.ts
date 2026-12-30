@@ -8,6 +8,8 @@ import { deploymentMaker } from "@/shared/lib/siteMaker";
 import { extensionReconnected } from "./engineSlice";
 import { widgetSnapshot, widgetSnapshotReceived } from "./widgetSnapshot";
 import {
+  captchaRetryAddresses,
+  makerDialAddresses,
   makerSlice,
   makerSubscriptionCommandCompleted,
   makerSubscriptionFailed,
@@ -215,3 +217,13 @@ function withArrival<T extends { meta: { receivedAtMs: number } }>(
 ): T {
   return { ...action, meta: { receivedAtMs } };
 }
+
+it("dials the maker of the failed CAPTCHA for a new one", () => {
+  const build = makerDialAddresses(BUILD_NETWORK);
+  expect(captchaRetryAddresses(BUILD_NETWORK, null)).toEqual(build);
+  expect(
+    captchaRetryAddresses(BUILD_NETWORK, deploymentMaker(BUILD_NETWORK).address),
+  ).toEqual(build);
+  const other = "/dns4/other.test/tcp/443/wss/p2p/12D3KooWOther";
+  expect(captchaRetryAddresses(BUILD_NETWORK, other)).toEqual([other]);
+});

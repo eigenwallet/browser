@@ -1,4 +1,5 @@
 import type {
+  ReadyResumableSwap,
   ResumableSwap,
   WalletTransaction,
   WalletTransactionSwap,
@@ -17,9 +18,29 @@ export interface InProgressSwap {
   swap_id: string;
   btc_amount: number;
   xmr_amount: number;
+  state_name: string;
   updated_at_micros: number;
   running: boolean;
   record: WalletTransactionSwap | null;
+}
+
+function newest(
+  swap: ReadyResumableSwap,
+  records: Map<string, WalletTransactionSwap>,
+) {
+  const listed = parseStateTimestamp(swap.updated_at) * 1_000;
+  const record = records.get(swap.swap_id);
+  const last = record?.states.at(-1);
+  if (record === undefined || last === undefined) {
+    return { ...swap, updated_at_micros: listed };
+  }
+  return last.entered_at_micros >= listed
+    ? {
+        ...swap,
+        state_name: record.state_name,
+        updated_at_micros: last.entered_at_micros,
+      }
+    : { ...swap, updated_at_micros: listed };
 }
 
 export function inProgressSwaps({
@@ -49,15 +70,7 @@ export function inProgressSwaps({
   );
   const swaps = [
     ...resumable.flatMap((entry) =>
-      entry.type === "Ready"
-        ? [
-            {
-              ...entry.content,
-              updated_at_micros:
-                parseStateTimestamp(entry.content.updated_at) * 1_000,
-            },
-          ]
-        : [],
+      entry.type === "Ready" ? [newest(entry.content, records)] : [],
     ),
     ...[...records.values()].flatMap((record) => {
       const last = record.states.at(-1);
@@ -75,14 +88,17 @@ export function inProgressSwaps({
       shown.add(swap.swap_id);
       return true;
     })
-    .map(({ swap_id, btc_amount, xmr_amount, updated_at_micros }) => ({
-      swap_id,
-      btc_amount,
-      xmr_amount,
-      updated_at_micros,
-      running: drivers[swap_id]?.phase != null,
-      record: records.get(swap_id) ?? null,
-    }));
+    .map(
+      ({ swap_id, btc_amount, xmr_amount, state_name, updated_at_micros }) => ({
+        swap_id,
+        btc_amount,
+        xmr_amount,
+        state_name,
+        updated_at_micros,
+        running: drivers[swap_id]?.phase != null,
+        record: records.get(swap_id) ?? null,
+      }),
+    );
 }
 
 export function useInProgressSwaps(

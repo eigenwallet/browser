@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { configureStore } from "@reduxjs/toolkit";
+import { configureHost, type Host } from "gui-shared/host";
 import { WalletOperationKind } from "gui-shared/models";
 import {
   p2pReducer,
@@ -7,7 +8,7 @@ import {
   rpcReducer,
   settingsReducer,
 } from "gui-shared/store";
-import { act, type ReactNode } from "react";
+import { act, type ComponentProps, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { Provider } from "react-redux";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -30,6 +31,8 @@ vi.mock("notistack", async (original) => ({
   ...(await original<typeof import("notistack")>()),
   useSnackbar: () => ({ enqueueSnackbar, closeSnackbar }),
 }));
+
+configureHost({ copyToClipboard: writeClipboard } as unknown as Host);
 
 const ERROR =
   "Esplora did not answer a chain sync within 180s, and no other backend is left to ask (https://blockstream.info/testnet/api)";
@@ -71,7 +74,11 @@ const engine = {
   run: async () => undefined,
 } as never;
 
-async function show(): Promise<void> {
+const checking = { waitingForMaker: false, error: null };
+
+async function show(
+  view: ComponentProps<typeof SwapDepositPane>["deposit"] = deposit,
+): Promise<void> {
   await act(async () =>
     root.render(
       <Provider store={store}>
@@ -80,7 +87,7 @@ async function show(): Promise<void> {
           origin="https://example.com"
           onBack={() => {}}
           onClose={() => {}}
-          deposit={deposit}
+          deposit={view}
         />
       </Provider>,
     ),
@@ -246,3 +253,188 @@ it("closes it as soon as a Bitcoin scan succeeds", async () => {
 
   expect(closeSnackbar).toHaveBeenCalledWith(KEY);
 });
+
+it("keeps the minimum scan time through a fee refresh", async () => {
+  await show();
+  const sent = () =>
+    container.querySelector<HTMLButtonElement>(
+      '[data-testid="swap-deposit-sent"]',
+    )!;
+  await act(async () => sent().click());
+  await show(checking);
+  await show();
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(1_499);
+  });
+  expect(sent().disabled).toBe(true);
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(1);
+  });
+  expect(sent().disabled).toBe(false);
+});
+
+it("does not repeat a scan failure after a fee refresh", async () => {
+  await show();
+  await failed();
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(SYNC_FAILURE_NOTICE_MS);
+  });
+  await show(checking);
+  await show();
+  expect(enqueueSnackbar).toHaveBeenCalledTimes(1);
+});
+
+it("only restores the open QR for the same payment", async () => {
+  await show();
+  const qr = () => document.querySelector('[data-testid="swap-deposit-qr"]');
+  await act(async () => {
+    container
+      .querySelector<HTMLElement>('[data-testid="swap-deposit-qr-open"]')!
+      .click();
+  });
+  expect(qr()).not.toBeNull();
+  await show(checking);
+  expect(qr()).toBeNull();
+  await show();
+  expect(qr()).not.toBeNull();
+  await show({ ...deposit, address: "bcrt1qother" });
+  expect(qr()).toBeNull();
+  await show();
+  expect(qr()).toBeNull();
+});
+
+const opener = () =>
+  container.querySelector<HTMLButtonElement>('[data-testid="swap-deposit-qr-open"]')!;
+
+async function openQr() {
+  await show();
+  await act(async () => {
+    opener().focus();
+    opener().click();
+  });
+}
+
+it("returns focus to the replacement QR button after a fee refresh", async () => {
+  await openQr();
+  await show(checking);
+  await show();
+  expect(document.activeElement?.textContent).toBe("Scan to deposit");
+  await act(async () => {
+    document.activeElement!.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+    );
+  });
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(500);
+  });
+  expect(document.activeElement).toBe(opener());
+});
+
+it("returns focus when a changed payment closes the QR", async () => {
+  await openQr();
+  await show(checking);
+  await show({ ...deposit, depositSats: deposit.depositSats + 1 });
+  expect(document.activeElement).toBe(opener());
+});
+
+it("closes the address hint when checking removes its button", async () => {
+  await show();
+  const hint = () =>
+    Array.from(container.querySelectorAll("button")).find(
+      (button) => button.textContent === "Deposit address",
+    )!;
+  await act(async () => hint().click());
+  expect(hint().hasAttribute("aria-describedby")).toBe(true);
+  await show(checking);
+  await show();
+  expect(hint().hasAttribute("aria-describedby")).toBe(false);
+});
+
+it("does not label the next address as copied after a delayed write", async () => {
+  let finish!: () => void;
+  vi.mocked(writeClipboard).mockImplementationOnce(
+    () => new Promise<void>((resolve) => {
+      finish = resolve;
+    }),
+  );
+  await show();
+  const address = () =>
+    container.querySelector<HTMLElement>('[data-testid="swap-deposit-address"]')!;
+  await act(async () => address().click());
+  expect(writeClipboard).toHaveBeenCalledWith(deposit.address);
+  await show({ ...deposit, address: "bcrt1qother" });
+  await act(async () => finish());
+  expect(address().parentElement!.getAttribute("aria-label")).toBe("Click to copy");
+  await act(async () => address().click());
+  expect(writeClipboard).toHaveBeenLastCalledWith("bcrt1qother");
+  expect(address().parentElement!.getAttribute("aria-label")).toBe("Copied!");
+});
+
+it("reports only the latest copy failure for the address", async () => {
+  let fail!: (error: Error) => void;
+  vi.mocked(writeClipboard).mockImplementationOnce(
+    () => new Promise<void>((_, reject) => {
+      fail = reject;
+    }),
+  );
+  await show();
+  const copy = () =>
+    container.querySelector<HTMLElement>('[data-testid="swap-deposit-address"]')!.click();
+  await act(async () => copy());
+  await show({ ...deposit, address: "bcrt1qother" });
+  await act(async () => copy());
+  await act(async () => fail(new Error("late rejection")));
+  expect(enqueueSnackbar).not.toHaveBeenCalled();
+  vi.mocked(writeClipboard).mockRejectedValueOnce(new Error("denied"));
+  await act(async () => copy());
+  expect(enqueueSnackbar).toHaveBeenCalledWith(
+    expect.stringContaining("denied"),
+    { variant: "error" },
+  );
+});
+
+it("keeps copy focus and times feedback from the latest copy", async () => {
+  await show();
+  const amount = container.querySelector('[data-testid="swap-deposit-amount"]')!;
+  const button = amount.parentElement!.querySelector("button")!;
+  const label = () => button.parentElement!.getAttribute("aria-label");
+  await act(async () => {
+    button.focus();
+    button.click();
+  });
+  expect(label()).toBe("Copied!");
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(1000);
+  });
+  await show({ ...deposit, depositSats: deposit.depositSats + 1 });
+  expect(document.activeElement).toBe(button);
+  expect(label()).toBe("Click to copy");
+  await act(async () => button.click());
+  expect(writeClipboard).toHaveBeenLastCalledWith("0.00810001");
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(1000);
+  });
+  expect(label()).toBe("Copied!");
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(1000);
+  });
+  expect(label()).toBe("Click to copy");
+});
+
+it.each(["Escape", "Back"])(
+  "does not reopen the QR after %s during a fee refresh",
+  async (action) => {
+    await openQr();
+    await show(checking);
+    const back = container.querySelector<HTMLButtonElement>(
+      '[data-testid="swap-deposit-back"]',
+    )!;
+    await act(async () => {
+      if (action === "Back") back.focus();
+      else document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    });
+    await show();
+    expect(document.querySelector('[data-testid="swap-deposit-qr"]')).toBeNull();
+    if (action === "Back") expect(document.activeElement).toBe(back);
+  },
+);

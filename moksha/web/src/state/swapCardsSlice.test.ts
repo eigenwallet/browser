@@ -46,10 +46,14 @@ const startStep = (event: SwapStartRequest) =>
 const transition = (event: SwapDriverTransition) =>
   engineEvent({ channelName: "SwapDriverTransition", event });
 
-function dismiss(swapId: string) {
-  const terminal = store.getState().swaps.drivers[swapId].terminal;
+function dismissal(swapId: string) {
+  const { terminal, terminalId } = store.getState().swaps.drivers[swapId];
   if (terminal === null) throw new Error(`${swapId} has not ended`);
-  store.dispatch(swapTerminalCardDismissed(swapId));
+  return swapTerminalCardDismissed({ swapId, terminalId });
+}
+
+function dismiss(swapId: string) {
+  store.dispatch(dismissal(swapId));
 }
 
 beforeEach(() => {
@@ -122,6 +126,7 @@ describe("swapCardsSlice", () => {
     store.dispatch(
       transition({
         swap_id: "failed-swap",
+        run_id: "run",
         kind: SwapDriverKind.Start,
         flow_id: "failed-flow",
         transition: { type: "Started" },
@@ -130,6 +135,7 @@ describe("swapCardsSlice", () => {
     store.dispatch(
       transition({
         swap_id: "failed-swap",
+        run_id: "run",
         kind: SwapDriverKind.Start,
         flow_id: "failed-flow",
         transition: {
@@ -208,6 +214,7 @@ describe("swapCardsSlice", () => {
     store.dispatch(
       transition({
         swap_id: swapId,
+        run_id: "run",
         kind: SwapDriverKind.Start,
         flow_id: "cancelled-flow",
         transition: { type: "Cancelled" },
@@ -244,6 +251,7 @@ describe("swapCardsSlice", () => {
     store.dispatch(
       transition({
         swap_id: "denied-swap",
+        run_id: "run",
         kind: SwapDriverKind.Start,
         flow_id: "denied-flow",
         transition: { type: "Started" },
@@ -277,6 +285,7 @@ describe("swapCardsSlice", () => {
     store.dispatch(
       transition({
         swap_id: "denied-swap",
+        run_id: "run",
         kind: SwapDriverKind.Start,
         flow_id: "denied-flow",
         transition: { type: "StoppedBeforeLock", content: { kind } },
@@ -294,6 +303,7 @@ describe("swapCardsSlice", () => {
         event: [
           {
             swap_id: "denied-swap",
+            run_id: "run",
             kind: SwapDriverKind.Start,
             phase: SwapDriverPhase.Running,
           },
@@ -326,6 +336,7 @@ describe("swapCardsSlice", () => {
     store.dispatch(
       transition({
         swap_id: "denied-swap",
+        run_id: "run",
         kind: SwapDriverKind.Start,
         flow_id: "denied-flow",
         transition: { type: "Completed" },
@@ -379,6 +390,7 @@ describe("swapCardsSlice", () => {
     store.dispatch(
       transition({
         swap_id: "listed-swap",
+        run_id: "run",
         kind: SwapDriverKind.Resume,
         transition: { type: "Cancelled" },
       }),
@@ -392,6 +404,7 @@ describe("swapCardsSlice", () => {
         event: [
           {
             swap_id: "listed-swap",
+            run_id: "run",
             kind: SwapDriverKind.Resume,
             phase: SwapDriverPhase.Running,
           },
@@ -406,6 +419,7 @@ describe("swapCardsSlice", () => {
     store.dispatch(
       transition({
         swap_id: "resumable-swap",
+        run_id: "run",
         kind: SwapDriverKind.Resume,
         transition: {
           type: "Failed",
@@ -417,6 +431,7 @@ describe("swapCardsSlice", () => {
     store.dispatch(
       transition({
         swap_id: "resumable-swap",
+        run_id: "run",
         kind: SwapDriverKind.Resume,
         transition: { type: "Started" },
       }),
@@ -432,18 +447,21 @@ describe("swapCardsSlice", () => {
     store.dispatch(
       transition({
         swap_id: "restarted-swap",
+        run_id: "run",
         kind: SwapDriverKind.Resume,
         transition: { type: "Cancelled" },
       }),
     );
+    const stale = dismissal("restarted-swap");
     store.dispatch(
       transition({
         swap_id: "restarted-swap",
+        run_id: "run",
         kind: SwapDriverKind.Resume,
         transition: { type: "Started" },
       }),
     );
-    store.dispatch(swapTerminalCardDismissed("restarted-swap"));
+    store.dispatch(stale);
 
     expect(store.getState().swapCards.dismissedCards).not.toHaveProperty(
       "restarted-swap",
@@ -451,11 +469,42 @@ describe("swapCardsSlice", () => {
     expect(selectSwapCardIds(store.getState())).toEqual(["restarted-swap"]);
   });
 
+  it("ignores an earlier dismissal even when a resume fails identically", () => {
+    const swapId = "failed-twice";
+    const fail = () => {
+      const driver = {
+        swap_id: swapId,
+        run_id: crypto.randomUUID(),
+        kind: SwapDriverKind.Resume,
+      };
+      store.dispatch(
+        transition({ ...driver, transition: { type: "Started" } }),
+      );
+      store.dispatch(
+        transition({
+          ...driver,
+          transition: {
+            type: "Failed",
+            content: { kind: SwapSetupErrorKind.Other, error: "same error" },
+          },
+        }),
+      );
+    };
+    fail();
+    const stale = dismissal(swapId);
+    fail();
+    store.dispatch(stale);
+    expect(selectSwapCardIds(store.getState())).toContain(swapId);
+    dismiss(swapId);
+    expect(selectSwapCardIds(store.getState())).not.toContain(swapId);
+  });
+
   it("keeps the dismissed cards and the held start on a wallet change", () => {
     store.dispatch(websiteStartHeld(true));
     store.dispatch(
       transition({
         swap_id: "kept-swap",
+        run_id: "run",
         kind: SwapDriverKind.Resume,
         transition: { type: "Completed" },
       }),

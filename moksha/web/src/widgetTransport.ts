@@ -1,3 +1,4 @@
+import { ENSURE_OFFSCREEN } from "../chrome/protocol";
 import type { CommandRequest } from "gui-shared/models";
 import type { WidgetChannel } from "@/engine-client/engineConnection";
 import { store } from "@/state/store";
@@ -120,6 +121,7 @@ class WidgetTransport implements WidgetChannel {
   }
 
   private receive(message: WidgetHostMessage) {
+    if (this.handshake === null && connection.state === "closed") return;
     if (this.handshake !== null) {
       if (message.type !== "ready")
         throw new Error("The wallet did not start with the widget handshake");
@@ -191,6 +193,7 @@ class WidgetTransport implements WidgetChannel {
       refuse(new Error("The Eigenwallet extension refused this widget"));
       return;
     }
+    if (connection.state === "closed") return;
     publish({ state: "closed", detail });
     publishVerifying(false);
     clearWebsiteCaptchas();
@@ -219,16 +222,35 @@ export function widgetSite(): WidgetSite {
   return site;
 }
 
+async function walletPresent(): Promise<boolean> {
+  if (chrome.offscreen?.hasDocument) return chrome.offscreen.hasDocument();
+  const owners = await chrome.runtime.getContexts({
+    contextTypes: ["OFFSCREEN_DOCUMENT"],
+  });
+  return owners.length > 0;
+}
+
 export function connectWidget(
   nonce: string,
   api: Pick<ReturnType<typeof extensionApi>, "runtime"> = extensionApi(),
 ): Promise<{ site: WidgetSite; engine: WidgetChannel }> {
   if (transport !== null) throw new Error("The widget is already connected");
-  const opened = new WidgetTransport(
-    api.runtime.connect({ name: WIDGET_PORT }),
-    nonce,
-  );
+  const port = api.runtime.connect({ name: WIDGET_PORT });
+  const opened = new WidgetTransport(port, nonce);
   transport = opened;
+  window.addEventListener("pagehide", (event) => {
+    if (event.isTrusted && event.persisted) opened.fail(WIDGET_CLOSED);
+  });
+  if (import.meta.env.VITE_EXTENSION_BROWSER === "chrome") {
+    port.onDisconnect.addListener(async () => {
+      try {
+        if (site === null && (await walletPresent())) return;
+        await api.runtime.sendMessage({ type: ENSURE_OFFSCREEN });
+      } catch (error) {
+        console.warn("Could not request the wallet", error);
+      }
+    });
+  }
   return opened.site.then((site) => ({ site, engine: opened }));
 }
 

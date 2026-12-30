@@ -7,6 +7,7 @@ import type { UnknownAction } from "@reduxjs/toolkit";
 import { BUILD_NETWORK } from "@/shared/lib/buildNetwork";
 import {
   activeWalletCleared,
+  activeWalletKept,
   activeWalletMissing,
   browserSettingsSlice,
   PERSISTED_SETTINGS_FIELDS,
@@ -253,6 +254,30 @@ describe("browserSettingsSlice", () => {
     );
     expect(state.activeWallet).toBeNull();
   });
+
+  it("does not reopen a wallet that answered while it was being closed", () => {
+    const opened = walletReady({
+      fingerprint: "closing-wallet",
+      address: "address",
+      network: "testnet",
+      peer_id: "peer",
+    });
+    let state = reduce(undefined, opened);
+    expect(state.activeWallet).toBe("closing-wallet");
+
+    state = reduce(state, activeWalletCleared());
+    expect(state.activeWallet).toBeNull();
+    state = reduce(state, opened);
+    expect(state.activeWallet).toBeNull();
+
+    state = reduce(state, activeWalletKept("closing-wallet"));
+    state = reduce(state, opened);
+    expect(state.activeWallet).toBe("closing-wallet");
+  });
+
+  it("keeps the close guard out of the saved settings", () => {
+    expect(PERSISTED_SETTINGS_FIELDS).not.toContain("closingWallet");
+  });
 });
 
 describe("saved settings", () => {
@@ -327,13 +352,18 @@ describe("saved settings", () => {
     });
   });
 
-  it("saves every field except the node suggestions and the engine's setup", () => {
+  it("saves every field except the node suggestions, the engine's setup and the close guard", () => {
     const fields = Object.keys(reduce(undefined, { type: "init" }));
     expect(
       fields.filter(
         (field) => !(PERSISTED_SETTINGS_FIELDS as readonly string[]).includes(field),
       ),
-    ).toEqual(["moneroNodeSuggestions", "setupSent", "engineSetup"]);
+    ).toEqual([
+      "closingWallet",
+      "moneroNodeSuggestions",
+      "setupSent",
+      "engineSetup",
+    ]);
   });
 });
 

@@ -1,6 +1,6 @@
 import { Alert, Box, Button, Typography } from "@mui/material";
 import { OpenInNew, VerifiedUserOutlined } from "@mui/icons-material";
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { CircularProgressWithSubtitle } from "gui-shared/components";
 import { cancelCaptcha } from "@/engine-client/engine";
 import { selectDelegatedChallenges } from "@/state/captchaSlice";
@@ -10,6 +10,7 @@ import {
   openExtensionSite,
   usePreferredSwapSite,
 } from "@/extension/sites/extensionSite";
+import { useSwapSites } from "@/extension/sites/useSwapSites";
 
 export default function ExtensionCaptchaPrompt({
   requestId,
@@ -22,23 +23,9 @@ export default function ExtensionCaptchaPrompt({
     (state) => selectDelegatedChallenges(state)[requestId],
   );
   const connected = useBrowserSelector(selectConnectedOrigins);
-  const preferred = usePreferredSwapSite();
-  const [opening, setOpening] = useState(false);
   const [error, setError] = useState<string | null>(null);
   if (!request) return null;
 
-  const origins = connected.length === 0 ? [preferred] : connected;
-  const open = async (origin: string) => {
-    setOpening(true);
-    setError(null);
-    try {
-      await openExtensionSite(origin);
-    } catch (failure) {
-      setError(failure instanceof Error ? failure.message : String(failure));
-    } finally {
-      setOpening(false);
-    }
-  };
   return (
     <Box
       data-testid="captcha-dialog"
@@ -60,19 +47,10 @@ export default function ExtensionCaptchaPrompt({
       <Box sx={{ display: "grid", gap: 2, my: "auto" }}>
         {request.submitted ? (
           <CircularProgressWithSubtitle description="Waiting for the maker…" />
+        ) : connected.length > 0 ? (
+          <SiteButtons origins={connected} />
         ) : (
-          origins.map((origin) => (
-            <Button
-              key={origin}
-              variant="contained"
-              endIcon={<OpenInNew />}
-              sx={{ textTransform: "none", overflowWrap: "anywhere" }}
-              disabled={opening}
-              onClick={() => void open(origin)}
-            >
-              {`Open ${new URL(origin).hostname}`}
-            </Button>
-          ))
+          <AvailableSites />
         )}
       </Box>
       {error !== null && <Alert severity="error">{error}</Alert>}
@@ -101,5 +79,68 @@ export default function ExtensionCaptchaPrompt({
         </Button>
       </Box>
     </Box>
+  );
+}
+
+function AvailableSites() {
+  const preferred = usePreferredSwapSite();
+  const { sites, error } = useSwapSites();
+  if (error !== null) return <Alert severity="error">{error}</Alert>;
+  if (sites === null) return <Typography>Loading swap sites…</Typography>;
+  const enabled = sites.filter((site) => site.enabled);
+  if (enabled.some((site) => site.origin === preferred))
+    return <SiteButtons origins={[preferred]} />;
+  if (enabled.length === 0)
+    return <Alert severity="info">Enable a swap site in Settings to continue.</Alert>;
+  return <SiteButtons origins={enabled.map((site) => site.origin)} />;
+}
+
+function SiteButtons({ origins }: { origins: string[] }) {
+  const [attempt, setAttempt] = useState<{
+    origin: string;
+    error?: string;
+  } | null>(null);
+  if (attempt && !origins.includes(attempt.origin)) setAttempt(null);
+
+  const busy = attempt !== null && attempt.error === undefined;
+  const running = useRef(false);
+  useLayoutEffect(() => {
+    running.current = busy;
+  });
+
+  const open = async (origin: string) => {
+    if (running.current) return;
+    running.current = true;
+    const pending = { origin };
+    setAttempt(pending);
+    try {
+      await openExtensionSite(origin);
+      setAttempt((current) => (current === pending ? null : current));
+    } catch (failure) {
+      const error = failure instanceof Error ? failure.message : String(failure);
+      setAttempt((current) =>
+        current === pending ? { origin, error } : current,
+      );
+    }
+  };
+
+  return (
+    <>
+      {origins.map((origin) => (
+        <Button
+          key={origin}
+          variant="contained"
+          endIcon={<OpenInNew />}
+          sx={{ textTransform: "none", overflowWrap: "anywhere" }}
+          disabled={busy}
+          onClick={() => void open(origin)}
+        >
+          {`Open ${new URL(origin).host}`}
+        </Button>
+      ))}
+      {attempt?.error !== undefined && (
+        <Alert severity="error">{attempt.error}</Alert>
+      )}
+    </>
   );
 }

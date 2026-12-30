@@ -1,6 +1,7 @@
-import { Alert, Box, Button, Typography } from "@mui/material";
+import { Alert, Box, Button } from "@mui/material";
 import EngineCrashesPanel from "@/features/diagnostics/EngineCrashesPanel";
-import EigenwalletLogo from "@/shared/ui/EigenwalletLogo";
+import RefreshOutlined from "@mui/icons-material/RefreshOutlined";
+import RecoveryCard from "@/shared/ui/RecoveryCard";
 import type { EngineDeath } from "@/protocol/engineLifecycle";
 import { WindowPage } from "./AppWindow";
 
@@ -15,40 +16,33 @@ export default function EngineLoadPage({
 }) {
   return (
     <WindowPage testId="engine-load" maxWidth={680}>
-      <Box
-        aria-hidden
-        sx={{
-          width: 112,
-          height: 112,
-          mb: 3,
-          display: "grid",
-          placeItems: "center",
-          borderRadius: "50%",
-          bgcolor: "action.hover",
-          "& img": { transform: "scale(1.6)" },
-        }}
-      >
-        <EigenwalletLogo />
-      </Box>
-      <Typography
-        component="h1"
-        variant="h4"
-        sx={{ fontSize: { xs: "2rem", sm: "2.5rem" } }}
-      >
-        The engine stopped
-      </Typography>
-      <Alert
-        severity="error"
-        data-testid="engine-died"
-        sx={{ mt: 3 }}
+      <RecoveryCard
+        kind={death.connectionLost ? "connection" : "engine"}
+        details={death.connectionLost ? null : death.reason}
+        title={death.connectionLost ? "Connection lost" : "The engine stopped"}
+        testId="engine-died"
         action={
-          <Button color="inherit" size="small" onClick={onReload}>
-            Reload
+          <Button
+            variant="contained"
+            startIcon={<RefreshOutlined />}
+            data-testid="engine-died-reload"
+            onClick={onReload}
+          >
+            {death.connectionLost ? "Reload tab" : "Reload"}
           </Button>
         }
       >
-        {death.reason}
-      </Alert>
+        {death.connectionLost ? (
+          <>
+            {death.reason}
+            <Box component="span" sx={{ display: "block" }}>
+              Reload this tab to reconnect and check your swaps.
+            </Box>
+          </>
+        ) : (
+          "The wallet engine could not start. Reload to try again."
+        )}
+      </RecoveryCard>
       {reloadError != null && (
         <Alert
           severity="error"
@@ -58,9 +52,11 @@ export default function EngineLoadPage({
           {reloadError}
         </Alert>
       )}
-      <Box sx={{ mt: 3 }}>
-        <EngineCrashesPanel />
-      </Box>
+      {!death.connectionLost && (
+        <Box sx={{ mt: 3 }}>
+          <EngineCrashesPanel />
+        </Box>
+      )}
     </WindowPage>
   );
 }

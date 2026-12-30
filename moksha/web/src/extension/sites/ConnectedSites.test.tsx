@@ -312,7 +312,12 @@ it("says when no site is known, and still offers to add one", async () => {
       sendMessage: vi.fn(async () => []),
       connect: sitesPort().connect,
     },
-    tabs: { query: vi.fn(async () => []) },
+    tabs: {
+      query: vi.fn(async () => []),
+      onCreated: { addListener: vi.fn(), removeListener: vi.fn() },
+      onRemoved: { addListener: vi.fn(), removeListener: vi.fn() },
+      onUpdated: { addListener: vi.fn(), removeListener: vi.fn() },
+    },
     storage: { onChanged: { addListener: vi.fn(), removeListener: vi.fn() } },
   });
   const element = document.createElement("div");
@@ -335,5 +340,90 @@ it("says when no site is known, and still offers to add one", async () => {
   } finally {
     await act(async () => root.unmount());
     element.remove();
+  }
+});
+
+it("hides stale sites on failed refreshes and recovers on the next answer", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const background = sitesPort();
+  const sendMessage = vi.fn<() => Promise<unknown>>().mockResolvedValue(sites);
+  vi.stubGlobal("browser", {
+    runtime: { sendMessage, connect: background.connect },
+    storage: { onChanged: { addListener: vi.fn(), removeListener: vi.fn() } },
+  });
+  const element = document.createElement("div");
+  const root = createRoot(element);
+  const cards = () => element.querySelectorAll('[data-testid="swap-site-card"]');
+  const error = () => element.querySelector('[role="alert"]')?.textContent;
+  try {
+    await act(async () =>
+      root.render(
+        <ConnectedSites defaultOrigin={origins[0]} onDefault={vi.fn()} />,
+      ),
+    );
+    expect(cards()).toHaveLength(2);
+    sendMessage.mockRejectedValueOnce(new Error("list unavailable"));
+    await act(async () => background.tell());
+    expect(error()).toContain("list unavailable");
+    expect(element.querySelector('[data-testid="add-swap-site"]:disabled')).not.toBeNull();
+    expect(cards()).toHaveLength(0);
+
+    sendMessage.mockResolvedValueOnce(undefined);
+    await act(async () => background.tell());
+    expect(error()).toContain("Could not load swap sites");
+    expect(cards()).toHaveLength(0);
+
+    sendMessage.mockResolvedValueOnce([sites[1]]);
+    await act(async () => background.tell());
+    expect(error()).toBeUndefined();
+    expect(cards()).toHaveLength(1);
+    expect(element.textContent).toContain(origins[1]);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it("retires a permission denial only when that site becomes enabled", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const ports = sitesPort();
+  let listed = sites.map((site) => ({
+    ...site,
+    standard: false,
+    enabled: false,
+  }));
+  vi.stubGlobal("browser", {
+    runtime: { sendMessage: async () => listed, connect: ports.connect },
+    permissions: { request: async () => false },
+    storage: { onChanged: { addListener: vi.fn(), removeListener: vi.fn() } },
+  });
+  const element = document.createElement("div");
+  const root = createRoot(element);
+  try {
+    await act(async () =>
+      root.render(
+        <ConnectedSites defaultOrigin={origins[0]} onDefault={vi.fn()} />,
+      ),
+    );
+    const toggle = element.querySelector<HTMLInputElement>(
+      `input[aria-label="Enable ${origins[1]}"]`,
+    )!;
+    const alert = () => element.querySelector('[role="alert"]');
+    await act(async () => toggle.click());
+    expect(alert()?.textContent).toContain("did not give");
+    const update = async (index: number, enabled: boolean) => {
+      listed = listed.map((site, i) =>
+        i === index ? { ...site, enabled } : site,
+      );
+      await act(async () => ports.tell());
+    };
+    await update(0, true);
+    expect(alert()?.textContent).toContain("did not give");
+    await update(1, true);
+    expect(toggle.checked).toBe(true);
+    expect(alert()).toBeNull();
+    await update(1, false);
+    expect(alert()).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
   }
 });

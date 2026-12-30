@@ -7,10 +7,7 @@ const source = readFileSync(
   "utf8",
 )
   .replaceAll("import.meta.url", '"https://example.test/worker.js?v=build"')
-  .replace(
-    'import(versionedAssetUrl("moksha_engine.js").href)',
-    "loadEngine()",
-  );
+  .replace("import(glue)", "loadEngine()");
 
 async function worker(startupPanic = false) {
   const messages: { engineDied?: { reason: string } }[] = [];

@@ -21,15 +21,17 @@ export interface CaptchaState {
   captchaChallenges: BrowserCaptchaChallenge[];
   captchaOtherMethodsRunning: string[];
   captchaError: string | null;
-  captchaErrorRequest: string | null;
+  captchaErrorRequest: Pick<CaptchaChallenge, "request_id" | "required"> | null;
+  captchaErrorMaker: string | null;
   captchaRequest: CaptchaRequest;
+  captchaRetryFailures: number;
   captchaAside: CaptchaAside | null;
   delegatedChallenges: CaptchaStatuses;
   deliveredChallenges: Readonly<Record<string, WebsiteCaptchaRequest>>;
 }
 
 export type CaptchaRequest =
-  { type: "idle" } | { type: "pending" } | { type: "failed"; error: string };
+  { type: "idle" } | { type: "pending"; retryOf: string | null };
 
 export interface CaptchaAside {
   request_id: string;
@@ -48,7 +50,9 @@ const initialState: CaptchaState = {
   captchaOtherMethodsRunning: [],
   captchaError: null,
   captchaErrorRequest: null,
+  captchaErrorMaker: null,
   captchaRequest: { type: "idle" },
+  captchaRetryFailures: 0,
   captchaAside: null,
   delegatedChallenges: {},
   deliveredChallenges: {},
@@ -58,11 +62,21 @@ export const captchaSlice = createSlice({
   name: "captcha",
   initialState,
   reducers: {
-    captchaRequested(slice) {
-      slice.captchaRequest = { type: "pending" };
+    captchaRequested(slice, action: PayloadAction<string>) {
+      slice.captchaRequest = {
+        type: "pending",
+        retryOf:
+          slice.captchaErrorRequest !== null &&
+          action.payload === failedMakerPeer(slice)
+            ? slice.captchaErrorRequest.request_id
+            : null,
+      };
     },
-    captchaRequestSettled(slice, action: PayloadAction<string | null>) {
-      settle(slice, action.payload);
+    captchaRequestSettled(
+      slice,
+      action: PayloadAction<{ makerPeer: string; error: string | null }>,
+    ) {
+      settle(slice, action.payload.makerPeer, action.payload.error);
     },
     captchaSetAside(slice, action: PayloadAction<CaptchaAside>) {
       slice.captchaAside = action.payload;
@@ -103,15 +117,13 @@ export const captchaSlice = createSlice({
       .addCase(extensionReconnected, (slice) => {
         slice.captchaChallenges = [];
         slice.captchaOtherMethodsRunning = [];
-        slice.captchaError = null;
-        slice.captchaErrorRequest = null;
+        clearFailure(slice);
         slice.captchaAside = null;
       })
       .addMatcher(
         isAnyOf(makerSubscriptionRequested, makerSubscriptionRetryRequested),
         (slice) => {
-          slice.captchaError = null;
-          slice.captchaErrorRequest = null;
+          clearFailure(slice);
         },
       )
       .addMatcher(onEngine("CaptchaChallenge"), (slice, action) => {
@@ -136,25 +148,23 @@ export const captchaSlice = createSlice({
           ...challenge,
           received_at_ms: action.meta.receivedAtMs,
         });
-        slice.captchaError = null;
-        slice.captchaErrorRequest = null;
+        clearMakerFailure(slice, challenge.maker_address);
       })
       .addMatcher(onEngine("CaptchaFinished"), (slice, action) => {
         finish(slice, action.payload.event);
       })
       .addMatcher(onEngine("CaptchaRequestSettled"), (slice, action) => {
-        settle(slice, action.payload.event.error ?? null);
+        const { maker_peer_id, error } = action.payload.event;
+        settle(slice, maker_peer_id, error ?? null);
       })
       .addMatcher(onEngine("PeerConnection"), (slice, action) => {
         const { peer_id, change } = action.payload.event;
         if (
           change.type === "Connection" &&
           change.content === ConnectionStatus.Connected &&
-          peer_id ===
-            deploymentMaker(BUILD_NETWORK).address.split("/p2p/").at(-1)
+          peer_id === failedMakerPeer(slice)
         ) {
-          slice.captchaError = null;
-          slice.captchaErrorRequest = null;
+          clearFailure(slice);
         }
       }),
   selectors: {
@@ -163,17 +173,47 @@ export const captchaSlice = createSlice({
       slice.captchaOtherMethodsRunning,
     selectCaptchaError: (slice) => slice.captchaError,
     selectCaptchaErrorRequest: (slice) => slice.captchaErrorRequest,
+    selectCaptchaErrorMaker: (slice) => slice.captchaErrorMaker,
     selectCaptchaRequest: (slice) => slice.captchaRequest,
+    selectCaptchaRetryFailures: (slice) => slice.captchaRetryFailures,
     selectCaptchaAside: (slice) => slice.captchaAside,
     selectDelegatedChallenges: (slice) => slice.delegatedChallenges,
     selectDeliveredChallenges: (slice) => slice.deliveredChallenges,
   },
 });
 
-function settle(slice: CaptchaState, error: string | null) {
-  if (error != null) {
-    slice.captchaRequest = { type: "failed", error };
-    return;
+function clearFailure(slice: CaptchaState) {
+  slice.captchaError = null;
+  slice.captchaErrorRequest = null;
+  slice.captchaErrorMaker = null;
+  slice.captchaRetryFailures = 0;
+}
+
+function clearMakerFailure(slice: CaptchaState, address: string) {
+  if (slice.captchaErrorRequest === null) return;
+  if (address.split("/p2p/").at(-1) === failedMakerPeer(slice))
+    clearFailure(slice);
+}
+
+export function failedMakerPeer(slice: CaptchaState) {
+  return (slice.captchaErrorMaker ?? deploymentMaker(BUILD_NETWORK).address)
+    .split("/p2p/")
+    .at(-1);
+}
+
+function settle(slice: CaptchaState, makerPeer: string, error: string | null) {
+  const ofFailure =
+    slice.captchaErrorRequest !== null && makerPeer === failedMakerPeer(slice);
+  if (
+    ofFailure &&
+    (slice.captchaRequest.type !== "pending" ||
+      slice.captchaRequest.retryOf === slice.captchaErrorRequest?.request_id)
+  ) {
+    if (error === null) clearFailure(slice);
+    else {
+      slice.captchaRetryFailures += 1;
+      slice.captchaError = error;
+    }
   }
   slice.captchaRequest = { type: "idle" };
 }
@@ -192,13 +232,17 @@ function finish(slice: CaptchaState, finished: CaptchaFinished) {
     return;
   }
   if (finished.resolution.type === "Verified") {
-    slice.captchaError = null;
-    slice.captchaErrorRequest = null;
-    slice.captchaAside = null;
+    clearMakerFailure(slice, challenge.maker_address);
+    if (slice.captchaErrorRequest === null) slice.captchaAside = null;
     return;
   }
+  slice.captchaRetryFailures = 0;
   slice.captchaError = finished.resolution.content;
-  slice.captchaErrorRequest = finished.request_id;
+  slice.captchaErrorRequest = {
+    request_id: finished.request_id,
+    required: challenge.required,
+  };
+  slice.captchaErrorMaker = challenge.maker_address;
 }
 
 export const {
@@ -218,7 +262,9 @@ export const {
   selectCaptchaOtherMethodsRunning,
   selectCaptchaError,
   selectCaptchaErrorRequest,
+  selectCaptchaErrorMaker,
   selectCaptchaRequest,
+  selectCaptchaRetryFailures,
   selectCaptchaAside,
   selectDelegatedChallenges,
   selectDeliveredChallenges,

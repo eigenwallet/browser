@@ -17,6 +17,10 @@ case "${MOKSHA_ALLOW_UNSIGNED_EXTENSION-0}" in
   0|1) ;;
   *) echo "MOKSHA_ALLOW_UNSIGNED_EXTENSION must be 0 or 1" >&2; exit 1 ;;
 esac
+case "${MOKSHA_CHROME-0}" in
+  0|1) ;;
+  *) echo "MOKSHA_CHROME must be 0 or 1" >&2; exit 1 ;;
+esac
 suffix=
 [ "${VITE_NETWORK:-}" = mainnet ] && suffix=-mainnet
 if [ "${MOKSHA_E2E:-}" = 1 ]; then
@@ -45,7 +49,7 @@ eval "sync_urls=\${$sync_var:-}"
 }
 
 cd "$root"
-npx eslint moksha/web/src moksha/web/package-wasm.ts moksha/web/extension-settings.ts moksha/web/firefox-extension.ts moksha/web/firefox moksha/web/site moksha/web/public src-gui-shared/src
+npx eslint moksha/web/src moksha/web/package-wasm.ts moksha/web/extension-settings.ts moksha/web/firefox-extension.ts moksha/web/chrome-extension.ts moksha/web/firefox moksha/web/chrome moksha/web/site moksha/web/public src-gui-shared/src
 
 yarn workspace moksha-web package-wasm "$wasm" "$site"
 
@@ -53,6 +57,13 @@ cd "$root/moksha/web"
 MOKSHA_BUILD_TARGET=website VITE_ENGINE_WASM_HASH="$(sha256sum "$wasm" | cut -c1-16)" yarn build
 
 MOKSHA_BUILD_TARGET=firefox VITE_ENGINE_WASM_HASH="$(sha256sum "$wasm" | cut -c1-16)" yarn build
+if [ "${MOKSHA_CHROME-0}" = 1 ]; then
+  MOKSHA_BUILD_TARGET=chrome VITE_ENGINE_WASM_HASH="$(sha256sum "$wasm" | cut -c1-16)" yarn build
+  chrome_packages="$out/moksha-extension-packages$suffix"
+  mkdir -p "$chrome_packages"
+  find "$chrome_packages" -maxdepth 1 -type f \( -name 'moksha-chrome-*.zip' -o -name 'moksha-chrome-*.zip.sha256' \) -delete
+  python3 "$root/moksha/web/package-chrome.py" "$out/moksha-chrome$suffix" "$chrome_packages"
+fi
 extension_dir="$out/moksha-firefox$suffix"
 packages="$out/moksha-extension-packages$suffix"
 mkdir -p "$packages"

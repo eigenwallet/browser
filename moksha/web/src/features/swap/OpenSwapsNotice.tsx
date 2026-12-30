@@ -1,4 +1,5 @@
 import { Close, SwapHoriz } from "@mui/icons-material";
+import { BROWSER_NAME } from "@/shared/lib/browserName";
 import {
   Box,
   Button,
@@ -38,10 +39,9 @@ export default function OpenSwapsNotice({
     try {
       await Promise.all(swapIds.map((swapId) => resumeSwap(swapId)));
     } catch (error: unknown) {
-      enqueueSnackbar(
-        `Could not resume swap: ${error instanceof Error ? error.message : String(error)}`,
-        { variant: "error" },
-      );
+      enqueueSnackbar(error instanceof Error ? error.message : String(error), {
+        variant: "error",
+      });
     } finally {
       setResuming(false);
     }
@@ -96,8 +96,8 @@ export default function OpenSwapsNotice({
         </DialogTitle>
         <DialogContent dividers sx={{ borderBottom: "none", pb: 2.5 }}>
           <DialogContentText>
-            These swaps run in the extension&apos;s background. Keep Firefox
-            running until they finish.
+            These swaps run in the extension&apos;s background. Keep{" "}
+            {BROWSER_NAME} running until they finish.
           </DialogContentText>
           <List disablePadding>
             {openSwaps.map((swap, index) => (

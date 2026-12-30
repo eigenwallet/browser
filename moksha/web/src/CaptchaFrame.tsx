@@ -13,6 +13,7 @@ const COMPACT_CHECKBOX_HEIGHT = 160;
 export const CHALLENGE_HEIGHT = 512;
 const CHALLENGE_WIDTH = 324;
 export const PAGE_DEADLINE_MS = 15_000;
+export const RENDER_DEADLINE_MS = 20_000;
 
 export default function CaptchaFrame({
   url,
@@ -33,9 +34,11 @@ export default function CaptchaFrame({
   });
   const [attempt, setAttempt] = useState(0);
   const [ready, setReady] = useState(false);
+  const [deadlineError, setDeadlineError] = useState<string | null>(null);
   const [rendered, setRendered] = useState(false);
   const [challengeOpen, setChallengeOpen] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [providerError, setProviderError] = useState<string | null>(null);
+  const error = providerError ?? deadlineError;
   const [retrying, setRetrying] = useState(false);
   const autoRetries = useRef(0);
   const onTokenRef = useRef(onToken);
@@ -70,13 +73,16 @@ export default function CaptchaFrame({
   const nonce = useMemo(() => crypto.randomUUID(), [attempt]);
 
   useEffect(() => {
-    if (ready) return;
-    const deadline = setTimeout(
-      () => setError("The swap website's CAPTCHA page did not load."),
-      PAGE_DEADLINE_MS,
-    );
+    if (rendered || retrying || error !== null) return;
+    const deadline = setTimeout(() => {
+      setDeadlineError(
+        ready
+          ? "The swap website's CAPTCHA page did not show a CAPTCHA. The website may need to be updated."
+          : "The swap website's CAPTCHA page did not load.",
+      );
+    }, ready ? RENDER_DEADLINE_MS : PAGE_DEADLINE_MS);
     return () => clearTimeout(deadline);
-  }, [nonce, ready]);
+  }, [nonce, ready, rendered, retrying, error]);
 
   useEffect(() => {
     const origin = new URL(url).origin;
@@ -84,6 +90,8 @@ export default function CaptchaFrame({
     const reload = () => {
       retryTimer = undefined;
       setRetrying(false);
+      setDeadlineError(null);
+      setProviderError(null);
       setReady(false);
       setRendered(false);
       setChallengeOpen(false);
@@ -92,7 +100,7 @@ export default function CaptchaFrame({
     const failed = (code: string) => {
       const delay = hcaptchaAutoRetryDelayMs(code, autoRetries.current);
       if (delay === null) {
-        setError(`hCaptcha could not complete the CAPTCHA (${code}).`);
+        setProviderError(`hCaptcha could not complete the CAPTCHA (${code}).`);
         return;
       }
       autoRetries.current += 1;
@@ -109,7 +117,7 @@ export default function CaptchaFrame({
         | null;
       if (data === null || typeof data !== "object") return;
       if (data.type === "ready") {
-        setError(null);
+        setDeadlineError(null);
         setReady(true);
         const request: CaptchaFrameRequest = {
           nonce,
@@ -123,12 +131,14 @@ export default function CaptchaFrame({
       if (data.nonce !== nonce) return;
       switch (data.type) {
         case "rendered":
-          return setRendered(true);
+          setRendered(true);
+          setDeadlineError(null);
+          return;
         case "challenge":
           return setChallengeOpen(data.open === true);
         case "expired":
           setChallengeOpen(false);
-          return setError("The CAPTCHA expired. Please solve it again.");
+          return setProviderError("The CAPTCHA expired. Please solve it again.");
         case "error":
           setChallengeOpen(false);
           return failed(String(data.error));
@@ -212,7 +222,8 @@ export default function CaptchaFrame({
           sx={{ flex: "none" }}
           onClick={() => {
             autoRetries.current = 0;
-            setError(null);
+            setProviderError(null);
+            setDeadlineError(null);
             setReady(false);
             setRendered(false);
             setChallengeOpen(false);

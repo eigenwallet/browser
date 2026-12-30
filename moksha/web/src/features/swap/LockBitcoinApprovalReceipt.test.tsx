@@ -62,7 +62,10 @@ function offer(
         ...overrides,
       },
     },
-    request_status: { state: "Pending", content: { expiration_ts: 1 } },
+    request_status: {
+      state: "Pending",
+      content: { expiration_ts: Math.floor(Date.now() / 1_000) + 60 },
+    },
   } as PendingLockBitcoinApprovalRequest;
 }
 
@@ -136,8 +139,38 @@ describe("LockBitcoinApprovalReceipt", () => {
     },
   );
 
-  it("leads with the largest Monero share and lists the others", () => {
-    const markup = renderToStaticMarkup(
+  it("keeps both figures above the buttons outside the scrolling body", async () => {
+    const page = await mounted(
+      <LockBitcoinApprovalReceipt
+        request={offer({ monero_receive_pool: [] })}
+      />,
+    );
+    try {
+      const frame = page.container.querySelector(
+        '[data-testid="lock-bitcoin-receipt"]',
+      )!;
+      const footer = frame.lastElementChild!;
+      const body = footer.previousElementSibling!;
+      const summary = footer.firstElementChild!;
+      expect(body.textContent).toContain("Swap amount");
+      expect(footer.contains(page.confirm())).toBe(true);
+      for (const [id, label, amount] of [
+        ["lock-bitcoin-total", "You send", "2500000 sats"],
+        ["lock-bitcoin-receive", "You receive", "1000000000000 piconero"],
+      ]) {
+        const selector = `[data-testid="${id}"]`;
+        expect(page.container.querySelectorAll(selector)).toHaveLength(1);
+        expect(body.querySelector(selector)).toBeNull();
+        expect(summary.textContent).toContain(label);
+        expect(summary.querySelector(selector)?.textContent).toBe(amount);
+      }
+    } finally {
+      await page.stop();
+    }
+  });
+
+  it("summarizes the largest Monero share and lists the others", async () => {
+    const page = await mounted(
       <LockBitcoinApprovalReceipt
         request={offer({
           monero_receive_pool: [
@@ -148,10 +181,35 @@ describe("LockBitcoinApprovalReceipt", () => {
       />,
     );
 
-    const receive = markup.indexOf('data-testid="lock-bitcoin-receive"');
-    expect(markup.slice(receive)).toMatch(/^[^<]*><span>900000000000 piconero/);
-    expect(markup).toContain("Tip");
-    expect(markup).toContain("100000000000 piconero");
+    try {
+      const receive = page.container.querySelector(
+        '[data-testid="lock-bitcoin-receive"]',
+      );
+      expect(receive?.textContent).toBe("900000000000 piconero");
+      expect(page.container.textContent).toContain("Tip");
+      expect(page.container.textContent).toContain("100000000000 piconero");
+    } finally {
+      await page.stop();
+    }
+  });
+
+  it("shows a Monero share without float noise", () => {
+    const markup = renderToStaticMarkup(
+      <LockBitcoinApprovalReceipt
+        request={offer({
+          monero_receive_pool: [
+            { address: "tip", percentage: 0.07, label: "Tip" },
+            { address: "own", percentage: 0.93, label: "user address" },
+          ],
+        })}
+      />,
+    );
+
+    expect(markup.match(/\(([\d.]+)%\)/g)).toEqual([
+      "(93%)",
+      "(7%)",
+      "(7%)",
+    ]);
   });
 });
 
@@ -212,6 +270,43 @@ describe("the approval guard", () => {
       await page.stop();
     }
   });
+});
+
+it.each([0, 1])(
+  "keeps approval disabled for an invalid or elapsed deadline of %i",
+  async (seconds) => {
+    const request = offer({});
+    if (request.request_status.state !== "Pending") throw new Error("pending");
+    request.request_status.content.expiration_ts = seconds;
+    const page = await mounted(<LockBitcoinApprovalReceipt request={request} />);
+    try {
+      await act(async () => vi.advanceTimersByTime(1_000));
+      expect(page.confirm().disabled).toBe(true);
+    } finally {
+      await page.stop();
+    }
+  },
+);
+
+it("checks expiry even when the countdown has not ticked", async () => {
+  const request = offer({});
+  if (request.request_status.state !== "Pending") throw new Error("pending");
+  const page = await mounted(<LockBitcoinApprovalReceipt request={request} />);
+  try {
+    await act(async () => vi.advanceTimersByTime(1_000));
+    expect(page.confirm().disabled).toBe(false);
+    vi.setSystemTime(request.request_status.content.expiration_ts * 1_000);
+    await act(async () => page.confirm().click());
+    expect(resolveLockBitcoinApproval).not.toHaveBeenCalled();
+    await act(async () => vi.advanceTimersByTime(250));
+    expect(page.confirm().disabled).toBe(true);
+    const cancel = page.container.querySelector<HTMLButtonElement>(
+      '[data-testid="lock-bitcoin-deny"]',
+    );
+    expect(cancel?.disabled).toBe(false);
+  } finally {
+    await page.stop();
+  }
 });
 
 it("counts the offer down to its expiry", async () => {

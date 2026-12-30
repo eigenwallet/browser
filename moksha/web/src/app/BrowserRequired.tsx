@@ -1,4 +1,5 @@
 import { DesktopWindowsOutlined, ExtensionOutlined } from "@mui/icons-material";
+import { BROWSER_NAME } from "@/shared/lib/browserName";
 import { Box, Typography } from "@mui/material";
 import { WindowPage } from "./AppWindow";
 
@@ -13,8 +14,10 @@ export function isMobileDevice(
 
 export function browserRequirement(
   device: Pick<Navigator, "userAgent" | "maxTouchPoints">,
+  target: "firefox" | "chrome" | "" = import.meta.env.VITE_EXTENSION_BROWSER,
 ): "mobile" | "firefox" | null {
   if (isMobileDevice(device)) return "mobile";
+  if (target === "chrome") return null;
   if (!/Firefox\/\d+/i.test(device.userAgent)) return "firefox";
   return null;
 }
@@ -52,12 +55,12 @@ export default function BrowserRequired({
         </Box>
         <Typography component="h1" variant="h4" sx={{ mb: 2 }}>
           {mobile
-            ? "Use Firefox on a desktop computer"
+            ? `Use ${BROWSER_NAME} on a desktop computer`
             : "Open this page in Firefox"}
         </Typography>
         <Typography color="text.secondary" lineHeight={1.7}>
           {mobile
-            ? "Open this page in Firefox on a desktop or laptop."
+            ? `Open this page in ${BROWSER_NAME} on a desktop or laptop.`
             : "This site needs the Eigenwallet Firefox extension."}
         </Typography>
       </Box>

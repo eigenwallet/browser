@@ -4,7 +4,7 @@ import {
   SwapDriverPhase,
   type SwapState,
 } from "gui-shared/models";
-import { startTransition, useActionState } from "react";
+import { startTransition } from "react";
 import type { BrowserSwapDriver } from "@/state/swapsSlice";
 import { useCountdown } from "@/shared/lib/useNow";
 
@@ -34,52 +34,43 @@ function retryAlertHandlers(onResume: () => void) {
   };
 }
 
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
 export default function RetryBackoffAlert({
   deadlineMs,
+  pending,
+  error,
   onResume,
 }: {
   deadlineMs: number;
-  onResume: () => Promise<void>;
+  pending: boolean;
+  error: string | null;
+  onResume?: () => void;
 }) {
   const secondsLeft = useCountdown(deadlineMs);
-  const [lastError, resume, pending] = useActionState(async () => {
-    try {
-      await onResume();
-      return null;
-    } catch (error: unknown) {
-      return errorMessage(error);
-    }
-  }, null);
-  const error = pending ? null : lastError;
 
   function resumeNow() {
-    if (pending) {
+    if (!onResume || pending) {
       return;
     }
-    startTransition(resume);
+    startTransition(onResume);
   }
 
   return (
     <Alert
       severity="warning"
       variant="filled"
-      role="button"
-      tabIndex={0}
+      role={onResume ? "button" : "alert"}
+      tabIndex={onResume ? 0 : undefined}
       data-testid="swap-retry-alert"
-      {...retryAlertHandlers(resumeNow)}
-      sx={{ cursor: pending ? "wait" : "pointer" }}
+      {...(onResume && retryAlertHandlers(resumeNow))}
+      sx={{ cursor: pending ? "wait" : onResume ? "pointer" : "auto" }}
     >
       <AlertTitle>Swap encountered an error</AlertTitle>
       {pending
         ? "Resuming now…"
-        : `Retrying in ${secondsLeft}s. Click to resume now.`}
+        : `Retrying in ${secondsLeft}s.${onResume ? " Click to resume now." : ""}`}
       {error != null && (
         <Box data-testid="swap-retry-error" sx={{ marginTop: 1 }}>
-          Resume failed: {error}
+          {error}
         </Box>
       )}
     </Alert>

@@ -14,6 +14,7 @@ import {
 import {
   SwapDriverKind,
   SwapDriverPhase,
+  SwapTransactionKind,
   type TauriSwapProgressEvent,
   SwapSetupErrorKind,
 } from "gui-shared/models";
@@ -26,7 +27,7 @@ import { withCardRules } from "@/shared/test/testSupport";
 import { swapsSlice } from "@/state/swapsSlice";
 import engineQueriesReducer from "@/state/engineQueriesSlice";
 import { ExtensionActivity } from "@/extension/home/ExtensionActivity";
-import { cancelSwap, resumeSwap } from "@/engine-client/engine";
+import { suspendSwap, resumeSwap, wakeRetry } from "@/engine-client/engine";
 import { browserHost } from "@/app/host";
 import type { EngineState } from "@/engine-client/useEngine";
 import { browserSettingsSlice } from "@/state/browserSettingsSlice";
@@ -41,8 +42,11 @@ vi.mock("@/state/store", async () => ({
 }));
 vi.mock("@/engine-client/engine", () => ({
   sendCommand: vi.fn(async () => {}),
+  cancelSetup: vi.fn(async () => {}),
   cancelSwap: vi.fn(async () => {}),
+  suspendSwap: vi.fn(async () => {}),
   resumeSwap: vi.fn(async () => {}),
+  wakeRetry: vi.fn(async () => {}),
   requestAutoResume: vi.fn(),
   requestSwapDrivers: vi.fn(),
   refreshResumableSwaps: vi.fn(),
@@ -92,6 +96,7 @@ function createStore() {
             swap_id: swapId,
             btc_amount: 100000,
             xmr_amount: 2000000000000,
+            maker_peer_id: "maker",
             btc_lock_fee: 1000,
             cancel_timelock: 20,
             punish_timelock: 40,
@@ -106,7 +111,14 @@ function createStore() {
   store.dispatch(
     engineEvent({
       channelName: "SwapDrivers",
-      event: [{ swap_id: swapId, kind, phase: SwapDriverPhase.Running }],
+      event: [
+        {
+          swap_id: swapId,
+          run_id: "run",
+          kind,
+          phase: SwapDriverPhase.Running,
+        },
+      ],
     }),
   );
   return store;
@@ -191,7 +203,7 @@ describe("a collapsed swap card", () => {
       (button) => button.textContent === "Suspend",
     )!;
     await act(async () => confirm.click());
-    expect(cancelSwap).toHaveBeenCalledWith(swapId, false);
+    expect(suspendSwap).toHaveBeenCalledWith(swapId, false, "run");
 
     await click(`swap-logs-${swapId}`);
     for (const testId of [`swap-id-${swapId}`, `swap-details-open-${swapId}`]) {
@@ -199,6 +211,52 @@ describe("a collapsed swap card", () => {
         document.querySelector(`[role="dialog"] [data-testid="${testId}"]`),
       ).not.toBeNull();
     }
+  });
+
+  it("names the maker of the swap from its wallet record when the resumable list has no entry", async () => {
+    const store = createStore();
+    store.dispatch(
+      engineEvent({
+        channelName: "SwapProgress",
+        event: { swap_id: swapId, event: lockTx },
+      }),
+    );
+    store.dispatch(engineEvent({ channelName: "ResumableSwaps", event: [] }));
+    store.dispatch(
+      engineEvent({
+        channelName: "WalletTransactions",
+        event: [
+          {
+            txid: "lock-txid",
+            received_sats: 0,
+            sent_sats: 101_000,
+            confirmation: { type: "Unconfirmed", content: {} },
+            swap: {
+              swap_id: swapId,
+              maker_peer_id: "other-maker",
+              kind: SwapTransactionKind.BitcoinLock,
+              btc_amount: 100_000,
+              xmr_amount: 2_000_000_000_000,
+              state_name: "btc is locked",
+              transactions: [],
+              monero_receive_address: "4address",
+              states: [],
+            },
+          },
+        ],
+      }),
+    );
+    await renderCard(store);
+
+    await click(`swap-logs-${swapId}`);
+    await act(async () =>
+      document
+        .querySelector<HTMLElement>(
+          `[role="dialog"] [data-testid="swap-details-open-${swapId}"]`,
+        )!
+        .click(),
+    );
+    expect(document.body.textContent).toContain("/p2p/other-maker");
   });
 
   it("starts collapsed, keeps the amounts and the stepper, hides only the pane, and stays open when it mounts again", async () => {
@@ -267,6 +325,67 @@ describe("a collapsed swap card", () => {
     }
   });
 
+  it.each([false, true])(
+    "discards the suspend choice when the run ends (immediate restart %s)",
+    async (restart) => {
+      const store = createStore();
+      let run_id = "";
+      const transition = (
+        type: "Started" | "WaitingRetry" | "Running" | "Cancelled",
+      ) => {
+        if (type === "Started") run_id = crypto.randomUUID();
+        store.dispatch(
+          engineEvent({
+            channelName: "SwapDriverTransition",
+            event: { swap_id: swapId, kind, run_id, transition: { type } },
+          }),
+        );
+      };
+      transition("Started");
+      await renderCard(store);
+      await click(`swap-suspend-${swapId}`);
+      const choice = () =>
+        document.querySelector<HTMLInputElement>(
+          '[role="dialog"] input[type="checkbox"]',
+        );
+      await act(async () => choice()!.click());
+      await act(async () => {
+        transition("WaitingRetry");
+      });
+      await act(async () => {
+        transition("Running");
+        store.dispatch(
+          engineEvent({
+            channelName: "SwapDrivers",
+            event: [
+              { swap_id: swapId, kind, run_id, phase: SwapDriverPhase.Running },
+            ],
+          }),
+        );
+      });
+      expect(choice()?.checked).toBe(true);
+      await act(async () => {
+        transition("Cancelled");
+        if (restart) transition("Started");
+      });
+      expect(choice()).toBeNull();
+      if (!restart) {
+        expect(find(`swap-play-${swapId}`)).not.toBeNull();
+        await act(async () => {
+          transition("Started");
+        });
+      }
+      await click(`swap-suspend-${swapId}`);
+      expect(choice()?.checked).toBe(false);
+      expect(suspendSwap).not.toHaveBeenCalled();
+      const confirm = document.querySelector<HTMLButtonElement>(
+        `[data-testid="swap-suspend-confirm-${swapId}"]`,
+      )!;
+      await act(async () => confirm.click());
+      expect(suspendSwap).toHaveBeenCalledWith(swapId, false, run_id);
+    },
+  );
+
   it("keeps the suspend dialog open with the error of a failed suspend", async () => {
     const store = createStore();
     store.dispatch(
@@ -277,7 +396,7 @@ describe("a collapsed swap card", () => {
     );
     await renderCard(store);
     let refuse!: (error: Error) => void;
-    vi.mocked(cancelSwap).mockImplementationOnce(
+    vi.mocked(suspendSwap).mockImplementationOnce(
       () => new Promise((_, reject) => (refuse = reject)),
     );
 
@@ -287,6 +406,10 @@ describe("a collapsed swap card", () => {
     )!;
     await act(async () => confirm.click());
     expect(confirm.disabled).toBe(true);
+    const keep = [
+      ...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
+    ].find((button) => button.textContent === "Keep running")!;
+    expect(keep.disabled).toBe(true);
     await act(async () => refuse(new Error("The driver did not stop")));
 
     expect(confirm.disabled).toBe(false);
@@ -295,9 +418,68 @@ describe("a collapsed swap card", () => {
         ?.textContent,
     ).toBe("The driver did not stop");
     expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    await act(async () => keep.click());
+    expect(confirm.isConnected).toBe(false);
+    expect(document.querySelector('[role="alert"]')).toBeNull();
+    await click(`swap-suspend-${swapId}`);
+    expect(
+      document.querySelector('[role="dialog"]')!.textContent,
+    ).not.toContain("The driver did not stop");
   });
 
-  it("keeps a retry notice and its countdown in view", async () => {
+  it.each(["before", "same", "after"] as const)(
+    "reports a suspend failure around the driver stop (%s)",
+    async (order) => {
+      const store = createStore();
+      await renderCard(store);
+      let refuse!: (error: Error) => void;
+      vi.mocked(suspendSwap).mockImplementationOnce(
+        () => new Promise((_, reject) => (refuse = reject)),
+      );
+      await click(`swap-suspend-${swapId}`);
+      await act(async () =>
+        document
+          .querySelector<HTMLInputElement>(
+            '[role="dialog"] input[type="checkbox"]',
+          )!
+          .click(),
+      );
+      const confirm = document.querySelector<HTMLButtonElement>(
+        `[data-testid="swap-suspend-confirm-${swapId}"]`,
+      )!;
+      const failSave = () => refuse(new Error("Could not save auto-resume"));
+      await act(async () => confirm.click());
+      if (order === "before") {
+        await act(async () => failSave());
+        expect(
+          document.querySelector(`[data-testid="swap-suspend-error-${swapId}"]`)
+            ?.textContent,
+        ).toBe("Could not save auto-resume");
+      }
+      await act(async () => {
+        store.dispatch(
+          engineEvent({
+            channelName: "SwapDriverTransition",
+            event: {
+              swap_id: swapId,
+              run_id: "run",
+              kind,
+              transition: { type: "Stopping" },
+            },
+          }),
+        );
+        if (order === "same") failSave();
+      });
+      expect(confirm.isConnected).toBe(false);
+      if (order === "after") await act(async () => failSave());
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      expect(document.querySelector('[role="alert"]')?.textContent).toContain(
+        "Could not save auto-resume",
+      );
+    },
+  );
+
+  async function renderRetry(run_id = "run", deadline = Date.now() + 60_000) {
     const store = createStore();
     store.dispatch(
       engineEvent({
@@ -311,6 +493,7 @@ describe("a collapsed swap card", () => {
         event: {
           swap_id: swapId,
           kind,
+          run_id,
           transition: { type: "WaitingRetry" },
         },
       }),
@@ -322,12 +505,158 @@ describe("a collapsed swap card", () => {
           swap_id: swapId,
           event: {
             type: "Released",
-            content: { next_auto_resume_at_unix_ms: Date.now() + 60_000 },
+            content: {
+              next_auto_resume_at_unix_ms: deadline,
+              retry_id: "first",
+            },
           },
         },
       }),
     );
     await renderCard(store);
+    return store;
+  }
+
+  it("counts down without a manual wake when the retry ID is missing", async () => {
+    const store = await renderRetry();
+    await act(async () => {
+      store.dispatch(
+        engineEvent({
+          channelName: "SwapProgress",
+          event: {
+            swap_id: swapId,
+            event: {
+              type: "Released",
+              content: { next_auto_resume_at_unix_ms: Date.now() + 60_000 },
+            },
+          },
+        }),
+      );
+    });
+    const notice = find("swap-retry-alert")!;
+    expect(notice.textContent).toContain("Retrying in");
+    expect(notice.textContent).not.toContain("Click");
+    expect(notice.getAttribute("role")).not.toBe("button");
+    await click("swap-retry-alert");
+    expect(wakeRetry).not.toHaveBeenCalled();
+    expect(resumeSwap).not.toHaveBeenCalled();
+  });
+
+  it.each(["deadline", "registration", "separate", "replay", "equal"] as const)(
+    "isolates retry errors without duplicating an outstanding wake (%s)",
+    async (change) => {
+      const run_id = crypto.randomUUID();
+      const deadline = Date.now() + 60_000;
+      const store = await renderRetry(run_id, deadline);
+      const snapshot = (id?: string) =>
+        store.dispatch(
+          engineEvent({
+            channelName: "SwapDrivers",
+            event: !id
+              ? []
+              : [
+                  {
+                    swap_id: swapId,
+                    kind,
+                    run_id: id,
+                    phase: SwapDriverPhase.WaitingRetry,
+                  },
+                ],
+          }),
+        );
+      let refuse!: (error: Error) => void;
+      vi.mocked(wakeRetry).mockImplementationOnce(
+        () => new Promise((_, reject) => (refuse = reject)),
+      );
+      await click("swap-retry-alert");
+      expect(wakeRetry).toHaveBeenCalledWith(swapId, "first");
+      await act(async () => {
+        snapshot(run_id);
+      });
+      await click("swap-retry-alert");
+      expect(wakeRetry).toHaveBeenCalledTimes(1);
+
+      if (change === "replay") {
+        await act(async () => refuse(new Error("Earlier wake refused")));
+        expect(find("swap-retry-error")!.textContent).toBe(
+          "Earlier wake refused",
+        );
+        await act(async () => {
+          snapshot();
+        });
+        expect(find("swap-retry-alert")).toBeNull();
+        await act(async () => {
+          snapshot(run_id);
+        });
+      } else {
+        const running = () => {
+          store.dispatch(
+            engineEvent({
+              channelName: "SwapDriverTransition",
+              event: {
+                swap_id: swapId,
+                kind,
+                run_id,
+                transition: { type: "Running" },
+              },
+            }),
+          );
+          store.dispatch(
+            engineEvent({
+              channelName: "SwapProgress",
+              event: { swap_id: swapId, event: { type: "Resuming" } },
+            }),
+          );
+        };
+        if (change === "separate") {
+          await act(async () => running());
+          expect(find("swap-retry-alert")).toBeNull();
+        }
+        await act(async () => {
+          if (change === "registration") {
+            snapshot(crypto.randomUUID());
+            return;
+          }
+          if (change === "deadline" || change === "equal") running();
+          snapshot(run_id);
+          store.dispatch(
+            engineEvent({
+              channelName: "SwapProgress",
+              event: {
+                swap_id: swapId,
+                event: {
+                  type: "Released",
+                  content: {
+                    next_auto_resume_at_unix_ms:
+                      change === "equal" ? deadline : deadline + 120_000,
+                    retry_id: "next",
+                  },
+                },
+              },
+            }),
+          );
+        });
+        await click("swap-retry-alert");
+        expect(wakeRetry).toHaveBeenCalledTimes(1);
+        await act(async () => refuse(new Error("Earlier wake refused")));
+      }
+      expect(find("swap-retry-error")).toBeNull();
+      expect(document.querySelector('[role="alert"]')?.textContent).toContain(
+        "Earlier wake refused",
+      );
+      expect(find("swap-retry-alert")!.textContent).toContain("Retrying in");
+      await click("swap-retry-alert");
+      expect(wakeRetry).toHaveBeenCalledTimes(2);
+      expect(wakeRetry).toHaveBeenLastCalledWith(
+        swapId,
+        change === "registration" || change === "replay" ? "first" : "next",
+      );
+      expect(resumeSwap).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps a retry notice and its countdown in view", async () => {
+    await renderRetry();
 
     expect(shown(find(`swap-pane-${swapId}`))).toBe(false);
     expect(shown(find("swap-retry-alert"))).toBe(true);
@@ -335,24 +664,59 @@ describe("a collapsed swap card", () => {
     expect(shown(stepper())).toBe(true);
 
     let refuse!: (error: Error) => void;
-    vi.mocked(resumeSwap).mockImplementationOnce(
+    vi.mocked(wakeRetry).mockImplementationOnce(
       () => new Promise((_, reject) => (refuse = reject)),
     );
     await click("swap-retry-alert");
     expect(find("swap-retry-alert")!.textContent).toContain("Resuming now");
     await act(async () => refuse(new Error("The maker is offline")));
-    expect(find("swap-retry-error")!.textContent).toBe(
-      "Resume failed: The maker is offline",
-    );
+    expect(find("swap-retry-error")!.textContent).toBe("The maker is offline");
     let resume!: () => void;
-    vi.mocked(resumeSwap).mockImplementationOnce(
+    vi.mocked(wakeRetry).mockImplementationOnce(
       () => new Promise<void>((resolve) => (resume = resolve)),
     );
     await click("swap-retry-alert");
     expect(find("swap-retry-error")).toBeNull();
     await act(async () => resume());
     expect(find("swap-retry-error")).toBeNull();
+
+    expect(document.querySelector('[role="alert"]')).toBeNull();
   });
+
+  it.each(["before", "after"] as const)(
+    "reports a storage failure %s Running",
+    async (order) => {
+      const store = await renderRetry();
+      let refuse!: (error: Error) => void;
+      const message = "Resume was accepted, but auto-resume could not be saved";
+      vi.mocked(wakeRetry).mockImplementationOnce(
+        () => new Promise((_, reject) => (refuse = reject)),
+      );
+      await click("swap-retry-alert");
+      if (order === "before") {
+        await act(async () => refuse(new Error(message)));
+        expect(find("swap-retry-error")!.textContent).toBe(message);
+      }
+      await act(async () => {
+        store.dispatch(
+          engineEvent({
+            channelName: "SwapDriverTransition",
+            event: {
+              swap_id: swapId,
+              run_id: "run",
+              kind,
+              transition: { type: "Running" },
+            },
+          }),
+        );
+      });
+      expect(find("swap-retry-alert")).toBeNull();
+      if (order === "after") await act(async () => refuse(new Error(message)));
+      const alerts = document.querySelectorAll('[role="alert"]');
+      expect(alerts).toHaveLength(1);
+      expect(alerts[0].textContent).toContain(message);
+    },
+  );
 
   it("keeps the notice and the action of a stopped driver in view", async () => {
     const store = createStore();
@@ -367,6 +731,7 @@ describe("a collapsed swap card", () => {
         channelName: "SwapDriverTransition",
         event: {
           swap_id: swapId,
+          run_id: "run",
           kind,
           transition: {
             type: "Failed",
@@ -412,6 +777,7 @@ describe("a collapsed swap card", () => {
         channelName: "SwapDriverTransition",
         event: {
           swap_id: swapId,
+          run_id: "run",
           kind,
           transition: { type: "Completed" },
         },

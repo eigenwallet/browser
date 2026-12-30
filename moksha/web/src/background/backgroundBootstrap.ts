@@ -46,30 +46,44 @@ export function installBootstrap(
   });
 }
 
-async function bootstrapStatus(api: Api): Promise<BootstrapStatus> {
-  return (await api.runtime.sendMessage({ type: STATUS })) as BootstrapStatus;
+const STATUS_DEADLINE_MS = 2_000;
+
+async function askBackground(api: Api, type: typeof STATUS | typeof RETRY) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () =>
+        reject(
+          new Error(`The background page did not answer in ${STATUS_DEADLINE_MS} ms`),
+        ),
+      STATUS_DEADLINE_MS,
+    );
+  });
+  try {
+    return await Promise.race([api.runtime.sendMessage({ type }), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function backgroundStartupFailure(
   api: Api = extensionApi(),
 ): Promise<string | null> {
-  const status = await bootstrapStatus(api);
+  const status = (await askBackground(api, STATUS)) as
+    | BootstrapStatus
+    | undefined;
+  if (status === undefined)
+    throw new Error("The background page did not answer");
   return status.state === "failed" ? status.error : null;
 }
-
-const STATUS_DEADLINE_MS = 2_000;
 
 export async function recoverBackground(
   reload: () => void,
   api: Api = extensionApi(),
 ): Promise<void> {
   try {
-    const status = await Promise.race([
-      bootstrapStatus(api),
-      noAnswer(STATUS_DEADLINE_MS),
-    ]);
-    if (status.state === "failed")
-      await api.runtime.sendMessage({ type: RETRY });
+    const failure = await backgroundStartupFailure(api);
+    if (failure !== null) await askBackground(api, RETRY);
   } catch (error) {
     console.error(
       "The background page did not answer its startup query",
@@ -77,13 +91,4 @@ export async function recoverBackground(
     );
   }
   reload();
-}
-
-function noAnswer(ms: number): Promise<never> {
-  return new Promise((_, reject) =>
-    setTimeout(
-      () => reject(new Error(`The background page did not answer in ${ms} ms`)),
-      ms,
-    ),
-  );
 }

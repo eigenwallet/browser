@@ -70,6 +70,23 @@ it("shows the code of its value under its title, with its text and actions", asy
   ).toEqual(["Copy", "Done"]);
 });
 
+it("keeps the entire code together when the dialog needs to scroll", async () => {
+  await act(async () => root.render(<Page />));
+
+  const content = document.querySelector('[data-testid="deposit-qr"]')!;
+  expect(getComputedStyle(content).flexShrink).toBe("0");
+});
+
+it("reveals the QR actions when tabbing to Done", async () => {
+  await act(async () => root.render(<Page />));
+
+  const done = document.querySelectorAll('[role="dialog"] button')[1];
+  const actions = done.parentElement!;
+  actions.scrollIntoView = vi.fn();
+  done.dispatchEvent(new KeyboardEvent("keyup", { key: "Tab", bubbles: true }));
+  expect(actions.scrollIntoView).toHaveBeenCalledWith({ block: "nearest" });
+});
+
 it("closes with Escape", async () => {
   await act(async () => root.render(<Page />));
 

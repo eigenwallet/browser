@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import type { CommandRequest } from "gui-shared/models";
 import { beforeAll, beforeEach, expect, it, vi } from "vitest";
 import type { ExtensionMessage, ExtensionPort } from "@/shared/lib/extensionApi";
@@ -15,7 +16,7 @@ beforeAll(async () => {
 
 beforeEach(() => vi.resetModules());
 
-async function open() {
+async function open(browser?: string) {
   const transport = await import("@/widgetTransport");
   const { store } = await import("@/state/store");
   const { selectDeliveredChallenges } = await import("@/state/captchaSlice");
@@ -31,8 +32,10 @@ async function open() {
     onDisconnect: { addListener: (fn) => disconnectListeners.push(fn) },
   };
   const connect = vi.fn((_options: { name: string }) => port);
+  const sendMessage = vi.fn().mockResolvedValue(null);
+  if (browser) vi.stubEnv("VITE_EXTENSION_BROWSER", browser);
   const site = transport.connectWidget(NONCE, {
-    runtime: { connect },
+    runtime: { connect, sendMessage },
   } as unknown as Parameters<typeof transport.connectWidget>[1]);
   site.catch(() => {});
   return {
@@ -41,6 +44,7 @@ async function open() {
     selectDeliveredChallenges,
     answerWebsiteCaptcha,
     connect,
+    sendMessage,
     port,
     sent,
     site,
@@ -62,6 +66,84 @@ async function connected() {
   engine.onMessage((data) => received.push(JSON.parse(data)));
   return { ...widget, transport: engine, received };
 }
+
+it.each(["chrome", "firefox"])(
+  "checks for a lost wallet after disconnect on %s",
+  async (browser) => {
+    try {
+      const widget = await open(browser);
+      widget.host({ type: "ready", ...SITE });
+      await widget.site;
+      expect(widget.sendMessage).not.toHaveBeenCalled();
+      widget.disconnect();
+      if (browser === "chrome") {
+        expect(widget.sendMessage).toHaveBeenCalledWith({
+          type: "moksha-ensure-offscreen",
+        });
+      } else {
+        expect(widget.sendMessage).not.toHaveBeenCalled();
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);
+
+it("asks Chrome to restore a wallet lost during the handshake", async () => {
+  const getContexts = vi.fn().mockResolvedValue([]);
+  try {
+    const widget = await open("chrome");
+    vi.stubGlobal("chrome", { runtime: { getContexts } });
+    widget.disconnect();
+    await expect(widget.site).rejects.toThrow("refused");
+    expect(getContexts).toHaveBeenCalledWith({ contextTypes: ["OFFSCREEN_DOCUMENT"] });
+    expect(widget.sendMessage.mock.calls).toEqual([[{ type: "moksha-ensure-offscreen" }]]);
+    expect(widget.connect).toHaveBeenCalledOnce();
+  } finally {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  }
+});
+
+it.each([true, false])(
+  "checks the spanning wallet when a private widget disconnects (present=%s)",
+  async (present) => {
+    const hasDocument = vi.fn().mockResolvedValue(present);
+    const getContexts = vi.fn().mockResolvedValue([]);
+    try {
+      const widget = await open("chrome");
+      vi.stubGlobal("chrome", {
+        offscreen: { hasDocument },
+        runtime: { getContexts },
+      });
+      widget.disconnect();
+      await expect(widget.site).rejects.toThrow("refused");
+      expect(hasDocument).toHaveBeenCalledOnce();
+      expect(getContexts).not.toHaveBeenCalled();
+      expect(widget.sendMessage.mock.calls).toEqual(
+        present ? [] : [[{ type: "moksha-ensure-offscreen" }]],
+      );
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
+  },
+);
+
+it("does not request the wallet for a refused widget", async () => {
+  const getContexts = vi.fn().mockResolvedValue([{ documentId: "wallet" }]);
+  try {
+    const widget = await open("chrome");
+    vi.stubGlobal("chrome", { runtime: { getContexts } });
+    widget.disconnect();
+    await expect(widget.site).rejects.toThrow("refused");
+    expect(getContexts).toHaveBeenCalledOnce();
+    expect(widget.sendMessage).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  }
+});
 
 it("presents its nonce and connects with what the wallet knows of the site", async () => {
   const widget = await open();
@@ -297,4 +379,26 @@ it("closes the port with the reason of a failure, once", async () => {
 it("sends nothing before the widget connected", async () => {
   const { openWallet } = await import("@/widgetTransport");
   expect(() => openWallet()).toThrow("before it connected");
+});
+
+it("disconnects only when the browser caches the widget", async () => {
+  const events = vi.spyOn(window, "addEventListener");
+  try {
+    const widget = await connected();
+    const hide = events.mock.calls.find(([type]) => type === "pagehide")?.[1];
+    if (typeof hide !== "function") throw new Error("Missing pagehide listener");
+
+    window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+    hide.call(window, { isTrusted: true, persisted: false } as PageTransitionEvent);
+    expect(widget.port.disconnect).not.toHaveBeenCalled();
+
+    expect(widget.widgetConnectionSnapshot().state).toBe("connected");
+    hide.call(window, { isTrusted: true, persisted: true } as PageTransitionEvent);
+    expect(widget.port.disconnect).toHaveBeenCalledTimes(1);
+    expect(widget.widgetConnectionSnapshot().state).toBe("closed");
+    widget.host({ type: "verify", active: true });
+    expect(widget.widgetVerifyingSnapshot()).toBe(false);
+  } finally {
+    events.mockRestore();
+  }
 });

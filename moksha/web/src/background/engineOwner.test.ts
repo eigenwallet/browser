@@ -1,4 +1,4 @@
-import type { Command, CommandRequest } from "gui-shared/models";
+import { SwapDriverKind, SwapDriverPhase, type Command, type CommandRequest } from "gui-shared/models";
 import type {
   ExtensionMessage,
   ExtensionPort,
@@ -13,13 +13,16 @@ vi.mock("@/engine-client/engineCrashes", () => ({
   createCrashStore: () => ({ record: vi.fn(), clear: vi.fn() }),
 }));
 
+vi.hoisted(() => Object.assign(globalThis, { location: { reload() {} } }));
+
 class FakeWorker extends EventTarget {
   static created: FakeWorker[] = [];
   postMessage = vi.fn<(request: CommandRequest) => void>();
   terminate = vi.fn();
-  onmessage: ((event: MessageEvent<string>) => void) | null = null;
-  onerror: ((event: { message: string }) => void) | null = null;
-  onmessageerror: (() => void) | null = null;
+  onmessage = ({ data }: { data: string }) =>
+    this.dispatchEvent(new MessageEvent("message", { data }));
+  onerror = ({ message }: { message: string }) =>
+    this.dispatchEvent(Object.assign(new Event("error"), { message }));
   constructor() {
     super();
     FakeWorker.created.push(this);
@@ -76,6 +79,11 @@ beforeEach(() => {
     }),
   });
   for (const key of Object.keys(sessionData)) delete sessionData[key];
+  const pageSession = new Map<string, string>();
+  vi.stubGlobal("sessionStorage", {
+    getItem: (key: string) => pageSession.get(key) ?? null,
+    setItem: (key: string, value: string) => pageSession.set(key, value),
+  });
   vi.stubGlobal("browser", {
     storage: {
       local: { get: vi.fn(async () => ({})), set: vi.fn(), remove: vi.fn() },
@@ -255,11 +263,8 @@ it("leaves any other startup question to the person", async () => {
   );
 });
 
-it("reads the setup seed of the step that a wallet tab names", async () => {
-  persisted({});
-  const owner = await startOwner();
-  owner.emit({ engineLoad: { phase: "ready" } });
-  const { WALLET_UI_PORT } = await import("@/protocol/walletUiProtocol");
+async function connectWalletTab(owner: Awaited<ReturnType<typeof startOwner>>) {
+  const { WALLET_UI_PORT } = await import("@/extension/platform/walletTab");
   const received: unknown[] = [];
   let toOwner!: (message: unknown) => void;
   owner.hosts.walletUi.serve({
@@ -280,6 +285,322 @@ it("reads the setup seed of the step that a wallet tab names", async () => {
     onDisconnect: { addListener: vi.fn() },
   });
 
+  return { toOwner, received };
+}
+
+it("never substitutes a generic resume for a retry wake", async () => {
+  const owner = await startReopen("fingerprint-b");
+  const engine = await ownerEngine();
+  const swapId = crypto.randomUUID();
+  const retryId = crypto.randomUUID();
+  const before = owner.sent().length;
+  await expect(engine.wakeRetry(swapId, undefined)).rejects.toThrow(
+    "unavailable",
+  );
+  expect(owner.sent()).toHaveLength(before);
+  const wake = engine.wakeRetry(swapId, retryId);
+  expect(
+    owner
+      .sent()
+      .slice(before)
+      .map(({ command }) => command),
+  ).toEqual([
+    { cmd: "wake_retry", args: { swap_id: swapId, retry_id: retryId } },
+  ]);
+  owner.complete("wake_retry");
+  await wake;
+});
+
+it("checks the run shown by a delayed wallet tab before suspending", async () => {
+  const owner = await startReopen("fingerprint-b");
+  const { toOwner, received } = await connectWalletTab(owner);
+  const swap_id = "same-swap";
+  const kind = SwapDriverKind.Resume;
+  let run_id: string | undefined;
+  const step = (
+    type: "Started" | "WaitingRetry" | "Cancelled" | "Stopping",
+  ) => {
+    if (type === "Started") run_id = crypto.randomUUID();
+    owner.emit({
+      channelName: "SwapDriverTransition",
+      event: { swap_id, kind, run_id, transition: { type } },
+    });
+  };
+  const run = () => owner.store.getState().swaps.drivers[swap_id].runId!;
+  const cancellations = () =>
+    owner.sent().filter(({ command }) => command.cmd === "cancel_swap");
+  const suspend = (id: number, runId: string | null) =>
+    toOwner({
+      type: "call",
+      id,
+      name: "suspendSwap",
+      args: [swap_id, true, runId],
+    });
+
+  step("Started");
+  const previous = run();
+  step("Cancelled");
+  step("Started");
+  const current = run();
+  expect(current).toBeTruthy();
+  expect(current).toBe(run_id);
+  expect(current).not.toBe(previous);
+  suspend(1, previous);
+  suspend(2, null);
+  step("WaitingRetry");
+  suspend(3, current);
+  step("Stopping");
+  suspend(4, current);
+  step("Cancelled");
+  suspend(5, current);
+  await vi.waitFor(() => {
+    for (const id of [1, 2, 4, 5])
+      expect(received).toContainEqual(
+        expect.objectContaining({
+          type: "error",
+          id,
+          error: expect.stringContaining("no longer running"),
+        }),
+      );
+  });
+  expect(cancellations().map(({ command }) => command)).toEqual([
+    {
+      cmd: "cancel_swap",
+      args: { swap_id, run_id: current, disable_auto_resume: true, setup: false },
+    },
+  ]);
+  owner.complete("cancel_swap");
+  await vi.waitFor(() =>
+    expect(received).toContainEqual({
+      type: "result",
+      id: 3,
+      value: undefined,
+    }),
+  );
+});
+
+it("rejects a stale snapshot and sends the current registration to the worker", async () => {
+  const owner = await startReopen("fingerprint-b");
+  const { toOwner, received } = await connectWalletTab(owner);
+  const swap_id = "snapshot-only";
+  const snapshot = (run_id: string) =>
+    owner.emit({
+      channelName: "SwapDrivers",
+      event: [
+        {
+          swap_id,
+          run_id,
+          kind: SwapDriverKind.Resume,
+          phase: SwapDriverPhase.Running,
+        },
+      ],
+    });
+  const first = crypto.randomUUID();
+  const next = crypto.randomUUID();
+  snapshot(first);
+  snapshot(next);
+  toOwner({
+    type: "call",
+    id: 1,
+    name: "suspendSwap",
+    args: [swap_id, false, first],
+  });
+  toOwner({
+    type: "call",
+    id: 2,
+    name: "suspendSwap",
+    args: [swap_id, false, next],
+  });
+  expect(
+    owner
+      .sent()
+      .filter(({ command }) => command.cmd === "cancel_swap")
+      .map(({ command }) => command),
+  ).toEqual([
+    {
+      cmd: "cancel_swap",
+      args: { swap_id, run_id: next, disable_auto_resume: false, setup: false },
+    },
+  ]);
+  owner.complete("cancel_swap");
+  await vi.waitFor(() => {
+    expect(received).toContainEqual(
+      expect.objectContaining({ type: "error", id: 1 }),
+    );
+    expect(received).toContainEqual({
+      type: "result",
+      id: 2,
+      value: undefined,
+    });
+  });
+});
+
+it("can suspend a live driver first seen in a snapshot", async () => {
+  const owner = await startReopen("fingerprint-b");
+  const { toOwner, received } = await connectWalletTab(owner);
+  const swap_id = "snapshot";
+  owner.emit({
+    channelName: "SwapDrivers",
+    event: [
+      { swap_id, kind: SwapDriverKind.Resume, phase: SwapDriverPhase.Running },
+    ],
+  });
+  toOwner({
+    type: "call",
+    id: 1,
+    name: "suspendSwap",
+    args: [swap_id, false, null],
+  });
+  expect(owner.sent().map(({ command }) => command)).toContainEqual({
+    cmd: "cancel_swap",
+    args: { swap_id, disable_auto_resume: false, setup: false },
+  });
+  owner.complete("cancel_swap");
+  await vi.waitFor(() =>
+    expect(received).toContainEqual({
+      type: "result",
+      id: 1,
+      value: undefined,
+    }),
+  );
+});
+
+it("retries with current settings even if the wallet tab missed an update", async () => {
+  const owner = await startReopen("fingerprint-b");
+  const { toOwner, received } = await connectWalletTab(owner);
+  owner.emit({
+    channelName: "WalletOperationFinished",
+    event: {
+      operation: "setup",
+      outcome: { type: "Failed", content: { error: "Opening failed" } },
+    },
+  });
+  owner.worker.postMessage.mockClear();
+  const { setOnChainBackup, setEsploraUrl } = await import(
+    "@/state/browserSettingsSlice"
+  );
+  const backup = !owner.store.getState().browserSettings.onChainBackup;
+  owner.store.dispatch(setOnChainBackup(backup));
+  owner.store.dispatch(setEsploraUrl("https://updated.example"));
+
+  toOwner({ type: "call", id: 1, name: "retryWalletSetup", args: [] });
+  await vi.waitFor(() =>
+    expect(owner.sent().map(({ command }) => command.cmd)).toContain(
+      "setup_wallet",
+    ),
+  );
+  const retry = setupCommand(owner.sent);
+  if (retry.cmd !== "setup_wallet") throw new Error("Expected wallet setup");
+  expect(retry.args).toMatchObject({
+    enable_apollo: backup,
+    esplora_urls: ["https://updated.example"],
+  });
+  expect(retry.args).not.toHaveProperty("remembered_wallet");
+  expect(owner.store.getState().browserSettings.setupSent).toMatchObject({
+    onChainBackup: backup,
+    esploraUrl: "https://updated.example",
+  });
+  owner.complete("setup_wallet");
+  await vi.waitFor(() =>
+    expect(received).toContainEqual({ type: "result", id: 1, value: undefined }),
+  );
+});
+
+const setupFailed = {
+  channelName: "WalletOperationFinished",
+  event: {
+    operation: "setup",
+    outcome: { type: "Failed", content: { error: "Storage was too slow" } },
+  },
+};
+const chooseSeed = {
+  channelName: "WalletSetup",
+  event: {
+    request_id: "choose-1",
+    answered: false,
+    step: {
+      type: "ChooseSeed",
+      content: { wallets: [{ id: "fingerprint-b", created_at_ms: 1 }] },
+    },
+  },
+};
+
+it("opens the wallet again by itself until the user has a question to answer", async () => {
+  const { store, emit, sent } = await startReopen("fingerprint-b");
+  const setups = () =>
+    sent().filter(({ command }) => command.cmd === "setup_wallet");
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    emit(setupFailed);
+    await vi.advanceTimersByTimeAsync(4_900);
+    expect(setups()).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(setups()).toHaveLength(2);
+    expect(setups()[1].command).toEqual(setups()[0].command);
+
+    emit({
+      channelName: "WalletOperationStarted",
+      event: { operation: "setup" },
+    });
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(setups()).toHaveLength(2);
+
+    emit(chooseSeed);
+    emit(setupFailed);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(setups()).toHaveLength(2);
+    expect(store.getState().wallet.walletSetupError).not.toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("does not call a saved wallet missing after the user retries", async () => {
+  const owner = await startReopen("fingerprint-b");
+  const { toOwner } = await connectWalletTab(owner);
+  owner.emit(setupFailed);
+  toOwner({ type: "call", id: 1, name: "retryWalletSetup", args: [] });
+  await vi.waitFor(() =>
+    expect(
+      owner.sent().filter(({ command }) => command.cmd === "setup_wallet"),
+    ).toHaveLength(2),
+  );
+  owner.emit(chooseSeed);
+  await vi.waitFor(() =>
+    expect(owner.store.getState().wallet.walletSetup).not.toBeNull(),
+  );
+  expect(owner.store.getState().wallet.walletSetupError).toBeNull();
+  expect(owner.store.getState().browserSettings.activeWallet).toBe(
+    "fingerprint-b",
+  );
+});
+
+it("rejects a stale retry after the owner confirms wallet data loss", async () => {
+  const owner = await startReopen(null);
+  const { toOwner, received } = await connectWalletTab(owner);
+  const { walletStoreLost } = await import("@/state/walletSlice");
+  owner.store.dispatch(walletStoreLost());
+  owner.worker.postMessage.mockClear();
+
+  toOwner({ type: "call", id: 1, name: "retryWalletSetup", args: [] });
+  await vi.waitFor(() =>
+    expect(received).toContainEqual({
+      type: "error",
+      id: 1,
+      name: "Error",
+      error: "Cannot retry setup after wallet data loss",
+    }),
+  );
+  expect(owner.sent().map(({ command }) => command.cmd)).not.toContain(
+    "setup_wallet",
+  );
+});
+
+it("reads the setup seed of the step that a wallet tab names", async () => {
+  persisted({});
+  const owner = await startOwner();
+  owner.emit({ engineLoad: { phase: "ready" } });
+  const { toOwner, received } = await connectWalletTab(owner);
   toOwner({
     type: "call",
     id: 1,
@@ -317,7 +638,7 @@ it("brings the popup window forward for a wallet tab while a website's start wai
   const engine = await ownerEngine();
   const { store } = await import("@/state/store");
   const { websiteStartChanged } = await import("@/state/websitesSlice");
-  const { WALLET_UI_PORT } = await import("@/protocol/walletUiProtocol");
+  const { WALLET_UI_PORT } = await import("@/extension/platform/walletTab");
   const focusWallet = vi.fn(async () => undefined);
   const focusPrompt = vi.fn(async () => undefined);
   const hosts = await engine.startEngineOwner({
@@ -544,7 +865,7 @@ async function offerAndSetupWaiting() {
         event: { request_id, command: command.cmd },
       });
   };
-  return { engine, answers, completeAll };
+  return { engine, answers, completeAll, emit: owner.emit };
 }
 
 it("declines the offer and cancels the setup when the prompt window closes", async () => {
@@ -563,7 +884,7 @@ it("declines the offer and cancels the setup when the prompt window closes", asy
     },
     {
       cmd: "cancel_swap",
-      args: { swap_id: "setup-swap", disable_auto_resume: true },
+      args: { swap_id: "setup-swap", disable_auto_resume: true, setup: true },
     },
   ]);
   completeAll();
@@ -573,7 +894,7 @@ it("declines the offer and cancels the setup when the prompt window closes", asy
 it("keeps an answer from the window as the only answer when the window then closes", async () => {
   const { engine, answers, completeAll } = await offerAndSetupWaiting();
   const accepted = engine.resolveApproval("offer", true);
-  const cancelled = engine.cancelSwap("setup-swap", true);
+  const cancelled = engine.cancelSetup("setup-swap");
 
   const closing = engine.cancelPromptQuestions(shown);
   expect(answers().map(({ command }) => command.cmd)).toEqual([
@@ -585,6 +906,41 @@ it("keeps an answer from the window as the only answer when the window then clos
   });
   completeAll();
   await Promise.all([accepted, cancelled, closing]);
+});
+
+it("keeps an acknowledged offer closed while the driver checks the answer", async () => {
+  const { engine, answers, completeAll } = await offerAndSetupWaiting();
+  const accepted = engine.resolveApproval("offer", true);
+  completeAll();
+  await accepted;
+
+  expect(engine.promptQuestionsWaiting()).toEqual(["setup-swap"]);
+  await expect(engine.resolveApproval("offer", false)).rejects.toThrow(
+    "already being answered",
+  );
+  const closing = engine.cancelPromptQuestions(new Set(["offer"]));
+  expect(answers()).toHaveLength(1);
+  await closing;
+});
+
+it("still lets the user answer an offer after a failed command", async () => {
+  const { engine, answers, emit } = await offerAndSetupWaiting();
+  const decline = engine.resolveApproval("offer", false);
+  const complete = (index: number, error: { message: string } | null) => {
+    const { request_id, command } = answers()[index];
+    emit({
+      channelName: "CommandDone",
+      event: { request_id, command: command.cmd, error },
+    });
+  };
+  complete(0, { message: "busy" });
+  await expect(decline).rejects.toThrow("busy");
+  expect(engine.promptQuestionsWaiting()).toEqual(["offer", "setup-swap"]);
+
+  const retry = engine.resolveApproval("offer", false);
+  complete(1, null);
+  await retry;
+  expect(engine.promptQuestionsWaiting()).toEqual(["setup-swap"]);
 });
 
 it("leaves a step that the closed window did not show", async () => {
@@ -727,10 +1083,48 @@ it("ends only the waiting steps of its own website for a widget's Cancel", async
       },
       {
         cmd: "cancel_swap",
-        args: { swap_id: "setup-swap", disable_auto_resume: true },
+        args: { swap_id: "setup-swap", disable_auto_resume: true, setup: true },
       },
     ]),
   );
+});
+
+it("keeps only live approvals and never announces an answered start", async () => {
+  persisted({});
+  const { store, emit, focusWallet } = await startOwner();
+  const approvals = () => store.getState().rpc.state.approvalRequests;
+  const expiration_ts = Date.now() / 1000 + 120;
+  const lock = (request_id: string, answer: boolean | null) =>
+    emit({
+      channelName: "LockBitcoinApproval",
+      event: {
+        request_id,
+        details: { swap_id: request_id },
+        expiration_ts,
+        answer,
+      },
+    });
+  lock("other", null);
+  const other = approvals().other;
+  lock("lock", null);
+  lock("lock", false);
+  expect(Object.keys(approvals())).toEqual(["other"]);
+  expect(approvals().other).toBe(other);
+  emit({
+    channelName: "SwapStart",
+    event: {
+      flow_id: "flow",
+      request_id: "start",
+      answered: true,
+      step: {
+        type: "Approve",
+        content: { details: { swap_id: "swap" }, expiration_ts, answer: true },
+      },
+    },
+  });
+  lock("other", true);
+  expect(approvals()).toEqual({});
+  expect(focusWallet).toHaveBeenCalledTimes(2);
 });
 
 it("brings up a wallet tab once for each new question after the tab was closed", async () => {
@@ -766,6 +1160,59 @@ it("brings up a wallet tab once for each new question after the tab was closed",
   await vi.waitFor(() => expect(focusWallet).toHaveBeenCalledTimes(3));
 });
 
+it("announces a question one more time after its window did not open", async () => {
+  persisted({});
+  const { emit, focusWallet } = await startOwner();
+  focusWallet.mockRejectedValueOnce(new Error("no window"));
+  focusWallet.mockRejectedValueOnce(new Error("no window"));
+  const approval = {
+    request_id: "lock-1",
+    details: {},
+    expiration_ts: Date.now() / 1000 + 120,
+    answer: null,
+  };
+  const again = () =>
+    emit({ channelName: "LockBitcoinApproval", event: approval });
+  again();
+  await vi.waitFor(() => expect(focusWallet).toHaveBeenCalledOnce());
+  await focusWallet.mock.results[0].value.catch(() => undefined);
+  again();
+  expect(focusWallet).toHaveBeenCalledOnce();
+  await vi.waitFor(() => expect(focusWallet).toHaveBeenCalledTimes(2), {
+    timeout: 3_000,
+  });
+  await focusWallet.mock.results[1].value.catch(() => undefined);
+  again();
+  await new Promise((resolve) => setTimeout(resolve, 1_200));
+  again();
+  expect(focusWallet).toHaveBeenCalledTimes(2);
+});
+
+it("does not announce again a question whose answer is on its way", async () => {
+  persisted({});
+  const { emit, focusWallet, sent } = await startOwner();
+  const engine = await ownerEngine();
+  focusWallet.mockRejectedValueOnce(new Error("no window"));
+  emit({
+    channelName: "LockBitcoinApproval",
+    event: {
+      request_id: "lock-1",
+      details: {},
+      expiration_ts: Date.now() / 1000 + 120,
+      answer: null,
+    },
+  });
+  await vi.waitFor(() => expect(focusWallet).toHaveBeenCalledOnce());
+  void engine.resolveApproval("lock-1", true).catch(() => undefined);
+  await vi.waitFor(() =>
+    expect(sent().map(({ command }) => command.cmd)).toContain(
+      "resolve_approval",
+    ),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 1_200));
+  expect(focusWallet).toHaveBeenCalledOnce();
+});
+
 it("brings up a wallet tab for a CAPTCHA only when no other method still runs", async () => {
   persisted({});
   const { emit, focusWallet } = await startOwner();
@@ -784,6 +1231,25 @@ it("brings up a wallet tab for a CAPTCHA only when no other method still runs", 
     event: { ...challenge, other_methods_running: false },
   });
   await vi.waitFor(() => expect(focusWallet).toHaveBeenCalledOnce());
+  emit({ channelName: "CaptchaChallenge", event: challenge });
+  emit({
+    channelName: "CaptchaChallenge",
+    event: { ...challenge, other_methods_running: false },
+  });
+  expect(focusWallet).toHaveBeenCalledOnce();
+
+  emit({
+    channelName: "CaptchaFinished",
+    event: {
+      request_id: challenge.request_id,
+      resolution: { type: "Cancelled" },
+    },
+  });
+  emit({
+    channelName: "CaptchaChallenge",
+    event: { ...challenge, other_methods_running: false },
+  });
+  expect(focusWallet).toHaveBeenCalledTimes(2);
 });
 
 it("leaves a CAPTCHA to connected websites and surfaces it when the last one closes", async () => {
@@ -887,6 +1353,142 @@ it("restarts a stuck engine with running swaps and resumes them on the next star
     expect(next.sent().map((r) => r.command.cmd)).toContain("resume_all_swaps"),
   );
 });
+
+it("waits for preferences queued behind a browser reply after the worker stops", async () => {
+  persisted({});
+  const reload = vi.fn();
+  vi.stubGlobal("location", { reload });
+  const { worker, store } = await startOwner();
+  const engine = await ownerEngine();
+  await settingsHydrated();
+  const { persistor } = await import("@/state/store");
+  const { setPreferredSwapSite, setThemeFollowsSystem } = await import(
+    "@/state/browserSettingsSlice"
+  );
+  const { loadExtensionSettingsStorage } = await vi.importActual<
+    typeof import("@/extension/platform/extensionSettingsStorage")
+  >("@/extension/platform/extensionSettingsStorage");
+  const preferences = await loadExtensionSettingsStorage([]);
+  let answer!: () => void;
+  const reply = new Promise<void>((resolve) => {
+    answer = resolve;
+  });
+  const written: string[] = [];
+  worker.terminate.mockImplementationOnce(() => {
+    vi.spyOn(storage, "setItem").mockImplementation(preferences.setItem);
+    const { local } = (globalThis as unknown as {
+      browser: { storage: { local: { set: ReturnType<typeof vi.fn> } } };
+    }).browser.storage;
+    local.set.mockImplementation(async (values: Record<string, string>) => {
+      const value = values["moksha:settings:persist:moksha-settings-v1"];
+      if (!value) return;
+      written.push(JSON.parse(value).themeFollowsSystem);
+      if (written.length === 1) await reply;
+    });
+    store.dispatch(setPreferredSwapSite("https://site.test"));
+    void persistor!.flush();
+    store.dispatch(setThemeFollowsSystem(true));
+  });
+
+  vi.useFakeTimers();
+  try {
+    const restart = engine.reloadEngine();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(written).toEqual(["false"]);
+    expect(reload).not.toHaveBeenCalled();
+    answer();
+    await restart;
+    await vi.advanceTimersByTimeAsync(1);
+    expect(written).toEqual(["false", "true"]);
+    expect(reload).toHaveBeenCalledOnce();
+  } finally {
+    answer();
+    vi.useRealTimers();
+  }
+});
+
+it.each(["failed", "stuck"])(
+  "still reloads when a late settings write is %s",
+  async (failure) => {
+    persisted({});
+    const reload = vi.fn();
+    vi.stubGlobal("location", { reload });
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { worker, store } = await startOwner();
+    const engine = await ownerEngine();
+    await settingsHydrated();
+    const { setThemeFollowsSystem } = await import("@/state/browserSettingsSlice");
+    let answer!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    worker.terminate.mockImplementationOnce(() => {
+      vi.spyOn(storage, "setItem").mockImplementation(() => {
+        if (failure === "failed") throw new Error("quota exceeded");
+        return pending;
+      });
+      store.dispatch(setThemeFollowsSystem(true));
+    });
+    vi.useFakeTimers();
+    try {
+      const restart = engine.reloadEngine();
+      await vi.advanceTimersByTimeAsync(9_000);
+      if (failure === "stuck") expect(reload).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1_001);
+      expect(reload).toHaveBeenCalledOnce();
+      await restart;
+      expect(logged).toHaveBeenCalledWith(
+        expect.stringContaining("Settings changed during restart"),
+      );
+    } finally {
+      answer();
+      vi.useRealTimers();
+    }
+  },
+);
+
+it.each(["saved", "stuck"])(
+  "waits for the final settings warning within the restart log budget (%s)",
+  async (outcome) => {
+    persisted({});
+    const reload = vi.fn();
+    vi.stubGlobal("location", { reload });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { worker, store } = await startOwner();
+    const engine = await ownerEngine();
+    await settingsHydrated();
+    const { setThemeFollowsSystem } = await import("@/state/browserSettingsSlice");
+    const log = await import("@/engine-client/logArchive");
+    let finish!: () => void;
+    const warning = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const append = vi.spyOn(log, "appendLogs").mockImplementation(async (lines) => {
+      if (lines.some((line) => line.includes("Settings changed during restart")))
+        await warning;
+    });
+    worker.terminate.mockImplementationOnce(() => {
+      vi.spyOn(storage, "setItem").mockRejectedValue(new Error("quota"));
+      store.dispatch(setThemeFollowsSystem(true));
+    });
+    vi.useFakeTimers();
+    try {
+      const restart = engine.reloadEngine();
+      await vi.advanceTimersByTimeAsync(500);
+      expect(append).toHaveBeenCalledWith([
+        expect.stringContaining("Settings changed during restart"),
+      ]);
+      expect(reload).not.toHaveBeenCalled();
+      if (outcome === "saved") finish();
+      await vi.advanceTimersByTimeAsync(outcome === "saved" ? 5 : 1_505);
+      expect(reload).toHaveBeenCalledOnce();
+      await restart;
+    } finally {
+      finish();
+      vi.useRealTimers();
+    }
+  },
+);
 
 it("lets the storage writes the engine sent finish before it reloads", async () => {
   persisted({ activeWallet: "fingerprint-b" });
@@ -1106,6 +1708,24 @@ it("does not close the wallet when its cleared selection cannot be saved", async
   await sync;
 });
 
+it("restarts by itself after a crash", async () => {
+  persisted({ activeWallet: "fingerprint-b" });
+  const reload = vi.fn();
+  vi.stubGlobal("location", { reload });
+  const crashed = await startOwner();
+  crashed.emit({ engineLoad: { phase: "ready" } });
+  vi.useFakeTimers();
+  try {
+    crashed.emit({ engineDied: { reason: "panicked" } });
+    await vi.advanceTimersByTimeAsync(2_900);
+    expect(reload).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(reload).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("restarts a crashing engine once without reopening its wallet, and blocks wallet and swap commands", async () => {
   persisted({ activeWallet: "fingerprint-b" });
   const reload = vi.fn();
@@ -1157,6 +1777,7 @@ it("restarts a crashing engine once without reopening its wallet, and blocks wal
       },
     },
     { cmd: "resume_swap", args: { swap_id: "swap", monero_nodes: [] } },
+    { cmd: "wake_retry", args: { swap_id: "swap", retry_id: "wait" } },
     { cmd: "resume_all_swaps", args: { monero_nodes: [] } },
   ] as Command[])
     await expect(engine.sendCommand(command)).rejects.toThrow("recovery mode");
@@ -1174,6 +1795,33 @@ it("restarts a crashing engine once without reopening its wallet, and blocks wal
       normal.sent().find((r) => r.command.cmd === "setup_wallet")?.command,
     ).toMatchObject({ args: { remembered_wallet: "fingerprint-b" } }),
   );
+});
+
+it("gives up a close whose preference write never comes back", async () => {
+  persisted({ activeWallet: "fingerprint-b" });
+  const reload = vi.fn();
+  vi.stubGlobal("location", { reload });
+  const { store } = await startOwner();
+  const engine = await ownerEngine();
+  await settingsHydrated();
+  const { setTheme } = await import("gui-shared/store");
+  let answer!: () => void;
+  const stuck = new Promise<void>((resolve) => {
+    answer = resolve;
+  });
+  const setItem = vi.spyOn(storage, "setItem").mockImplementation(() => stuck);
+  store.dispatch(setTheme("light" as never));
+
+  vi.useFakeTimers();
+  const closing = engine.closeWallet();
+  const failed = closing.catch((error: unknown) => String(error));
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(await failed).toContain("The settings were not saved within 10 s");
+  expect(reload).not.toHaveBeenCalled();
+  expect(store.getState().browserSettings.activeWallet).toBe("fingerprint-b");
+  vi.useRealTimers();
+  setItem.mockRestore();
+  answer();
 });
 
 it("retries a preference whose write failed once storage recovers, so restarts work again", async () => {
@@ -1206,4 +1854,111 @@ it("retries a preference whose write failed once storage recovers, so restarts w
   expect(JSON.parse(JSON.parse(storageData[sharedKey]).theme)).toBe("light");
   expect(store.getState().browserSettings.activeWallet).toBe("fingerprint-b");
   setItem.mockRestore();
+});
+
+it("shares scan recovery across tabs until the last one disconnects", async () => {
+  const { hosts, emit, sent } = await startReopen("a");
+  const { WALLET_UI_PORT } = await import("@/extension/platform/walletTab");
+  const connect = () => {
+    let close!: () => void;
+    hosts.walletUi.serve({
+      name: WALLET_UI_PORT,
+      postMessage: vi.fn(),
+      disconnect: vi.fn(),
+      onMessage: { addListener: vi.fn() },
+      onDisconnect: { addListener: (listener) => (close = listener) },
+    });
+    return close;
+  };
+  const open = (fingerprint: string) =>
+    emit({
+      channelName: "WalletReady",
+      event: { fingerprint, address: "tb1q", network: "testnet", peer_id: "peer" },
+    });
+  const fail = () =>
+    emit({
+      channelName: "WalletOperationFinished",
+      event: {
+        operation: "sync",
+        outcome: { type: "Failed", content: { error: "offline" } },
+      },
+    });
+  const scans = () => sent().filter((r) => r.command.cmd === "sync_wallet");
+  const started = (index: number) => {
+    emit({ channelName: "WalletOperationStarted", event: { operation: "sync" } });
+    emit({
+      channelName: "CommandDone",
+      event: { request_id: scans()[index].request_id, command: "sync_wallet" },
+    });
+  };
+  vi.useFakeTimers();
+  try {
+    open("a");
+    fail();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(scans()).toHaveLength(0);
+    const closeA = connect();
+    const closeB = connect();
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(scans()).toHaveLength(1);
+    started(0);
+    fail();
+    await vi.advanceTimersByTimeAsync(10_000);
+    closeA();
+    await vi.advanceTimersByTimeAsync(19_999);
+    expect(scans()).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(scans()).toHaveLength(2);
+    emit({
+      commandRejected: {
+        request_id: scans()[1].request_id,
+        error: "The engine is busy",
+        busy: true,
+      },
+    });
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(scans()).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(scans()).toHaveLength(3);
+    started(2);
+    fail();
+    open("b");
+    fail();
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(scans()).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(scans()).toHaveLength(4);
+    closeB();
+    const closeC = connect();
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(scans()).toHaveLength(4);
+    emit({
+      commandRejected: {
+        request_id: scans()[3].request_id,
+        error: "The engine is busy",
+        busy: true,
+      },
+    });
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(scans()).toHaveLength(4);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(scans()).toHaveLength(5);
+    started(4);
+    fail();
+    closeC();
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(scans()).toHaveLength(5);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("stores no page address with a website failure", async () => {
+  const archive = await import("@/engine-client/logArchive");
+  const append = vi.spyOn(archive, "appendLogs").mockResolvedValue(undefined as never);
+  const { reportWebsiteFailure } = await import("./engineOwner");
+  reportWebsiteFailure(null, new Error("Cannot access https://site.test/secret?a=1 now"));
+  const stored = JSON.stringify(append.mock.calls);
+  expect(stored).toContain("Cannot access <address> now");
+  expect(stored).not.toContain("site.test");
 });

@@ -8,10 +8,11 @@ import type {
 import type { EngineLifecycle } from "@/protocol/engineLifecycle";
 import type { EngineQueryStatus } from "@/protocol/engineQuery";
 import type { EngineSliceState } from "./engineSlice";
-import type {
-  BrowserCaptchaChallenge,
-  CaptchaRequest,
-  CaptchaState,
+import {
+  failedMakerPeer,
+  type BrowserCaptchaChallenge,
+  type CaptchaRequest,
+  type CaptchaState,
 } from "./captchaSlice";
 import type { MakerState } from "./makerSlice";
 import type { SpendableBitcoin, WalletState } from "./walletSlice";
@@ -52,15 +53,19 @@ export interface WidgetSwapProgress {
   prev: Pick<NonNullable<SwapProgress["prev"]>, "type"> | null;
 }
 
-export type WidgetSwapDriver = Omit<BrowserSwapDriver, "flow_id">;
+export type WidgetSwapDriver = Omit<
+  BrowserSwapDriver,
+  "flow_id" | "terminalId" | "runId"
+>;
 
 export interface WidgetSnapshot {
   engine: { phase: WidgetEnginePhase };
   captcha: {
     captchaChallenges: WidgetCaptchaChallenge[];
     captchaError: string | null;
-    captchaErrorRequest: string | null;
+    captchaErrorRequest: CaptchaState["captchaErrorRequest"];
     captchaRequest: CaptchaRequest;
+    captchaRetryFailures: CaptchaState["captchaRetryFailures"];
   };
   maker: {
     quotes: Record<string, BidQuote>;
@@ -119,10 +124,16 @@ function publicQuery(value: EngineQueryStatus): EngineQueryStatus {
   }
 }
 
-function publicCaptchaRequest(value: CaptchaRequest): CaptchaRequest {
-  return value.type === "failed"
-    ? { type: value.type, error: publicEngineError(value.error) }
-    : { type: value.type };
+function publicCaptchaRequest(
+  value: CaptchaRequest,
+  failure: string | null,
+): CaptchaRequest {
+  return value.type === "pending"
+    ? {
+        type: "pending",
+        retryOf: value.retryOf === failure ? failure : null,
+      }
+    : { type: "idle" };
 }
 
 function widgetQuote({
@@ -225,6 +236,8 @@ export function widgetSnapshot(
         .map(([swapId, value]) => [swapId, part(value)]),
     );
   const { phase } = engine.lifecycle;
+  const ownFailure = failedMakerPeer(captcha) === makerPeer;
+  const failure = ownFailure ? captcha.captchaErrorRequest : null;
   return {
     engine: { phase: phase === "downloading" ? "starting" : phase },
     captcha: {
@@ -236,11 +249,21 @@ export function widgetSnapshot(
         }),
       ),
       captchaError:
-        captcha.captchaError === null
+        captcha.captchaError === null || !ownFailure
           ? null
           : publicEngineError(captcha.captchaError),
-      captchaErrorRequest: captcha.captchaErrorRequest,
-      captchaRequest: publicCaptchaRequest(captcha.captchaRequest),
+      captchaErrorRequest:
+        failure === null
+          ? null
+          : {
+              request_id: failure.request_id,
+              required: failure.required,
+            },
+      captchaRequest: publicCaptchaRequest(
+        captcha.captchaRequest,
+        failure?.request_id ?? null,
+      ),
+      captchaRetryFailures: ownFailure ? captcha.captchaRetryFailures : 0,
     },
     maker: {
       quotes: ofMaker(maker.quotes, widgetQuote),

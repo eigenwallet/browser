@@ -39,6 +39,7 @@ it("counts a CAPTCHA as open until the person sets it aside", () => {
       event: {
         request_id: "dial",
         site_key: "site-key",
+        maker_address: "/dns4/maker.test/tcp/443/wss/p2p/12D3KooWMaker",
         timeout_secs: 120,
         required: false,
         other_methods_running: false,

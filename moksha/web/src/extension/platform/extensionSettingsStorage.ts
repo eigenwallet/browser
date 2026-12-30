@@ -28,6 +28,17 @@ export async function loadExtensionSettingsStorage(keys: string[]) {
     }
     loaded.set(key, value);
   }
+  const lanes = new Map<string, Promise<unknown>>();
+  const inLane = <T,>(key: string, task: () => Promise<T>): Promise<T> => {
+    const done = (lanes.get(key) ?? Promise.resolve()).then(task);
+    const tail = done.catch(() => undefined);
+    lanes.set(key, tail);
+    void tail.then(() => {
+      if (lanes.get(key) === tail) lanes.delete(key);
+    });
+    return done;
+  };
+
   return {
     async getItem(key: string): Promise<string | null> {
       const value = loaded.get(key);
@@ -35,13 +46,17 @@ export async function loadExtensionSettingsStorage(keys: string[]) {
         throw new Error(`Preference was not loaded: ${key}`);
       return value;
     },
-    async setItem(key: string, value: string): Promise<void> {
-      await local.set({ [name(key)]: value });
-      loaded.set(key, value);
+    setItem(key: string, value: string): Promise<void> {
+      return inLane(key, async () => {
+        await local.set({ [name(key)]: value });
+        loaded.set(key, value);
+      });
     },
-    async removeItem(key: string): Promise<void> {
-      await local.remove(name(key));
-      loaded.set(key, null);
+    removeItem(key: string): Promise<void> {
+      return inLane(key, async () => {
+        await local.remove(name(key));
+        loaded.set(key, null);
+      });
     },
   };
 }
