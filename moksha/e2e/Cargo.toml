@@ -2,7 +2,7 @@
 name = "moksha-e2e"
 version = "0.1.0"
 edition = "2024"
-description = "Swaps through the real Moksha website and Firefox extension, against the docker harness."
+description = "Swaps through the real Moksha website and extension, against the docker harness."
 publish = false
 
 [dependencies]
@@ -19,6 +19,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 swap-test-harness = { path = "../../swap-test-harness" }
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
+tokio-tungstenite = "0.28"
 tracing = { workspace = true }
 uuid = { workspace = true }
 

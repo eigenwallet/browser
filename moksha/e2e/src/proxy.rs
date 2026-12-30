@@ -369,6 +369,7 @@ async fn handle_connection(
                 Some(upstream_resp.status),
                 Some(fault_label),
             );
+            stream.write_all(b"HTTP/1.1 ").await?;
         }
         Fault::Json { body } => {
             record(state, &req, false, None, Some(fault_label));
@@ -489,11 +490,15 @@ async fn write_upstream_response(
     let mut head = format!("HTTP/1.1 {} {}\r\n", resp.status, resp.reason);
     let mut has_cors = false;
     for (name, value) in &resp.headers {
+        if name.eq_ignore_ascii_case("cache-control") {
+            continue;
+        }
         if name.eq_ignore_ascii_case("access-control-allow-origin") {
             has_cors = true;
         }
         head.push_str(&format!("{name}: {value}\r\n"));
     }
+    head.push_str("Cache-Control: no-store\r\n");
     if !has_cors {
         head.push_str("Access-Control-Allow-Origin: *\r\n");
     }

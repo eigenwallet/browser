@@ -1,10 +1,10 @@
 #!/bin/sh
 set -eu
 
-: "${GECKODRIVER_PORT:?GECKODRIVER_PORT is required}"
+: "${WEBDRIVER_PORT:?WEBDRIVER_PORT is required}"
 size="${SCREEN_SIZE:-1440x1050}"
 
-display="$GECKODRIVER_PORT"
+display="$WEBDRIVER_PORT"
 Xvfb ":$display" -screen 0 "${size}x24" -nolisten tcp &
 xvfb=$!
 export DISPLAY=":$display"
@@ -25,7 +25,11 @@ if [ "${RECORD:-0}" = 1 ]; then
     recorder=$!
 fi
 
-geckodriver --host 127.0.0.1 --port "$GECKODRIVER_PORT" --binary /usr/bin/firefox-esr &
+if [ -d /opt/chromedriver ]; then
+    /opt/chromedriver/chromedriver --port="$WEBDRIVER_PORT" --enable-chrome-logs &
+else
+    geckodriver --host 127.0.0.1 --port "$WEBDRIVER_PORT" --binary /usr/bin/firefox-esr &
+fi
 driver=$!
 
 stop() {

@@ -2,6 +2,7 @@ use anyhow::{Context, Result, ensure};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use swap_test_harness::browser::Browser;
 
 #[derive(Clone, Copy)]
 pub enum LoopbackAccess {
@@ -30,6 +31,10 @@ impl Site {
         let mut build = tokio::process::Command::new(root.join("moksha/web/build-release.sh"));
         if let LoopbackAccess::Granted = loopback {
             build.env("MOKSHA_EXTENSION_DEV_GRANT_SITE", "1");
+        }
+        let browser = Browser::from_env()?;
+        if browser == Browser::Chrome {
+            build.env("MOKSHA_CHROME", "1");
         }
         let status = build
             .env("VITE_GIT_COMMIT", &commit)
@@ -74,7 +79,7 @@ impl Site {
         Ok(Site {
             url,
             extension: directory
-                .join("moksha-firefox-e2e")
+                .join(format!("moksha-{}-e2e", browser.name()))
                 .canonicalize()
                 .context("The extension build is missing")?,
             _server: server,

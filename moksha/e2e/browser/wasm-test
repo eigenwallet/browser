@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Run a Wasm test against the container started by ./start.
+set -euo pipefail
+
+browser="${1:?expected browser}"
+url="${2:?expected WebDriver URL}"
+shift 2
+unset CC CXX GECKODRIVER CHROMEDRIVER GECKODRIVER_REMOTE CHROMEDRIVER_REMOTE
+unset SAFARIDRIVER SAFARIDRIVER_REMOTE MSEDGEDRIVER MSEDGEDRIVER_REMOTE
+unset WASM_BINDGEN_TEST_WEBDRIVER_JSON
+export WASM_BINDGEN_TEST_TIMEOUT="${WASM_BINDGEN_TEST_TIMEOUT:-600}"
+case "$browser" in
+    firefox) export GECKODRIVER_REMOTE="$url" ;;
+    chrome)
+        export CHROMEDRIVER_REMOTE="$url"
+        export WASM_BINDGEN_TEST_WEBDRIVER_JSON="$(dirname "$0")/chrome.json"
+        ;;
+    *) echo "Unknown browser: $browser" >&2; exit 2 ;;
+esac
+# The engine calls electrs and monerod across origins.
+export WASM_BINDGEN_TEST_NO_ORIGIN_ISOLATION=1
+exec cargo test --locked --release --lib --target wasm32-unknown-unknown "$@"

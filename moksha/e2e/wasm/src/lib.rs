@@ -190,10 +190,12 @@ async fn execute(
                 .build_async_with_sleeper::<TimerSleeper>()
                 .map_err(|error| simple_error(format!("{url} is not a usable esplora URL: {error}")))?;
 
+            use bdk_wallet::bitcoin::{Network, blockdata::constants::genesis_block};
+            let genesis = genesis_block(Network::Regtest).block_hash();
             let cached = CachedEsploraClient::new(inner, Duration::from_millis(lifetime_ms));
             let wave = futures::future::join_all((0..concurrent_calls).map(|_| {
                 let client = cached.clone();
-                async move { client.get_fee_estimates().await }
+                async move { client.get_fee_estimates(genesis).await }
             }))
             .await;
 
@@ -207,7 +209,7 @@ async fn execute(
 
             futures_timer::Delay::new(Duration::from_millis(second_wave_delay_ms)).await;
             let second_wave = cached
-                .get_fee_estimates()
+                .get_fee_estimates(genesis)
                 .await
                 .map(sorted_fees)
                 .map_err(|error| simple_error(error.to_string()))?;

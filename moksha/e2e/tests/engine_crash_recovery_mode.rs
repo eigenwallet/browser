@@ -43,6 +43,7 @@ async fn engine_crash_recovery_mode() {
         .await?;
         let (firefox, tabs) = (&run.firefox, &run.tabs);
         steps::create_wallet(firefox, tabs).await?;
+        steps::crash_engine_and_wait(firefox, tabs).await?;
 
         let btc = ctx.btc_amount();
         let funding = btc * 10;
@@ -136,7 +137,7 @@ async fn stay_in_recovery(firefox: &Firefox, tabs: &Tabs) -> Result<()> {
     let crashes = firefox.text("engine-crashes", PAGE).await?;
     firefox.screenshot("crashes").await?;
     ensure!(
-        crashes.contains("Engine crashes (1)") && crashes.contains(PANIC),
+        crashes.contains("Engine crashes (2)") && crashes.contains(PANIC),
         "The diagnostics do not list the crash: {crashes}"
     );
     firefox
