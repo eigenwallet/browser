@@ -162,14 +162,24 @@ async fn set_url_list(firefox: &Firefox, list: &str, urls: &[&str]) -> Result<()
 }
 
 pub async fn press_and_wait_for_reload(firefox: &Firefox, test_id: &str) -> Result<()> {
+    mark_page(firefox).await?;
+    firefox.click(test_id, STEP).await?;
+    wait_for_reload(firefox)
+        .await
+        .with_context(|| format!("{test_id} did not restart the engine"))
+}
+
+async fn mark_page(firefox: &Firefox) -> Result<()> {
     firefox
         .script(
             "document.documentElement.dataset.restarting = 'true';",
             json!([]),
         )
         .await?;
-    firefox.click(test_id, STEP).await?;
+    Ok(())
+}
 
+async fn wait_for_reload(firefox: &Firefox) -> Result<()> {
     let deadline = tokio::time::Instant::now() + STEP;
     loop {
         let reloaded = firefox
@@ -184,7 +194,7 @@ pub async fn press_and_wait_for_reload(firefox: &Firefox, test_id: &str) -> Resu
         }
         if tokio::time::Instant::now() >= deadline {
             firefox.screenshot("timeout").await?;
-            bail!("The wallet tab did not come back after {test_id} restarted the engine");
+            bail!("The wallet tab did not come back after the engine restarted");
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
@@ -837,6 +847,21 @@ const PANIC_ADDRESS: &str = "moksha-e2e-panic";
 
 pub async fn crash_engine(firefox: &Firefox, tabs: &Tabs) -> Result<String> {
     firefox.switch_to(&tabs.wallet).await?;
+    panic_engine(firefox).await?;
+    let shown = firefox.text("engine-died-dialog", STEP).await?;
+    firefox.screenshot("engine-died").await?;
+    Ok(shown)
+}
+
+pub async fn crash_engine_and_wait(firefox: &Firefox, tabs: &Tabs) -> Result<()> {
+    firefox.switch_to(&tabs.wallet).await?;
+    mark_page(firefox).await?;
+    panic_engine(firefox).await?;
+    wait_for_reload(firefox).await?;
+    firefox.screenshot("engine-restarted").await
+}
+
+async fn panic_engine(firefox: &Firefox) -> Result<()> {
     let answer = firefox
         .script(
             "const address = arguments[0];
@@ -865,8 +890,5 @@ pub async fn crash_engine(firefox: &Firefox, tabs: &Tabs) -> Result<String> {
         answer["type"] == "error",
         "The engine answered the validation of {PANIC_ADDRESS} instead of stopping: {answer}"
     );
-
-    let shown = firefox.text("engine-died-dialog", STEP).await?;
-    firefox.screenshot("engine-died").await?;
-    Ok(shown)
+    Ok(())
 }

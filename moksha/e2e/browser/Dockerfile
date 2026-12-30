@@ -14,7 +14,7 @@ RUN case "$(dpkg --print-architecture)" in \
     && curl -fsSL "https://github.com/mozilla/geckodriver/releases/download/v${GECKODRIVER_VERSION}/geckodriver-v${GECKODRIVER_VERSION}-${asset}.tar.gz" \
         | tar -xz -C /usr/local/bin geckodriver
 
-COPY entrypoint.sh /usr/local/bin/moksha-e2e-firefox
+COPY entrypoint.sh /usr/local/bin/moksha-e2e-browser
 LABEL org.eigenwallet.moksha-test="firefox"
 
-ENTRYPOINT ["/usr/local/bin/moksha-e2e-firefox"]
+ENTRYPOINT ["/usr/local/bin/moksha-e2e-browser"]

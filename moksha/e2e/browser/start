@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+browser="${1:?usage: start <browser> <name prefix> [docker run arguments...]}"
+prefix="${2:?expected name prefix}-$browser"
+shift 2
+here="$(cd "$(dirname "$0")" && pwd)"
+case "$browser" in
+    firefox) dockerfile=Dockerfile ;;
+    chrome) dockerfile=chrome.Dockerfile ;;
+    *) echo "Expected firefox or chrome" >&2; exit 2 ;;
+esac
+image="moksha-e2e-$browser"
+
+docker build --quiet --tag "$image" --file "$here/$dockerfile" "$here" >/dev/null
+
+port="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
+container="$prefix-$port"
+
+trap 'docker rm -f "$container" >/dev/null 2>&1 || true' EXIT
+docker run --detach --rm --name "$container" --network host --shm-size 2g \
+    --user "$(id -u):$(id -g)" --env HOME=/tmp --env WEBDRIVER_PORT="$port" \
+    "$@" "$image" >/dev/null
+
+url="http://127.0.0.1:$port"
+for _ in $(seq 300); do
+    if curl --fail --silent "$url/status" 2>/dev/null | grep -Eq '"ready": ?true'; then
+        echo "$container $url"
+        trap - EXIT
+        exit 0
+    fi
+    if [ "$(docker inspect --format '{{.State.Running}}' "$container" 2>/dev/null)" != true ]; then
+        echo "The browser container $container exited during startup" >&2
+        exit 1
+    fi
+    sleep 0.1
+done
+
+echo "The WebDriver in $container did not become ready within 30 seconds" >&2
+exit 1

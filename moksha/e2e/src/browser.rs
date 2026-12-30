@@ -14,7 +14,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use swap_test_harness::firefox::FirefoxContainer;
+use swap_test_harness::browser::{Browser, BrowserContainer};
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot};
 
@@ -37,7 +37,7 @@ pub struct BrowserPeer {
     tx: mpsc::UnboundedSender<PendingCall>,
     _ws_task: AbortOnDrop,
     _server_task: AbortOnDrop,
-    _container: FirefoxContainer,
+    _container: BrowserContainer,
 }
 
 struct PendingCall {
@@ -101,13 +101,14 @@ impl BrowserPeer {
             }
         }));
 
-        let container = FirefoxContainer::start("e2e-firefox", &[])
+        let container = Browser::from_env()?
+            .start("e2e", &[])
             .await
-            .context("Could not start Firefox container for E2E peer")?;
+            .context("Could not start browser container for E2E peer")?;
         let webdriver_url = container.webdriver_url().to_owned();
         let client = reqwest::Client::new();
 
-        let session_id = open_webdriver_session(&client, &webdriver_url).await?;
+        let session_id = open_webdriver_session(&client, &container).await?;
         let page_url = format!("http://127.0.0.1:{port}/?ws=ws://127.0.0.1:{port}/ws");
 
         webdriver_request(
@@ -117,13 +118,13 @@ impl BrowserPeer {
             &json!({ "url": page_url }),
         )
         .await
-        .with_context(|| format!("Failed to navigate Firefox to {page_url}"))?;
+        .with_context(|| format!("Failed to navigate the browser to {page_url}"))?;
 
         let socket = tokio::time::timeout(CONNECT_TIMEOUT, ws_rx)
             .await
             .with_context(|| {
                 format!(
-                    "Timed out after {CONNECT_TIMEOUT:?} waiting for Firefox worker to connect on /ws"
+                    "Timed out after {CONNECT_TIMEOUT:?} waiting for the worker to connect on /ws"
                 )
             })?
             .context("WebSocket handshake channel closed before worker connected")?;
@@ -227,34 +228,38 @@ async fn run_ws_loop(socket: WebSocket, mut rx: mpsc::UnboundedReceiver<PendingC
     }
 }
 
-async fn open_webdriver_session(client: &reqwest::Client, webdriver_url: &str) -> Result<String> {
+async fn open_webdriver_session(
+    client: &reqwest::Client,
+    container: &BrowserContainer,
+) -> Result<String> {
+    let capabilities = match container.browser {
+        Browser::Firefox => json!({
+            "browserName": "firefox",
+            "moz:firefoxOptions": { "prefs": {
+                "devtools.console.stdout.content": true,
+                "devtools.console.stdout.chrome": true,
+            }},
+        }),
+        Browser::Chrome => json!({
+            "browserName": "chrome",
+            "goog:chromeOptions": {
+                "binary": "/opt/chrome/chrome",
+                "args": ["--no-sandbox"],
+            },
+        }),
+    };
     let value = webdriver_request(
         client,
-        webdriver_url,
+        container.webdriver_url(),
         "/session",
-        &json!({
-            "capabilities": {
-                "alwaysMatch": {
-                    "browserName": "firefox",
-                    "moz:firefoxOptions": {
-                        "prefs": {
-                            "devtools.console.stdout.content": true,
-                            "devtools.console.stdout.chrome": true,
-                            "browser.cache.disk.enable": false,
-                            "browser.cache.memory.enable": false,
-                            "network.http.use-cache": false,
-                        }
-                    }
-                }
-            }
-        }),
+        &json!({ "capabilities": { "alwaysMatch": capabilities } }),
     )
     .await
-    .context("Could not open Firefox WebDriver session")?;
+    .context("Could not open WebDriver session")?;
 
     Ok(value["sessionId"]
         .as_str()
-        .context("geckodriver answered without a sessionId")?
+        .context("WebDriver answered without a sessionId")?
         .to_owned())
 }
 
@@ -269,16 +274,16 @@ async fn webdriver_request(
         .json(body)
         .send()
         .await
-        .with_context(|| format!("Could not reach geckodriver for {path}"))?;
+        .with_context(|| format!("Could not reach WebDriver for {path}"))?;
     let status = response.status();
     let mut body: Value = response
         .json()
         .await
-        .with_context(|| format!("geckodriver answered {path} with non-JSON ({status})"))?;
+        .with_context(|| format!("WebDriver answered {path} with non-JSON ({status})"))?;
 
     if !status.is_success() {
         bail!(
-            "geckodriver refused {path} ({status}): {} {}",
+            "WebDriver refused {path} ({status}): {} {}",
             body["value"]["error"],
             body["value"]["message"]
         );
@@ -333,10 +338,7 @@ async fn serve_extension_worker(State(state): State<ServerState>) -> Response {
     serve_file(&state.pkg_dir.join("extension-worker.js")).await
 }
 
-async fn serve_pkg(
-    State(state): State<ServerState>,
-    AxumPath(rel): AxumPath<String>,
-) -> Response {
+async fn serve_pkg(State(state): State<ServerState>, AxumPath(rel): AxumPath<String>) -> Response {
     let rel_path = Path::new(&rel);
     if rel_path
         .components()

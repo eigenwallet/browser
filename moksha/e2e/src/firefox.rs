@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
-use swap_test_harness::firefox::FirefoxContainer;
+use swap_test_harness::browser::{Browser, BrowserContainer};
 
 const WIDTH: u32 = 1440;
 const HEIGHT: u32 = 1050;
@@ -13,7 +13,7 @@ const PROFILE: &str = "/tmp/moksha-profile";
 
 const QUIT: Duration = Duration::from_secs(30);
 
-const POLL: Duration = Duration::from_millis(250);
+pub(crate) const POLL: Duration = Duration::from_millis(250);
 
 const DOWNLOADS: &str = "downloads";
 
@@ -23,13 +23,14 @@ const ELEMENT: &str = "element-6066-11e4-a52e-4f735466cecf";
 const SHADOW: &str = "shadow-6066-11e4-a52e-4f735466cecf";
 
 pub struct Firefox {
-    container: FirefoxContainer,
+    container: BrowserContainer,
     output: PathBuf,
     webdriver: String,
     session: String,
     client: reqwest::Client,
     screenshots: AtomicUsize,
-    extension: String,
+    pub(crate) extension: String,
+    pub(crate) debugger: String,
 }
 
 impl Firefox {
@@ -40,21 +41,22 @@ impl Firefox {
         let screen_size = format!("SCREEN_SIZE={WIDTH}x{HEIGHT}");
         let output_volume = format!("{}:/output:z", path(output)?);
         let extension_volume = format!("{}:/extension:ro,z", path(extension)?);
-        let container = FirefoxContainer::start(
-            "moksha-e2e-firefox",
-            &[
-                "--env",
-                &screen_size,
-                "--env",
-                "RECORD=1",
-                "--volume",
-                &output_volume,
-                "--volume",
-                &extension_volume,
-            ],
-        )
-        .await
-        .context("Could not start the Firefox container")?;
+        let container = Browser::from_env()?
+            .start(
+                "moksha-e2e",
+                &[
+                    "--env",
+                    &screen_size,
+                    "--env",
+                    "RECORD=1",
+                    "--volume",
+                    &output_volume,
+                    "--volume",
+                    &extension_volume,
+                ],
+            )
+            .await
+            .context("Could not start the browser container")?;
 
         let mut firefox = Firefox {
             webdriver: container.webdriver_url().to_owned(),
@@ -64,6 +66,7 @@ impl Firefox {
             client: reqwest::Client::new(),
             screenshots: AtomicUsize::new(0),
             extension: String::new(),
+            debugger: String::new(),
         };
 
         let created = tokio::process::Command::new("docker")
@@ -85,9 +88,13 @@ impl Firefox {
     pub async fn quit(&mut self) -> Result<()> {
         ensure!(!self.session.is_empty(), "No Firefox is open to quit");
         let session = std::mem::take(&mut self.session);
-        self.request(reqwest::Method::DELETE, &format!("/session/{session}"), None)
-            .await
-            .context("Could not quit Firefox")?;
+        self.request(
+            reqwest::Method::DELETE,
+            &format!("/session/{session}"),
+            None,
+        )
+        .await
+        .context("Could not quit Firefox")?;
         self.wait_until_quit().await
     }
 
@@ -115,38 +122,50 @@ impl Firefox {
     }
 
     async fn firefox_processes(&self) -> Result<u32> {
+        let directory = match self.container.browser {
+            Browser::Firefox => "/usr/lib/firefox-esr",
+            Browser::Chrome => "/opt/chrome",
+        };
+        self.docker_exec(&format!(
+            r#"readlink /proc/self/exe >/dev/null
+               count=0
+               for process in /proc/[0-9]*; do
+                   exe=$(readlink "$process/exe" 2>/dev/null) || continue
+                   case $exe in {directory}/*) count=$((count + 1)) ;; esac
+               done
+               echo "$count""#
+        ))
+        .await
+        .context("Could not list the browser processes")?
+        .trim()
+        .parse()
+        .context("The browser process count is not a number")
+    }
+
+    pub(crate) async fn docker_exec(&self, script: &str) -> Result<String> {
         let output = tokio::process::Command::new("docker")
-            .args([
-                "exec",
-                self.container.name(),
-                "sh",
-                "-ec",
-                r#"readlink /proc/self/exe >/dev/null
-                   count=0
-                   for process in /proc/[0-9]*; do
-                       exe=$(readlink "$process/exe" 2>/dev/null) || continue
-                       case $exe in /usr/lib/firefox-esr/*) count=$((count + 1)) ;; esac
-                   done
-                   echo "$count""#,
-            ])
+            .args(["exec", self.container.name(), "sh", "-ec"])
+            .arg(format!(
+                "export DISPLAY=:{}\n{script}",
+                self.webdriver.rsplit(':').next().unwrap_or_default()
+            ))
             .output()
             .await
             .context("Could not run docker exec")?;
         ensure!(
             output.status.success(),
-            "Could not list the Firefox processes ({}): {}",
+            "docker exec failed ({}): {}",
             output.status,
             String::from_utf8_lossy(&output.stderr).trim()
         );
-
-        String::from_utf8(output.stdout)
-            .context("The Firefox process count is not UTF-8")?
-            .trim()
-            .parse()
-            .context("The Firefox process count is not a number")
+        String::from_utf8(output.stdout).context("docker exec printed no UTF-8")
     }
 
     async fn open(&mut self) -> Result<()> {
+        if self.container.browser == Browser::Chrome {
+            return self.open_chrome().await;
+        }
+
         self.session = self
             .request(
                 reqwest::Method::POST,
@@ -178,13 +197,7 @@ impl Firefox {
             .context("geckodriver answered without a session id")?
             .to_owned();
 
-        self.command(
-            reqwest::Method::POST,
-            "/window/rect",
-            json!({ "x": 0, "y": 0, "width": WIDTH, "height": HEIGHT }),
-        )
-        .await
-        .context("Could not size the Firefox window")?;
+        self.size_window().await?;
         self.extension = self
             .command(
                 reqwest::Method::POST,
@@ -197,6 +210,43 @@ impl Firefox {
             .context("geckodriver returned no id for the installed extension")?
             .to_owned();
 
+        Ok(())
+    }
+
+    async fn open_chrome(&mut self) -> Result<()> {
+        let opened = self
+            .request(
+                reqwest::Method::POST,
+                "/session",
+                Some(crate::chrome::capabilities(
+                    PROFILE,
+                    &format!("/output/{DOWNLOADS}"),
+                )),
+            )
+            .await
+            .context("Could not open a Chrome session")?;
+        self.session = opened["sessionId"]
+            .as_str()
+            .context("chromedriver answered without a session id")?
+            .to_owned();
+        self.debugger = opened["capabilities"]["goog:chromeOptions"]["debuggerAddress"]
+            .as_str()
+            .context("chromedriver gave no DevTools address")?
+            .to_owned();
+        self.size_window().await?;
+        self.extension = self.chrome_extension().await?;
+        let tab = self.current_tab().await?;
+        self.switch_to(&tab).await
+    }
+
+    async fn size_window(&self) -> Result<()> {
+        self.command(
+            reqwest::Method::POST,
+            "/window/rect",
+            json!({ "x": 0, "y": 0, "width": WIDTH, "height": HEIGHT }),
+        )
+        .await
+        .context("Could not size the browser window")?;
         Ok(())
     }
 
@@ -226,6 +276,10 @@ impl Firefox {
     }
 
     pub async fn press_toolbar_button(&self) -> Result<()> {
+        if self.container.browser == Browser::Chrome {
+            return self.trigger_chrome_action().await;
+        }
+
         let pressed = self
             .chrome(
                 "const [id, done] = arguments;
@@ -251,6 +305,10 @@ impl Firefox {
     }
 
     pub async fn allow_permission_prompt(&self, timeout: Duration) -> Result<()> {
+        if self.container.browser == Browser::Chrome {
+            return self.allow_chrome_permission(timeout).await;
+        }
+
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
             let pressed = self
@@ -389,6 +447,23 @@ impl Firefox {
         )
         .await
         .context("Could not switch tabs")?;
+        if self.container.browser == Browser::Chrome {
+            for (cmd, params) in [
+                ("Page.bringToFront", json!({})),
+                (
+                    "Emulation.setFocusEmulationEnabled",
+                    json!({ "enabled": true }),
+                ),
+            ] {
+                self.command(
+                    reqwest::Method::POST,
+                    "/goog/cdp/execute",
+                    json!({ "cmd": cmd, "params": params }),
+                )
+                .await
+                .with_context(|| format!("Could not run {cmd}"))?;
+            }
+        }
         Ok(())
     }
 
@@ -490,7 +565,9 @@ impl Firefox {
             match self.widget_frame(&tag).await {
                 Ok(frame) => break frame,
                 Err(error) if tokio::time::Instant::now() >= deadline => {
-                    return Err(error.context("The extension did not put its widget in the swap tag"));
+                    return Err(
+                        error.context("The extension did not put its widget in the swap tag")
+                    );
                 }
                 Err(_) => tokio::time::sleep(POLL).await,
             }
@@ -532,6 +609,11 @@ impl Firefox {
     }
 
     pub async fn restart_extension(&self) -> Result<()> {
+        if self.container.browser == Browser::Chrome {
+            self.load_chrome_extension().await?;
+            return Ok(());
+        }
+
         self.command(
             reqwest::Method::POST,
             "/moz/addon/install",
@@ -543,20 +625,29 @@ impl Firefox {
     }
 
     async fn widget_frame(&self, tag: &str) -> Result<Value> {
-        let root = self
-            .get(&format!("/element/{tag}/shadow"))
+        let host = self
+            .shadow_element(tag, "div")
             .await
-            .context("The swap tag has no shadow root")?;
+            .context("The swap tag has no widget host")?;
+        let host = host[ELEMENT]
+            .as_str()
+            .context("geckodriver returned no element reference for the widget host")?;
+        self.shadow_element(host, "iframe")
+            .await
+            .context("The widget host has no widget frame")
+    }
+
+    async fn shadow_element(&self, host: &str, selector: &str) -> Result<Value> {
+        let root = self.get(&format!("/element/{host}/shadow")).await?;
         let root = root[SHADOW]
             .as_str()
             .context("geckodriver returned no shadow root reference")?;
         self.command(
             reqwest::Method::POST,
             &format!("/shadow/{root}/element"),
-            json!({ "using": "css selector", "value": "iframe" }),
+            json!({ "using": "css selector", "value": selector }),
         )
         .await
-        .context("The swap tag's shadow root has no widget frame")
     }
 
     pub async fn enter_frame(&self, selector: &str) -> Result<()> {
@@ -663,10 +754,14 @@ impl Firefox {
             let now = files(&downloads)?;
             let saving = now.iter().any(|file| {
                 file.extension()
-                    .is_some_and(|extension| extension == "part")
+                    .is_some_and(|extension| extension == "part" || extension == "crdownload")
+                    || hidden(file)
             });
             let mut new = Vec::new();
-            for file in now.into_iter().filter(|file| !before.contains(file)) {
+            for file in now
+                .into_iter()
+                .filter(|file| !before.contains(file) && !hidden(file))
+            {
                 match std::fs::metadata(&file) {
                     Ok(metadata) if metadata.len() > 0 => new.push(file),
                     Ok(_) => {}
@@ -793,7 +888,7 @@ impl Firefox {
 
 impl Drop for Firefox {
     fn drop(&mut self) {
-        match std::fs::File::create(self.output.join("firefox.log")) {
+        match std::fs::File::create(self.output.join(format!("{}.log", self.container.browser.name()))) {
             Ok(log) => {
                 let logged = log.try_clone().and_then(|stderr| {
                     std::process::Command::new("docker")
@@ -806,7 +901,7 @@ impl Drop for Firefox {
                     tracing::warn!(%error, "Could not save Firefox's console");
                 }
             }
-            Err(error) => tracing::warn!(%error, "Could not create firefox.log"),
+            Err(error) => tracing::warn!(%error, "Could not create the browser log"),
         }
 
     }
@@ -821,6 +916,11 @@ fn files(directory: &Path) -> Result<Vec<PathBuf>> {
                 .path())
         })
         .collect()
+}
+
+fn hidden(file: &Path) -> bool {
+    file.file_name()
+        .is_some_and(|name| name.to_string_lossy().starts_with('.'))
 }
 
 fn path(path: &Path) -> Result<&str> {

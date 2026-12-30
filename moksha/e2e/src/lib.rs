@@ -1,5 +1,6 @@
 pub mod browser;
 pub mod chain;
+mod chrome;
 pub mod docker;
 pub mod firefox;
 pub mod proxy;
@@ -12,14 +13,15 @@ pub use chain::{BitcoinBackend, MoneroBackend, SignedTx};
 pub use moksha_e2e_wire::{Command, CommandResult, DocumentSnapshot, Durability, ErrorInfo};
 pub use proxy::{Fault, HttpProxy, Matcher, RequestRecord, Rule};
 pub use storage::{
-    BridgeError, BridgeErrorKind, BridgeTelemetry, LastWriteStatus, PageStorage, StorageCall, StorageFault, StorageMatcher,
-    StorageOperation, StorageRule,
+    BridgeError, BridgeErrorKind, BridgeTelemetry, LastWriteStatus, PageStorage, StorageCall,
+    StorageFault, StorageMatcher, StorageOperation, StorageRule,
 };
 
 use anyhow::{Context, Result};
 use firefox::Firefox;
 use std::path::PathBuf;
 use steps::Tabs;
+use swap_test_harness::browser::Browser;
 use swap_test_harness::{TestContext, alice};
 
 pub struct Run {
@@ -151,7 +153,11 @@ async fn build(
     loopback: site::LoopbackAccess,
 ) -> Result<(site::Site, PathBuf)> {
     let output = output_directory(test)?;
-    let build = empty_directory(repository_root().join("target/moksha-e2e-build").join(test))?;
+    let build = empty_directory(
+        repository_root()
+            .join("target/moksha-e2e-build")
+            .join(run_name(test)?),
+    )?;
     let sync_server = site::sync_server(&output).await?;
     let site = site::Site::build(maker, &sync_server, &build, loopback).await?;
     Ok((site, output))
@@ -162,7 +168,18 @@ pub fn repository_root() -> PathBuf {
 }
 
 pub fn output_directory(test: &str) -> Result<PathBuf> {
-    empty_directory(repository_root().join("target/moksha-e2e").join(test))
+    empty_directory(
+        repository_root()
+            .join("target/moksha-e2e")
+            .join(run_name(test)?),
+    )
+}
+
+fn run_name(test: &str) -> Result<String> {
+    Ok(match Browser::from_env()? {
+        Browser::Firefox => test.to_owned(),
+        Browser::Chrome => format!("{test}-chrome"),
+    })
 }
 
 fn empty_directory(directory: PathBuf) -> Result<PathBuf> {

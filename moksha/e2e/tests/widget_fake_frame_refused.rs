@@ -61,12 +61,12 @@ async fn widget_fake_frame_refused() {
 }
 
 async fn widget_page(firefox: &Firefox, tabs: &Tabs) -> Result<String> {
-    firefox.switch_to(&tabs.wallet).await?;
-    let origin = firefox.script("return location.origin;", json!([])).await?;
-    let origin = origin
-        .as_str()
-        .context("The origin of the wallet tab is not a string")?;
-    Ok(format!("{origin}/widget.html"))
+    firefox.switch_to(&tabs.site).await?;
+    let address = firefox.widget_address().await?;
+    let (page, _) = address
+        .split_once('#')
+        .context("The widget has no nonce")?;
+    Ok(page.to_owned())
 }
 
 async fn stays_empty(firefox: &Firefox, tabs: &Tabs, id: &str) -> Result<()> {

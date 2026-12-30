@@ -344,10 +344,15 @@ async fn fee_cache_shares_concurrent_fetches_and_refetches_after_expiry(
         "Expected second-wave fee estimates to match first wave"
     );
 
+    let journal = proxy.journal();
+    let paths = journal
+        .iter()
+        .filter(|rec| !rec.method.eq_ignore_ascii_case("OPTIONS"))
+        .map(|rec| rec.path.as_str())
+        .collect::<Vec<_>>();
     ensure!(
-        proxy.app_request_count() == 2,
-        "Expected exactly 2 HTTP requests (1 shared wave + 1 post-expiry), got {}",
-        proxy.app_request_count()
+        paths == ["/block-height/0", "/fee-estimates"].repeat(2),
+        "Expected one chain check and fee request per wave, got {paths:?}"
     );
     assert_all_forwarded_ok(&proxy, "fee cache proxy")?;
     Ok(())
