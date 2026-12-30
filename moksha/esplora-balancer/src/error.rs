@@ -1,6 +1,9 @@
 use crate::classify::{Classify, Verdict};
 use bdk_esplora::esplora_client::Error as ClientError;
+use bdk_wallet::bitcoin::BlockHash;
 use std::time::Duration;
+
+const MAX_MESSAGE_CHARS: usize = 1_000;
 
 #[derive(Debug, Clone, Copy)]
 pub enum Absence {
@@ -32,6 +35,10 @@ impl Operation {
 
 #[derive(Debug)]
 pub enum EsploraError {
+    WrongChain {
+        expected: BlockHash,
+        served: BlockHash,
+    },
     Timeout {
         operation: &'static str,
         deadline: Duration,
@@ -80,14 +87,14 @@ impl EsploraError {
                 return Self::NotFound {
                     operation,
                     absence,
-                    message: message.clone(),
+                    message: shortened(message),
                 };
             }
 
             return Self::Http {
                 operation,
                 status: *status,
-                message: message.clone(),
+                message: shortened(message),
             };
         }
 
@@ -112,6 +119,7 @@ impl EsploraError {
 
     pub fn operation(&self) -> &'static str {
         match self {
+            Self::WrongChain { .. } => crate::operations::GENESIS.name,
             Self::Timeout { operation, .. }
             | Self::Http { operation, .. }
             | Self::NotFound { operation, .. }
@@ -122,6 +130,7 @@ impl EsploraError {
 
     pub fn may_have_been_received(&self) -> bool {
         match self {
+            Self::WrongChain { .. } => false,
             Self::Timeout { .. } => true,
             Self::Transport { .. } => true,
             Self::Parse { .. } => true,
@@ -133,6 +142,10 @@ impl EsploraError {
             },
         }
     }
+}
+
+fn shortened(message: &str) -> String {
+    message.chars().take(MAX_MESSAGE_CHARS).collect()
 }
 
 impl std::fmt::Display for EsploraError {
@@ -162,6 +175,10 @@ impl std::fmt::Display for EsploraError {
             Self::Transport { operation, message } => {
                 write!(f, "esplora could not be reached for {operation}: {message}")
             }
+            Self::WrongChain { expected, served } => write!(
+                f,
+                "Esplora serves a different chain (genesis {served}, expected {expected}). Check the URLs in Settings."
+            ),
             Self::Parse { operation, message } => write!(
                 f,
                 "esplora answered {operation} with something unreadable: {message}"

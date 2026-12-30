@@ -76,11 +76,16 @@ impl ChangeLog {
 
     pub(crate) async fn append(
         &mut self,
-        record: Record,
+        records: Vec<Record>,
         durability: Durability,
-    ) -> Result<i64, LogError> {
-        let id = i64::try_from(self.buffer.len()).map_err(|_| LogError::LengthOverflow)?;
-        let candidate = [self.buffer.as_slice(), &encode(&record)?].concat();
+    ) -> Result<&[StoredRecord], LogError> {
+        let mut candidate = self.buffer.clone();
+        let mut stored = Vec::with_capacity(records.len());
+        for record in records {
+            let id = i64::try_from(candidate.len()).map_err(|_| LogError::LengthOverflow)?;
+            candidate.extend_from_slice(&encode(&record)?);
+            stored.push(StoredRecord { id, record });
+        }
         match self.file.write(&candidate).await {
             Ok(()) => {
                 self.flushed_len = candidate.len();
@@ -93,15 +98,16 @@ impl ChangeLog {
             Err(error) => {
                 tracing::warn!(
                     error = %error,
-                    "Storage refused an Automerge log record; keeping it in memory"
+                    "Storage refused Automerge log records; keeping them in memory"
                 );
                 self.last_flush_error = Some(error.to_string());
             }
         }
         self.buffer = candidate;
-        self.records.push(StoredRecord { id, record });
+        let first = self.records.len();
+        self.records.extend(stored);
 
-        Ok(id)
+        Ok(&self.records[first..])
     }
 
     pub(crate) async fn ensure_durable(&mut self) -> Result<(), LogError> {

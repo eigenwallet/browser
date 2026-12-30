@@ -1,8 +1,8 @@
 use super::*;
 use bdk_wallet::bitcoin::hashes::Hash;
 use bdk_wallet::bitcoin::{
-    absolute, transaction, BlockHash, OutPoint, ScriptBuf, Sequence, Transaction, TxIn, TxOut,
-    Txid, WScriptHash, Witness,
+    absolute, transaction, Amount, BlockHash, OutPoint, ScriptBuf, Sequence, Transaction, TxIn,
+    TxOut, Txid, WScriptHash, Witness,
 };
 use bdk_wallet::chain::{BlockId, ConfirmationBlockTime, TxUpdate};
 use bdk_wallet::Update;
@@ -33,16 +33,20 @@ fn output(sats: u64, script_pubkey: ScriptBuf) -> TxOut {
     }
 }
 
-#[wasm_bindgen_test::wasm_bindgen_test]
-fn transactions_have_a_direction_a_fee_and_their_swap() {
+fn empty_wallet() -> Wallet {
     let master = Xpriv::new_master(Network::Regtest, &[7; 64]).expect("master key");
-    let mut wallet = Wallet::create(
+    Wallet::create(
         Bip84(master, KeychainKind::External),
         Bip84(master, KeychainKind::Internal),
     )
     .network(Network::Regtest)
     .create_wallet_no_persist()
-    .expect("create the wallet");
+    .expect("create the wallet")
+}
+
+#[wasm_bindgen_test::wasm_bindgen_test]
+fn transactions_have_a_direction_a_fee_and_their_swap() {
+    let mut wallet = empty_wallet();
     let deposit_address = wallet.reveal_next_address(KeychainKind::External).address;
     let change_address = wallet.reveal_next_address(KeychainKind::Internal).address;
     let lock_script = ScriptBuf::new_p2wsh(&WScriptHash::from_byte_array([2; 32]));
@@ -88,6 +92,7 @@ fn transactions_have_a_direction_a_fee_and_their_swap() {
 
     let swap = WalletTransactionSwap {
         swap_id: "6c03d324-9666-4747-b8da-5aaea21c6df7".to_owned(),
+        maker_peer_id: "maker".to_owned(),
         kind: SwapTransactionKind::BitcoinLock,
         btc_amount: 60_000,
         xmr_amount: 84,
@@ -130,5 +135,61 @@ fn transactions_have_a_direction_a_fee_and_their_swap() {
                 swap: None,
             },
         ]
+    );
+}
+
+#[wasm_bindgen_test::wasm_bindgen_test]
+fn a_transaction_that_spends_less_than_it_pays_the_wallet_names_the_wallet_address() {
+    let mut wallet = empty_wallet();
+    let deposit_address = wallet.reveal_next_address(KeychainKind::External).address;
+    let payout_address = wallet.reveal_next_address(KeychainKind::External).address;
+    let foreign_script = ScriptBuf::new_p2wsh(&WScriptHash::from_byte_array([2; 32]));
+
+    let deposit = transaction(
+        vec![OutPoint::new(Txid::from_byte_array([1; 32]), 0)],
+        vec![output(40_000, deposit_address.script_pubkey())],
+    );
+    let joint = transaction(
+        vec![
+            OutPoint::new(deposit.compute_txid(), 0),
+            OutPoint::new(Txid::from_byte_array([4; 32]), 0),
+        ],
+        vec![
+            output(10_000, foreign_script),
+            output(90_000, payout_address.script_pubkey()),
+        ],
+    );
+    let mut tx_update = TxUpdate::default();
+    tx_update.txs = vec![Arc::new(deposit.clone()), Arc::new(joint.clone())];
+    tx_update.seen_ats = [
+        (deposit.compute_txid(), 1_700_000_000),
+        (joint.compute_txid(), 1_700_000_600),
+    ]
+    .into();
+    wallet
+        .apply_update(Update {
+            tx_update,
+            ..Default::default()
+        })
+        .expect("add the transactions");
+
+    let listed = wallet_transactions(&wallet, HashMap::new())
+        .expect("list the transactions")
+        .into_iter()
+        .find(|listed| listed.txid == joint.compute_txid().to_string())
+        .expect("the joint transaction is listed");
+    assert_eq!(
+        listed,
+        WalletTransaction {
+            txid: joint.compute_txid().to_string(),
+            received_sats: 90_000,
+            sent_sats: 40_000,
+            fee_sats: None,
+            confirmation: WalletTransactionConfirmation::Unconfirmed {
+                last_seen: Some(1_700_000_600),
+            },
+            address: Some(payout_address.to_string()),
+            swap: None,
+        }
     );
 }

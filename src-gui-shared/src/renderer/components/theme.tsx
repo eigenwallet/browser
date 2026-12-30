@@ -1,5 +1,6 @@
 import { createTheme, ThemeOptions } from "@mui/material";
 import { indigo } from "@mui/material/colors";
+import { Theme } from "../../store/types";
 
 // Extend the theme to include custom chip variants
 declare module "@mui/material/Chip" {
@@ -27,11 +28,6 @@ declare module "@mui/material/styles" {
   interface SimplePaletteColorOptions {
     tint?: string;
   }
-}
-
-export enum Theme {
-  Light = "light",
-  Dark = "dark",
 }
 
 const baseTheme: ThemeOptions = {

@@ -87,6 +87,10 @@ pub enum Command {
         swap_id: String,
         monero_nodes: Vec<String>,
     },
+    WakeRetry {
+        swap_id: String,
+        retry_id: String,
+    },
     ResumeAllSwaps {
         monero_nodes: Vec<String>,
     },
@@ -108,7 +112,9 @@ pub enum Command {
     },
     CancelSwap {
         swap_id: String,
+        run_id: Option<String>,
         disable_auto_resume: bool,
+        setup: bool,
     },
     MemoryUsage,
     SyncSummary,
@@ -149,6 +155,7 @@ pub enum CommandName {
     ListPastSwaps,
     ListWalletTransactions,
     ResumeSwap,
+    WakeRetry,
     ResumeAllSwaps,
     ListSwapDrivers,
     ResolveApproval,
@@ -183,6 +190,7 @@ impl Command {
             Self::ListPastSwaps { .. } => CommandName::ListPastSwaps,
             Self::ListWalletTransactions => CommandName::ListWalletTransactions,
             Self::ResumeSwap { .. } => CommandName::ResumeSwap,
+            Self::WakeRetry { .. } => CommandName::WakeRetry,
             Self::ResumeAllSwaps { .. } => CommandName::ResumeAllSwaps,
             Self::ListSwapDrivers => CommandName::ListSwapDrivers,
             Self::ResolveApproval { .. } => CommandName::ResolveApproval,
@@ -201,7 +209,9 @@ impl Command {
 
     pub fn swap_id(&self) -> Option<&str> {
         match self {
-            Self::ResumeSwap { swap_id, .. } | Self::CancelSwap { swap_id, .. } => Some(swap_id),
+            Self::ResumeSwap { swap_id, .. }
+            | Self::WakeRetry { swap_id, .. }
+            | Self::CancelSwap { swap_id, .. } => Some(swap_id),
             Self::StartSwap { .. }
             | Self::SetupWallet { .. }
             | Self::ResolveSetup { .. }
@@ -252,6 +262,7 @@ impl std::fmt::Display for CommandName {
             Self::ListPastSwaps => "list_past_swaps",
             Self::ListWalletTransactions => "list_wallet_transactions",
             Self::ResumeSwap => "resume_swap",
+            Self::WakeRetry => "wake_retry",
             Self::ResumeAllSwaps => "resume_all_swaps",
             Self::ListSwapDrivers => "list_swap_drivers",
             Self::ResolveApproval => "resolve_approval",

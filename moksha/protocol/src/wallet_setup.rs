@@ -105,7 +105,11 @@ pub enum WalletSetupRoute {
 #[derive(Deserialize)]
 #[serde(tag = "type", content = "content")]
 pub enum WalletSetupChoice {
-    Backup { archive: Vec<u8> },
+    Backup {
+        #[serde(with = "serde_bytes")]
+        #[typeshare(typescript(type = "Uint8Array<ArrayBuffer>"))]
+        archive: Vec<u8>,
+    },
     NewSeed,
     ExistingSeed { seed: Vec<String> },
     StoredSeed { id: String },

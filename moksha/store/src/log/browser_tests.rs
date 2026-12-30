@@ -26,10 +26,10 @@ async fn records_survive_reopening() {
     moksha_test_storage::install();
     let name = name();
     let mut log = ChangeLog::open(&name).await.expect("open log");
-    log.append(change(1), Durability::Required)
+    log.append(vec![change(1)], Durability::Required)
         .await
         .expect("append change");
-    log.append(Record::SkippedBlob { blob_id: [7; 32] }, Durability::Required)
+    log.append(vec![Record::SkippedBlob { blob_id: [7; 32] }], Durability::Required)
         .await
         .expect("append skipped blob");
     drop(log);
@@ -48,7 +48,7 @@ async fn a_torn_final_record_is_refused() {
     moksha_test_storage::install();
     let name = name();
     let mut log = ChangeLog::open(&name).await.expect("open log");
-    log.append(change(1), Durability::Required)
+    log.append(vec![change(1)], Durability::Required)
         .await
         .expect("append complete record");
     let torn = [stored(&name).await.as_slice(), &[5, 0, 0]].concat();
@@ -76,10 +76,10 @@ async fn corruption_before_a_valid_record_is_refused() {
     for (case, offset, corrupt) in cases {
         let name = name();
         let mut log = ChangeLog::open(&name).await.expect("open log");
-        log.append(change(1), Durability::Required)
+        log.append(vec![change(1)], Durability::Required)
             .await
             .expect("append first record");
-        log.append(change(2), Durability::Required)
+        log.append(vec![change(2)], Durability::Required)
             .await
             .expect("append second record");
         let mut bytes = stored(&name).await;
@@ -114,7 +114,7 @@ async fn a_best_effort_record_stays_in_memory_until_a_later_write() {
     let name = name();
     let mut log = ChangeLog::open(&name).await.expect("open log");
     moksha_test_storage::fail_writes(1);
-    log.append(change(1), Durability::BestEffort)
+    log.append(vec![change(1)], Durability::BestEffort)
         .await
         .expect("keep the record in memory");
     assert_eq!(log.records().len(), 1);
@@ -140,7 +140,7 @@ async fn a_required_record_is_rolled_back_without_poisoning_the_log() {
     let mut log = ChangeLog::open(&name).await.expect("open log");
     moksha_test_storage::fail_writes(1);
     let err = log
-        .append(change(1), Durability::Required)
+        .append(vec![change(1)], Durability::Required)
         .await
         .expect_err("required append must fail");
     assert!(
@@ -152,7 +152,7 @@ async fn a_required_record_is_rolled_back_without_poisoning_the_log() {
     assert!(log.is_durable());
     assert!(log.last_flush_error().is_some());
 
-    log.append(change(2), Durability::Required)
+    log.append(vec![change(2)], Durability::Required)
         .await
         .expect("append after the failure");
     assert!(log.last_flush_error().is_none());
@@ -170,7 +170,7 @@ async fn a_write_that_landed_after_an_error_is_replaced_by_the_next_write() {
     let mut log = ChangeLog::open(&name).await.expect("open log");
     moksha_test_storage::land_then_fail_writes(1);
     let err = log
-        .append(change(1), Durability::Required)
+        .append(vec![change(1)], Durability::Required)
         .await
         .expect_err("failed write must return error");
     assert!(
@@ -183,7 +183,7 @@ async fn a_write_that_landed_after_an_error_is_replaced_by_the_next_write() {
         "the rejected write landed in storage"
     );
 
-    log.append(change(2), Durability::Required)
+    log.append(vec![change(2)], Durability::Required)
         .await
         .expect("append after the unknown outcome");
     drop(log);

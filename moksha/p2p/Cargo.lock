@@ -2651,6 +2651,7 @@ dependencies = [
  "getrandom 0.3.4",
  "libp2p",
  "serde",
+ "serde_bytes",
  "swap-bob",
  "swap-p2p",
  "typeshare",

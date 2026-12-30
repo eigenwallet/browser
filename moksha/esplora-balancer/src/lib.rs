@@ -21,9 +21,9 @@ pub use error::{Absence, Attempt, Error, EsploraError, Operation};
 
 use bdk_esplora::esplora_client;
 use bdk_esplora::EsploraAsyncExt;
-use bdk_wallet::bitcoin::{Script, Transaction, Txid};
+use bdk_wallet::bitcoin::{BlockHash, Script, Transaction, Txid};
 use bdk_wallet::chain::spk_client::{FullScanRequest, FullScanResponse, SyncRequest, SyncResponse};
-use deadline::{race, within};
+use deadline::{race, within, WithinError};
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::future::Future;
@@ -74,6 +74,7 @@ struct Backend {
 
 pub struct Balancer {
     backends: Vec<Backend>,
+    expected_genesis: Cell<Option<BlockHash>>,
     preferred: Cell<usize>,
     request_deadline: Duration,
 }
@@ -99,6 +100,7 @@ impl Balancer {
 
         Ok(Self {
             backends,
+            expected_genesis: Cell::new(None),
             preferred: Cell::new(0),
             request_deadline: REQUEST,
         })
@@ -126,17 +128,23 @@ impl Balancer {
     {
         let count = self.backends.len();
         let start = self.preferred.get();
+        let prefer = |offset: usize, index| {
+            let current = self.preferred.get();
+            if (0..offset).any(|i| (start + i) % count == current) {
+                self.preferred.set(index);
+            }
+        };
         let mut attempts = Vec::new();
 
         for offset in 0..count {
             let index = (start + offset) % count;
             let backend = &self.backends[index];
 
-            let outcome = within(operation, deadline, work(backend.client.clone())).await;
+            let outcome = self.attempt(backend, operation, deadline, &work).await;
 
             let error = match outcome {
                 Ok(value) => {
-                    self.preferred.set(index);
+                    prefer(offset, index);
                     error::log_attempts(operation, &attempts, "answered");
                     return Ok(value);
                 }
@@ -147,8 +155,7 @@ impl Balancer {
             let error: anyhow::Error = error.into();
 
             if verdict == Verdict::Answer {
-                self.preferred.set(index);
-
+                prefer(offset, index);
                 error::log_attempts(operation, &attempts, "answered");
                 return Err(Error::Answered(error));
             }
@@ -166,18 +173,42 @@ impl Balancer {
         })
     }
 
-    pub async fn genesis_hash(&self) -> Result<String, Error> {
-        self.call(
-            "the genesis block hash",
-            self.request_deadline,
-            |client| async move {
+    async fn attempt<T, E, Fut>(
+        &self,
+        backend: &Backend,
+        operation: &'static str,
+        deadline: Duration,
+        work: impl FnOnce(Client) -> Fut,
+    ) -> Result<T, WithinError<E>>
+    where
+        Fut: Future<Output = Result<T, E>>,
+        E: Classify + Into<anyhow::Error>,
+    {
+        let run = async {
+            let client = &backend.client;
+            let expected = self.expected_genesis.get();
+            client
+                .verify_before_request(expected)
+                .await
+                .map_err(WithinError::Genesis)?;
+            let answer = work(client.clone()).await;
+
+            if operation != operations::BROADCAST.name {
                 client
-                    .get_block_hash(0)
+                    .verify_after_request(self.expected_genesis.get())
                     .await
-                    .map(|hash| hash.to_string())
-                    .map_err(|error| EsploraError::from_client(operations::GENESIS, &error))
-            },
-        )
+                    .map_err(WithinError::Genesis)?;
+            }
+            answer.map_err(WithinError::Work)
+        };
+        within(operation, deadline, run).await
+    }
+
+    pub async fn check_genesis(&self, expected: BlockHash) -> Result<(), Error> {
+        self.expected_genesis.set(Some(expected));
+        self.call(operations::GENESIS.name, self.request_deadline, |_| {
+            std::future::ready(Ok::<_, EsploraError>(()))
+        })
         .await
     }
 
@@ -195,16 +226,11 @@ impl Balancer {
         .await
     }
 
-    pub async fn fee_estimates(&self) -> Result<HashMap<u16, f64>, Error> {
+    pub async fn fee_estimates(&self, genesis: BlockHash) -> Result<HashMap<u16, f64>, Error> {
         self.call(
             "fee estimates",
             self.request_deadline,
-            |client| async move {
-                client
-                    .get_fee_estimates()
-                    .await
-                    .map_err(|error| EsploraError::from_client(operations::FEES, &error))
-            },
+            |client| async move { client.get_fee_estimates(genesis).await },
         )
         .await
     }
@@ -238,6 +264,7 @@ impl Balancer {
 
             async move {
                 let request = request?;
+                client.check_scan_chain(request.chain_tip()).await?;
 
                 client
                     .full_scan(request, stop_gap, parallel_requests)
@@ -263,6 +290,7 @@ impl Balancer {
 
             async move {
                 let request = request?;
+                client.check_scan_chain(request.chain_tip()).await?;
 
                 client
                     .sync(request, parallel_requests)
@@ -289,6 +317,13 @@ pub async fn script_history(
 
 pub async fn tip_height_of(client: &Client) -> Result<u32, EsploraError> {
     request(operations::TIP, client.get_height()).await
+}
+
+fn verify_genesis(expected: BlockHash, served: BlockHash) -> Result<(), EsploraError> {
+    if served != expected {
+        return Err(EsploraError::WrongChain { expected, served });
+    }
+    Ok(())
 }
 
 async fn request<T, E: std::borrow::Borrow<esplora_client::Error>>(

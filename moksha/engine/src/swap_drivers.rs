@@ -17,11 +17,45 @@ use uuid::Uuid;
 
 type DriverFuture = LocalBoxFuture<'static, Result<DriverExit>>;
 type StartFactory = Box<dyn FnOnce(StartIdentity, DriverCancellation) -> DriverFuture>;
-type ResumeFactory = Box<dyn FnOnce(Uuid, DriverCancellation) -> DriverFuture>;
+type ResumeFactory = Box<dyn FnOnce(Uuid, DriverCancellation) -> Result<DriverFuture>>;
 
 #[derive(Clone)]
 pub(crate) struct SwapDriverHandle {
     sender: Rc<mpsc::UnboundedSender<Message>>,
+    pub(crate) pending_opt_outs: PendingOptOuts,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct PendingOptOuts(Rc<std::cell::RefCell<Vec<Uuid>>>);
+
+impl PendingOptOuts {
+    pub(crate) fn begin(&self, swap_id: Uuid) -> PendingOptOut<'_> {
+        self.0.borrow_mut().push(swap_id);
+        PendingOptOut {
+            pending: self,
+            swap_id,
+        }
+    }
+
+    pub(crate) fn contains(&self, swap_id: Uuid) -> bool {
+        self.0.borrow().contains(&swap_id)
+    }
+}
+
+pub(crate) struct PendingOptOut<'a> {
+    pending: &'a PendingOptOuts,
+    swap_id: Uuid,
+}
+
+impl Drop for PendingOptOut<'_> {
+    fn drop(&mut self) {
+        let mut pending = self.pending.0.borrow_mut();
+        let index = pending
+            .iter()
+            .position(|id| *id == self.swap_id)
+            .expect("pending opt-out");
+        pending.swap_remove(index);
+    }
 }
 
 pub(crate) struct SwapDrivers {
@@ -33,6 +67,7 @@ pub(crate) struct SwapDrivers {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct DriverIdentity {
+    pub(crate) run_id: Uuid,
     pub(crate) swap_id: Uuid,
     pub(crate) kind: DriverKind,
 }
@@ -47,6 +82,7 @@ impl From<StartIdentity> for DriverIdentity {
     fn from(start: StartIdentity) -> Self {
         Self {
             swap_id: start.swap_id,
+            run_id: start.flow_id,
             kind: DriverKind::Start {
                 flow_id: start.flow_id,
             },
@@ -72,6 +108,7 @@ impl DriverIdentity {
         let (kind, flow_id) = self.wire_parts();
         SwapDriverSnapshot {
             swap_id: self.swap_id.to_string(),
+            run_id: self.run_id.to_string(),
             kind,
             flow_id,
             phase,
@@ -82,6 +119,7 @@ impl DriverIdentity {
         let (kind, flow_id) = self.wire_parts();
         SwapDriverTransition {
             swap_id: self.swap_id.to_string(),
+            run_id: self.run_id.to_string(),
             kind,
             flow_id,
             transition,
@@ -94,6 +132,14 @@ pub(crate) enum DriverExit {
     Completed,
     Cancelled,
 }
+
+#[derive(Debug, thiserror::Error)]
+#[error("The swap driver has stopped or the swap has restarted")]
+pub(crate) struct StaleDriver;
+
+#[derive(Debug, thiserror::Error)]
+#[error("The swap has already started. Check its status.")]
+pub(crate) struct SwapStarted;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum RegistryError {
@@ -128,12 +174,18 @@ enum Message {
         driver: ResumeFactory,
         reply: oneshot::Sender<Result<DriverIdentity>>,
     },
+    WakeRetry {
+        swap_id: Uuid,
+        retry_id: Uuid,
+        reply: oneshot::Sender<Result<()>>,
+    },
     FinishInitiation {
         swap_id: Uuid,
         reply: oneshot::Sender<Result<()>>,
     },
     BeginRetry {
         swap_id: Uuid,
+        retry_id: Uuid,
         reply: oneshot::Sender<Result<()>>,
     },
     FinishRetry {
@@ -142,10 +194,15 @@ enum Message {
     },
     Cancel {
         swap_id: Uuid,
+        run_id: Option<Uuid>,
+        setup: bool,
         reply: oneshot::Sender<Result<()>>,
     },
     Snapshot {
         reply: oneshot::Sender<Vec<SwapDriverSnapshot>>,
+    },
+    Announce {
+        reply: oneshot::Sender<()>,
     },
     BeginWalletReplacement {
         reply: oneshot::Sender<Result<WalletReplacementGuard>>,
@@ -193,13 +250,28 @@ impl SwapDriverHandle {
             .context("The swap-driver actor stopped without answering a start request")?
     }
 
+    #[cfg(test)]
     pub(crate) async fn resume<F, Fut>(&self, swap_id: Uuid, driver: F) -> Result<DriverIdentity>
     where
         F: FnOnce(Uuid, DriverCancellation) -> Fut + 'static,
         Fut: Future<Output = Result<DriverExit>> + 'static,
     {
-        let driver =
-            Box::new(move |swap_id, cancellation| driver(swap_id, cancellation).boxed_local());
+        self.try_resume(swap_id, move |id, cancel| Ok(driver(id, cancel)))
+            .await
+    }
+
+    pub(crate) async fn try_resume<F, Fut>(
+        &self,
+        swap_id: Uuid,
+        driver: F,
+    ) -> Result<DriverIdentity>
+    where
+        F: FnOnce(Uuid, DriverCancellation) -> Result<Fut> + 'static,
+        Fut: Future<Output = Result<DriverExit>> + 'static,
+    {
+        let driver = Box::new(move |swap_id, cancellation| {
+            driver(swap_id, cancellation).map(FutureExt::boxed_local)
+        });
         let (reply, response) = oneshot::channel();
         self.sender
             .unbounded_send(Message::Resume {
@@ -213,6 +285,20 @@ impl SwapDriverHandle {
             .context("The swap-driver actor stopped without answering a resume request")?
     }
 
+    pub(crate) async fn wake_retry(&self, swap_id: Uuid, retry_id: Uuid) -> Result<()> {
+        let (reply, response) = oneshot::channel();
+        self.sender
+            .unbounded_send(Message::WakeRetry {
+                swap_id,
+                retry_id,
+                reply,
+            })
+            .map_err(|_| anyhow::anyhow!("The swap-driver actor has stopped"))?;
+        response
+            .await
+            .context("The swap-driver actor stopped during a retry wake")?
+    }
+
     pub(crate) async fn finish_initiation(&self, swap_id: Uuid) -> Result<()> {
         let (reply, response) = oneshot::channel();
         self.sender
@@ -223,10 +309,20 @@ impl SwapDriverHandle {
             .context("The swap-driver actor stopped while finishing swap initiation")?
     }
 
-    pub(crate) async fn cancel(&self, swap_id: Uuid) -> Result<()> {
+    pub(crate) async fn cancel(
+        &self,
+        swap_id: Uuid,
+        run_id: Option<Uuid>,
+        setup: bool,
+    ) -> Result<()> {
         let (reply, response) = oneshot::channel();
         self.sender
-            .unbounded_send(Message::Cancel { swap_id, reply })
+            .unbounded_send(Message::Cancel {
+                swap_id,
+                run_id,
+                setup,
+                reply,
+            })
             .map_err(|_| anyhow::anyhow!("The swap-driver actor has stopped"))?;
         response
             .await
@@ -241,6 +337,16 @@ impl SwapDriverHandle {
         response
             .await
             .context("The swap-driver actor stopped without returning its snapshot")
+    }
+
+    pub(crate) async fn announce(&self) -> Result<()> {
+        let (reply, response) = oneshot::channel();
+        self.sender
+            .unbounded_send(Message::Announce { reply })
+            .map_err(|_| anyhow::anyhow!("The swap-driver actor has stopped"))?;
+        response
+            .await
+            .context("The swap-driver actor stopped without emitting its snapshot")
     }
 
     pub(crate) async fn begin_wallet_replacement(&self) -> Result<WalletReplacementGuard> {
@@ -266,11 +372,16 @@ impl DriverCancellation {
 }
 
 impl DriverRetryControl {
-    pub(crate) async fn wait(&mut self, duration: Duration, announce: impl FnOnce()) -> Result<()> {
-        self.transition(true)
+    pub(crate) async fn wait(
+        &mut self,
+        duration: Duration,
+        announce: impl FnOnce(Uuid),
+    ) -> Result<()> {
+        let retry_id = Uuid::new_v4();
+        self.transition(Some(retry_id))
             .await
             .context("Failed to mark the swap as waiting to retry")?;
-        announce();
+        announce(retry_id);
 
         let delay = futures_timer::Delay::new(duration).fuse();
         futures::pin_mut!(delay);
@@ -281,19 +392,20 @@ impl DriverRetryControl {
             _ = delay => {},
         }
 
-        self.transition(false)
+        self.transition(None)
             .await
             .context("Failed to mark the retry wait as finished")
     }
 
-    async fn transition(&self, waiting: bool) -> Result<()> {
+    async fn transition(&self, retry_id: Option<Uuid>) -> Result<()> {
         let sender = self
             .sender
             .upgrade()
             .context("The swap-driver actor has stopped")?;
         let (reply, response) = oneshot::channel();
-        let message = if waiting {
+        let message = if let Some(retry_id) = retry_id {
             Message::BeginRetry {
+                retry_id,
                 swap_id: self.swap_id,
                 reply,
             }

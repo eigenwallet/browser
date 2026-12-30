@@ -87,12 +87,21 @@ jobs:
     runs-on: [self-hosted, ubuntu-22.04]
     timeout-minutes: 30
     if: github.event_name == 'push' || !github.event.pull_request.draft
+    outputs:
+      ui_tests: ${{ steps.list.outputs.tests }}
     steps:
       - uses: actions/checkout@v4.4.0
       - uses: $/.github/actions/setup-build-environment
         with:
           host: ubuntu-22.04
           wasm: "true"
+      - id: list
+        shell: bash
+        run: |
+          tests=$(just moksha test _ui-tests | jq -Rsc '
+            split("\n") | map(select(length > 0))
+            | if length > 0 and all(.[]; test("^[a-z0-9_]+$")) then . else error("invalid UI test list") end')
+          echo "tests=$tests" >> "$GITHUB_OUTPUT"
       - name: Build release website and extension
         env:
           VITE_SITE_URL: https://moksha.ci.invalid/
@@ -109,23 +118,29 @@ jobs:
           retention-days: 3
           overwrite: true
 
-  moksha_firefox_unit:
-    name: Moksha / unit (Firefox)
+  moksha_unit:
+    name: Moksha / unit (${{ matrix.browser }})
     runs-on: [self-hosted, ubuntu-22.04]
     timeout-minutes: 30
     if: github.event_name == 'push' || !github.event.pull_request.draft
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [firefox, chrome]
+    env:
+      MOKSHA_TEST_BROWSER: ${{ matrix.browser }}
     steps:
       - uses: actions/checkout@v4.4.0
       - uses: $/.github/actions/setup-build-environment
         with:
           host: ubuntu-22.04
           wasm: "true"
-      - run: just moksha test firefox
+      - run: just moksha test ${{ matrix.browser }}
       - name: Upload unit logs on failure
         if: ${{ !success() }}
         uses: actions/upload-artifact@v4.6.2
         with:
-          name: moksha-firefox-unit-logs
+          name: moksha-${{ matrix.browser }}-unit-logs
           path: target/moksha-test
           retention-days: 14
       - name: Prune leftover Docker containers
@@ -133,10 +148,16 @@ jobs:
         run: just moksha test prune
 
   moksha_backends:
-    name: Moksha / backends (Firefox)
+    name: Moksha / backends (${{ matrix.browser }})
     runs-on: [self-hosted, ubuntu-22.04]
     timeout-minutes: 30
     if: github.event_name == 'push' || !github.event.pull_request.draft
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [firefox, chrome]
+    env:
+      MOKSHA_TEST_BROWSER: ${{ matrix.browser }}
     steps:
       - uses: actions/checkout@v4.4.0
       - uses: $/.github/actions/setup-build-environment
@@ -149,7 +170,7 @@ jobs:
         run: just moksha test prune
 
   moksha_ui_e2e:
-    name: Moksha / UI E2E (${{ matrix.test_name }})
+    name: Moksha / UI E2E (${{ matrix.browser }}, ${{ matrix.test_name }})
     needs: [moksha_build]
     runs-on: [self-hosted, ubuntu-22.04]
     timeout-minutes: 30
@@ -157,18 +178,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        test_name:
-          - declined_request
-          - denied_offer
-          - deposit_too_small
-          - happy_path
-          - maker_restart
-          - refund
-          - refund_without_monero
-          - restore_wallet
-          - small_amount_high_fee
-          - wallet_receive
-          - wallet_reload_mid_swap
+        browser: [firefox, chrome]
+        test_name: ${{ fromJSON(needs.moksha_build.outputs.ui_tests) }}
+        exclude:
+          - browser: firefox
+            test_name: engine_process_crash_mid_swap
+    env:
+      MOKSHA_TEST_BROWSER: ${{ matrix.browser }}
+      OUTPUT: target/moksha-e2e/${{ matrix.test_name }}${{ matrix.browser == 'chrome' && '-chrome' || '' }}
     steps:
       - uses: actions/checkout@v4.4.0
       - uses: $/.github/actions/setup-build-environment
@@ -184,7 +201,7 @@ jobs:
       - name: Write failure details to summary
         if: ${{ !success() }}
         run: |
-          dir="target/moksha-e2e/${{ matrix.test_name }}"
+          dir="$OUTPUT"
           if [ -f "$dir/timeout.txt" ]; then
             {
               echo "### Failure: ${{ matrix.test_name }}"
@@ -197,15 +214,15 @@ jobs:
         if: ${{ !success() }}
         uses: actions/upload-artifact@v4.6.2
         with:
-          name: ui-e2e-${{ matrix.test_name }}
-          path: target/moksha-e2e/${{ matrix.test_name }}
+          name: ui-e2e-${{ matrix.browser }}-${{ matrix.test_name }}
+          path: ${{ env.OUTPUT }}
           retention-days: 14
       - name: Upload happy_path recording
         if: success() && matrix.test_name == 'happy_path'
         uses: actions/upload-artifact@v4.6.2
         with:
-          name: ui-e2e-happy_path-video
-          path: target/moksha-e2e/happy_path/browser.mp4
+          name: ui-e2e-${{ matrix.browser }}-happy_path-video
+          path: ${{ env.OUTPUT }}/browser.mp4
           retention-days: 3
       - name: Prune leftover Docker containers
         if: always()
@@ -232,14 +249,17 @@ jobs:
           echo "tests=$tests" >> "$GITHUB_OUTPUT"
 
   moksha_headless_swaps:
-    name: Moksha / headless swap (${{ matrix.test_name }})
+    name: Moksha / headless swap (${{ matrix.browser }}, ${{ matrix.test_name }})
     needs: [moksha_headless_tests]
     runs-on: [self-hosted, ubuntu-22.04]
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
+        browser: [firefox, chrome]
         test_name: ${{ fromJSON(needs.moksha_headless_tests.outputs.tests) }}
+    env:
+      MOKSHA_TEST_BROWSER: ${{ matrix.browser }}
     steps:
       - uses: actions/checkout@v4.4.0
       - uses: $/.github/actions/setup-build-environment
@@ -259,7 +279,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4.6.2
         with:
-          name: moksha-headless-${{ matrix.test_name }}
+          name: moksha-headless-${{ matrix.browser }}-${{ matrix.test_name }}
           path: target/moksha-headless/${{ matrix.test_name }}.log
           retention-days: 14
       - name: Prune leftover Docker containers
@@ -277,7 +297,8 @@ jobs:
       - moksha_clippy
       - moksha_web
       - moksha_build
-      - moksha_firefox_unit
+      - moksha_unit
+      - moksha_backends
       - moksha_ui_e2e
       - moksha_headless_tests
       - moksha_headless_swaps

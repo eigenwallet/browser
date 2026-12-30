@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Summarise `just moksha test firefox` from the runner's raw output.
+"""Summarise `Wasm unit tests` from the runner's raw output.
 
-Usage: test-report <crate>=<log> [<crate>=<log> ...]
+Usage: test-report <browser> <crate>=<log> [<crate>=<log> ...]
 
 Each log is one crate's `cargo test` standard output, and `<log>` with
 `.log` replaced by `.cargo.log` is cargo's standard error, which names each
@@ -75,13 +75,14 @@ def group(path):
 
 
 def main():
-    if len(sys.argv) < 2:
+    if len(sys.argv) < 3:
         sys.exit(__doc__)
     ok = True
     failures = []
     summary_rows = []
     total = {"ok": 0, "FAILED": 0, "ignored": 0}
-    for arg in sys.argv[1:]:
+    browser = sys.argv[1].capitalize()
+    for arg in sys.argv[2:]:
         crate, log = arg.split("=", 1)
         results, summaries, binaries, output, lines, cargo_log = parse(log)
         counts = {
@@ -150,7 +151,7 @@ def main():
     summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary_path:
         with open(summary_path, "a", encoding="utf-8") as fh:
-            fh.write("### Moksha Firefox unit tests\n\n")
+            fh.write(f"### Moksha {browser} unit tests\n\n")
             fh.write("| Crate | Passed | Failed | Ignored | Time |\n")
             fh.write("| --- | ---: | ---: | ---: | ---: |\n")
             for crate, passed, failed, ignored, elapsed, complete in summary_rows:

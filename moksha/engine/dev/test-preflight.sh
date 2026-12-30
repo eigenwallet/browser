@@ -16,7 +16,7 @@ if ! command -v wasm-bindgen-test-runner >/dev/null; then
 fi
 installed_runner="$(wasm-bindgen-test-runner --version | awk '{print $2}')"
 
-for crate in engine bitcoin-wallet esplora-balancer monero-balancer monero-wallet p2p protocol store swap-db sync; do
+for crate in "$@"; do
     lockfile="$moksha_dir/$crate/Cargo.lock"
     locked_runner="$({
         awk '
@@ -39,7 +39,7 @@ for crate in engine bitcoin-wallet esplora-balancer monero-balancer monero-walle
 done
 
 if ! command -v docker >/dev/null; then
-    echo "missing docker, which runs the Firefox the tests run in" >&2
+    echo "missing docker, which runs the browser" >&2
     exit 1
 fi
 if ! docker info >/dev/null 2>&1; then
@@ -47,12 +47,12 @@ if ! docker info >/dev/null 2>&1; then
     exit 1
 fi
 if ! command -v curl >/dev/null; then
-    echo "missing curl, which starts and probes the native browser fixture and geckodriver" >&2
+    echo "missing curl, which starts and probes the native browser fixture and WebDriver" >&2
     exit 1
 fi
 if ! command -v python3 >/dev/null; then
-    echo "missing python3, which picks a free port for geckodriver and writes the report" >&2
+    echo "missing python3, which picks a free port for WebDriver and writes the report" >&2
     exit 1
 fi
 
-echo "Moksha test preflight passed (Firefox ESR in Docker, wasm-bindgen $installed_runner)"
+echo "Moksha test preflight passed (Docker, wasm-bindgen $installed_runner)"

@@ -5,10 +5,22 @@ use bdk_wallet::bitcoin::{ScriptBuf, Txid};
 use bitcoin_wallet::primitives::{ScriptStatus, Watchable};
 use bitcoin_wallet::SubscriptionBackend;
 use std::time::Duration;
+use tokio::sync::watch;
+
+const SUBSCRIPTION_IDLE_TIMEOUT: Duration = Duration::from_secs(4 * 60);
 
 #[derive(Clone)]
 pub(super) struct EsploraSubscriptions {
     pub(super) wallet: wallet::BitcoinWallet,
+}
+
+impl EsploraSubscriptions {
+    pub(super) async fn poll(self, tx: Box<dyn Watchable>, sender: watch::Sender<ScriptStatus>) {
+        if self.drop_if_unwanted(tx.id(), &tx.script()).await {
+            return;
+        }
+        bitcoin_wallet::poll_subscription(self, tx, sender, None, SUBSCRIPTION_IDLE_TIMEOUT).await;
+    }
 }
 
 impl SubscriptionBackend for EsploraSubscriptions {

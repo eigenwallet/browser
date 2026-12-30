@@ -1,7 +1,6 @@
 import { createSlice, PayloadAction } from "@reduxjs/toolkit";
-import { Theme } from "#renderer/components/theme.tsx";
 import { DEFAULT_NODES, DEFAULT_RENDEZVOUS_POINTS } from "../defaults";
-import { Network, Blockchain } from "../types";
+import { Network, Blockchain, Theme } from "../types";
 
 // false = user hasn't selected yet (show dialog)
 // 0 = user explicitly selected no tip

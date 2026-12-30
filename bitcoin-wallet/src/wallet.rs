@@ -1613,11 +1613,15 @@ where
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        let reserved = wallet
-            .list_unspent()
-            .filter(|utxo| reserved_outpoints.contains(&utxo.outpoint))
-            .map(|utxo| utxo.txout.value)
-            .sum();
+        let reserved = if reserved_outpoints.is_empty() {
+            Amount::ZERO
+        } else {
+            wallet
+                .list_unspent()
+                .filter(|utxo| reserved_outpoints.contains(&utxo.outpoint))
+                .map(|utxo| utxo.txout.value)
+                .sum()
+        };
         let spendable = total
             .checked_sub(reserved)
             .context("Reserved outputs exceed the wallet balance")?;

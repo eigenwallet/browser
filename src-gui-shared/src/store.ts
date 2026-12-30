@@ -13,7 +13,7 @@ export { default as ratesReducer } from "./store/features/ratesSlice";
 export { default as settingsReducer } from "./store/features/settingsSlice";
 export { default as logsReducer } from "./store/features/logsSlice";
 
-export { Blockchain, Network } from "./store/types";
+export { Blockchain, Network, Theme } from "./store/types";
 
 export {
   DEFAULT_NODES,
@@ -115,7 +115,6 @@ export {
   validateDonateToDevelopmentTip,
 } from "./store/features/settingsSlice";
 export type { DonateToDevelopmentTip } from "./store/features/settingsSlice";
-export { Theme } from "./renderer/components/theme";
 
 export { setStatus } from "./store/features/nodesSlice";
 

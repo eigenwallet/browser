@@ -25,6 +25,7 @@ enum RecordedCaptchaEvent {
 #[derive(Clone, Default)]
 struct RecordingEmitter {
     events: Rc<RefCell<Vec<RecordedCaptchaEvent>>>,
+    maker_addresses: Rc<RefCell<Vec<String>>>,
     response: Option<String>,
 }
 
@@ -32,6 +33,7 @@ impl RecordingEmitter {
     fn answering(response: &str) -> Self {
         Self {
             events: Default::default(),
+            maker_addresses: Default::default(),
             response: Some(response.to_owned()),
         }
     }
@@ -41,11 +43,13 @@ impl Emitter for RecordingEmitter {
     fn emit(&self, event: EngineEvent) {
         if let EngineEvent::CaptchaChallenge(CaptchaChallenge {
             request_id,
+            maker_address,
             required,
             other_methods_running,
             ..
         }) = event
         {
+            self.maker_addresses.borrow_mut().push(maker_address);
             self.events
                 .borrow_mut()
                 .push(RecordedCaptchaEvent::Challenge {
@@ -399,11 +403,7 @@ async fn the_guard_reports_its_steps_under_its_own_target() {
         logs.buffers()
     );
 
-    let cache_key = captcha_lease_cache_key(&captcha_lease_scope(&remote_address));
-    moksha_store::cache::remove(&cache_key)
-        .await
-        .expect("remove the stored lease");
-    forget_captcha_lease(&remote_address);
+    clear_captcha_lease(&remote_address).await;
 }
 
 #[wasm_bindgen(inline_js = r#"
@@ -471,10 +471,7 @@ async fn a_dial_after_a_restart_sends_the_stored_lease() {
             protocol,
             Protocol::Wss(path) if path == "/captcha-protected?lease=stored-lease"
         )));
-    moksha_store::cache::remove(&cache_key)
-        .await
-        .expect("remove the stored lease");
-    forget_captcha_lease(&remote_address);
+    clear_captcha_lease(&remote_address).await;
 }
 
 #[wasm_bindgen_test::wasm_bindgen_test]
@@ -545,11 +542,11 @@ async fn an_unreadable_lease_store_fails_only_the_dial() {
 async fn the_swarm_dial_cancels_an_offer_and_shows_the_captcha_on_its_own_socket() {
     moksha_test_storage::install();
     let remote_address = guarded_address("shown.example");
-    forget_captcha_lease(&remote_address);
+    clear_captcha_lease(&remote_address).await;
     let emitter = RecordingEmitter::answering("captcha-token");
     let mut captcha_socket = ScriptedConnection::offered(120);
     captcha_socket.authorize("solved-lease", "accepted");
-    script_lease_socket(captcha_socket);
+    script_lease_socket(&remote_address, captcha_socket);
     let mut first = ScriptedConnection::offering(offer(120, Some(MAKER_PEER)));
 
     let error = without_waiting(complete_captcha_handshake(
@@ -603,16 +600,16 @@ async fn the_swarm_dial_cancels_an_offer_and_shows_the_captcha_on_its_own_socket
 async fn an_open_captcha_is_reused_and_an_unsolved_one_never_blocks_a_dial() {
     moksha_test_storage::install();
     let remote_address = guarded_address("unsolved.example");
-    forget_captcha_lease(&remote_address);
+    clear_captcha_lease(&remote_address).await;
     let emitter = RecordingEmitter::default();
-    script_lease_socket(ScriptedConnection::offered(120));
+    script_lease_socket(&remote_address, ScriptedConnection::offered(120));
 
     redial_without_lease(&emitter, &remote_address).await;
     until("the CAPTCHA", || challenges(&emitter).len() == 1).await;
     redial_without_lease(&emitter, &remote_address).await;
     redial_without_lease(&emitter, &remote_address).await;
     assert_eq!(challenges(&emitter).len(), 1);
-    assert_eq!(unused_lease_sockets(), 0);
+    assert!(!has_scripted_socket(&remote_address));
 
     let request_id = challenges(&emitter).remove(0);
     crate::captcha::resolve_captcha(&request_id, None).expect("close the CAPTCHA");
@@ -623,7 +620,7 @@ async fn an_open_captcha_is_reused_and_an_unsolved_one_never_blocks_a_dial() {
         )
     })
     .await;
-    script_lease_socket(ScriptedConnection::offered(120));
+    script_lease_socket(&remote_address, ScriptedConnection::offered(120));
     redial_without_lease(&emitter, &remote_address).await;
     until("the next CAPTCHA", || challenges(&emitter).len() == 2).await;
     let request_id = challenges(&emitter).remove(1);
@@ -642,18 +639,19 @@ async fn only_one_captcha_is_open_across_guards() {
     moksha_test_storage::install();
     let first = guarded_address("first-guard.example");
     let second = guarded_address("second-guard.example");
-    forget_captcha_lease(&first);
-    forget_captcha_lease(&second);
+    clear_captcha_lease(&first).await;
+    clear_captcha_lease(&second).await;
     let emitter = RecordingEmitter::default();
-    script_lease_socket(ScriptedConnection::offered(120));
+    script_lease_socket(&first, ScriptedConnection::offered(120));
 
     redial_without_lease(&emitter, &first).await;
     until("the first CAPTCHA", || challenges(&emitter).len() == 1).await;
-    script_lease_socket(ScriptedConnection::offered(120));
+    script_lease_socket(&second, ScriptedConnection::offered(120));
     redial_without_lease(&emitter, &second).await;
     redial_without_lease(&emitter, &second).await;
     assert_eq!(challenges(&emitter).len(), 1);
-    assert_eq!(unused_lease_sockets(), 1);
+    assert!(!has_scripted_socket(&first));
+    assert!(has_scripted_socket(&second));
 
     let request_id = challenges(&emitter).remove(0);
     crate::captcha::resolve_captcha(&request_id, None).expect("close the first CAPTCHA");
@@ -663,7 +661,8 @@ async fn only_one_captcha_is_open_across_guards() {
     .await;
     redial_without_lease(&emitter, &second).await;
     until("the second CAPTCHA", || challenges(&emitter).len() == 2).await;
-    assert_eq!(unused_lease_sockets(), 0);
+    assert!(!has_scripted_socket(&first));
+    assert!(!has_scripted_socket(&second));
 
     let request_id = challenges(&emitter).remove(1);
     crate::captcha::resolve_captcha(&request_id, None).expect("close the second CAPTCHA");
@@ -733,15 +732,27 @@ async fn ensure_lease_shares_one_scripted_solve_and_keeps_required() {
     let mut connection = ScriptedConnection::offered(120);
     connection.authorize("shared-lease", "accepted");
 
-    complete_captcha_solve(
+    let mut attempt = Box::pin(complete_captcha_solve(
         &mut connection,
         &emitter,
         solve,
         proof(&remote_address),
         false,
-    )
-    .await
-    .expect("the solve should authorize");
+    ));
+    assert!(futures::poll!(attempt.as_mut()).is_pending());
+    assert_lease(&remote_address, "shared-lease");
+    assert!(matches!(
+        emitter.events.borrow().last(),
+        Some(RecordedCaptchaEvent::Finished {
+            resolution: CaptchaResolution::Verified,
+            ..
+        })
+    ));
+    attempt.await.expect("the solve should authorize");
+    assert_eq!(
+        emitter.maker_addresses.borrow().as_slice(),
+        [remote_address.to_string()]
+    );
     assert_eq!(
         waiter.await.expect("the waiter should finish").unwrap(),
         Some("shared-lease".to_owned())
@@ -1070,9 +1081,9 @@ async fn browser_tests_captcha_lease_survives_memory_reset() {
         panic!("the first caller should own the solve")
     };
     solve
-        .finish(Some("persisted-lease".to_owned()))
-        .await
-        .expect("persist lease");
+        .authorize("persisted-lease".to_owned())
+        .expect("authorize lease")
+        .await;
 
     forget_captcha_lease(&remote_address);
     hydrate_captcha_leases(std::slice::from_ref(&remote_address))
@@ -1380,26 +1391,36 @@ fn control_types(connection: &ScriptedConnection) -> Vec<String> {
 }
 
 thread_local! {
-    static LEASE_SOCKETS: RefCell<VecDeque<ScriptedConnection>> =
-        const { RefCell::new(VecDeque::new()) };
+    static LEASE_SOCKETS: RefCell<HashMap<Multiaddr, ScriptedConnection>> =
+        RefCell::new(HashMap::new());
 }
 
-fn scripted_lease_socket(_: Multiaddr) -> LocalBoxFuture<'static, Result<LeaseSocket>> {
-    async {
+fn scripted_lease_socket(address: Multiaddr) -> LocalBoxFuture<'static, Result<LeaseSocket>> {
+    async move {
         let socket = LEASE_SOCKETS
-            .with(|sockets| sockets.borrow_mut().pop_front())
+            .with(|sockets| sockets.borrow_mut().remove(&address))
             .context("The test scripted no CAPTCHA socket")?;
         Ok(Box::new(socket) as LeaseSocket)
     }
     .boxed_local()
 }
 
-fn script_lease_socket(socket: ScriptedConnection) {
-    LEASE_SOCKETS.with(|sockets| sockets.borrow_mut().push_back(socket));
+fn script_lease_socket(address: &Multiaddr, socket: ScriptedConnection) {
+    let previous =
+        LEASE_SOCKETS.with(|sockets| sockets.borrow_mut().insert(address.clone(), socket));
+    assert!(previous.is_none(), "unused socket for {address}");
 }
 
-fn unused_lease_sockets() -> usize {
-    LEASE_SOCKETS.with(|sockets| sockets.borrow().len())
+fn has_scripted_socket(address: &Multiaddr) -> bool {
+    LEASE_SOCKETS.with(|sockets| sockets.borrow().contains_key(address))
+}
+
+async fn clear_captcha_lease(remote_address: &Multiaddr) {
+    let cache_key = captcha_lease_cache_key(&captcha_lease_scope(remote_address));
+    moksha_store::cache::remove(&cache_key)
+        .await
+        .expect("remove the stored lease");
+    forget_captcha_lease(remote_address);
 }
 
 async fn without_waiting<T>(dial: impl std::future::Future<Output = T>) -> T {
@@ -1429,7 +1450,7 @@ async fn until(what: &str, done: impl Fn() -> bool) {
         }
         swap_p2p::timer::sleep(Duration::from_millis(5)).await;
     }
-    panic!("{what} did not happen");
+    assert!(done(), "{what} did not happen");
 }
 
 fn challenges(emitter: &RecordingEmitter) -> Vec<String> {

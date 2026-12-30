@@ -61,10 +61,13 @@ where
             let swap_id = self.swap_id;
             let emitter = self.emitter.clone();
             self.control
-                .wait(duration, move || {
+                .wait(duration, move |retry_id| {
                     emitter.emit_swap_progress_event(
                         swap_id,
-                        swap_bob::progress::TauriSwapProgressEvent::retrying(deadline),
+                        swap_bob::progress::TauriSwapProgressEvent::retrying(
+                            deadline,
+                            retry_id.to_string(),
+                        ),
                     );
                 })
                 .await?;

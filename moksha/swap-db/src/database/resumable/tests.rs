@@ -25,6 +25,7 @@ fn resumable_protocol_keeps_warnings_ready_and_blocked_issues_redacted() {
     let entries = resumable_entries(StorageScan {
         values: vec![ReadyResumableSwap {
             swap_id: ready_id.to_string(),
+            maker_peer_id: "maker".to_owned(),
             btc_amount: 42,
             xmr_amount: 84,
             btc_lock_fee: 2,
@@ -54,6 +55,7 @@ fn resumable_protocol_keeps_warnings_ready_and_blocked_issues_redacted() {
         vec![
             ResumableSwap::Ready(ReadyResumableSwap {
                 swap_id: ready_id.to_string(),
+                maker_peer_id: "maker".to_owned(),
                 btc_amount: 42,
                 xmr_amount: 84,
                 btc_lock_fee: 2,

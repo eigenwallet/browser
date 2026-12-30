@@ -330,11 +330,7 @@ export async function getAllSwapInfos() {
   const response =
     await invokeNoArgs<GetSwapInfoResponse[]>("get_swap_infos_all");
 
-  response.forEach((swapInfo) => {
-    store.dispatch(rpcSetSwapInfo(swapInfo));
-  });
-
-  store.dispatch(rpcSetSwapInfosLoaded());
+  store.dispatch(rpcSetSwapInfosLoaded(response));
 }
 
 export async function getSwapInfo(swapId: string) {

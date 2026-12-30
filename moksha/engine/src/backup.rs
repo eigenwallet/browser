@@ -320,16 +320,16 @@ async fn receive_missing_changes(
             stored.insert(Change::from_bytes(change.bytes)?.hash());
         }
     }
-    let mut merged = false;
-    for change in changes {
-        if stored.insert(change.hash()) {
-            document.receive_durable(change.raw_bytes().to_vec()).await?;
-            merged = true;
-        }
+    let missing: Vec<_> = changes
+        .iter()
+        .filter(|change| stored.insert(change.hash()))
+        .map(|change| change.raw_bytes().to_vec())
+        .collect();
+    if missing.is_empty() {
+        return Ok(());
     }
-    if merged {
-        crate::apollo::wake();
-    }
+    document.receive_all_durable(missing).await?;
+    crate::apollo::wake();
     Ok(())
 }
 

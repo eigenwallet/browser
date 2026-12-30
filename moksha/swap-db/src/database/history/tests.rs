@@ -127,6 +127,7 @@ fn the_apollo_transaction_belongs_to_its_swap() {
 
     let apollo = &swaps[&apollo_txid.to_string()];
     assert_eq!(apollo.swap_id, swap_id.to_string());
+    assert_eq!(apollo.maker_peer_id, test_peer(30).to_base58());
     assert_eq!(apollo.kind, SwapTransactionKind::BitcoinApollo);
     assert_eq!(swaps[&lock_txid].kind, SwapTransactionKind::BitcoinLock);
     assert_eq!(swaps.len(), 2);

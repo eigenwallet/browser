@@ -33,6 +33,7 @@ pub enum EngineEvent {
     CaptchaChallenge(CaptchaChallenge),
     CaptchaFinished(CaptchaFinished),
     CaptchaRequestSettled {
+        maker_peer_id: String,
         error: Option<String>,
     },
     SwapStart(SwapStartRequest),

@@ -89,9 +89,12 @@ export const rpcSlice = createSlice({
       slice.state.swapInfos[action.payload.swap_id] =
         action.payload as GetSwapInfoResponseExt;
     },
-    rpcSetSwapInfosLoaded(slice) {
+    rpcSetSwapInfosLoaded(slice, action: PayloadAction<GetSwapInfoResponse[]>) {
       if (slice.state.swapInfos === null) {
         slice.state.swapInfos = {};
+      }
+      for (const info of action.payload) {
+        slice.state.swapInfos[info.swap_id] = info as GetSwapInfoResponseExt;
       }
     },
     rpcSetMoneroRecoveryKeys(

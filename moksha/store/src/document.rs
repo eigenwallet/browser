@@ -161,18 +161,18 @@ impl Document {
             ours: true,
             bytes: changes.remove(0).raw_bytes().to_vec(),
         });
-        self.append(log, Some(document), record, durability, true)
+        self.append(log, Some(document), vec![record], durability, true)
             .await?;
         Ok(value)
     }
 
     pub async fn receive(&self, bytes: Vec<u8>) -> Result<(), DocumentError> {
-        self.receive_with(bytes, now_millis(), Durability::BestEffort)
+        self.receive_with(vec![bytes], now_millis(), Durability::BestEffort)
             .await
     }
 
-    pub async fn receive_durable(&self, bytes: Vec<u8>) -> Result<(), DocumentError> {
-        self.receive_with(bytes, now_millis(), Durability::Required)
+    pub async fn receive_all_durable(&self, changes: Vec<Vec<u8>>) -> Result<(), DocumentError> {
+        self.receive_with(changes, now_millis(), Durability::Required)
             .await
     }
 
@@ -181,29 +181,37 @@ impl Document {
         bytes: Vec<u8>,
         created_at_ms: i64,
     ) -> Result<(), DocumentError> {
-        self.receive_with(bytes, created_at_ms, Durability::BestEffort)
+        self.receive_with(vec![bytes], created_at_ms, Durability::BestEffort)
             .await
     }
 
     async fn receive_with(
         &self,
-        bytes: Vec<u8>,
+        changes: Vec<Vec<u8>>,
         created_at_ms: i64,
         durability: Durability,
     ) -> Result<(), DocumentError> {
-        let change = Change::from_bytes(bytes.clone())
+        let decoded = changes
+            .iter()
+            .map(|bytes| Change::from_bytes(bytes.clone()))
+            .collect::<Result<Vec<_>, _>>()
             .map_err(|error| DocumentError::InvalidRemoteChange(error.to_string()))?;
         let log = self.inner.log.clone().lock_owned().await;
         let mut document = self.with_document(AutoCommit::clone)?;
         document
-            .apply_changes([change])
+            .apply_changes(decoded)
             .map_err(|error| DocumentError::ApplyRemoteChange(error.to_string()))?;
-        let record = Record::Change(ChangeRecord {
-            created_at_ms,
-            ours: false,
-            bytes,
-        });
-        self.append(log, Some(document), record, durability, false)
+        let records = changes
+            .into_iter()
+            .map(|bytes| {
+                Record::Change(ChangeRecord {
+                    created_at_ms,
+                    ours: false,
+                    bytes,
+                })
+            })
+            .collect();
+        self.append(log, Some(document), records, durability, false)
             .await
     }
 
@@ -211,7 +219,7 @@ impl Document {
         &self,
         mut log: OwnedMutexGuard<ChangeLog>,
         document: Option<AutoCommit>,
-        record: Record,
+        records: Vec<Record>,
         durability: Durability,
         notify_sync: bool,
     ) -> Result<(), DocumentError> {
@@ -220,7 +228,7 @@ impl Document {
         wasm_bindgen_futures::spawn_local(
             async move {
                 let result = inner
-                    .append(&mut log, document, record, durability, notify_sync)
+                    .append(&mut log, document, records, durability, notify_sync)
                     .await;
                 if let Err(Err(error)) = reply.send(result) {
                     tracing::error!(
@@ -291,7 +299,7 @@ impl Document {
             return Ok(());
         }
         let record = Record::SkippedBlob { blob_id };
-        self.append(log, None, record, Durability::BestEffort, false)
+        self.append(log, None, vec![record], Durability::BestEffort, false)
             .await
     }
 
@@ -314,15 +322,15 @@ impl LoggedDocument {
         self: &Rc<Self>,
         log: &mut ChangeLog,
         document: Option<AutoCommit>,
-        record: Record,
+        records: Vec<Record>,
         durability: Durability,
         notify_sync: bool,
     ) -> Result<(), DocumentError> {
-        let id = log.append(record.clone(), durability).await?;
+        let stored = log.append(records, durability).await?;
         if let Some(document) = document {
             *self.document.borrow_mut() = document;
         }
-        self.records.borrow_mut().push(StoredRecord { id, record });
+        self.records.borrow_mut().extend_from_slice(stored);
         if !log.is_durable() {
             self.start_retry();
         }

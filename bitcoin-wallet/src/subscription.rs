@@ -47,7 +47,7 @@ pub async fn poll_subscription<B: SubscriptionBackend>(
 
         if new_status != ScriptStatus::Retrying {
             last_status = Some(trace_status_change(txid, last_status, new_status));
-            let _ = sender.send(new_status);
+            sender.send_replace(new_status);
         }
 
         if sender.receiver_count() > 0 {
@@ -121,5 +121,24 @@ mod tests {
             Duration::ZERO,
         ));
         assert_eq!(*backend.events.borrow(), ["status", "sleep", "status"]);
+    }
+
+    #[test]
+    fn idle_polls_update_the_status_for_returning_subscribers() {
+        for prior in [ScriptStatus::Unseen, ScriptStatus::from_confirmations(6)] {
+            let (sender, _) = watch::channel(prior);
+            let backend = Backend {
+                events: RefCell::default(),
+                receiver: RefCell::default(),
+            };
+            futures::executor::block_on(poll_subscription(
+                &backend,
+                Box::new((Txid::all_zeros(), ScriptBuf::new())),
+                sender.clone(),
+                None,
+                Duration::ZERO,
+            ));
+            assert_eq!(*sender.subscribe().borrow(), ScriptStatus::InMempool);
+        }
     }
 }

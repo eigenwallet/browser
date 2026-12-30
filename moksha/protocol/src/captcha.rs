@@ -5,6 +5,7 @@ use typeshare::typeshare;
 #[derive(Debug, Clone, Serialize)]
 pub struct CaptchaChallenge {
     pub request_id: String,
+    pub maker_address: String,
     pub site_key: String,
     #[typeshare(serialized_as = "number")]
     pub timeout_secs: u64,

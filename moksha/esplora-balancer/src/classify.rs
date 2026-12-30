@@ -17,6 +17,8 @@ pub trait Classify {
 impl Classify for EsploraError {
     fn verdict(&self) -> Verdict {
         match self {
+            EsploraError::WrongChain { .. } => Verdict::TryAnother,
+
             EsploraError::Timeout { .. } => Verdict::TryAnother,
 
             EsploraError::Transport { .. } => Verdict::TryAnother,
@@ -133,6 +135,20 @@ mod tests {
     fn only_a_429_is_reported_as_rate_limiting() {
         let cases: Vec<(&str, Box<dyn Classify>, bool)> = vec![
             ("HTTP 429", Box::new(http(429)), true),
+            (
+                "a 429 returned before the deadline",
+                Box::new(crate::deadline::WithinError::Work(
+                    anyhow::Error::new(http(429)).context("scan failed"),
+                )),
+                true,
+            ),
+            (
+                "an expired deadline",
+                Box::new(crate::deadline::WithinError::<EsploraError>::Timeout(
+                    timeout(),
+                )),
+                false,
+            ),
             ("HTTP 400", Box::new(http(400)), false),
             ("HTTP 403", Box::new(http(403)), false),
             ("HTTP 408", Box::new(http(408)), false),

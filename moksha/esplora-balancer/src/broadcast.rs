@@ -3,7 +3,7 @@ use bdk_wallet::bitcoin::Transaction;
 
 impl Balancer {
     pub async fn broadcast(&self, transaction: &Transaction) -> Result<(), Error> {
-        self.call("a transaction broadcast", self.request_deadline, |client| {
+        self.call(operations::BROADCAST.name, self.request_deadline, |client| {
             let transaction = transaction.clone();
 
             async move {

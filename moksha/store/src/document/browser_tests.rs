@@ -216,13 +216,19 @@ async fn a_refused_required_change_leaves_the_document_unchanged() {
 async fn a_refused_required_receive_leaves_the_document_unchanged() {
     moksha_test_storage::install();
     let mut source = AutoCommit::new();
-    source.put(ROOT, "remote", 1).expect("write source");
-    source.commit();
-    let bytes = source.get_changes(&[])[0].raw_bytes().to_vec();
+    for value in [1, 2] {
+        source.put(ROOT, "remote", value).expect("write source");
+        source.commit();
+    }
+    let changes: Vec<_> = source
+        .get_changes(&[])
+        .iter()
+        .map(|change| change.raw_bytes().to_vec())
+        .collect();
     let document = temporary(actor(8)).await.expect("open document");
     moksha_test_storage::fail_writes(1);
     let err = document
-        .receive_durable(bytes.clone())
+        .receive_all_durable(changes.clone())
         .await
         .expect_err("required receive must fail");
     assert!(
@@ -238,10 +244,10 @@ async fn a_refused_required_receive_leaves_the_document_unchanged() {
         .expect("read the unchanged document");
 
     document
-        .receive_durable(bytes)
+        .receive_all_durable(changes)
         .await
         .expect("receive after the refusal");
-    assert_eq!(document.log_records().expect("read log").len(), 1);
+    assert_eq!(document.log_records().expect("read log").len(), 2);
 }
 
 #[wasm_bindgen_test::wasm_bindgen_test]

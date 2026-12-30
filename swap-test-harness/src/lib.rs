@@ -1,7 +1,7 @@
 pub mod bitcoind;
 pub mod bob;
+pub mod browser;
 mod electrs;
-pub mod firefox;
 pub mod moksha;
 
 use anyhow::{Context, Result, bail};

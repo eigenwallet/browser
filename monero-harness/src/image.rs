@@ -93,7 +93,7 @@ impl Default for MonerodArgs {
             hide_my_port: true,
             rpc_bind_ip: "0.0.0.0".to_string(),
             fixed_difficulty: 1,
-            data_dir: "/tmp/monero".to_string(),
+            data_dir: "/dev/shm/monero".to_string(),
             disable_rpc_ban: true,
         }
     }

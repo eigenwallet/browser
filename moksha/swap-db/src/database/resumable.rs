@@ -1,6 +1,6 @@
 use super::history::{agreed_terms, bob_history};
 use super::scan::{blocks, peer_scan, swap_safety_issues, StorageScan};
-use super::{format_state_time, parse_state, AutomergeDatabase};
+use super::{current_state, format_state_time, AutomergeDatabase};
 use crate::SwapDbError;
 use moksha_protocol::{
     BlockedResumableSwap, ReadyResumableSwap, ResumableSwap, StorageIssueReason,
@@ -26,16 +26,15 @@ pub(super) fn resumable_swap_scan(
                 swap_safety_issues(document, swap_id)?,
             ))
         })?;
-        let has_peer = !peer.values.is_empty();
         scan.issues.extend(peer.issues);
         scan.issues.extend(safety_issues);
-        if !has_peer || scan.issues.iter().any(|issue| blocks(issue, swap_id)) {
+        let Some(maker) = peer.values.first() else {
+            continue;
+        };
+        if scan.issues.iter().any(|issue| blocks(issue, swap_id)) {
             continue;
         }
-        let latest = states.last().ok_or_else(|| {
-            SwapDbError::InvalidData(format!("No state in database for swap: {swap_id}"))
-        })?;
-        let latest_state = parse_state(&latest.blob)?;
+        let (latest, latest_state) = current_state(swap_id, &states)?;
         let State::Bob(latest_state) = latest_state else {
             continue;
         };
@@ -56,13 +55,14 @@ pub(super) fn resumable_swap_scan(
         };
         scan.values.push(ReadyResumableSwap {
             swap_id: swap_id.to_string(),
+            maker_peer_id: maker.to_base58(),
             btc_amount: terms.tx_lock.lock_amount().to_sat(),
             xmr_amount: terms.xmr.as_pico(),
             btc_lock_fee: btc_lock_fee.to_sat(),
             cancel_timelock: u32::from(terms.cancel_timelock),
             punish_timelock: u32::from(terms.punish_timelock),
             state_name: latest_state.to_string(),
-            updated_at: format_state_time(latest.order.micros()),
+            updated_at: format_state_time(states[latest].order.micros()),
             warnings: Vec::new(),
         });
     }

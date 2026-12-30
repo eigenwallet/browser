@@ -13,13 +13,7 @@ const THREAD_STACK_SIZE: usize = 40 * 1024 * 1024;
 /// Represents the shared Tauri state. It is accessed by Tauri commands
 struct State {
     pub context: Arc<Context>,
-    /// Whenever someone wants to modify the context, they should acquire this lock
-    ///
-    /// [`Context`] uses RwLock internally which means we do not need write access to the context
-    /// to modify its internal state.
-    ///
-    /// However, we want to avoid multiple processes initializing the context at the same time.
-    pub context_lock: Mutex<()>,
+    pub context_lock: Mutex<Option<Result<(), String>>>,
     pub handle: TauriHandle,
 }
 
@@ -27,7 +21,7 @@ impl State {
     /// Creates a new State instance with no Context
     fn new(handle: TauriHandle) -> Self {
         let context = Arc::new(Context::new_with_tauri_handle(handle.clone()));
-        let context_lock = Mutex::new(());
+        let context_lock = Mutex::new(None);
 
         Self {
             context,

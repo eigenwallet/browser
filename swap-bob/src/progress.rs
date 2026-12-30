@@ -253,6 +253,8 @@ pub enum TauriSwapProgressEvent {
     ReleasedEvent {
         #[typeshare(serialized_as = "Option<number>")]
         next_auto_resume_at_unix_ms: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        retry_id: Option<String>,
     },
 }
 
@@ -260,11 +262,13 @@ impl TauriSwapProgressEvent {
     #[allow(non_upper_case_globals)]
     pub const Released: Self = Self::ReleasedEvent {
         next_auto_resume_at_unix_ms: None,
+        retry_id: None,
     };
 
-    pub fn retrying(next_auto_resume_at_unix_ms: u64) -> Self {
+    pub fn retrying(next_auto_resume_at_unix_ms: u64, retry_id: String) -> Self {
         Self::ReleasedEvent {
             next_auto_resume_at_unix_ms: Some(next_auto_resume_at_unix_ms),
+            retry_id: Some(retry_id),
         }
     }
 }

@@ -1,7 +1,7 @@
 use crate::esplora;
 use anyhow::{bail, Context, Result};
 use bdk_wallet::bitcoin::bip32::Xpriv;
-use bdk_wallet::bitcoin::{Address, Amount, Network, OutPoint, ScriptBuf, Txid, Weight};
+use bdk_wallet::bitcoin::{Address, BlockHash, FeeRate, Network, OutPoint, ScriptBuf, Txid};
 use bdk_wallet::chain::tx_graph::CalculateFeeError;
 use bdk_wallet::chain::ChainPosition;
 use bdk_wallet::coin_selection::InsufficientFunds;
@@ -13,7 +13,7 @@ use moksha_protocol::{
     BitcoinWalletStatus, Emitter, EngineEvent, WalletTransaction, WalletTransactionConfirmation,
     WalletTransactionSwap,
 };
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -46,7 +46,7 @@ struct Inner {
     cache_key: String,
     subscriptions: RefCell<HashMap<(Txid, ScriptBuf), watch::Sender<ScriptStatus>>>,
     funds_updates: watch::Sender<()>,
-    requires_full_scan: bool,
+    requires_full_scan: Cell<bool>,
 }
 
 impl BitcoinWallet {
@@ -77,7 +77,14 @@ impl BitcoinWallet {
     }
 
     pub fn first_address(&self) -> Result<Address> {
-        self.with_wallet(|wallet| wallet.peek_address(KeychainKind::External, 0).address)
+        self.with_wallet(|wallet| {
+            let external = KeychainKind::External;
+            if wallet.derivation_index(external).is_none() {
+                wallet.reveal_next_address(external).address
+            } else {
+                wallet.peek_address(external, 0).address
+            }
+        })
     }
 
     pub(crate) fn prove_utxo_ownership(
@@ -130,7 +137,7 @@ impl BitcoinWallet {
 
         let wallet = match stored {
             Some(changeset) => {
-                tracing::info!("Found stored chain data for this wallet, skipping a full rescan");
+                tracing::info!("Found stored chain data for this wallet");
                 Wallet::load()
                     .descriptor(
                         KeychainKind::External,
@@ -165,21 +172,18 @@ impl BitcoinWallet {
             cache_key,
             subscriptions: RefCell::new(HashMap::new()),
             funds_updates: watch::channel(()).0,
-            requires_full_scan: requires_full_scan(origin, scanned),
+            requires_full_scan: Cell::new(requires_full_scan(origin, scanned)),
         })))
     }
 
     pub async fn ensure_same_chain(&self) -> Result<()> {
         ensure_same_chain(&self.0.client, self.network()?).await
     }
+}
 
-    pub async fn initial_scan(&self, enable_apollo: bool, emitter: &impl Emitter) -> Result<()> {
-        if self.0.requires_full_scan {
-            self.full_scan(enable_apollo, emitter).await
-        } else {
-            self.resync(enable_apollo, emitter).await
-        }
-    }
+pub(crate) fn genesis_hash(network: Network) -> BlockHash {
+    use bdk_wallet::bitcoin::hashes::Hash;
+    BlockHash::from_byte_array(network.chain_hash().to_bytes())
 }
 
 fn requires_full_scan(origin: SeedOrigin, scanned: bool) -> bool {
@@ -197,38 +201,32 @@ async fn mark_full_scan(key: &str) -> Result<()> {
 }
 
 async fn ensure_same_chain(client: &esplora::Client, network: Network) -> Result<()> {
-    use bdk_wallet::bitcoin::hashes::Hash;
-    use bdk_wallet::bitcoin::BlockHash;
-
-    let served = client
-        .genesis_hash()
-        .await
-        .context("Could not ask the Esplora backends which chain they serve")?;
-
-    let served: BlockHash = served.parse().with_context(|| {
-        format!("An Esplora backend answered {served}, which is not a block hash")
-    })?;
-
-    let expected = BlockHash::from_byte_array(network.chain_hash().to_bytes());
-
-    if served == expected {
-        return Ok(());
+    let expected = genesis_hash(network);
+    let result = client.check_genesis(expected).await;
+    if let Err(esplora::EsploraError::Exhausted { attempts, .. }) = &result {
+        for attempt in attempts {
+            if let Some(moksha_esplora_balancer::EsploraError::WrongChain { served, .. }) =
+                attempt.error.downcast_ref()
+            {
+                bail!(
+                    "No configured Esplora server confirmed {network}. One served genesis block \
+                     {served}, but {network} expects {expected}. Check the URLs in Settings. \
+                     Using the wrong chain can show an empty balance and produce unspendable transactions."
+                );
+            }
+        }
     }
-
-    bail!(
-        "The configured Esplora backends are not serving {network}. Their genesis block is \
-         {served}, and {network}'s is {expected}. Check the URLs in Settings — a \
-         {network} wallet pointed at another chain would show an empty balance and \
-         build transactions nobody can spend."
-    )
+    result.context("Could not ask the Esplora backends which chain they serve")
 }
 
 impl BitcoinWallet {
     pub async fn resync(&self, enable_apollo: bool, emitter: &impl Emitter) -> Result<()> {
-        self.sync().await?;
-        self.report_balance(enable_apollo, emitter).await?;
+        if self.0.requires_full_scan.get() {
+            return self.full_scan(enable_apollo, emitter).await;
+        }
 
-        self.persist_staged().await
+        self.sync().await?;
+        self.report_balance(enable_apollo, emitter).await
     }
 
     pub(crate) async fn report_balance(
@@ -239,9 +237,17 @@ impl BitcoinWallet {
         let apollo = crate::btc_wallet::lock_fee::apollo_output_shape(
             crate::btc_wallet::lock_fee::apollo_fee(self, enable_apollo).await?,
         );
-        let snapshot = self.with_wallet(|wallet| wallet_status_snapshot(wallet, apollo))??;
-        let status = self.finish_wallet_status(snapshot).await?;
-
+        let fee_rate = crate::btc_wallet::fee::status_fee_rate(self)
+            .await
+            .context("Failed to estimate the shared lock output's fee")?;
+        let status = loop {
+            self.persist_staged().await?;
+            let mut wallet = self.borrow_wallet()?;
+            let address = wallet.next_unused_address(KeychainKind::External).address;
+            if wallet.staged().is_none() {
+                break wallet_status(&mut wallet, apollo, fee_rate, address)?;
+            }
+        };
         emitter.emit(EngineEvent::BitcoinWalletStatus(status));
 
         Ok(())
@@ -265,49 +271,23 @@ impl BitcoinWallet {
             .await
             .context("Chain scan failed")?;
 
-        let apollo = crate::btc_wallet::lock_fee::apollo_output_shape(
-            crate::btc_wallet::lock_fee::apollo_fee(self, enable_apollo).await?,
-        );
-        let snapshot = self
-            .with_wallet(|wallet| {
-                wallet.apply_update(update)?;
-                wallet_status_snapshot(wallet, apollo)
-            })?
-            .context("Failed to apply the chain update")?;
+        self.with_wallet(|wallet| -> Result<()> {
+            wallet.apply_update(update)?;
+            wallet.next_unused_address(KeychainKind::External);
+            Ok(())
+        })?
+        .context("Failed to apply the chain update")?;
         self.0.funds_updates.send_replace(());
+        self.persist_full_scan().await?;
 
-        self.persist_staged().await?;
-        mark_full_scan(&self.0.cache_key).await?;
-
-        let status = self.finish_wallet_status(snapshot).await?;
-
-        emitter.emit(EngineEvent::BitcoinWalletStatus(status));
-
-        Ok(())
+        self.report_balance(enable_apollo, emitter).await
     }
 
-    async fn finish_wallet_status(
-        &self,
-        snapshot: WalletStatusSnapshot,
-    ) -> Result<BitcoinWalletStatus> {
-        let fee_rate = crate::btc_wallet::fee::status_fee_rate(self)
-            .await
-            .context("Failed to estimate the shared lock output's fee")?;
-        let (max_giveable, max_giveable_fee) = crate::btc_wallet::fee::max_giveable_from_snapshot(
-            snapshot.dummy_max_giveable,
-            snapshot.max_giveable_weight,
-            fee_rate,
-        )
-        .context("Failed to calculate the shared lock output's maximum")?;
-
-        Ok(BitcoinWalletStatus {
-            confirmed_sats: snapshot.confirmed_sats,
-            pending_sats: snapshot.pending_sats,
-            max_giveable_sats: max_giveable.to_sat(),
-            max_giveable_fee_sats: max_giveable_fee.to_sat(),
-            chain_height: snapshot.chain_height,
-            address: snapshot.address,
-        })
+    async fn persist_full_scan(&self) -> Result<()> {
+        self.persist_staged().await?;
+        mark_full_scan(&self.0.cache_key).await?;
+        self.0.requires_full_scan.set(false);
+        Ok(())
     }
 
     pub fn transactions(
@@ -375,19 +355,12 @@ impl BitcoinWallet {
     }
 }
 
-struct WalletStatusSnapshot {
-    confirmed_sats: u64,
-    pending_sats: u64,
-    chain_height: u32,
-    address: String,
-    dummy_max_giveable: Option<Amount>,
-    max_giveable_weight: Weight,
-}
-
-fn wallet_status_snapshot(
+fn wallet_status(
     wallet: &mut Wallet,
     apollo: Option<bitcoin_wallet::ApolloOutputShape>,
-) -> Result<WalletStatusSnapshot> {
+    fee_rate: FeeRate,
+    address: Address,
+) -> Result<BitcoinWalletStatus> {
     let balance = wallet.balance();
     let (dummy_max_giveable, max_giveable_weight) = bitcoin_wallet::dummy_drain(
         wallet,
@@ -398,15 +371,20 @@ fn wallet_status_snapshot(
     )
     .context("Failed to calculate the shared lock output's maximum")?;
 
-    Ok(WalletStatusSnapshot {
+    let (max_giveable, max_giveable_fee) = crate::btc_wallet::fee::max_giveable_from_snapshot(
+        dummy_max_giveable,
+        max_giveable_weight,
+        fee_rate,
+    )
+    .context("Failed to calculate the shared lock output's maximum")?;
+
+    Ok(BitcoinWalletStatus {
         confirmed_sats: balance.confirmed.to_sat(),
         pending_sats: (balance.trusted_pending + balance.untrusted_pending).to_sat(),
         chain_height: wallet.latest_checkpoint().height(),
-        address: wallet
-            .next_unused_address(KeychainKind::External)
-            .to_string(),
-        dummy_max_giveable,
-        max_giveable_weight,
+        address: address.to_string(),
+        max_giveable_sats: max_giveable.to_sat(),
+        max_giveable_fee_sats: max_giveable_fee.to_sat(),
     })
 }
 
@@ -437,7 +415,7 @@ fn wallet_transactions(
                     WalletTransactionConfirmation::Unconfirmed { last_seen }
                 }
             };
-            let spends = sent > Amount::ZERO;
+            let spends = sent >= received;
             let address = transaction
                 .output
                 .iter()
@@ -480,6 +458,30 @@ pub fn insufficient_funds(error: &anyhow::Error) -> Option<InsufficientFunds> {
             CreateTxError::CoinSelection(funds) => Some(funds.clone()),
             _ => None,
         })
+}
+
+pub(crate) fn record_published(
+    wallet: &mut Wallet,
+    transaction: bdk_wallet::bitcoin::Transaction,
+    seen_at: u64,
+) -> bool {
+    let txid = transaction.compute_txid();
+    if wallet.tx_graph().get_tx(txid).is_some() {
+        return false;
+    }
+    let spent_elsewhere = transaction.input.iter().any(|input| {
+        let outpoint = input.previous_output;
+        wallet
+            .tx_graph()
+            .get_txout(outpoint)
+            .is_some_and(|output| wallet.is_mine(output.script_pubkey.clone()))
+            && wallet.get_utxo(outpoint).is_none()
+    });
+    if spent_elsewhere {
+        return false;
+    }
+    wallet.apply_unconfirmed_txs(vec![(transaction, seen_at)]);
+    wallet.tx_graph().get_tx(txid).is_some()
 }
 
 fn inputs_spendable(
